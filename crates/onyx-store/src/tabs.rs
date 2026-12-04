@@ -455,6 +455,7 @@ fn finish(pair: Pair, outcome: LoadOutcome, now: Date) -> Finished {
     let read_only = newest.is_some_and(|v| v > SCHEMA_VERSION);
     if !read_only {
         tree.repair(now);
+        tree.adopt_onyx_theme(now);
     }
     Finished {
         migrated_from: Some(pair.structure_schema.unwrap_or(0))
@@ -511,6 +512,18 @@ mod tests {
     fn save_now(s: &TabStore, tree: &TabTree) {
         s.save(tree, &DeviceState::default());
         s.flush();
+    }
+
+    #[test]
+    fn untouched_grey_default_space_gets_the_onyx_theme_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tree = TabTree::first_launch("Personal", fresh_home(), 0.0);
+        tree.spaces[0].theme = None;
+        tree.spaces[0].accent_hex = "#7C7C7C".into();
+        save_now(&store(&dir), &tree);
+        let loaded = store(&dir).load(1.0);
+        let space = &loaded.tree.spaces[0];
+        assert_eq!(space.theme, Some(onyx_core::theme::presets::onyx_theme()));
     }
 
     #[test]

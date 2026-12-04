@@ -172,6 +172,19 @@ mod tests {
     }
 
     #[test]
+    fn onyx_theme_passes_without_scrim_in_both_appearances() {
+        for system_dark in [true, false] {
+            let env = Env {
+                system_dark,
+                ..Env::default()
+            };
+            let r = crate::theme::presets::onyx_theme().resolve(&env);
+            let c = check(&r, &SIDEBAR_AREAS, WCAG_AA);
+            assert!(c.worst >= WCAG_AA && c.scrim.is_none(), "{}", c.worst);
+        }
+    }
+
+    #[test]
     fn plain_dark_theme_passes_without_scrim() {
         let r = theme(&[[27.0, 42.0, 74.0]], Scheme::Dark).resolve(&Env::default());
         let c = check(&r, &SIDEBAR_AREAS, WCAG_AA);

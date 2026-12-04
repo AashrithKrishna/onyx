@@ -41,6 +41,37 @@ impl Preset {
     }
 }
 
+/// The name of the built-in preset that matches the welcome tour.
+pub const ONYX_NAME: &str = "Onyx";
+
+/// The welcome tour's deep teal gradient (`--g1`, `--g2`, `--g3` in `welcome.css`): three
+/// custom dots painted exactly as given, dark, no grain.
+pub fn onyx_theme() -> SpaceTheme {
+    let dot = |hex: &str, x: f64, y: f64, primary: bool| {
+        let rgb = Rgb::from_hex(hex).expect("valid hex");
+        Dot {
+            rgb,
+            position: Point { x, y },
+            primary,
+            lightness: super::harmony::initial_lightness(rgb),
+            kind: DotKind::Wheel,
+            custom: true,
+        }
+    };
+    SpaceTheme {
+        dots: vec![
+            dot("#2a6f6a", 0.5, 0.5, true),
+            dot("#1d5a52", 0.4, 0.6, false),
+            dot("#0f3b40", 0.3, 0.7, false),
+        ],
+        harmony: Harmony::Floating,
+        texture: 0.0,
+        texture_kind: super::Texture::None,
+        scheme: super::Scheme::Dark,
+        ..SpaceTheme::default()
+    }
+}
+
 /// HSL hue in 290°–360° or 0°–20° with saturation of at least 0.25: pink, rose, magenta,
 /// salmon and peach.
 pub fn is_excluded_hue(c: Rgb) -> bool {
@@ -168,6 +199,18 @@ mod tests {
         }
         assert!(!is_excluded_hue(Rgb(52.0, 232.0, 149.0)));
         assert!(!is_excluded_hue(Rgb(128.0, 128.0, 128.0)));
+    }
+
+    #[test]
+    fn onyx_theme_is_the_tours_teal_without_grain() {
+        let t = onyx_theme();
+        let hexes: Vec<String> = t.dots.iter().map(|d| d.rgb.hex().to_lowercase()).collect();
+        assert_eq!(hexes, ["#2a6f6a", "#1d5a52", "#0f3b40"]);
+        assert_eq!(t.dots.iter().filter(|d| d.primary).count(), 1);
+        assert_eq!(t.texture_kind, super::super::Texture::None);
+        assert_eq!(t.texture, 0.0);
+        assert_eq!(t.scheme, super::super::Scheme::Dark);
+        assert!(t.dots.iter().all(|d| !is_excluded_hue(d.rgb)));
     }
 
     #[test]

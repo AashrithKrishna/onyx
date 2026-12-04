@@ -200,12 +200,7 @@ const fn font(
 }
 
 pub static BUNDLED: &[BundledFont] = &[
-    font(
-        "inter",
-        "Inter",
-        Kind::Sans,
-        &["Inter[opsz,wght].ttf"],
-    ),
+    font("inter", "Inter", Kind::Sans, &["Inter[opsz,wght].ttf"]),
     font("geist", "Geist", Kind::Sans, &["Geist[wght].ttf"]),
     font(
         "ibm-plex-sans",
