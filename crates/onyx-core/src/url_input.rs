@@ -253,6 +253,13 @@ mod tests {
         );
     }
     #[test]
+    fn port_is_not_hidden() {
+        let d = display(&u("https://example.com:8443/x"));
+        assert_eq!(d.host, "example.com");
+        assert_eq!(d.rest, ":8443/x");
+    }
+
+    #[test]
     fn single_script_idn_shown_unicode() {
         assert_eq!(display(&u("https://bücher.de/")).host, "bücher.de");
     }
