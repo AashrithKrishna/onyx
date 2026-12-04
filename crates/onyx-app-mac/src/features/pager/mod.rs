@@ -1,15 +1,199 @@
 //! Step 5b: the stutter-free space swipe pager.
 //! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-5b.md`.
 //!
-//! Stub: build this step here, inside `features/pager/` only (see `features/mod.rs`).
+//! Two fingers sideways over the sidebar move between spaces (Nook's pager, `onyx_core::pager`).
+//! Every scroll event reaches [`Feature::on_event`] before AppKit, so the whole gesture is ours
+//! wherever the pointer goes. Past the first space the Library comes out (5c's `drag` and
+//! `release`); far past the last one a new space is offered.
+
+mod fades;
+mod frame_test;
+mod view;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use objc2_app_kit::{NSApplication, NSEvent, NSEventPhase, NSEventType};
+use onyx_browser::Event;
+use onyx_core::pager::{Phase, ScrollInput};
+use onyx_settings::{Key, Registry as Settings};
 
 use crate::context::AppContext;
 use crate::features::Feature;
+use view::SpacePager;
 
 pub struct Pager;
 
 pub static FEATURE: Pager = Pager;
 
+struct Keys {
+    swipe: Key<bool>,
+    natural: Key<bool>,
+}
+
+thread_local! {
+    static PAGER: RefCell<Option<Rc<SpacePager>>> = const { RefCell::new(None) };
+    static KEYS: RefCell<Option<Keys>> = const { RefCell::new(None) };
+}
+
+fn pager() -> Option<Rc<SpacePager>> {
+    PAGER.with(|p| p.borrow().clone())
+}
+
+/// Whether the sidebar is moving between spaces (fingers down or settling).
+#[allow(dead_code, reason = "for other features that must wait for a swipe to end")]
+pub fn is_moving() -> bool {
+    pager().is_some_and(|p| p.is_moving())
+}
+
+fn setting(cx: &AppContext, pick: fn(&Keys) -> &Key<bool>, default: bool) -> bool {
+    KEYS.with(|k| {
+        k.borrow()
+            .as_ref()
+            .map_or(default, |k| cx.settings.borrow().get(pick(k)))
+    })
+}
+
+/// `NSEventPhase` bits to the pager's phase.
+fn phase_of(bits: usize) -> Phase {
+    match bits {
+        0 => Phase::None,
+        1 => Phase::Began,
+        2 => Phase::Stationary,
+        4 => Phase::Changed,
+        8 => Phase::Ended,
+        16 => Phase::Cancelled,
+        32 => Phase::MayBegin,
+        _ => Phase::Changed,
+    }
+}
+
+fn phase_bits(p: NSEventPhase) -> usize {
+    p.0
+}
+
+fn input_of(event: &NSEvent) -> ScrollInput {
+    ScrollInput {
+        phase: phase_of(phase_bits(event.phase())),
+        momentum: phase_of(phase_bits(event.momentumPhase())),
+        dx: event.scrollingDeltaX(),
+        dy: event.scrollingDeltaY(),
+        precise: event.hasPreciseScrollingDeltas(),
+        time: event.timestamp(),
+    }
+}
+
+// MARK: - The feature
+
 impl Feature for Pager {
-    fn install(&self, _cx: &AppContext) {}
+    fn register_settings(&self, settings: &mut Settings) {
+        let keys = Keys {
+            swipe: settings.register(
+                "spaces.swipe",
+                true,
+                "Swipe between spaces with two fingers",
+                &["swipe", "trackpad", "gesture", "spaces"],
+            ),
+            natural: settings.register(
+                "spaces.natural_scroll",
+                false,
+                "Reverse the space swipe direction",
+                &["natural", "swipe", "direction", "spaces"],
+            ),
+        };
+        KEYS.with(|k| *k.borrow_mut() = Some(keys));
+    }
+
+    fn install(&self, cx: &AppContext) {
+        let Some(b) = crate::features::window::normal() else {
+            return;
+        };
+        fades::install(cx);
+        let p = SpacePager::new(cx, &b);
+        p.gesture.borrow_mut().set_leading(true);
+        p.schedule_idle();
+        PAGER.with(|slot| *slot.borrow_mut() = Some(p));
+        frame_test::start(cx);
+    }
+
+    fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
+        let Some(p) = pager() else {
+            return false;
+        };
+        let dragging = p.gesture.borrow().is_dragging();
+        if event.r#type() != NSEventType::ScrollWheel {
+            // Cmd-Tab away mid-swipe: settle on the nearest page.
+            if dragging && !NSApplication::sharedApplication(p.mtm).isActive() {
+                let cancel = ScrollInput {
+                    phase: Phase::Cancelled,
+                    momentum: Phase::None,
+                    dx: 0.0,
+                    dy: 0.0,
+                    precise: true,
+                    time: event.timestamp(),
+                };
+                let command = p.gesture.borrow_mut().handle(&cancel, None);
+                p.apply(cx, command);
+            }
+            return false;
+        }
+        if !dragging {
+            let ours = event
+                .window(p.mtm)
+                .map_or(frame_test::active(), |w| std::ptr::eq(&*w, &*cx.window));
+            let momentum = event.momentumPhase() != NSEventPhase::None;
+            if !ours || (!momentum && !p.contains(event.locationInWindow())) {
+                return false;
+            }
+            if !setting(cx, |k| &k.swipe, true) {
+                return false;
+            }
+        }
+        let input = input_of(event);
+        if input.phase == Phase::Changed {
+            frame_test::on_finger(input.dx);
+        }
+        // A new gesture or a wheel notch starts from the spaces as they are now.
+        let fresh = matches!(input.phase, Phase::Began | Phase::None) && input.momentum == Phase::None;
+        if fresh && !dragging {
+            p.refresh_pages(cx);
+            p.gesture
+                .borrow_mut()
+                .set_natural(setting(cx, |k| &k.natural, false));
+        }
+        let settling_at = (input.phase == Phase::Began && !dragging)
+            .then(|| p.presented())
+            .flatten();
+        let command = p.gesture.borrow_mut().handle(&input, settling_at);
+        p.apply(cx, command)
+    }
+
+    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+        let Some(p) = pager() else {
+            return;
+        };
+        match event {
+            Event::SpaceChanged(id) => p.space_changed(cx, *id),
+            Event::SaveFailed(_) | Event::Notice(_) => {}
+            _ if !p.is_moving() => p.schedule_idle(),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phases_map_from_appkit_bits() {
+        let bits = |p: NSEventPhase| phase_of(phase_bits(p));
+        assert_eq!(bits(NSEventPhase::None), Phase::None);
+        assert_eq!(bits(NSEventPhase::Began), Phase::Began);
+        assert_eq!(bits(NSEventPhase::Changed), Phase::Changed);
+        assert_eq!(bits(NSEventPhase::Stationary), Phase::Stationary);
+        assert_eq!(bits(NSEventPhase::Ended), Phase::Ended);
+        assert_eq!(bits(NSEventPhase::Cancelled), Phase::Cancelled);
+        assert_eq!(bits(NSEventPhase::MayBegin), Phase::MayBegin);
+    }
 }

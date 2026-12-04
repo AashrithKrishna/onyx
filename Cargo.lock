@@ -1012,7 +1012,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags",
+ "block2",
  "objc2",
+ "objc2-core-foundation",
  "objc2-foundation",
 ]
 
@@ -1085,18 +1087,22 @@ dependencies = [
  "libc",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-quartz-core",
  "objc2-web-kit",
- "onyx-ai",
+ "onyx-adblock",
  "onyx-browser",
  "onyx-core",
  "onyx-engine",
  "onyx-engine-webkit",
  "onyx-extensions-mac",
  "onyx-history",
+ "onyx-importers",
+ "onyx-onboarding",
+ "onyx-security",
  "onyx-settings",
  "onyx-store",
- "security-framework",
  "serde",
  "serde_json",
  "tempfile",
@@ -1135,6 +1141,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-docktile"
+version = "0.0.1"
+dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "plist",
+ "tempfile",
+]
+
+[[package]]
 name = "onyx-engine"
 version = "0.0.1"
 dependencies = [
@@ -1155,8 +1172,12 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-web-kit",
+ "onyx-core",
  "onyx-engine",
+ "onyx-onboarding",
+ "percent-encoding",
  "serde_json",
+ "tempfile",
  "url",
  "uuid",
 ]
@@ -1228,6 +1249,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-onboarding"
+version = "0.0.1"
+dependencies = [
+ "onyx-browser",
+ "onyx-core",
+ "onyx-history",
+ "onyx-importers",
+ "onyx-settings",
+ "onyx-store",
+ "plist",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "onyx-security"
 version = "0.0.1"
 dependencies = [
@@ -1247,6 +1287,8 @@ dependencies = [
 name = "onyx-settings"
 version = "0.0.1"
 dependencies = [
+ "onyx-browser",
+ "onyx-security",
  "serde",
  "serde_json",
 ]

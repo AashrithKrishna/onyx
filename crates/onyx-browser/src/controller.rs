@@ -35,6 +35,7 @@ pub enum Event {
     LastTabClosed(Uuid),
 }
 
+mod import;
 pub mod live;
 pub mod sections;
 pub mod spaces;
@@ -491,7 +492,18 @@ impl Controller {
         after: Option<Uuid>,
     ) -> Result<(), TreeError> {
         let current = self.device.open_pages.get(&item).map(|p| p.url.clone());
-        self.edit(|tree, now| tree.move_item(item, parent, after, current, now))
+        // A drop into another profile's space moves the pages to that profile's store.
+        self.edit_moving_stores(
+            |c| {
+                c.tree
+                    .subtree(item)
+                    .into_iter()
+                    .filter(|&i| c.tree.item(i).is_some_and(|i| !i.is_folder()))
+                    .collect()
+            },
+            |c, tab| c.store_of_item(tab),
+            |tree, now| tree.move_item(item, parent, after, current, now),
+        )
     }
 
     /// Opens or closes a folder (or a tab with children) in the sidebar.

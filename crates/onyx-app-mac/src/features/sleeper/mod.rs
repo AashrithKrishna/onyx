@@ -53,6 +53,9 @@ impl Browser {
 
     /// The system says memory is short.
     pub fn on_memory_pressure(&self, level: Level) {
+        for f in crate::features::FEATURES {
+            f.on_memory_pressure(&self.cx);
+        }
         let ids = self.pages.borrow_mut().on_pressure(level);
         eprintln!(
             "onyx: memory pressure ({level:?}), sleeping {} tabs",

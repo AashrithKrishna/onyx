@@ -437,6 +437,8 @@ define_class!(
             item: Option<&AnyObject>,
             index: NSInteger,
         ) -> NSDragOperation {
+            // Resting at the sidebar's edge switches space (step 4).
+            crate::features::spaces::edge::drag_over(info.draggingLocation());
             match self.drop_target(info, item, index) {
                 Some(_) => NSDragOperation::Move,
                 None => NSDragOperation::None,
@@ -646,7 +648,9 @@ impl Source {
     fn children(&self, key: &str) -> Vec<Uuid> {
         let c = self.ivars().controller.borrow();
         let parent = self.parent_of(key, c.current_space());
-        c.tree().children(&parent).iter().map(|i| i.id).collect()
+        let ids = c.tree().children(&parent).iter().map(|i| i.id).collect();
+        // A folder search (step 4) narrows the folder's rows.
+        crate::features::spaces::search::filter(c.tree(), &parent, ids)
     }
 
     fn writer(
@@ -726,7 +730,12 @@ impl Source {
         image.setContentTintColor(Some(&color(Tone::Ink2)));
         image.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(16.0, 16.0)));
         let text = NSTextField::labelWithString(&NSString::from_str(&row_title(item)), mtm);
-        text.setFont(Some(&self.ivars().font));
+        crate::context::Typography.set_role_font(
+            &text,
+            onyx_core::fonts::Role::TabTitle,
+            ROW_SIZE,
+            false,
+        );
         text.setTextColor(Some(&color(Tone::Ink)));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         // Long titles truncate instead of widening the sidebar.

@@ -102,6 +102,9 @@ impl Browser {
                 b.handle(id, event);
             }
         }));
+        for f in FEATURES {
+            f.page_created(&self.cx, id, &page);
+        }
         let state = self.pages.borrow().cache().state(id);
         self.pages
             .borrow_mut()
@@ -313,6 +316,8 @@ impl Browser {
                     private::warm_initial_process(page.web_view());
                 }
             }
+            // The security feature lays its interstitial over the page.
+            PageEvent::CertificateError { .. } => self.cover_off(Some(id)),
             PageEvent::LoadFailed { url, reason } => {
                 let failure = Some((url, reason));
                 self.pages.borrow_mut().set_failure(id, failure.clone());

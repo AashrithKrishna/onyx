@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use onyx_core::model::Item;
 use onyx_core::swift_codable::now;
-use onyx_store::tabs::{LoadOutcome, TabStore};
+use onyx_core::tree::TabTree;
+use onyx_store::tabs::{LoadOutcome, Loaded, TabStore};
 use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,28 +37,50 @@ pub fn import_if_first_launch(store_dir: &Path, nook_dir: &Path) -> ImportResult
     if store_dir.join("structure.json").exists() && store_dir.join("device.json").exists() {
         return ImportResult::AlreadyHaveData;
     }
+    let (loaded, skipped) = match load_cleaned(nook_dir) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    let target = TabStore::open(store_dir.to_path_buf());
+    target.save(&loaded.tree, &loaded.device);
+    target.flush();
+    if let Some(e) = target.last_error() {
+        return ImportResult::Unreadable(format!("could not save the imported tabs: {e}"));
+    }
+    ImportResult::Imported {
+        spaces: loaded.tree.ordered_spaces().len(),
+        items: loaded
+            .tree
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_none())
+            .count(),
+        skipped,
+    }
+}
+
+/// Nook's tab tree, read from a cleaned temp copy of its files. Nook's directory is only read.
+pub fn load_copy(nook_dir: &Path) -> Result<TabTree, ImportResult> {
+    load_cleaned(nook_dir).map(|(loaded, _)| loaded.tree)
+}
+
+/// Reads Nook's two files, drops records that don't decode, and loads them from a temp copy.
+fn load_cleaned(nook_dir: &Path) -> Result<(Loaded, usize), ImportResult> {
     // `fs::read` opens read-only; nothing here ever opens `nook_dir` for writing.
     let structure = match fs::read(nook_dir.join("structure.json")) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == ErrorKind::NotFound => return ImportResult::NookNotFound,
-        Err(e) => return ImportResult::Unreadable(e.to_string()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(ImportResult::NookNotFound),
+        Err(e) => return Err(ImportResult::Unreadable(e.to_string())),
     };
     let device = match fs::read(nook_dir.join("device.json")) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return ImportResult::Unreadable(e.to_string()),
+        Err(e) => return Err(ImportResult::Unreadable(e.to_string())),
     };
-    match import_copy(store_dir, &structure, device.as_deref()) {
-        Ok(result) => result,
-        Err(e) => ImportResult::Unreadable(e),
-    }
+    cleaned_copy(&structure, device.as_deref()).map_err(ImportResult::Unreadable)
 }
 
-fn import_copy(
-    store_dir: &Path,
-    structure: &[u8],
-    device: Option<&[u8]>,
-) -> Result<ImportResult, String> {
+fn cleaned_copy(structure: &[u8], device: Option<&[u8]>) -> Result<(Loaded, usize), String> {
     let copy = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut skipped = 0;
     let mut files = vec![("structure.json", structure)];
@@ -73,22 +96,7 @@ fn import_copy(
     if loaded.outcome == LoadOutcome::Fresh {
         return Err("Nook's tabs have no space Onyx can read".into());
     }
-    let target = TabStore::open(store_dir.to_path_buf());
-    target.save(&loaded.tree, &loaded.device);
-    target.flush();
-    if let Some(e) = target.last_error() {
-        return Err(format!("could not save the imported tabs: {e}"));
-    }
-    Ok(ImportResult::Imported {
-        spaces: loaded.tree.ordered_spaces().len(),
-        items: loaded
-            .tree
-            .items
-            .iter()
-            .filter(|i| i.deleted_at.is_none())
-            .count(),
-        skipped,
-    })
+    Ok((loaded, skipped))
 }
 
 /// Removes entries of the top-level `items` array that don't decode as an `Item`, so one bad
@@ -210,6 +218,19 @@ mod tests {
             import_if_first_launch(store.path(), nook.path()),
             ImportResult::Imported { items: 6, .. }
         ));
+    }
+
+    #[test]
+    fn load_copy_reads_the_tree_and_never_writes_nook() {
+        let nook = fake_nook();
+        let before = mtimes(nook.path());
+        let tree = load_copy(nook.path()).unwrap();
+        assert_eq!(tree.ordered_spaces().len(), 1);
+        assert_eq!(mtimes(nook.path()), before);
+        assert_eq!(
+            load_copy(&nook.path().join("missing")).unwrap_err(),
+            ImportResult::NookNotFound
+        );
     }
 
     #[test]

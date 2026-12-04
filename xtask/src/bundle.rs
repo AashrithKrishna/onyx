@@ -20,20 +20,19 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     let mut build = Command::new(env!("CARGO"));
     build
         .current_dir(&root)
-        .args(["build", "-q", "-p", "onyx-app-mac"]);
+        .args(["build", "-q", "-p", "onyx-app-mac", "-p", "onyx-docktile"]);
     if release {
         build.arg("--release");
     }
     if !build.status().context("running cargo build")?.success() {
-        bail!("cargo build -p onyx-app-mac failed");
+        bail!("cargo build -p onyx-app-mac -p onyx-docktile failed");
     }
     // Honour CARGO_TARGET_DIR; a custom `build.target` triple would also move this, which we don't set.
     let target_dir = std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"));
-    let bin = target_dir
-        .join(if release { "release" } else { "debug" })
-        .join("onyx");
+    let built = target_dir.join(if release { "release" } else { "debug" });
+    let bin = built.join("onyx");
 
     let app = out.join("Onyx.app");
     if app.exists() {
@@ -48,25 +47,50 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         contents.join("Info.plist"),
     )
     .context("copying Info.plist")?;
-    std::fs::copy(
-        root.join("crates/onyx-app-mac/resources/Onyx.icns"),
-        contents.join("Resources/Onyx.icns"),
-    )
-    .context("copying app icon")?;
-    // The in-app icon styles (step 10), one PNG per finish.
-    let icons = contents.join("Resources/icons");
-    std::fs::create_dir_all(&icons)?;
-    for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources/icons"))? {
+    // Every other resource (the app icon, icon styles, the welcome tour), directories whole,
+    // so later steps add resources without editing this file.
+    for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources"))? {
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "png") {
-            std::fs::copy(&path, icons.join(path.file_name().expect("a file")))
-                .context("copying icon styles")?;
+        let name = path.file_name().expect("an entry has a name");
+        if name == "Info.plist" || name.to_string_lossy().starts_with('.') {
+            continue;
         }
+        copy_tree(&path, &contents.join("Resources").join(name)).context("copying resources")?;
+    }
+
+    // Bundled OFL font families (step 10), registered at run time only when a setting uses one.
+    let fonts_src = root.join("crates/onyx-app-mac/resources/fonts");
+    if fonts_src.is_dir() {
+        copy_dir(&fonts_src, &contents.join("Resources/Fonts")).context("copying fonts")?;
+    }
+
+    // The Dock tile plug-in (step 10), signed before the app (inside-out).
+    let [plugin, plugin_bin, plugin_plist] = plugin_layout(&app);
+    std::fs::create_dir_all(plugin_bin.parent().expect("a parent"))?;
+    std::fs::copy(built.join("libonyx_docktile.dylib"), &plugin_bin)
+        .context("copying the Dock tile plug-in")?;
+    std::fs::copy(root.join("crates/onyx-docktile/Info.plist"), &plugin_plist)
+        .context("copying the plug-in's Info.plist")?;
+    let signed = Command::new("codesign")
+        .args(["-s", "-", "--force", "--options", "runtime"])
+        .arg(&plugin)
+        .status()
+        .context("running codesign on the plug-in")?;
+    if !signed.success() {
+        bail!("codesign of the Dock tile plug-in failed");
     }
 
     // Ad-hoc signature with hardened runtime; a stable self-signed identity replaces this in step 14.
     let signed = Command::new("codesign")
-        .args(["-s", "-", "--force", "--options", "runtime"])
+        .args([
+            "-s",
+            "-",
+            "--force",
+            "--options",
+            "runtime",
+            "--entitlements",
+        ])
+        .arg(root.join("crates/onyx-app-mac/resources/Onyx.entitlements"))
         .arg(&app)
         .status()
         .context("running codesign")?;
@@ -74,6 +98,47 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         bail!("codesign failed");
     }
     Ok(app)
+}
+
+/// The Dock tile plug-in inside `app`: the bundle, its binary and its Info.plist.
+pub fn plugin_layout(app: &Path) -> [PathBuf; 3] {
+    let plugin = app.join("Contents/PlugIns/OnyxDock.docktileplugin");
+    [
+        plugin.clone(),
+        plugin.join("Contents/MacOS/OnyxDock"),
+        plugin.join("Contents/Info.plist"),
+    ]
+}
+
+/// Copies `from` into `to`, recursively.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let path = entry?.path();
+        let dest = to.join(path.file_name().expect("a file"));
+        if path.is_dir() {
+            copy_dir(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let path = entry?.path();
+            let name = path.file_name().expect("an entry has a name");
+            if !name.to_string_lossy().starts_with('.') {
+                copy_tree(&path, &to.join(name))?;
+            }
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
 }
 
 #[cfg(test)]
@@ -91,10 +156,57 @@ mod tests {
         assert!(app.join("Contents/Resources").is_dir());
         assert!(app.join("Contents/Resources/Onyx.icns").is_file());
         assert!(app.join("Contents/Resources/icons/gold-onyx.png").is_file());
+        // bundle_copies_every_resource_directory
+        assert!(app.join("Contents/Resources/welcome/index.html").is_file());
+        assert!(
+            app.join("Contents/Resources/welcome/browsers/chrome.png")
+                .is_file()
+        );
+        for p in plugin_layout(&app) {
+            assert!(p.exists(), "{}", p.display());
+        }
         let plist: plist::Dictionary = plist::from_file(app.join("Contents/Info.plist")).unwrap();
         assert_eq!(
             plist.get("CFBundleIdentifier").and_then(|v| v.as_string()),
             Some(BUNDLE_ID)
         );
+        assert_eq!(
+            plist.get("NSDockTilePlugIn").and_then(|v| v.as_string()),
+            Some("OnyxDock.docktileplugin")
+        );
+    }
+
+    #[test]
+    fn xtask_bundle_layout_lists_plugin_path() {
+        let [plugin, bin, plist] = plugin_layout(Path::new("/x/Onyx.app"));
+        assert_eq!(
+            plugin,
+            Path::new("/x/Onyx.app/Contents/PlugIns/OnyxDock.docktileplugin")
+        );
+        assert!(bin.ends_with("Contents/MacOS/OnyxDock"));
+        assert!(plist.ends_with("Contents/Info.plist"));
+    }
+
+    /// The signed bundle's own icon is never changed: no `NSWorkspace` icon setter anywhere.
+    #[test]
+    fn no_set_icon_for_file() {
+        fn walk(dir: &Path, hits: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    walk(&p, hits);
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let needle = ["setIcon", "_forFile"].concat();
+                    let selector = ["setIcon", ":forFile"].concat();
+                    if text.contains(&needle) || text.contains(&selector) {
+                        hits.push(p);
+                    }
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        walk(&root().join("crates"), &mut hits);
+        assert!(hits.is_empty(), "the bundle icon must not be set: {hits:?}");
     }
 }

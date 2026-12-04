@@ -1,8 +1,10 @@
 //! Dev tasks: `cargo xtask bundle [--release]`, `cargo xtask run [--release] [-- args]`,
+//! `cargo xtask frames [--app <path.app>] [--hitches] [--allow-60hz]`,
 //! `cargo xtask bench --app <path.app> [--urls f] [--visible n] [--idle-secs s] [--runs n] [--cold]`.
 
 mod bench;
 mod bundle;
+mod frames;
 mod procs;
 
 use anyhow::{Result, bail};
@@ -29,7 +31,8 @@ fn main() -> Result<()> {
             std::process::exit(status.code().unwrap_or(1));
         }
         Some("bench") => bench::run(&args[1..])?,
-        _ => bail!("usage: cargo xtask <bundle|run|bench> [--release] [-- app args]"),
+        Some("frames") => frames::run(&args[1..], || bundle::bundle(release, &out))?,
+        _ => bail!("usage: cargo xtask <bundle|run|bench|frames> [--release] [-- app args]"),
     }
     Ok(())
 }

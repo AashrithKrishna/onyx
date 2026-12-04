@@ -205,6 +205,10 @@ fn load_settings(data: &std::path::Path) -> (Settings, sleeper::SleeperKeys, ser
     }
     let saved = read_settings(data);
     settings.load_json(&saved);
+    // The tour's chosen preset fills only the settings the user never set.
+    if let Some(p) = onyx_onboarding::state::load(data).preset {
+        onyx_onboarding::presets::apply_missing(&mut settings, p);
+    }
     (settings, sleep_keys, saved)
 }
 

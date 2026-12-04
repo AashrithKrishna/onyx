@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Welcome to Onyx</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="welcome.css">
+<script src="welcome.js" defer></script>
+</head>
+<body>
+<canvas id="fx" aria-hidden="true"></canvas>
+<canvas id="dust" aria-hidden="true"></canvas>
+<div class="vignette" aria-hidden="true"></div>
+<div class="shards" id="shards" aria-hidden="true"></div>
+<div class="grain" aria-hidden="true"></div>
+<div class="flash" id="flash" aria-hidden="true"></div>
+
+<div class="top">
+  <div class="tl"><div class="dots" id="dots" aria-hidden="true"></div><p class="status" id="status" role="status" aria-live="polite"></p></div>
+  <div class="tr">
+    <button class="ghost" id="skipAll" style="opacity:0">Skip the tour</button>
+    <button class="mute muted" id="mute" aria-label="Music off" aria-pressed="false"><span class="eq" aria-hidden="true"><b></b><b></b><b></b></span></button>
+  </div>
+</div>
+
+<main>
+  <section class="scene hello on" id="scene-hello" data-name="hello" aria-labelledby="h-hello">
+    <div class="halo" aria-hidden="true"><div class="ring"></div><div class="ring r2"></div><div class="emblem" id="emblem"><div class="edge"></div><img src="onyx.png" alt=""><div class="glint"></div></div></div>
+    <h1 id="h-hello" tabindex="-1" data-split>Onyx</h1>
+    <p class="lede">A fast, calm browser that's yours to shape.</p>
+    <div class="rise row"><button class="cta" id="begin">Begin</button></div>
+    <div class="rise soundpill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="2" y="14" width="5" height="7" rx="2"/><rect x="17" y="14" width="5" height="7" rx="2"/></svg>Best with sound on</div>
+  </section>
+
+  <section class="scene" id="scene-presets" data-name="presets" aria-labelledby="h-presets" inert>
+    <h2 id="h-presets" tabindex="-1" data-split>How much browser do you want?</h2>
+    <p class="lede">Start with a feel. Every single thing can change later.</p>
+    <div class="presets rise" role="group" aria-label="Starting layout">
+      <button class="preset" data-preset="calm" aria-pressed="false"><div class="pwin" aria-hidden="true"><div class="ppage"><div class="pane"></div></div></div><h3>Calm</h3><p>Everything hides until you hover. Just the page.</p></button>
+      <button class="preset" data-preset="balanced" aria-pressed="false"><div class="pwin" aria-hidden="true"><div class="psb"><div class="f"><b></b><b></b><b></b><b></b></div><i></i><i></i><i></i><i></i></div><div class="ppage"><div class="pane"></div></div></div><h3>Balanced</h3><p>Favourites, spaces and tabs in a sidebar. Our pick.</p></button>
+      <button class="preset" data-preset="everything" aria-pressed="false"><div class="pwin" aria-hidden="true"><div class="psb"><div class="f"><b></b><b></b><b></b><b></b></div><i></i><i></i><i></i><i></i><i></i></div><div class="ppage"><div class="pane"></div><div class="pane"></div></div></div><h3>Everything</h3><p>Split view, Peek and every tool on show.</p></button>
+    </div>
+  </section>
+
+  <section class="scene" id="scene-theme" data-name="theme" aria-labelledby="h-theme" inert>
+    <div class="themewrap">
+      <div class="tilt rise" aria-hidden="true"><div class="bigwin" id="bigwin"><div class="glare"></div>
+        <div class="sb"><div class="t sel">Reading list</div><div class="t">Recipes to try</div><div class="t">Trip planning</div><div class="t">example.com</div><div class="t">Notes</div></div>
+        <div class="pg"><b>Make it yours</b><i style="width:90%"></i><i style="width:76%"></i><i style="width:84%"></i><i style="width:60%"></i></div>
+      </div></div>
+      <div class="picker">
+        <h2 id="h-theme" tabindex="-1" data-split>Pick your colours</h2>
+        <p class="lede">Each space gets its own gradient. Watch the whole room change.</p>
+        <div class="rise">
+          <p class="lbl" id="l-theme">Theme</p><div class="swatches" id="swatches" role="group" aria-labelledby="l-theme"></div>
+          <p class="lbl" id="l-appearance">Appearance</p><div class="seg" id="appearance" role="group" aria-labelledby="l-appearance"><button data-appearance="auto" aria-pressed="true">Auto</button><button data-appearance="light" aria-pressed="false">Light</button><button data-appearance="dark" aria-pressed="false">Dark</button></div>
+          <p class="lbl" id="l-font">Interface font</p><div class="seg" id="fonts" role="group" aria-labelledby="l-font"><button data-font="system" aria-pressed="true">System</button><button data-font="helvetica-neue" aria-pressed="false" style="font-family:'Helvetica Neue'">Helvetica Neue</button><button data-font="avenir-next" aria-pressed="false" style="font-family:'Avenir Next'">Avenir Next</button><button data-font="georgia" aria-pressed="false" style="font-family:Georgia">Georgia</button></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene" id="scene-import" data-name="import" aria-labelledby="h-import" inert>
+    <h2 id="h-import" tabindex="-1" data-split>Bring everything over</h2>
+    <p class="lede">We found these on your Mac. Your default browser is first.</p>
+    <div class="browsers" id="browsers" role="group" aria-label="Browsers to import from"></div>
+    <div class="rise" style="display:flex;flex-direction:column;align-items:center">
+      <button class="cta" id="importBtn" disabled>Import everything</button>
+      <div class="meter" role="progressbar" aria-label="Import progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><b id="meterBar"></b></div>
+      <div class="counts" id="counts"></div>
+      <p class="fine">Passwords and logins stay where they are.</p>
+      <button class="ghost skiprow" id="skipImport">Skip import</button>
+    </div>
+  </section>
+
+  <section class="scene" id="scene-spaces" data-name="spaces" aria-labelledby="h-spaces" inert>
+    <div class="lesson">
+      <div class="ltext">
+        <h2 id="h-spaces" tabindex="-1" data-split>Spaces keep life apart</h2>
+        <p class="lede">School, work and you, each with its own tabs, colours and logins. Try it.</p>
+        <div class="task rise" id="tSpace"><span class="ck" aria-hidden="true"><svg viewBox="0 0 12 12" fill="none" stroke="#0b0d0e" stroke-width="2"><path d="M2 6.5 5 9l5-6"/></svg></span><span>Swipe sideways with two fingers, or press <kbd>⌥2</kbd></span></div>
+      </div>
+      <div class="demo rise" id="demoSpaces" role="button" tabindex="0" aria-label="Practice sidebar: switch space">
+        <div class="sb"><div class="pager" id="dpager">
+          <div class="sp"><p class="h4">Personal</p><div>Reading list</div><div>Recipes to try</div><div>Trip planning</div></div>
+          <div class="sp"><p class="h4">School</p><div>Class notes</div><div>Lab report</div></div>
+          <div class="sp"><p class="h4">Projects</p><div>Sketches</div><div>Pull requests</div></div>
+        </div></div>
+        <div class="pg"><div class="p"><b style="font-family:var(--serif);font-size:20px;font-weight:500">Swipe me</b></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene" id="scene-search" data-name="search" aria-labelledby="h-search" inert>
+    <div class="lesson">
+      <div class="ltext">
+        <h2 id="h-search" tabindex="-1" data-split>One bar finds everything</h2>
+        <p class="lede">Open tabs, history, even words you read on a page. Plus every command and setting.</p>
+        <div class="task rise" id="tSearch"><span class="ck" aria-hidden="true"><svg viewBox="0 0 12 12" fill="none" stroke="#0b0d0e" stroke-width="2"><path d="M2 6.5 5 9l5-6"/></svg></span><span>Press <kbd>⌘T</kbd></span></div>
+      </div>
+      <div class="demo rise" id="demoSearch" role="button" tabindex="0" aria-label="Practice page: open the bar">
+        <div class="sb" style="padding:6px;font-size:12px"><div style="padding:7px 9px;border-radius:8px;background:rgba(255,255,255,.2)">Reading list</div></div>
+        <div class="pg"><div class="p"></div></div>
+        <div class="sbar" id="sbar"><div class="q">read<span style="opacity:.6">|</span></div><div class="r s">Reading list · switch to tab</div><div class="r">"…read it twice…" · words on a page</div><div class="r">Sleep all tabs in Personal</div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene" id="scene-sleep" data-name="sleep" aria-labelledby="h-sleep" inert>
+    <div class="lesson">
+      <div class="ltext">
+        <h2 id="h-sleep" tabindex="-1" data-split>Quiet tabs fall asleep</h2>
+        <p class="lede">They keep their place and wake instantly. Hover any tab to see what it's costing you.</p>
+        <div class="task rise" id="tSleep"><span class="ck" aria-hidden="true"><svg viewBox="0 0 12 12" fill="none" stroke="#0b0d0e" stroke-width="2"><path d="M2 6.5 5 9l5-6"/></svg></span><button class="ghost" id="ffwd" style="padding:0;font-size:14.5px">Skip ahead 30 minutes →</button></div>
+      </div>
+      <div class="demo rise" aria-hidden="true">
+        <div class="sb"><div class="sp" id="sleepTabs"><p class="h4">Personal</p><div data-mb="280" data-host="docs.example.com">Reading list</div><div data-mb="410" data-host="video.example.com">Videos</div><div data-mb="190" data-host="docs.example.com">Recipes to try</div><div data-mb="350" data-host="maps.example.com">Trip planning</div><div data-mb="120" data-host="example.com">example.com</div><div data-mb="160" data-host="notes.example.com">Notes</div></div></div>
+        <div class="hov" id="hov"><div class="shot"><i style="width:80%"></i><i style="width:60%"></i><i style="width:70%"></i><i style="width:50%"></i></div><div class="meta"><b id="hovT"></b><div id="hovH"></div><div id="hovM"></div></div></div>
+        <div class="pg"><div class="p"></div><div class="mem"><span id="mem">Memory 1.5 GB</span><div class="bar"><b id="memBar"></b></div></div></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene" id="scene-peek" data-name="peek" aria-labelledby="h-peek" inert>
+    <div class="lesson">
+      <div class="ltext">
+        <h2 id="h-peek" tabindex="-1" data-split>Peek, then split</h2>
+        <p class="lede">Preview a link without losing your place, then put it side by side. Up to four pages.</p>
+        <div class="task rise" id="tPeek"><span class="ck" aria-hidden="true"><svg viewBox="0 0 12 12" fill="none" stroke="#0b0d0e" stroke-width="2"><path d="M2 6.5 5 9l5-6"/></svg></span><span>Click the link, then choose Split</span></div>
+      </div>
+      <div class="demo rise">
+        <div class="sb" style="padding:6px;font-size:12px"><div style="padding:7px 9px;border-radius:8px;background:rgba(255,255,255,.2)">Physics notes</div></div>
+        <div class="pg">
+          <div class="p" id="pA">Rotational inertia depends on how mass is spread out. See the <a id="plink" href="#" role="button">moment of inertia table</a> for common shapes.</div>
+          <div class="p" id="pB" style="flex:0;padding:0;background:#e9ecea;overflow:hidden"></div>
+          <div class="peek" id="peek"><div class="bar"><button id="toTab">Open as tab</button><button id="toSplit">Split</button></div><b style="font-family:var(--serif);font-weight:500">Moment of inertia table</b><i style="width:90%"></i><i style="width:70%"></i><i style="width:80%"></i></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene" id="scene-extras" data-name="extras" aria-labelledby="h-extras" inert>
+    <h2 id="h-extras" tabindex="-1" data-split>One last thing</h2>
+    <p class="lede">Optional, and it works in every space.</p>
+    <div class="cards rise">
+      <div class="card"><div class="badge" style="background:#9cc3f0" aria-hidden="true">B</div><h3>Bitwarden</h3><p>Install the extension once and it fills logins in every space, with Touch ID.</p><button class="tog" id="bitwarden" aria-pressed="false">Install Bitwarden</button></div>
+    </div>
+    <p class="note" id="extrasNote"></p>
+  </section>
+
+  <section class="scene done" id="scene-done" data-name="done" aria-labelledby="h-done" inert>
+    <div class="halo" aria-hidden="true"><div class="ring"></div><div class="ring r2"></div><div class="emblem" id="emblem2"><div class="edge"></div><img src="onyx.png" alt=""><div class="glint"></div></div></div>
+    <h1 id="h-done" tabindex="-1" data-split style="font-size:clamp(44px,6vw,84px)">You're all set</h1>
+    <p class="lede">Type "tour" in the search bar any time to see this again.</p>
+    <div class="rise row"><button class="cta" id="makeDefault">Make Onyx my default browser</button><button class="ghost" id="startBrowsing">Start browsing</button></div>
+    <p class="note" id="defaultNote"></p>
+  </section>
+</main>
+
+<div class="foot" id="foot"><button class="ghost" id="back">Back</button><button class="cta" id="next">Continue</button></div>
+</body>
+</html>

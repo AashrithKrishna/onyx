@@ -1,0 +1,601 @@
+//! Each tab's `PageHost`: the decisions of `onyx-security` applied to one tab, with the window
+//! side (sheets, toasts, the selected tab, the cosmetic engine) behind [`Env`] so the logic is
+//! tested without AppKit.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use onyx_engine::{
+    Autoplay, DownloadAnswer, DownloadRequest, MediaRequest, NavDecision, NavRequest, PageHost,
+};
+use onyx_security::certs::{CertExceptions, HstsSet};
+use onyx_security::downloads::{
+    Danger, DownloadGate, classify, sanitized_filename, unique_destination, warning_text,
+};
+use onyx_security::nav::{NavPolicy, NavSettings};
+use onyx_security::permissions::{
+    Decision, Limit, Policy, PromptLimiter, PromptQueue, SitePermissions, needed, prompt_text,
+};
+use url::Url;
+use uuid::Uuid;
+
+use super::prompts::CaptureAnswer;
+
+/// What a host needs from its window.
+pub trait Env {
+    fn selected_tab(&self) -> Option<Uuid>;
+    fn ask_capture(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(CaptureAnswer)>);
+    fn confirm_download(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(bool)>);
+    fn allow_more_downloads(&self, host: &str, reply: Box<dyn FnOnce(bool)>);
+    fn downloads_dir(&self) -> PathBuf;
+    fn notify(&self, text: &str);
+    fn cosmetic(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>);
+    /// Seconds on a monotonic clock, for the prompt limiter.
+    fn now(&self) -> f64;
+}
+
+/// Certificate exceptions are kept per window kind: the normal windows share one set (`None`),
+/// each private window has its own (its window number), and none outlives the process.
+pub type Scope = Option<u64>;
+
+struct Pending {
+    req: MediaRequest,
+    persist: bool,
+    reply: Box<dyn FnOnce(bool)>,
+}
+
+/// The state every tab's host shares.
+pub struct Shield {
+    pub perms: RefCell<SitePermissions>,
+    hsts: RefCell<HstsSet>,
+    certs: RefCell<HashMap<Scope, CertExceptions>>,
+    limiter: RefCell<PromptLimiter>,
+    queue: RefCell<PromptQueue<Pending>>,
+    gates: RefCell<HashMap<Uuid, DownloadGate>>,
+    nav: RefCell<NavPolicy>,
+}
+
+impl Shield {
+    pub fn new(permissions_file: PathBuf, nav: NavSettings) -> Shield {
+        Shield {
+            perms: RefCell::new(SitePermissions::open(permissions_file)),
+            hsts: RefCell::new(HstsSet::new()),
+            certs: RefCell::default(),
+            limiter: RefCell::new(PromptLimiter::new()),
+            queue: RefCell::new(PromptQueue::new()),
+            gates: RefCell::default(),
+            nav: RefCell::new(NavPolicy::new(nav)),
+        }
+    }
+
+    pub fn set_nav(&self, nav: NavSettings) {
+        *self.nav.borrow_mut() = NavPolicy::new(nav);
+    }
+
+    /// Whether the interstitial may offer "Proceed" for `host` (never for HSTS hosts).
+    pub fn can_bypass(&self, host: &str) -> bool {
+        onyx_security::certs::can_bypass(host, &self.hsts.borrow())
+    }
+
+    pub fn allow_cert(&self, scope: Scope, host: &str, port: u16) {
+        self.certs
+            .borrow_mut()
+            .entry(scope)
+            .or_default()
+            .allow(host, port);
+    }
+
+    pub fn flush_perms(&self) {
+        if let Err(e) = self.perms.borrow().flush() {
+            eprintln!("onyx: couldn't save site permissions: {e}");
+        }
+    }
+
+    /// Shows the next queued prompt for `env`'s selected tab, if none is showing.
+    pub fn pump(self: &Rc<Self>, env: &Rc<dyn Env>) {
+        let next = self.queue.borrow_mut().next_for(env.selected_tab());
+        let Some(p) = next else { return };
+        let (title, detail) = prompt_text(&p.req);
+        let (me, env2) = (self.clone(), env.clone());
+        env.ask_capture(
+            &title,
+            &detail,
+            Box::new(move |answer| {
+                me.answered(p, answer, env2.now());
+                me.queue.borrow_mut().finish();
+                me.pump(&env2);
+            }),
+        );
+    }
+
+    fn answered(&self, p: Pending, answer: CaptureAnswer, now: f64) {
+        let host = &p.req.origin_host;
+        let perms = needed(p.req.kind);
+        if !answer.allow {
+            self.limiter.borrow_mut().record_denied(host, &perms, now);
+        }
+        if answer.remember {
+            let policy = if answer.allow {
+                Policy::Allow
+            } else {
+                Policy::Block
+            };
+            let mut store = self.perms.borrow_mut();
+            for perm in &perms {
+                store.set_policy(host, *perm, policy, p.persist);
+            }
+            drop(store);
+            if p.persist {
+                self.flush_perms();
+            }
+        }
+        (p.reply)(answer.allow);
+    }
+
+    /// Denies the tab's queued prompts (it navigated or closed).
+    pub fn cancel_tab(&self, tab: Uuid) {
+        let gone = self.queue.borrow_mut().cancel_tab(tab);
+        for p in gone {
+            (p.reply)(false);
+        }
+    }
+}
+
+/// One tab's host.
+pub struct TabHost {
+    pub tab: Uuid,
+    pub scope: Scope,
+    /// False in a private window: nothing it answers is written to disk.
+    pub persist: bool,
+    pub shield: Rc<Shield>,
+    pub env: Rc<dyn Env>,
+}
+
+impl PageHost for TabHost {
+    fn decide_navigation(&self, req: &NavRequest) -> NavDecision {
+        if req.main_frame {
+            // A new page: its prompts and download count start over.
+            self.shield.cancel_tab(self.tab);
+            self.shield
+                .gates
+                .borrow_mut()
+                .entry(self.tab)
+                .or_default()
+                .reset_for_page();
+        }
+        self.shield.nav.borrow().decide(req)
+    }
+
+    fn exempt_from_blocking(&self, url: &Url) -> bool {
+        self.shield.nav.borrow().exempt(url)
+    }
+
+    fn cosmetic_script(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>) {
+        self.env.cosmetic(url, reply);
+    }
+
+    fn media_capture(&self, req: MediaRequest, reply: Box<dyn FnOnce(bool)>) {
+        let perms = needed(req.kind);
+        let decision = self.shield.perms.borrow().decide(&req.origin_host, &perms);
+        match decision {
+            Decision::Grant => reply(true),
+            Decision::Deny => reply(false),
+            Decision::Prompt => {
+                let limit =
+                    self.shield
+                        .limiter
+                        .borrow()
+                        .check(&req.origin_host, &perms, self.env.now());
+                if limit == Limit::Suppress {
+                    return reply(false);
+                }
+                self.shield.queue.borrow_mut().push(
+                    self.tab,
+                    Pending {
+                        req,
+                        persist: self.persist,
+                        reply,
+                    },
+                );
+                self.shield.pump(&self.env);
+            }
+        }
+    }
+
+    fn autoplay(&self, url: &Url) -> Autoplay {
+        url.host_str()
+            .map_or(Autoplay::AllowAll, |h| self.shield.perms.borrow().autoplay(h))
+    }
+
+    fn cert_exception(&self, host: &str, port: u16) -> bool {
+        self.shield
+            .certs
+            .borrow()
+            .get(&self.scope)
+            .is_some_and(|c| c.is_allowed(host, port))
+    }
+
+    fn note_hsts(&self, host: &str, header: &str) {
+        self.shield.hsts.borrow_mut().note_response(host, header);
+    }
+
+    fn download(&self, req: DownloadRequest, reply: Box<dyn FnOnce(DownloadAnswer)>) {
+        let name = sanitized_filename(&req.suggested_filename);
+        let danger = classify(&name, req.mime.as_deref());
+        let dir = self.env.downloads_dir();
+        let env = self.env.clone();
+        // After the gate: warn for a dangerous type, then pick a free name.
+        let save = move |ok: bool| {
+            if !ok {
+                return reply(DownloadAnswer::Cancel);
+            }
+            let file = name.clone();
+            let go = move |yes: bool| {
+                reply(if yes {
+                    DownloadAnswer::Save(unique_destination(&file, &dir))
+                } else {
+                    DownloadAnswer::Cancel
+                })
+            };
+            match danger {
+                Danger::Safe => go(true),
+                Danger::Warn(kind) => {
+                    let (title, detail) = warning_text(kind, &name);
+                    env.confirm_download(&title, &detail, Box::new(go));
+                }
+            }
+        };
+        let free = self
+            .shield
+            .gates
+            .borrow_mut()
+            .entry(self.tab)
+            .or_default()
+            .allow_without_asking(req.clicked);
+        if free {
+            return save(true);
+        }
+        let (shield, tab) = (self.shield.clone(), self.tab);
+        let host = req.url.host_str().unwrap_or("This site").to_string();
+        self.env.allow_more_downloads(
+            &host,
+            Box::new(move |yes| {
+                if yes {
+                    shield.gates.borrow_mut().entry(tab).or_default().allow_more();
+                }
+                save(yes);
+            }),
+        );
+    }
+
+    fn download_finished(&self, path: &Path, result: Result<(), String>) {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        match result {
+            Ok(()) => {
+                // Gatekeeper checks a quarantined file before it first opens. Keep the file
+                // even if this fails: the user asked for it.
+                if let Err(e) = onyx_security::downloads::set_quarantine(path) {
+                    eprintln!("onyx: couldn't quarantine a download: {e}");
+                }
+                self.env.notify(&format!("Downloaded {name}"));
+            }
+            Err(reason) => self.env.notify(&format!("Couldn't download {name}: {reason}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onyx_engine::{MediaKind, NavKind};
+    use onyx_security::permissions::SitePermission;
+    use std::cell::Cell;
+
+    type Asked<T> = RefCell<Vec<(String, Box<dyn FnOnce(T)>)>>;
+
+    #[derive(Default)]
+    struct FakeEnv {
+        selected: Cell<Option<Uuid>>,
+        now: Cell<f64>,
+        dir: PathBuf,
+        capture: Asked<CaptureAnswer>,
+        confirms: Asked<bool>,
+        more: Asked<bool>,
+        notes: RefCell<Vec<String>>,
+    }
+
+    impl Env for FakeEnv {
+        fn selected_tab(&self) -> Option<Uuid> {
+            self.selected.get()
+        }
+        fn ask_capture(&self, title: &str, _d: &str, reply: Box<dyn FnOnce(CaptureAnswer)>) {
+            self.capture.borrow_mut().push((title.into(), reply));
+        }
+        fn confirm_download(&self, title: &str, _d: &str, reply: Box<dyn FnOnce(bool)>) {
+            self.confirms.borrow_mut().push((title.into(), reply));
+        }
+        fn allow_more_downloads(&self, _host: &str, reply: Box<dyn FnOnce(bool)>) {
+            self.more.borrow_mut().push((String::new(), reply));
+        }
+        fn downloads_dir(&self) -> PathBuf {
+            self.dir.clone()
+        }
+        fn notify(&self, text: &str) {
+            self.notes.borrow_mut().push(text.into());
+        }
+        fn cosmetic(&self, _url: &Url, reply: Box<dyn FnOnce(Option<String>)>) {
+            reply(None)
+        }
+        fn now(&self) -> f64 {
+            self.now.get()
+        }
+    }
+
+    struct Rig {
+        _dir: tempfile::TempDir,
+        file: PathBuf,
+        env: Rc<FakeEnv>,
+        shield: Rc<Shield>,
+    }
+
+    fn nav() -> NavSettings {
+        NavSettings {
+            strip_params: true,
+            skip_redirects: true,
+            blocking: true,
+            allowlist: Vec::new(),
+        }
+    }
+
+    fn rig() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("site-permissions.json");
+        let env = Rc::new(FakeEnv {
+            dir: dir.path().to_path_buf(),
+            ..FakeEnv::default()
+        });
+        let shield = Rc::new(Shield::new(file.clone(), nav()));
+        Rig {
+            _dir: dir,
+            file,
+            env,
+            shield,
+        }
+    }
+
+    impl Rig {
+        fn host(&self, tab: Uuid, persist: bool) -> TabHost {
+            TabHost {
+                tab,
+                scope: None,
+                persist,
+                shield: self.shield.clone(),
+                env: self.env.clone(),
+            }
+        }
+    }
+
+    fn camera(host: &str) -> MediaRequest {
+        MediaRequest {
+            origin_host: host.into(),
+            top: Url::parse(&format!("https://{host}/")).ok(),
+            kind: MediaKind::Camera,
+        }
+    }
+
+    fn ask(h: &TabHost, req: MediaRequest) -> Rc<Cell<Option<bool>>> {
+        let out = Rc::new(Cell::new(None));
+        let o = out.clone();
+        h.media_capture(req, Box::new(move |b| o.set(Some(b))));
+        out
+    }
+
+    fn answer(r: &Rig, allow: bool, remember: bool) {
+        let (_, reply) = r.env.capture.borrow_mut().remove(0);
+        reply(CaptureAnswer { allow, remember });
+    }
+
+    #[test]
+    fn host_denies_capture_for_a_background_tab_until_selected() {
+        let r = rig();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        r.env.selected.set(Some(b));
+        let got = ask(&r.host(a, true), camera("cam.test"));
+        assert!(r.env.capture.borrow().is_empty(), "no prompt for a background tab");
+        assert_eq!(got.get(), None);
+        r.env.selected.set(Some(a));
+        let env: Rc<dyn Env> = r.env.clone();
+        r.shield.pump(&env);
+        assert_eq!(r.env.capture.borrow().len(), 1);
+        answer(&r, true, false);
+        assert_eq!(got.get(), Some(true));
+    }
+
+    #[test]
+    fn host_suppresses_repeat_prompt_inside_cooldown() {
+        let r = rig();
+        let tab = Uuid::new_v4();
+        r.env.selected.set(Some(tab));
+        let h = r.host(tab, true);
+        let first = ask(&h, camera("cam.test"));
+        answer(&r, false, false);
+        assert_eq!(first.get(), Some(false));
+        r.env.now.set(10.0);
+        let second = ask(&h, camera("cam.test"));
+        assert_eq!(second.get(), Some(false));
+        assert!(r.env.capture.borrow().is_empty(), "silent inside the cooldown");
+        r.env.now.set(40.0);
+        let _third = ask(&h, camera("cam.test"));
+        assert_eq!(r.env.capture.borrow().len(), 1);
+    }
+
+    #[test]
+    fn host_answers_stored_grant_without_prompting() {
+        let r = rig();
+        r.shield
+            .perms
+            .borrow_mut()
+            .set_policy("cam.test", SitePermission::Camera, Policy::Allow, true);
+        let tab = Uuid::new_v4();
+        r.env.selected.set(Some(tab));
+        assert_eq!(ask(&r.host(tab, true), camera("cam.test")).get(), Some(true));
+        assert!(r.env.capture.borrow().is_empty());
+    }
+
+    #[test]
+    fn host_never_persists_when_remember_is_off() {
+        let r = rig();
+        let tab = Uuid::new_v4();
+        r.env.selected.set(Some(tab));
+        let _ = ask(&r.host(tab, true), camera("cam.test"));
+        answer(&r, true, false);
+        let reopened = SitePermissions::open(r.file.clone());
+        assert_eq!(reopened.policy("cam.test", SitePermission::Camera), Policy::Ask);
+        // Remember in a private window: answered for the session, never written.
+        let _ = ask(&r.host(tab, false), camera("other.test"));
+        answer(&r, true, true);
+        let reopened = SitePermissions::open(r.file.clone());
+        assert_eq!(reopened.policy("other.test", SitePermission::Camera), Policy::Ask);
+        assert_eq!(
+            r.shield.perms.borrow().policy("other.test", SitePermission::Camera),
+            Policy::Allow
+        );
+        // Remember in a normal window is written.
+        let _ = ask(&r.host(tab, true), camera("third.test"));
+        answer(&r, true, true);
+        let reopened = SitePermissions::open(r.file.clone());
+        assert_eq!(reopened.policy("third.test", SitePermission::Camera), Policy::Allow);
+    }
+
+    #[test]
+    fn navigation_denies_a_queued_prompt() {
+        let r = rig();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        r.env.selected.set(Some(b));
+        let h = r.host(a, true);
+        let got = ask(&h, camera("cam.test"));
+        h.decide_navigation(&NavRequest {
+            url: Url::parse("https://next.test/").unwrap(),
+            source: None,
+            main_frame: true,
+            kind: NavKind::LinkClicked,
+        });
+        assert_eq!(got.get(), Some(false));
+    }
+
+    fn download(h: &TabHost, name: &str, clicked: bool) -> Rc<RefCell<Option<DownloadAnswer>>> {
+        let out: Rc<RefCell<Option<DownloadAnswer>>> = Rc::default();
+        let o = out.clone();
+        h.download(
+            DownloadRequest {
+                url: Url::parse("https://files.test/x").unwrap(),
+                suggested_filename: name.into(),
+                mime: None,
+                expected_len: None,
+                clicked,
+            },
+            Box::new(move |a| *o.borrow_mut() = Some(a)),
+        );
+        out
+    }
+
+    #[test]
+    fn download_host_warns_for_dangerous_type_and_cancels_on_no() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let got = download(&h, "setup.pkg", true);
+        assert_eq!(*got.borrow(), None, "waits for the user");
+        let (title, reply) = r.env.confirms.borrow_mut().remove(0);
+        assert!(title.contains("setup.pkg"));
+        reply(false);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
+        let got = download(&h, "notes.pdf", true);
+        assert!(r.env.confirms.borrow().is_empty());
+        assert!(matches!(*got.borrow(), Some(DownloadAnswer::Save(_))));
+    }
+
+    #[test]
+    fn download_host_names_files_safely() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        std::fs::write(r.env.dir.join("a.txt"), b"old").unwrap();
+        let got = download(&h, "a.txt", true);
+        assert_eq!(
+            *got.borrow(),
+            Some(DownloadAnswer::Save(r.env.dir.join("a (1).txt")))
+        );
+        let got = download(&h, "../../evil\u{202E}txt.sh", true);
+        // A dangerous name still warns; say yes and check where it lands.
+        let (_, reply) = r.env.confirms.borrow_mut().remove(0);
+        reply(true);
+        let Some(DownloadAnswer::Save(p)) = got.borrow().clone() else {
+            panic!("saved")
+        };
+        assert_eq!(p.parent(), Some(r.env.dir.as_path()));
+        assert!(!p.to_string_lossy().contains('\u{202E}'));
+    }
+
+    #[test]
+    fn many_unclicked_downloads_ask_once() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        assert!(download(&h, "1.txt", false).borrow().is_some());
+        let second = download(&h, "2.txt", false);
+        assert!(second.borrow().is_none());
+        (r.env.more.borrow_mut().remove(0).1)(true);
+        assert!(matches!(*second.borrow(), Some(DownloadAnswer::Save(_))));
+        assert!(download(&h, "3.txt", false).borrow().is_some());
+        assert!(r.env.more.borrow().is_empty());
+    }
+
+    #[test]
+    fn finished_download_is_quarantined() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let path = r.env.dir.join("done.txt");
+        std::fs::write(&path, b"x").unwrap();
+        h.download_finished(&path, Ok(()));
+        let out = std::process::Command::new("xattr")
+            .args(["-p", "com.apple.quarantine"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("0083;"));
+        assert_eq!(r.env.notes.borrow().len(), 1);
+    }
+
+    #[test]
+    fn cert_proceed_reloads_and_second_host_still_errors() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        assert!(!h.cert_exception("a.test", 443));
+        r.shield.allow_cert(None, "a.test", 443);
+        assert!(h.cert_exception("a.test", 443));
+        assert!(!h.cert_exception("b.test", 443));
+        assert!(!h.cert_exception("a.test", 8443));
+        // Another window kind does not share it.
+        let private = TabHost {
+            scope: Some(1),
+            ..r.host(Uuid::new_v4(), false)
+        };
+        assert!(!private.cert_exception("a.test", 443));
+    }
+
+    #[test]
+    fn allowlisted_site_is_exempt() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let u = Url::parse("https://news.test/").unwrap();
+        assert!(!h.exempt_from_blocking(&u));
+        r.shield.set_nav(NavSettings {
+            allowlist: vec!["news.test".into()],
+            ..nav()
+        });
+        assert!(h.exempt_from_blocking(&u));
+    }
+}

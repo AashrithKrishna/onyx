@@ -15,6 +15,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSMenu, NSView};
 use onyx_browser::Event;
 use onyx_engine::PageEvent;
+use onyx_engine_webkit::WebKitPage;
 use onyx_settings::Registry as Settings;
 use uuid::Uuid;
 
@@ -104,6 +105,13 @@ pub trait Feature: Sync {
     ) {
     }
 
+    /// Tab `tab`'s page was just made, before its first load or restore: give it a host,
+    /// rule lists and the like here.
+    fn page_created(&self, _cx: &AppContext, _tab: Uuid, _page: &WebKitPage) {}
+
+    /// The system says memory is short: drop caches that can be rebuilt.
+    fn on_memory_pressure(&self, _cx: &AppContext) {}
+
     /// An event from tab `tab`'s page, before the window handles it.
     fn on_page_event(&self, _cx: &AppContext, _tab: Uuid, _event: &PageEvent) {}
 
@@ -138,6 +146,8 @@ features! {
     little_window,
     privacy,
     ai,
+    fonts,
+    appicon,
 }
 
 /// Sends `action` to the features until one handles it.
@@ -151,6 +161,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 13);
+        assert_eq!(FEATURES.len(), 15);
     }
 }
