@@ -135,6 +135,15 @@ fn second_phase() {
                 onyx_engine_webkit::image::icon_png(b"junk", 64).is_none(),
                 "icon_png rejects junk",
             );
+            // A small file holding a 2048 x 2048 canvas is refused before decoding.
+            check(
+                onyx_engine_webkit::image::icon_png(&blank_png(2048), 64).is_none(),
+                "icon_png refuses huge canvases",
+            );
+            check(
+                onyx_engine_webkit::image::icon_png(&blank_png(256), 64).is_some(),
+                "icon_png takes a 256 px icon",
+            );
             third_phase(&window(), &state);
         }),
     );
@@ -164,4 +173,23 @@ fn third_phase(window: &NSWindow, state: &[u8]) {
     }));
     check(fresh.restore_state(state), "restore_state accepted");
     PAGES.with(|v| v.borrow_mut().push(fresh));
+}
+
+/// A blank `edge` x `edge` PNG; it compresses to a few KB.
+fn blank_png(edge: isize) -> Vec<u8> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageFileType, NSDeviceRGBColorSpace};
+    // SAFETY: null planes let AppKit allocate an 8-bit RGBA buffer of the given size.
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), edge, edge, 8, 4, true, false,
+            NSDeviceRGBColorSpace, 0, 0,
+        )
+    }
+    .unwrap();
+    let props = objc2_foundation::NSDictionary::new();
+    // SAFETY: an empty property dictionary is valid for PNG.
+    unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
+        .unwrap()
+        .to_vec()
 }

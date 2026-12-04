@@ -149,6 +149,10 @@ impl Preview {
         g
     }
 
+    pub fn is_open(&self) -> bool {
+        self.popover.isShown()
+    }
+
     pub fn is_current(&self, id: Uuid, generation: u64) -> bool {
         self.hovered.get() == Some(id) && self.generation.get() == generation
     }

@@ -1,8 +1,10 @@
 //! Live pages by tab: one WKWebView per awake tab, the sleeper that decides which to release,
 //! and the cache their history state and snapshots go to.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::thread::JoinHandle;
 use std::time::Instant;
 
 use onyx_browser::sleeper::{Flags, Level, Rules, Sleeper};
@@ -16,6 +18,8 @@ struct Live {
     dirty: bool,
     url: Option<Url>,
     title: String,
+    /// The last failed load (its URL and reason), until the next load starts.
+    failure: Option<(Option<Url>, String)>,
 }
 
 pub struct Pages {
@@ -24,6 +28,8 @@ pub struct Pages {
     sleeper: Sleeper,
     shown: Option<Uuid>,
     clock: Instant,
+    /// History writes still running, joined on quit so a just-released tab isn't lost.
+    writes: RefCell<Vec<JoinHandle<()>>>,
 }
 
 impl Pages {
@@ -34,6 +40,7 @@ impl Pages {
             sleeper: Sleeper::new(rules),
             shown: None,
             clock: Instant::now(),
+            writes: RefCell::default(),
         }
     }
 
@@ -67,6 +74,7 @@ impl Pages {
                 dirty: false,
                 url: Some(url),
                 title: String::new(),
+                failure: None,
             },
         );
         if self.shown == Some(id) {
@@ -132,16 +140,22 @@ impl Pages {
             }
         };
         if background {
-            std::thread::spawn(write);
+            let mut writes = self.writes.borrow_mut();
+            writes.retain(|w| !w.is_finished());
+            writes.push(std::thread::spawn(write));
         } else {
             write();
         }
     }
 
-    /// On quit: every awake page's history, written before returning.
+    /// On quit: every awake page's history, plus the writes of pages released just before,
+    /// finished before returning.
     pub fn save_all_states(&self) {
         for (id, l) in &self.live {
             self.save_state(*id, &l.page, false);
+        }
+        for w in self.writes.borrow_mut().drain(..) {
+            let _ = w.join();
         }
     }
 
@@ -159,6 +173,16 @@ impl Pages {
 
     pub fn page_info(&self, id: Uuid) -> Option<(Option<Url>, String)> {
         self.live.get(&id).map(|l| (l.url.clone(), l.title.clone()))
+    }
+
+    pub fn set_failure(&mut self, id: Uuid, failure: Option<(Option<Url>, String)>) {
+        if let Some(l) = self.live.get_mut(&id) {
+            l.failure = failure;
+        }
+    }
+
+    pub fn failure(&self, id: Uuid) -> Option<(Option<Url>, String)> {
+        self.live.get(&id).and_then(|l| l.failure.clone())
     }
 
     pub fn set_dirty(&mut self, id: Uuid, dirty: bool) {

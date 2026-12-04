@@ -26,9 +26,23 @@ pub fn jpeg(image: &NSImage, quality: f64) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
+/// Largest source bitmap an icon may declare; a small file can claim a huge canvas.
+const MAX_ICON_PIXELS: isize = 1024 * 1024;
+
 /// Decodes any image AppKit reads (PNG, ICO, GIF, JPEG, …) and draws it into a `px`×`px` PNG.
+/// Images whose declared size exceeds `MAX_ICON_PIXELS` (or vector images) are refused before
+/// any pixels are decoded.
 pub fn icon_png(bytes: &[u8], px: u32) -> Option<Vec<u8>> {
     let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))?;
+    let reps = image.representations();
+    let fits = !reps.is_empty()
+        && reps.iter().all(|r| {
+            let (w, h) = (r.pixelsWide(), r.pixelsHigh());
+            w > 0 && h > 0 && w.saturating_mul(h) <= MAX_ICON_PIXELS
+        });
+    if !fits {
+        return None;
+    }
     let size = image.size();
     if size.width <= 0.0 || size.height <= 0.0 {
         return None;

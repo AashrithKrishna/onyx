@@ -1,6 +1,7 @@
 //! The browser window: toolbar, address field, sidebar, web view and error panel.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use objc2::rc::Retained;
@@ -51,13 +52,15 @@ pub struct Typography {
 }
 
 impl Typography {
-    pub fn from_settings(settings: &mut Settings) -> Self {
+    /// Registers `ui.font`, then reads it from the saved settings `json`.
+    pub fn from_settings(settings: &mut Settings, json: &serde_json::Value) -> Self {
         let key = settings.register(
             "ui.font",
             "system".to_string(),
             "Interface font",
             &["font", "typeface"],
         );
+        settings.load_json(json);
         Self {
             family: settings.get(&key),
         }
@@ -96,6 +99,8 @@ pub struct Browser {
     /// The tab's last snapshot, shown until its live page first paints.
     cover: Retained<NSImageView>,
     covering: Cell<Option<Uuid>>,
+    /// The newest hide of each tab, so a late detach from an older hide is ignored.
+    hides: RefCell<HashMap<Uuid, u64>>,
     /// Bumped on each re-arm, so only the newest sleeper timer acts.
     timer_gen: Cell<u64>,
     actions: Retained<Actions>,
@@ -320,6 +325,7 @@ impl Browser {
             content,
             cover,
             covering: Cell::new(None),
+            hides: RefCell::default(),
             timer_gen: Cell::new(0),
             actions,
             field,
@@ -491,6 +497,10 @@ impl Browser {
         };
         self.preview
             .show(&title, &host, snapshot, &self.memory_of(id));
+        if !self.preview.is_open() {
+            // The row's view isn't visible (sidebar collapsed): no card, no sampling.
+            return;
+        }
         // The shown tab's stored snapshot is stale: take a fresh one for the card.
         if let Some(page) = shown_page {
             page.snapshot_jpeg(
@@ -506,7 +516,7 @@ impl Browser {
     }
 
     pub fn refresh_preview(&self, id: Uuid, generation: u64) {
-        if self.preview.is_current(id, generation) {
+        if self.preview.is_current(id, generation) && self.preview.is_open() {
             self.preview.set_memory(&self.memory_of(id));
             self.preview.schedule_refresh(id);
         }
@@ -637,12 +647,23 @@ impl Browser {
             NSWindowOrderingMode::Below,
             Some(&self.cover),
         );
-        self.window.makeFirstResponder(Some(&view));
+        // Typing in the address field (at launch, after Cmd-T) keeps the focus.
+        if self.field.currentEditor().is_none() {
+            self.window.makeFirstResponder(Some(&view));
+        }
     }
 
     /// Takes the hidden page's snapshot while its view is still in the window (behind the new
     /// one), then detaches it. A page that never answers is detached after a second anyway.
     fn snapshot_then_detach(&self, id: Uuid, page: &WebKitPage) {
+        // Only the newest hide of a tab may detach it: an older one's callback can land after
+        // the tab was shown and hidden again.
+        let token = {
+            let mut hides = self.hides.borrow_mut();
+            let t = hides.entry(id).or_default();
+            *t += 1;
+            *t
+        };
         let cache = self.pages.borrow().cache().clone();
         page.snapshot_jpeg(
             SNAPSHOT_PIXELS,
@@ -655,20 +676,20 @@ impl Browser {
                     });
                 }
                 if let Some(b) = browser() {
-                    b.detach_if_hidden(id);
+                    b.detach_if_hidden(id, token);
                 }
             }),
         );
         let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
         let _ = DispatchQueue::main().after(when, move || {
             if let Some(b) = browser() {
-                b.detach_if_hidden(id);
+                b.detach_if_hidden(id, token);
             }
         });
     }
 
-    fn detach_if_hidden(&self, id: Uuid) {
-        if self.shown() == Some(id) {
+    fn detach_if_hidden(&self, id: Uuid, token: u64) {
+        if self.shown() == Some(id) || self.hides.borrow().get(&id) != Some(&token) {
             return;
         }
         if let Some(page) = self.pages.borrow().get(id) {
@@ -710,6 +731,26 @@ impl Browser {
             unsafe { (page.web_view().canGoBack(), page.web_view().canGoForward()) };
         self.back.setEnabled(back);
         self.forward.setEnabled(forward);
+        let failure = self.pages.borrow().failure(id);
+        self.show_failure(failure, page);
+    }
+
+    /// The error panel for the shown page's last failed load, or the page if it has none.
+    fn show_failure(&self, failure: Option<(Option<Url>, String)>, page: &WebKitPage) {
+        match failure {
+            Some((url, reason)) => {
+                *self.failed.borrow_mut() = url;
+                self.error_reason
+                    .setStringValue(&NSString::from_str(&reason));
+                page.ns_view().setHidden(true);
+                self.error.setHidden(false);
+            }
+            None => {
+                self.failed.borrow_mut().take();
+                page.ns_view().setHidden(false);
+                self.error.setHidden(true);
+            }
+        }
     }
 
     /// Releases pages of tabs that were closed.
@@ -858,11 +899,11 @@ impl Browser {
                 self.pages.borrow_mut().set_title(id, t);
                 self.record_page(id);
             }
-            PageEvent::LoadStarted if shown => {
-                self.notice.setHidden(true);
-                self.error.setHidden(true);
-                if let Some(page) = self.shown_page() {
-                    page.ns_view().setHidden(false);
+            PageEvent::LoadStarted => {
+                self.pages.borrow_mut().set_failure(id, None);
+                if let Some(page) = self.shown_page().filter(|_| shown) {
+                    self.notice.setHidden(true);
+                    self.show_failure(None, &page);
                 }
             }
             PageEvent::LoadFinished => {
@@ -873,15 +914,13 @@ impl Browser {
                     private::warm_initial_process(page.web_view());
                 }
             }
-            PageEvent::LoadFailed { url, reason } if shown => {
-                self.cover_off(Some(id));
-                *self.failed.borrow_mut() = url;
-                self.error_reason
-                    .setStringValue(&NSString::from_str(&reason));
-                if let Some(page) = self.shown_page() {
-                    page.ns_view().setHidden(true);
+            PageEvent::LoadFailed { url, reason } => {
+                let failure = Some((url, reason));
+                self.pages.borrow_mut().set_failure(id, failure.clone());
+                if let Some(page) = self.shown_page().filter(|_| shown) {
+                    self.cover_off(Some(id));
+                    self.show_failure(failure, &page);
                 }
-                self.error.setHidden(false);
             }
             PageEvent::CanGoBackChanged(b) if shown => self.back.setEnabled(b),
             PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
@@ -897,10 +936,7 @@ impl Browser {
                     });
                 }
             }
-            PageEvent::LoadStarted
-            | PageEvent::LoadFailed { .. }
-            | PageEvent::CanGoBackChanged(_)
-            | PageEvent::CanGoForwardChanged(_) => {}
+            PageEvent::CanGoBackChanged(_) | PageEvent::CanGoForwardChanged(_) => {}
         }
     }
 

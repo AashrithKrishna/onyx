@@ -20,6 +20,8 @@ pub struct Favicons {
     lru: RefCell<Lru<Retained<NSImage>>>,
     /// Keys with a fetch in flight.
     pending: RefCell<HashSet<String>>,
+    /// Keys with nothing on disk, so redraws don't re-read the disk for them.
+    missing: RefCell<HashSet<String>>,
 }
 
 impl Favicons {
@@ -28,6 +30,7 @@ impl Favicons {
             disk: Arc::new(FaviconDisk::open(dir)),
             lru: RefCell::new(Lru::new(favicons::LRU_CAP)),
             pending: RefCell::default(),
+            missing: RefCell::default(),
         }
     }
 
@@ -37,7 +40,13 @@ impl Favicons {
         if let Some(image) = self.lru.borrow_mut().get(&key) {
             return Some(image);
         }
-        let png = self.disk.get(&key)?;
+        if self.missing.borrow().contains(&key) {
+            return None;
+        }
+        let Some(png) = self.disk.get(&key) else {
+            self.missing.borrow_mut().insert(key);
+            return None;
+        };
         let image = decode(&png)?;
         self.lru.borrow_mut().put(key, image.clone());
         Some(image)
@@ -77,6 +86,7 @@ impl Favicons {
             .and_then(|b| onyx_engine_webkit::image::icon_png(&b, favicons::PIXELS));
         let Some(png) = png else { return };
         let Some(image) = decode(&png) else { return };
+        self.missing.borrow_mut().remove(&key);
         self.lru.borrow_mut().put(key.clone(), image);
         let disk = self.disk.clone();
         std::thread::spawn(move || {

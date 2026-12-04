@@ -154,33 +154,46 @@ fn purge() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// Onyx runs are sandboxed: the bench starts its own instance under the current `HOME`
-/// (which must not be the user's real home), tracks that PID, and stops only it.
+/// Onyx runs are sandboxed: the bench starts its own instance with `ONYX_DATA_DIR` set to a
+/// scratch folder (never the user's data dir; `HOME` is left alone), tracks that PID, and
+/// stops only it.
 struct Sandbox {
-    home: PathBuf,
+    data: PathBuf,
     exe: PathBuf,
 }
 
 impl Sandbox {
     fn new(app: &Path, exe: &str) -> Result<Sandbox> {
-        let home = std::env::var_os("HOME")
+        let data = std::env::var_os("ONYX_DATA_DIR")
+            .filter(|v| !v.is_empty())
             .map(PathBuf::from)
-            .context("HOME is not set")?;
-        Self::with_home(home, app, exe)
+            .context("set ONYX_DATA_DIR to a scratch folder to bench Onyx")?;
+        Self::with_data(data, app, exe)
     }
 
-    fn with_home(home: PathBuf, app: &Path, exe: &str) -> Result<Sandbox> {
-        if Some(home.as_path()) == real_home().as_deref() {
-            bail!("refusing to bench Onyx against your real data: run with HOME=<temp dir>");
+    fn with_data(data: PathBuf, app: &Path, exe: &str) -> Result<Sandbox> {
+        let real = real_home()
+            .context("can't tell where your real home is; refusing to touch Onyx data")?
+            .join("Library/Application Support/Onyx");
+        let overlaps = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        // Checked before creating anything, then again on resolved paths (symlinks).
+        if overlaps(&data, &real) {
+            bail!("refusing to bench Onyx against your real data: point ONYX_DATA_DIR elsewhere");
+        }
+        std::fs::create_dir_all(&data)?;
+        let resolved = std::fs::canonicalize(&data)?;
+        let real = std::fs::canonicalize(&real).unwrap_or(real);
+        if overlaps(&resolved, &real) {
+            bail!("refusing to bench Onyx against your real data: point ONYX_DATA_DIR elsewhere");
         }
         Ok(Sandbox {
-            home,
+            data: resolved,
             exe: app.join("Contents/MacOS").join(exe),
         })
     }
 
     fn data(&self) -> PathBuf {
-        self.home.join("Library/Application Support/Onyx")
+        self.data.clone()
     }
 
     /// Tabs and page caches from the last run go; settings and favicons stay.
@@ -206,7 +219,7 @@ impl Sandbox {
     }
 
     fn log(&self) -> PathBuf {
-        self.home.join("onyx-bench-stderr.log")
+        self.data.join("onyx-bench-stderr.log")
     }
 
     /// Launches through LaunchServices (so WebKit's helpers count as the app's) and returns
@@ -218,7 +231,7 @@ impl Sandbox {
             .args(["-n", "-a"])
             .arg(app)
             .arg("--env")
-            .arg(format!("HOME={}", self.home.display()))
+            .arg(format!("ONYX_DATA_DIR={}", self.data.display()))
             .args(["--env", "ONYX_REPORT_LAUNCH=1", "--stderr"])
             .arg(self.log())
             .status()?
@@ -237,12 +250,15 @@ impl Sandbox {
 
     /// Opens a URL in the running instance, as another app would: a second launch forwards it.
     fn open_url(&self, url: &str) -> Result<()> {
-        Command::new(&self.exe)
-            .env("HOME", &self.home)
+        let status = Command::new(&self.exe)
+            .env("ONYX_DATA_DIR", &self.data)
             .arg(url)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()?;
+        if !status.success() {
+            bail!("forwarding {url} to Onyx failed ({status})");
+        }
         Ok(())
     }
 
@@ -354,24 +370,31 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut runs = vec![];
     for n in 0..o.runs {
         eprintln!("run {}/{}", n + 1, o.runs);
+        if sandbox.is_none() {
+            quit(&bundle_id, &exe)?;
+        }
+        if o.cold && !purge() {
+            eprintln!("warning: sudo purge unavailable; recording cold=false");
+            cold = false;
+        }
         if let Some(sb) = &sandbox {
             sb.reset()?;
             let start = Instant::now();
             let pid = sb.launch(&o.app)?;
-            let (launch_ms, exec_ms) = sb.wait_for_first_frame(start)?;
-            for url in &urls {
-                sb.open_url(url)?;
-            }
-            let mut run = sample_run(pid, launch_ms, o.idle_secs)?;
-            run.exec_to_window_ms = Some(exec_ms);
-            runs.push(run);
-            sb.stop(pid)?;
+            // Stop our instance whatever happens, keeping the first error.
+            let result = (|| {
+                let (launch_ms, exec_ms) = sb.wait_for_first_frame(start)?;
+                for url in &urls {
+                    sb.open_url(url)?;
+                }
+                let mut run = sample_run(pid, launch_ms, o.idle_secs)?;
+                run.exec_to_window_ms = Some(exec_ms);
+                Ok::<_, anyhow::Error>(run)
+            })();
+            let stopped = sb.stop(pid);
+            runs.push(result?);
+            stopped?;
             continue;
-        }
-        quit(&bundle_id, &exe)?;
-        if o.cold && !purge() {
-            eprintln!("warning: sudo purge unavailable; recording cold=false");
-            cold = false;
         }
         let start = Instant::now();
         let mut opened = false;
@@ -418,9 +441,13 @@ pub fn run(args: &[String]) -> Result<()> {
             for _ in 0..o.runs {
                 let start = Instant::now();
                 let pid = sb.launch(&o.app)?;
-                restored_launch_ms.push(sb.wait_for_first_frame(start)?);
-                std::thread::sleep(Duration::from_secs(3));
-                sb.stop(pid)?;
+                let frame = sb.wait_for_first_frame(start);
+                if frame.is_ok() {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                let stopped = sb.stop(pid);
+                restored_launch_ms.push(frame?);
+                stopped?;
             }
         }
         None => quit(&bundle_id, &exe)?,
@@ -515,12 +542,22 @@ mod tests {
     }
 
     #[test]
-    fn sandbox_refuses_the_real_home() {
+    fn sandbox_refuses_the_real_data_dir() {
         let app = Path::new("/Applications/Onyx.app");
-        assert!(Sandbox::with_home(real_home().unwrap(), app, "onyx").is_err());
+        let real = real_home()
+            .unwrap()
+            .join("Library/Application Support/Onyx");
+        assert!(Sandbox::with_data(real.clone(), app, "onyx").is_err());
+        assert!(Sandbox::with_data(real.join("Tabs"), app, "onyx").is_err());
         let tmp = tempfile::tempdir().unwrap();
-        let sb = Sandbox::with_home(tmp.path().into(), app, "onyx").unwrap();
-        assert!(sb.data().starts_with(tmp.path()));
+        let sb = Sandbox::with_data(tmp.path().join("d"), app, "onyx").unwrap();
+        assert!(sb.data().ends_with("d"));
+        // A symlink to the real data dir is the real data dir.
+        if real.exists() {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(Sandbox::with_data(link, app, "onyx").is_err());
+        }
     }
 
     #[test]

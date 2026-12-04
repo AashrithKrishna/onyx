@@ -145,15 +145,21 @@ impl AppDelegate {
                 let data = crate::data_dir();
                 let mut settings = Settings::default();
                 let sleep_keys = sleeper::register(&mut settings);
-                settings.load_json(&read_settings(&data));
+                let saved = read_settings(&data);
+                settings.load_json(&saved);
                 let tabs_dir = data.join("Tabs");
-                let imported = import_if_first_launch(&tabs_dir, &nook_tabs_dir());
+                // A redirected data dir is a sandbox: it never reads the user's Nook tabs.
+                let imported = if crate::data_dir_overridden() {
+                    ImportResult::AlreadyHaveData
+                } else {
+                    import_if_first_launch(&tabs_dir, &nook_tabs_dir())
+                };
                 let controller = Controller::new(TabStore::open(tabs_dir), now());
                 let cache = PageCache::on_disk(data.join("Pages"));
                 let keep = known_tabs(&controller);
                 let browser = Browser::open(
                     mtm,
-                    Typography::from_settings(&mut settings),
+                    Typography::from_settings(&mut settings, &saved),
                     Rc::new(RefCell::new(controller)),
                     cache.clone(),
                     sleep_keys.rules(&settings),

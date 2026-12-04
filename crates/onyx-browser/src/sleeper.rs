@@ -193,7 +193,7 @@ impl Sleeper {
             let over = left.saturating_sub(cap);
             let extra: Vec<Uuid> = sleepable
                 .iter()
-                .filter(|(id, last)| !out.contains(id) && now - last > Self::GRACE)
+                .filter(|(id, last)| !out.contains(id) && now - last >= Self::GRACE)
                 .take(over)
                 .map(|(id, _)| *id)
                 .collect();
@@ -483,10 +483,10 @@ mod tests {
     #[test]
     fn cap_spares_tabs_shown_in_last_30s() {
         let (s, ids) = sleeper(SleepMode::PowerSaving, 10, None);
-        // At t = 35 only tabs hidden at t < 5 are past the grace period.
+        // At t = 35 tabs hidden at t <= 5 are past the grace period; the cap takes two.
         assert_eq!(s.due(35.0), ids[..2].to_vec());
-        assert_eq!(s.due(30.5), ids[..1].to_vec());
-        assert!(s.due(30.0).is_empty());
+        assert_eq!(s.due(30.0), ids[..1].to_vec());
+        assert!(s.due(29.9).is_empty());
     }
 
     #[test]
@@ -561,8 +561,10 @@ mod tests {
 
     #[test]
     fn next_deadline_wakes_for_cap_after_grace() {
-        let (s, _) = sleeper(SleepMode::PowerSaving, 10, None);
+        let (s, ids) = sleeper(SleepMode::PowerSaving, 10, None);
         assert_eq!(s.next_deadline(10.0), Some(30.0));
+        // The returned deadline is a moment when `due` has cap work.
+        assert_eq!(s.due(30.0), ids[..1].to_vec());
     }
 
     #[test]

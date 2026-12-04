@@ -72,7 +72,12 @@ define_class!(
     unsafe impl WKScriptMessageHandler for NavigationDelegate {
         #[unsafe(method(userContentController:didReceiveScriptMessage:))]
         fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
-            // SAFETY: property getter on a message delivered on the main thread.
+            // Frames inside the page can call the handler too; only the page itself speaks.
+            // SAFETY: property getters on a message delivered on the main thread.
+            if !unsafe { message.frameInfo().isMainFrame() } {
+                return;
+            }
+            // SAFETY: as above.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
             if let Some(event) = script_event(&text.to_string()) {

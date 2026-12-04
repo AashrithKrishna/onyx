@@ -13,10 +13,27 @@ use std::path::PathBuf;
 use objc2::MainThreadMarker;
 use single_instance::Acquire;
 
+/// Set to keep every piece of Onyx data (tabs, snapshots, favicons, settings, the instance
+/// lock and socket) in another folder: for tests and the bench, never the user's own data.
+const DATA_DIR_VAR: &str = "ONYX_DATA_DIR";
+
+/// `ONYX_DATA_DIR` if set (and not empty), else `~/Library/Application Support/Onyx`.
 fn data_dir() -> PathBuf {
-    std::env::home_dir()
-        .unwrap_or_else(|| PathBuf::from("/tmp"))
-        .join("Library/Application Support/Onyx")
+    data_dir_from(std::env::var_os(DATA_DIR_VAR), std::env::home_dir())
+}
+
+/// True when `ONYX_DATA_DIR` redirects the data: such a sandbox never imports Nook's tabs.
+fn data_dir_overridden() -> bool {
+    std::env::var_os(DATA_DIR_VAR).is_some_and(|v| !v.is_empty())
+}
+
+fn data_dir_from(var: Option<std::ffi::OsString>, home: Option<PathBuf>) -> PathBuf {
+    match var.filter(|v| !v.is_empty()) {
+        Some(dir) => PathBuf::from(dir),
+        None => home
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join("Library/Application Support/Onyx"),
+    }
 }
 
 /// Milliseconds since this process started (exec), from the kernel.
@@ -65,4 +82,27 @@ fn main() {
         }
     };
     app::run(mtm, mode);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::data_dir_from;
+    use std::path::PathBuf;
+
+    #[test]
+    fn data_dir_follows_the_override() {
+        let home = Some(PathBuf::from("/Users/x"));
+        assert_eq!(
+            data_dir_from(None, home.clone()),
+            PathBuf::from("/Users/x/Library/Application Support/Onyx")
+        );
+        assert_eq!(
+            data_dir_from(Some("".into()), home.clone()),
+            PathBuf::from("/Users/x/Library/Application Support/Onyx")
+        );
+        assert_eq!(
+            data_dir_from(Some("/tmp/o".into()), home),
+            PathBuf::from("/tmp/o")
+        );
+    }
 }
