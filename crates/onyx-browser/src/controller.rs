@@ -9,6 +9,9 @@ use onyx_core::model::{ItemKind, Parent, Scope, SidebarSection, TreeError};
 use onyx_core::swift_codable::{Date, now};
 use onyx_core::tree::TabTree;
 use onyx_store::tabs::TabStore;
+
+use crate::runtime::NoRuntime;
+use crate::switcher::{SwitcherOptions, SwitcherOrder, switcher_items};
 use url::Url;
 use uuid::Uuid;
 
@@ -102,10 +105,127 @@ impl Controller {
         title: &str,
         in_section: SidebarSection,
     ) -> Result<(), TreeError> {
-        let id = Uuid::new_v4();
         let parent = in_section.parent(self.current_space());
-        self.edit(|tree, now| tree.create_tab(id, url, title, parent, None, now))?;
-        self.select(id)
+        self.add_tab(url, title, parent, None).map(|_| ())
+    }
+
+    /// Creates a tab, stamps when it opened and selects it.
+    fn add_tab(
+        &mut self,
+        url: Url,
+        title: &str,
+        parent: Parent,
+        after: Option<Uuid>,
+    ) -> Result<Uuid, TreeError> {
+        let id = Uuid::new_v4();
+        self.edit(|tree, now| tree.create_tab(id, url, title, parent, after, now))?;
+        self.device
+            .opened_at
+            .get_or_insert_default()
+            .insert(id, now());
+        self.select(id)?;
+        Ok(id)
+    }
+
+    pub fn new_folder(&mut self, title: &str, in_section: SidebarSection) -> Result<(), TreeError> {
+        let parent = in_section.parent(self.current_space());
+        let last = self.tree.children(&parent).last().map(|i| i.id);
+        let id = Uuid::new_v4();
+        self.edit(|tree, now| tree.create_folder(id, title, parent, last, None, now))
+    }
+
+    /// Adds a space after the last one and switches to it.
+    pub fn new_space(&mut self, name: &str) -> Result<Uuid, TreeError> {
+        let id = Uuid::new_v4();
+        let last = self.tree.ordered_spaces().last().map(|s| s.id);
+        self.edit(|tree, now| tree.create_space(id, name, "circle", "#7C7C7C", last, now))?;
+        self.switch_space(id)?;
+        Ok(id)
+    }
+
+    /// Moves an item to the end of `parent` (pin, unpin, add to or remove from favourites).
+    pub fn set_parent(&mut self, item: Uuid, parent: Parent) -> Result<(), TreeError> {
+        let after = self
+            .tree
+            .children(&parent)
+            .iter()
+            .map(|i| i.id)
+            .rfind(|&i| i != item);
+        self.move_item(item, parent, after)
+    }
+
+    /// A copy of a tab right after it, showing the same page, selected.
+    pub fn duplicate(&mut self, item: Uuid) -> Result<Uuid, TreeError> {
+        let original = self.tree.item(item).ok_or(TreeError::MissingItem)?;
+        let ItemKind::Tab { url, page_title } = &original.kind else {
+            return Err(TreeError::NotATab);
+        };
+        let (mut url, mut title) = (url.clone(), page_title.clone());
+        if let Some(page) = self.device.open_pages.get(&item) {
+            (url, title) = (page.url.clone(), page.title.clone());
+        }
+        let parent = original.parent.clone();
+        self.add_tab(url, &title, parent, Some(item))
+    }
+
+    /// Selects the next (or previous) tab of this space in sidebar order, wrapping.
+    pub fn step_tab(&mut self, offset: i32) -> Result<(), TreeError> {
+        let opts = SwitcherOptions {
+            order: SwitcherOrder::Sidebar,
+            max: usize::MAX,
+            ..SwitcherOptions::default()
+        };
+        let tabs = switcher_items(
+            &self.tree,
+            &self.device,
+            self.current_space(),
+            None,
+            &opts,
+            &NoRuntime,
+        );
+        let at = self
+            .selected()
+            .and_then(|s| tabs.iter().position(|&t| t == s));
+        let next = match at {
+            Some(i) => (i as i64 + i64::from(offset)).rem_euclid(tabs.len() as i64) as usize,
+            None if offset >= 0 => 0,
+            None => tabs.len().wrapping_sub(1),
+        };
+        match tabs.get(next) {
+            Some(&id) => self.select(id),
+            None => Ok(()),
+        }
+    }
+
+    pub fn step_space(&mut self, offset: i32) -> Result<(), TreeError> {
+        let spaces: Vec<Uuid> = self.tree.ordered_spaces().iter().map(|s| s.id).collect();
+        let at = spaces
+            .iter()
+            .position(|&s| s == self.current_space())
+            .unwrap_or(0);
+        let next = (at as i64 + i64::from(offset)).rem_euclid(spaces.len().max(1) as i64);
+        match spaces.get(next as usize) {
+            Some(&id) => self.switch_space(id),
+            None => Ok(()),
+        }
+    }
+
+    /// Opens or closes every folder (tabs with children keep their state).
+    pub fn set_all_folders_open(&mut self, open: bool) {
+        let folders: Vec<Uuid> = self
+            .tree
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_none() && i.is_folder())
+            .map(|i| i.id)
+            .collect();
+        if open {
+            self.device.open_folders.extend(folders);
+        } else {
+            self.device.open_folders.retain(|id| !folders.contains(id));
+        }
+        self.save();
+        self.emit(&Event::TreeChanged);
     }
 
     pub fn select(&mut self, item: Uuid) -> Result<(), TreeError> {
@@ -554,5 +674,120 @@ mod tests {
         let c = Controller::new(TabStore::open(dir.path().to_path_buf()), now());
         assert!(c.tree().item(id).is_some());
         assert_eq!(c.selected(), Some(id));
+    }
+
+    fn titles_in(c: &Controller, parent: &Parent) -> Vec<Uuid> {
+        c.tree().children(parent).iter().map(|i| i.id).collect()
+    }
+
+    fn tabs_section(c: &Controller) -> Parent {
+        Parent::Tabs {
+            space_id: c.current_space(),
+        }
+    }
+
+    #[test]
+    fn new_tab_stamps_opened_at() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let id = c.selected().unwrap();
+        assert!(c.device().opened_at.as_ref().unwrap().contains_key(&id));
+    }
+
+    #[test]
+    fn duplicate_places_after_original_and_selects() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let one = c.selected().unwrap();
+        c.new_tab(url(2), "Two", SidebarSection::Tabs).unwrap();
+        let copy = c.duplicate(one).unwrap();
+        let tabs = titles_in(&c, &tabs_section(&c));
+        let at = tabs.iter().position(|&i| i == one).unwrap();
+        assert_eq!(tabs[at + 1], copy);
+        assert_eq!(c.selected(), Some(copy));
+        assert_eq!(c.tree().item(copy).unwrap().url(), Some(&url(1)));
+    }
+
+    #[test]
+    fn pin_then_undo_restores_section() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let id = c.selected().unwrap();
+        let pinned = Parent::Pinned {
+            space_id: c.current_space(),
+        };
+        c.set_parent(id, pinned.clone()).unwrap();
+        assert_eq!(c.tree().section_of(id), Some(pinned));
+        c.undo().unwrap();
+        assert_eq!(c.tree().section_of(id), Some(tabs_section(&c)));
+    }
+
+    #[test]
+    fn favourite_toggle_round_trip() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let id = c.selected().unwrap();
+        let space_id = c.current_space();
+        c.set_parent(id, Parent::Favorites { space_id }).unwrap();
+        assert_eq!(
+            c.tree().section_of(id),
+            Some(Parent::Favorites { space_id })
+        );
+        c.set_parent(id, Parent::Tabs { space_id }).unwrap();
+        assert_eq!(c.tree().section_of(id), Some(Parent::Tabs { space_id }));
+    }
+
+    #[test]
+    fn new_space_switches_and_undo_removes() {
+        let (_dir, mut c) = controller();
+        let first = c.current_space();
+        let id = c.new_space("Work").unwrap();
+        assert_eq!(c.current_space(), id);
+        c.undo().unwrap();
+        assert!(c.tree().space(id).is_none());
+        assert_eq!(c.current_space(), first);
+    }
+
+    #[test]
+    fn step_tab_wraps_in_sidebar_order() {
+        let (_dir, mut c) = controller();
+        for n in 0..3 {
+            c.new_tab(url(n), "T", SidebarSection::Tabs).unwrap();
+        }
+        let tabs = titles_in(&c, &tabs_section(&c));
+        let (first, last) = (tabs[0], *tabs.last().unwrap());
+        c.select(last).unwrap();
+        c.step_tab(1).unwrap();
+        assert_eq!(c.selected(), Some(first), "wraps to the first tab");
+        c.step_tab(-1).unwrap();
+        assert_eq!(c.selected(), Some(last));
+    }
+
+    #[test]
+    fn step_space_wraps() {
+        let (_dir, mut c) = controller();
+        let first = c.current_space();
+        let second = c.new_space("B").unwrap();
+        c.step_space(1).unwrap();
+        assert_eq!(c.current_space(), first);
+        c.step_space(-1).unwrap();
+        assert_eq!(c.current_space(), second);
+    }
+
+    #[test]
+    fn collapse_all_then_expand_all() {
+        let (_dir, mut c) = controller();
+        c.new_folder("F", SidebarSection::Tabs).unwrap();
+        let folder = c
+            .tree()
+            .children(&tabs_section(&c))
+            .iter()
+            .find(|i| i.is_folder())
+            .unwrap()
+            .id;
+        c.set_all_folders_open(true);
+        assert!(c.device().open_folders.contains(&folder));
+        c.set_all_folders_open(false);
+        assert!(!c.device().open_folders.contains(&folder));
     }
 }

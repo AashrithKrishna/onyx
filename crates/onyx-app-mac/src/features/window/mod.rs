@@ -1,0 +1,434 @@
+//! The browser window: toolbar, split view, the page area's views, and the controller wiring.
+//! Page lifecycle lives in `page_area`, hover cards in `hover_preview`, sleeping in `sleeper`,
+//! banners in `toasts`; each adds its own `impl Browser` block.
+
+mod actions;
+mod address;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
+use objc2_app_kit::{
+    NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton,
+    NSImage, NSImageScaling, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
+    NSSplitViewController, NSSplitViewItem, NSStackView, NSStackViewGravity, NSTextField,
+    NSToolbar, NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
+use onyx_browser::sleeper::Rules;
+use onyx_browser::{Controller, Event};
+use onyx_core::model::SidebarSection;
+use onyx_core::url_input::{Navigation, interpret};
+use onyx_settings::Registry as Settings;
+use onyx_store::pages::PageCache;
+use url::Url;
+use uuid::Uuid;
+
+pub use actions::Actions;
+use address::{AddressField, FIELD_SIZE};
+
+use crate::context::{AppContext, Typography, set_context};
+use crate::features::favicons::Favicons;
+use crate::features::hover_preview::Preview;
+use crate::features::page_area::pages::Pages;
+use crate::features::sidebar::Sidebar;
+use crate::features::{FEATURES, toasts};
+
+pub(crate) const SEARCH_TEMPLATE: &str = "https://www.google.com/search?q={q}";
+
+thread_local! {
+    static BROWSER: RefCell<Option<Rc<Browser>>> = const { RefCell::new(None) };
+}
+
+/// The open browser window, if any.
+pub fn browser() -> Option<Rc<Browser>> {
+    BROWSER.with(|b| b.borrow().clone())
+}
+
+/// What `Browser::open` needs besides the main-thread marker.
+pub struct Launch {
+    pub typography: Typography,
+    pub settings: Settings,
+    pub data_dir: PathBuf,
+    pub controller: Rc<RefCell<Controller>>,
+    pub cache: PageCache,
+    pub rules: Rules,
+    pub favicons: Favicons,
+    pub preview_delay_ms: u64,
+}
+
+pub struct Browser {
+    pub(crate) cx: Rc<AppContext>,
+    pub(crate) window: Retained<NSWindow>,
+    pub(crate) pages: RefCell<Pages>,
+    /// Holds the shown web view, the snapshot cover and the overlays.
+    pub(crate) content: Retained<NSView>,
+    /// The tab's last snapshot, shown until its live page first paints.
+    pub(crate) cover: Retained<NSImageView>,
+    pub(crate) covering: Cell<Option<Uuid>>,
+    /// The newest hide of each tab, so a late detach from an older hide is ignored.
+    pub(crate) hides: RefCell<HashMap<Uuid, u64>>,
+    /// Bumped on each re-arm, so only the newest sleeper timer acts.
+    pub(crate) timer_gen: Cell<u64>,
+    pub(crate) actions: Retained<Actions>,
+    pub(crate) field: Retained<AddressField>,
+    pub(crate) back: Retained<NSButton>,
+    pub(crate) forward: Retained<NSButton>,
+    pub(crate) reload: Retained<NSButton>,
+    /// Toolbar items from features, after the built-in ones.
+    pub(crate) extra_toolbar: RefCell<Vec<(&'static str, Retained<NSView>)>>,
+    pub(crate) notice: Retained<NSTextField>,
+    pub(crate) error: Retained<NSStackView>,
+    pub(crate) error_reason: Retained<NSTextField>,
+    pub(crate) banner: Retained<NSTextField>,
+    pub(crate) toast: Retained<NSTextField>,
+    pub(crate) split: Retained<NSSplitViewController>,
+    pub(crate) sidebar: Sidebar,
+    pub(crate) favicons: Rc<Favicons>,
+    pub(crate) preview: Preview,
+    pub(crate) controller: Rc<RefCell<Controller>>,
+    /// The shown tab's URL, for the address field.
+    pub(crate) current: RefCell<Option<Url>>,
+    /// Cmd-T was pressed: the next address entered opens a new tab.
+    pub(crate) new_tab: Cell<bool>,
+    pub(crate) failed: RefCell<Option<Url>>,
+    pub(crate) warmed: Cell<bool>,
+}
+
+impl Browser {
+    pub fn open(mtm: MainThreadMarker, launch: Launch) -> Rc<Browser> {
+        let Launch {
+            typography,
+            settings,
+            data_dir,
+            controller,
+            cache,
+            rules,
+            favicons,
+            preview_delay_ms,
+        } = launch;
+        let actions = Actions::new(mtm);
+        let target: &AnyObject = &actions;
+        let button = |symbol: &NSString, label: &NSString, action| {
+            let image =
+                NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, Some(label))
+                    .expect("SF Symbol exists");
+            // SAFETY: `Actions` implements the action selector and outlives the button.
+            let b = unsafe {
+                NSButton::buttonWithImage_target_action(&image, Some(target), Some(action), mtm)
+            };
+            b.setBezelStyle(NSBezelStyle::Toolbar);
+            b.setAccessibilityLabel(Some(label));
+            b
+        };
+        let back = button(
+            ns_string!("chevron.left"),
+            ns_string!("Back"),
+            sel!(goBack:),
+        );
+        let forward = button(
+            ns_string!("chevron.right"),
+            ns_string!("Forward"),
+            sel!(goForward:),
+        );
+        let reload = button(
+            ns_string!("arrow.clockwise"),
+            ns_string!("Reload"),
+            sel!(reload:),
+        );
+        back.setEnabled(false);
+        forward.setEnabled(false);
+
+        let field = AddressField::new(mtm);
+        field.setFont(Some(&typography.font(FIELD_SIZE, false)));
+        field.setPlaceholderString(Some(ns_string!("Search or enter address")));
+        field.setAccessibilityLabel(Some(ns_string!("Address")));
+        // SAFETY: as for the buttons.
+        unsafe {
+            field.setTarget(Some(target));
+            field.setAction(Some(sel!(addressEntered:)));
+        }
+        let width = field.widthAnchor();
+        width
+            .constraintGreaterThanOrEqualToConstant(240.0)
+            .setActive(true);
+        width
+            .constraintLessThanOrEqualToConstant(900.0)
+            .setActive(true);
+        let preferred = width.constraintEqualToConstant(900.0);
+        preferred.setPriority(250.0);
+        preferred.setActive(true);
+
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 800.0));
+        let content = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        let fill = NSAutoresizingMaskOptions::ViewWidthSizable
+            | NSAutoresizingMaskOptions::ViewHeightSizable;
+        // Web views go below the cover; the overlays added after it sit above both.
+        let cover = NSImageView::new(mtm);
+        cover.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+        cover.setFrame(frame);
+        cover.setAutoresizingMask(fill);
+        cover.setAccessibilityLabel(Some(ns_string!("Page preview")));
+        cover.setHidden(true);
+        content.addSubview(&cover);
+
+        let heading = NSTextField::labelWithString(ns_string!("Can't open this page"), mtm);
+        heading.setFont(Some(&typography.font(20.0, true)));
+        let error_reason = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
+        error_reason.setFont(Some(&typography.font(13.0, false)));
+        error_reason.setPreferredMaxLayoutWidth(480.0);
+        // SAFETY: as for the toolbar buttons.
+        let try_again = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                ns_string!("Try again"),
+                Some(target),
+                Some(sel!(tryAgain:)),
+                mtm,
+            )
+        };
+        try_again.setFont(Some(&typography.font(13.0, false)));
+        let error = NSStackView::new(mtm);
+        error.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        error.setAlignment(NSLayoutAttribute::CenterX);
+        error.setSpacing(12.0);
+        for view in [&*heading as &NSView, &error_reason, &try_again] {
+            error.addView_inGravity(view, NSStackViewGravity::Center);
+        }
+        error.setHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Vertical);
+        error.setFrame(frame);
+        error.setAutoresizingMask(fill);
+        error.setHidden(true);
+        content.addSubview(&error);
+
+        let toasts::Banners {
+            notice,
+            banner,
+            toast,
+        } = toasts::add_banners(mtm, &typography, &content);
+
+        let favicons = Rc::new(favicons);
+        let sidebar = Sidebar::new(mtm, controller.clone(), &typography, favicons.clone());
+        let preview = Preview::new(mtm, &typography, preview_delay_ms);
+        let pane = |view: &NSView| {
+            let vc = NSViewController::new(mtm);
+            vc.setView(view);
+            vc
+        };
+        let side = NSSplitViewItem::sidebarWithViewController(&pane(&sidebar.view()));
+        side.setMinimumThickness(200.0);
+        side.setMaximumThickness(420.0);
+        side.setCanCollapse(true);
+        let split = NSSplitViewController::new(mtm);
+        split.addSplitViewItem(&side);
+        split.addSplitViewItem(&NSSplitViewItem::splitViewItemWithViewController(&pane(
+            &content,
+        )));
+
+        // SAFETY: standard NSWindow initialiser on the main thread.
+        let window = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Titled
+                    | NSWindowStyleMask::Closable
+                    | NSWindowStyleMask::Miniaturizable
+                    | NSWindowStyleMask::Resizable,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        // SAFETY: the browser keeps the window alive; AppKit must not release it on close.
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.setTitle(ns_string!("Onyx"));
+        window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
+        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+        window.setContentViewController(Some(&split));
+        window.setContentSize(frame.size);
+        split.splitView().setPosition_ofDividerAtIndex(260.0, 0);
+        window.center();
+
+        let cx = Rc::new(AppContext {
+            mtm,
+            controller: controller.clone(),
+            typography,
+            data_dir,
+            settings: RefCell::new(settings),
+            window: window.clone(),
+            content: content.clone(),
+        });
+        set_context(cx.clone());
+
+        let this = Rc::new(Browser {
+            cx,
+            window,
+            pages: RefCell::new(Pages::new(cache, rules)),
+            content,
+            cover,
+            covering: Cell::new(None),
+            hides: RefCell::default(),
+            timer_gen: Cell::new(0),
+            actions,
+            field,
+            back,
+            forward,
+            reload,
+            extra_toolbar: RefCell::default(),
+            notice,
+            error,
+            error_reason,
+            banner,
+            toast,
+            split,
+            sidebar,
+            favicons,
+            preview,
+            controller,
+            current: RefCell::new(None),
+            new_tab: Cell::new(false),
+            failed: RefCell::new(None),
+            warmed: Cell::new(false),
+        });
+        BROWSER.with(|b| *b.borrow_mut() = Some(this.clone()));
+        this.install_features();
+
+        // Listeners run inside controller calls; defer so handlers can borrow the controller.
+        this.controller.borrow_mut().subscribe(Box::new(|event| {
+            let event = event.clone();
+            DispatchQueue::main().exec_async(move || {
+                if let Some(b) = browser() {
+                    b.on_controller(event);
+                }
+            });
+        }));
+        this.sidebar.reload();
+        // First frame: the snapshot only; the web view comes on the next runloop turn.
+        this.show_selected(true);
+        toasts::schedule_save_check();
+
+        // The toolbar asks `Actions` for its items, which reads BROWSER, so it is attached last.
+        let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("onyx.main"));
+        toolbar.setDelegate(Some(ProtocolObject::from_ref(&*this.actions)));
+        this.window.setToolbar(Some(&toolbar));
+        this.window.makeKeyAndOrderFront(None);
+        this.focus_address();
+        // Commit the first frame now, so the window is on screen before the web view is built.
+        this.window.displayIfNeeded();
+        if let Some(transaction) = objc2::runtime::AnyClass::get(c"CATransaction") {
+            // SAFETY: +[CATransaction flush] is public QuartzCore API with no arguments.
+            let () = unsafe { msg_send![transaction, flush] };
+        }
+        crate::report_first_frame();
+        this
+    }
+
+    /// Runs each feature's `install`, then places its overlays, sidebar sections and toolbar items.
+    fn install_features(&self) {
+        let cx = &*self.cx;
+        for f in FEATURES {
+            f.install(cx);
+            for view in f.overlays(cx) {
+                view.setFrame(self.content.bounds());
+                self.content.addSubview(&view);
+            }
+            for view in f.sidebar_sections(cx) {
+                self.sidebar.add_section(&view);
+            }
+            self.extra_toolbar.borrow_mut().extend(f.toolbar_items(cx));
+        }
+    }
+
+    pub fn actions(&self) -> &Actions {
+        &self.actions
+    }
+
+    pub fn context(&self) -> &AppContext {
+        &self.cx
+    }
+
+    /// Opens URLs from the system or a forwarding launch, each in a new tab.
+    pub fn open_urls(&self, urls: &[String]) {
+        for s in urls {
+            if Url::parse(s).is_ok_and(|u| u.scheme() == "onyx") {
+                // Declared so the OS routes it here; commands arrive with the command bar.
+                eprintln!("onyx: ignoring command URL {s}");
+                continue;
+            }
+            match interpret(s, SEARCH_TEMPLATE) {
+                Navigation::Go(u) | Navigation::Search(u) => self.open_tab(u),
+                Navigation::Refused(r) => eprintln!("onyx: refused to open {s:?}: {r:?}"),
+            }
+        }
+        self.window.makeKeyAndOrderFront(None);
+    }
+
+    pub(crate) fn open_tab(&self, url: Url) {
+        let result = self
+            .controller
+            .borrow_mut()
+            .new_tab(url, "", SidebarSection::Tabs);
+        if let Err(e) = result {
+            eprintln!("onyx: couldn't open a tab: {e}");
+        }
+    }
+
+    /// Writes any pending save and every awake tab's history now; called on quit.
+    pub fn flush(&self) {
+        self.pages.borrow().save_all_states();
+        self.controller.borrow().flush();
+        for f in FEATURES {
+            f.on_quit(&self.cx);
+        }
+    }
+
+    fn on_controller(&self, event: Event) {
+        for f in FEATURES {
+            f.on_controller_event(&self.cx, &event);
+        }
+        match event {
+            Event::TreeChanged | Event::SpaceChanged(_) => {
+                self.sidebar.reload();
+                self.drop_closed_pages();
+            }
+            Event::SelectionChanged(_) => {
+                self.sidebar.reload();
+                self.show_selected(false);
+            }
+            // The save check hides the banner again once a write succeeds.
+            Event::SaveFailed(e) => {
+                eprintln!("onyx: saving tabs failed: {e}");
+                self.banner.setHidden(false);
+            }
+        }
+    }
+
+    pub fn favicons(&self) -> &Favicons {
+        &self.favicons
+    }
+
+    pub(crate) fn shown(&self) -> Option<Uuid> {
+        self.pages.borrow().shown()
+    }
+
+    pub(crate) fn shown_page(&self) -> Option<Rc<onyx_engine_webkit::WebKitPage>> {
+        let pages = self.pages.borrow();
+        pages.shown().and_then(|id| pages.get(id))
+    }
+
+    pub(crate) fn close_tab(&self) {
+        let closed = self.controller.borrow_mut().close_selected();
+        if closed.is_none() {
+            self.window.performClose(None);
+        }
+    }
+
+    pub(crate) fn focus_address(&self) {
+        self.window.makeFirstResponder(Some(&self.field));
+    }
+}

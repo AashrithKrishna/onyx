@@ -1,0 +1,103 @@
+//! Toasts and banners over the page area: the javascript: notice, the save-failed banner and
+//! the short-lived toast.
+
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSTextField, NSView};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
+
+use crate::context::Typography;
+use crate::features::window::{Browser, browser};
+
+pub struct Banners {
+    pub notice: Retained<NSTextField>,
+    pub banner: Retained<NSTextField>,
+    pub toast: Retained<NSTextField>,
+}
+
+/// Adds the (hidden) notice, save banner and toast to `content`, in that order.
+pub fn add_banners(mtm: MainThreadMarker, typography: &Typography, content: &NSView) -> Banners {
+    let notice = NSTextField::labelWithString(
+        ns_string!("Can't open javascript: links from the address bar."),
+        mtm,
+    );
+    notice.setFont(Some(&typography.font(13.0, false)));
+    notice.setDrawsBackground(true);
+    notice.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+    notice.setFrame(NSRect::new(
+        NSPoint::new(12.0, 800.0 - 28.0),
+        NSSize::new(1256.0, 20.0),
+    ));
+    notice.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin,
+    );
+    notice.setHidden(true);
+    content.addSubview(&notice);
+
+    let banner = NSTextField::labelWithString(
+        ns_string!("Couldn't save your tabs. Changes are kept in memory until saving works again."),
+        mtm,
+    );
+    banner.setFont(Some(&typography.font(13.0, false)));
+    banner.setDrawsBackground(true);
+    banner.setBackgroundColor(Some(&NSColor::systemYellowColor()));
+    banner.setTextColor(Some(&NSColor::blackColor()));
+    banner.setFrame(NSRect::new(
+        NSPoint::new(0.0, 800.0 - 20.0),
+        NSSize::new(1280.0, 20.0),
+    ));
+    banner.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin,
+    );
+    banner.setHidden(true);
+    content.addSubview(&banner);
+
+    let toast = NSTextField::labelWithString(ns_string!(""), mtm);
+    toast.setFont(Some(&typography.font(13.0, false)));
+    toast.setDrawsBackground(true);
+    toast.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+    toast.setFrame(NSRect::new(
+        NSPoint::new(12.0, 12.0),
+        NSSize::new(480.0, 20.0),
+    ));
+    toast.setHidden(true);
+    content.addSubview(&toast);
+
+    Banners {
+        notice,
+        banner,
+        toast,
+    }
+}
+
+impl Browser {
+    /// Shows "Brought over N spaces and M tabs from Nook" for a few seconds.
+    pub fn toast(&self, text: &str) {
+        self.toast.setStringValue(&NSString::from_str(text));
+        self.toast.sizeToFit();
+        self.toast.setHidden(false);
+        let when = DispatchTime::try_from(Duration::from_secs(6)).unwrap_or(DispatchTime::NOW);
+        let _ = DispatchQueue::main().after(when, || {
+            if let Some(b) = browser() {
+                b.toast.setHidden(true);
+            }
+        });
+    }
+}
+
+/// Checks the store's last write about once a second and re-arms itself.
+pub fn schedule_save_check() {
+    let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, || {
+        if let Some(b) = browser() {
+            let mut c = b.controller.borrow_mut();
+            c.check_save();
+            b.banner.setHidden(c.save_error().is_none());
+            drop(c);
+            schedule_save_check();
+        }
+    });
+}

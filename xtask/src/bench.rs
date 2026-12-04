@@ -154,9 +154,176 @@ fn purge() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Onyx runs are sandboxed: the bench starts its own instance with `ONYX_DATA_DIR` set to a
+/// scratch folder (never the user's data dir; `HOME` is left alone), tracks that PID, and
+/// stops only it.
+struct Sandbox {
+    data: PathBuf,
+    exe: PathBuf,
+}
+
+impl Sandbox {
+    fn new(app: &Path, exe: &str) -> Result<Sandbox> {
+        let data = std::env::var_os("ONYX_DATA_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .context("set ONYX_DATA_DIR to a scratch folder to bench Onyx")?;
+        Self::with_data(data, app, exe)
+    }
+
+    fn with_data(data: PathBuf, app: &Path, exe: &str) -> Result<Sandbox> {
+        let real = real_home()
+            .context("can't tell where your real home is; refusing to touch Onyx data")?
+            .join("Library/Application Support/Onyx");
+        let overlaps = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
+        // Checked before creating anything, then again on resolved paths (symlinks).
+        if overlaps(&data, &real) {
+            bail!("refusing to bench Onyx against your real data: point ONYX_DATA_DIR elsewhere");
+        }
+        std::fs::create_dir_all(&data)?;
+        let resolved = std::fs::canonicalize(&data)?;
+        let real = std::fs::canonicalize(&real).unwrap_or(real);
+        if overlaps(&resolved, &real) {
+            bail!("refusing to bench Onyx against your real data: point ONYX_DATA_DIR elsewhere");
+        }
+        Ok(Sandbox {
+            data: resolved,
+            exe: app.join("Contents/MacOS").join(exe),
+        })
+    }
+
+    fn data(&self) -> PathBuf {
+        self.data.clone()
+    }
+
+    /// Tabs and page caches from the last run go; settings and favicons stay.
+    fn reset(&self) -> Result<()> {
+        for dir in ["Tabs", "Pages"] {
+            let path = self.data().join(dir);
+            if path.exists() {
+                std::fs::remove_dir_all(&path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn pids(&self) -> Vec<i32> {
+        let out = Command::new("pgrep").arg("-f").arg(&self.exe).output();
+        out.map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter_map(|l| l.trim().parse().ok())
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    fn log(&self) -> PathBuf {
+        self.data.join("onyx-bench-stderr.log")
+    }
+
+    /// Launches through LaunchServices (so WebKit's helpers count as the app's) and returns
+    /// the new instance's PID.
+    fn launch(&self, app: &Path) -> Result<i32> {
+        let before = self.pids();
+        let _ = std::fs::remove_file(self.log());
+        let ok = Command::new("open")
+            .args(["-n", "-a"])
+            .arg(app)
+            .arg("--env")
+            .arg(format!("ONYX_DATA_DIR={}", self.data.display()))
+            .args(["--env", "ONYX_REPORT_LAUNCH=1", "--stderr"])
+            .arg(self.log())
+            .status()?
+            .success();
+        if !ok {
+            bail!("open -n {} failed", app.display());
+        }
+        for _ in 0..600 {
+            if let Some(pid) = self.pids().into_iter().find(|p| !before.contains(p)) {
+                return Ok(pid);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        bail!("Onyx did not start within 6 s")
+    }
+
+    /// Opens a URL in the running instance, as another app would: a second launch forwards it.
+    fn open_url(&self, url: &str) -> Result<()> {
+        let status = Command::new(&self.exe)
+            .env("ONYX_DATA_DIR", &self.data)
+            .arg(url)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()?;
+        if !status.success() {
+            bail!("forwarding {url} to Onyx failed ({status})");
+        }
+        Ok(())
+    }
+
+    /// SIGTERM quits Onyx like Cmd-Q (it saves first).
+    fn stop(&self, pid: i32) -> Result<()> {
+        // SAFETY: plain kill(2) on a PID this bench started.
+        unsafe { libc::kill(pid, libc::SIGTERM) };
+        // Quitting with 30 live pages takes a few seconds of WebKit teardown.
+        for _ in 0..600 {
+            if footprint_alive(pid) {
+                std::thread::sleep(Duration::from_millis(50));
+            } else {
+                // LaunchServices lags behind process exit; reopening at once can stall.
+                std::thread::sleep(Duration::from_secs(3));
+                return Ok(());
+            }
+        }
+        bail!("Onyx (pid {pid}) did not quit within 30 s")
+    }
+}
+
+fn footprint_alive(pid: i32) -> bool {
+    procs::footprint(pid).is_some()
+}
+
+fn real_home() -> Option<PathBuf> {
+    // SAFETY: getpwuid returns a pointer into static storage or null; read before any other call.
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if pw.is_null() || (*pw).pw_dir.is_null() {
+            return None;
+        }
+        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir);
+        Some(PathBuf::from(dir.to_string_lossy().into_owned()))
+    }
+}
+
+impl Sandbox {
+    /// Onyx reports its own first frame (exec → committed frame), which works even when the
+    /// window opens on a Space that isn't on screen. Returns (ms since `start`, ms since exec).
+    fn wait_for_first_frame(&self, start: Instant) -> Result<(u128, u128)> {
+        loop {
+            let log = std::fs::read_to_string(self.log()).unwrap_or_default();
+            let ms = log.lines().find_map(|l| {
+                l.strip_prefix("onyx: first frame ")?
+                    .strip_suffix(" ms after launch")?
+                    .parse()
+                    .ok()
+            });
+            if let Some(ms) = ms {
+                return Ok((start.elapsed().as_millis(), ms));
+            }
+            if start.elapsed() > Duration::from_secs(60) {
+                bail!("Onyx reported no first frame within 60 s");
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct RunResult {
     launch_ms: u128,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exec_to_window_ms: Option<u128>,
     samples: Vec<Vec<ProcOut>>,
     summary: Summary,
 }
@@ -194,14 +361,40 @@ pub fn run(args: &[String]) -> Result<()> {
         None => vec![],
     };
 
+    let sandbox = if bundle_id == crate::bundle::BUNDLE_ID {
+        Some(Sandbox::new(&o.app, &exe)?)
+    } else {
+        None
+    };
     let mut cold = o.cold;
     let mut runs = vec![];
     for n in 0..o.runs {
         eprintln!("run {}/{}", n + 1, o.runs);
-        quit(&bundle_id, &exe)?;
+        if sandbox.is_none() {
+            quit(&bundle_id, &exe)?;
+        }
         if o.cold && !purge() {
             eprintln!("warning: sudo purge unavailable; recording cold=false");
             cold = false;
+        }
+        if let Some(sb) = &sandbox {
+            sb.reset()?;
+            let start = Instant::now();
+            let pid = sb.launch(&o.app)?;
+            // Stop our instance whatever happens, keeping the first error.
+            let result = (|| {
+                let (launch_ms, exec_ms) = sb.wait_for_first_frame(start)?;
+                for url in &urls {
+                    sb.open_url(url)?;
+                }
+                let mut run = sample_run(pid, launch_ms, o.idle_secs)?;
+                run.exec_to_window_ms = Some(exec_ms);
+                Ok::<_, anyhow::Error>(run)
+            })();
+            let stopped = sb.stop(pid);
+            runs.push(result?);
+            stopped?;
+            continue;
         }
         let start = Instant::now();
         let mut opened = false;
@@ -239,38 +432,26 @@ pub fn run(args: &[String]) -> Result<()> {
                 .arg(url)
                 .status()?;
         }
-        std::thread::sleep(Duration::from_secs(o.idle_secs));
-        let mut samples = vec![];
-        for i in 0..5 {
-            if i > 0 {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            let fam = procs::family(pid);
-            if fam.is_empty() {
-                bail!("app (pid {pid}) exited during sampling");
-            }
-            samples.push(fam);
-        }
-        let summary = summarize(&samples);
-        let samples = samples
-            .into_iter()
-            .map(|s| {
-                s.into_iter()
-                    .map(|p| ProcOut {
-                        pid: p.pid,
-                        name: p.name,
-                        footprint: p.footprint,
-                    })
-                    .collect()
-            })
-            .collect();
-        runs.push(RunResult {
-            launch_ms,
-            samples,
-            summary,
-        });
+        runs.push(sample_run(pid, launch_ms, o.idle_secs)?);
     }
-    quit(&bundle_id, &exe)?;
+    // Onyx: launches with the last run's tabs restored (snapshot-first path), no URLs.
+    let mut restored_launch_ms = vec![];
+    match &sandbox {
+        Some(sb) => {
+            for _ in 0..o.runs {
+                let start = Instant::now();
+                let pid = sb.launch(&o.app)?;
+                let frame = sb.wait_for_first_frame(start);
+                if frame.is_ok() {
+                    std::thread::sleep(Duration::from_secs(3));
+                }
+                let stopped = sb.stop(pid);
+                restored_launch_ms.push(frame?);
+                stopped?;
+            }
+        }
+        None => quit(&bundle_id, &exe)?,
+    }
 
     let per_run: Vec<Vec<Proc>> = runs
         .iter()
@@ -306,11 +487,46 @@ pub fn run(args: &[String]) -> Result<()> {
     let doc = serde_json::json!({
         "app": o.app, "bundle_id": bundle_id, "scenario": scenario, "cold": cold,
         "visible": o.visible, "idle_secs": o.idle_secs, "urls": urls.len(),
-        "summary": overall, "runs": runs,
+        "summary": overall, "runs": runs, "restored_launch_ms": restored_launch_ms,
     });
     std::fs::write(&path, serde_json::to_string_pretty(&doc)?)?;
     println!("{}", path.display());
     Ok(())
+}
+
+/// Idles, then takes five samples 2 s apart of the app and its helpers.
+fn sample_run(pid: i32, launch_ms: u128, idle_secs: u64) -> Result<RunResult> {
+    std::thread::sleep(Duration::from_secs(idle_secs));
+    let mut samples = vec![];
+    for i in 0..5 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let fam = procs::family(pid);
+        if fam.is_empty() {
+            bail!("app (pid {pid}) exited during sampling");
+        }
+        samples.push(fam);
+    }
+    let summary = summarize(&samples);
+    let samples = samples
+        .into_iter()
+        .map(|s| {
+            s.into_iter()
+                .map(|p| ProcOut {
+                    pid: p.pid,
+                    name: p.name,
+                    footprint: p.footprint,
+                })
+                .collect()
+        })
+        .collect();
+    Ok(RunResult {
+        launch_ms,
+        exec_to_window_ms: None,
+        samples,
+        summary,
+    })
 }
 
 #[cfg(test)]
@@ -323,6 +539,25 @@ mod tests {
             name: "app".into(),
             footprint: total,
         }]
+    }
+
+    #[test]
+    fn sandbox_refuses_the_real_data_dir() {
+        let app = Path::new("/Applications/Onyx.app");
+        let real = real_home()
+            .unwrap()
+            .join("Library/Application Support/Onyx");
+        assert!(Sandbox::with_data(real.clone(), app, "onyx").is_err());
+        assert!(Sandbox::with_data(real.join("Tabs"), app, "onyx").is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let sb = Sandbox::with_data(tmp.path().join("d"), app, "onyx").unwrap();
+        assert!(sb.data().ends_with("d"));
+        // A symlink to the real data dir is the real data dir.
+        if real.exists() {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(Sandbox::with_data(link, app, "onyx").is_err());
+        }
     }
 
     #[test]

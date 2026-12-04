@@ -1067,9 +1067,13 @@ name = "onyx-browser"
 version = "0.0.1"
 dependencies = [
  "onyx-core",
+ "onyx-history",
+ "onyx-settings",
  "onyx-store",
+ "serde",
  "serde_json",
  "tempfile",
+ "ureq",
  "url",
  "uuid",
 ]
@@ -1092,6 +1096,8 @@ dependencies = [
 name = "onyx-engine"
 version = "0.0.1"
 dependencies = [
+ "serde",
+ "serde_json",
  "url",
 ]
 
@@ -1099,12 +1105,16 @@ dependencies = [
 name = "onyx-engine-webkit"
 version = "0.0.1"
 dependencies = [
+ "block2",
  "dispatch2",
+ "libc",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-web-kit",
  "onyx-engine",
+ "serde_json",
  "url",
 ]
 
@@ -1148,6 +1158,22 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "onyx-security"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "onyx-adblock",
+ "onyx-engine",
+ "onyx-settings",
+ "onyx-store",
+ "serde",
+ "serde_json",
+ "tempfile",
  "url",
  "uuid",
 ]
