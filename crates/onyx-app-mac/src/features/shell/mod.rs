@@ -1,37 +1,36 @@
-//! NSApplication subclass, app delegate and main menu.
+//! The app shell: NSApplication subclass, app delegate, launch, quit and the main menu.
+
+mod menu;
+pub mod single_instance;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
 use dispatch2::{
-    _dispatch_source_type_memorypressure, _dispatch_source_type_signal, DispatchObject,
-    DispatchQueue, DispatchRetained, DispatchSource, dispatch_source_memorypressure_flags_t,
+    _dispatch_source_type_signal, DispatchObject, DispatchQueue, DispatchRetained, DispatchSource,
 };
-use onyx_browser::sleeper::{self, Level};
+use onyx_browser::sleeper;
 use onyx_store::pages::PageCache;
 use uuid::Uuid;
 
 use objc2::rc::Retained;
-use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject, Sel};
-use objc2::{
-    ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
-};
-use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent,
-    NSEventModifierFlags, NSMenu, NSMenuItem,
-};
-use objc2_foundation::{NSArray, NSNotification, NSString, NSURL};
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent};
+use objc2_foundation::{NSArray, NSNotification, NSURL};
 use onyx_browser::import_nook::{import_if_first_launch, nook_tabs_dir};
 use onyx_browser::{Controller, ImportResult};
-use onyx_core::shortcuts::{Action, Registry};
 use onyx_core::swift_codable::now;
 use onyx_settings::Registry as Settings;
 use onyx_store::tabs::TabStore;
 
-use crate::favicons::Favicons;
-use crate::single_instance::{Forwarder, Listener};
-use crate::window::{Actions, Browser, Typography, browser};
+use crate::context::{Typography, context};
+use crate::features::FEATURES;
+use crate::features::favicons::Favicons;
+use crate::features::sleeper::watch_memory_pressure;
+use crate::features::window::{Browser, Launch, browser};
+use single_instance::{Forwarder, Listener};
 
 pub enum Mode {
     /// The first instance; `None` when the lock could not be taken at all.
@@ -47,9 +46,14 @@ define_class!(
     pub struct OnyxApplication;
 
     impl OnyxApplication {
-        /// Passes every event through; later steps hook global shortcuts here.
+        /// Offers every event to the features (`Feature::on_event`), then to AppKit.
         #[unsafe(method(sendEvent:))]
         fn send_event(&self, event: &NSEvent) {
+            if let Some(cx) = context()
+                && FEATURES.iter().any(|f| f.on_event(&cx, event))
+            {
+                return;
+            }
             // SAFETY: forwards to NSApplication's implementation with the same argument.
             unsafe { msg_send![super(self), sendEvent: event] }
         }
@@ -145,6 +149,9 @@ impl AppDelegate {
                 let data = crate::data_dir();
                 let mut settings = Settings::default();
                 let sleep_keys = sleeper::register(&mut settings);
+                for f in FEATURES {
+                    f.register_settings(&mut settings);
+                }
                 let saved = read_settings(&data);
                 settings.load_json(&saved);
                 let tabs_dir = data.join("Tabs");
@@ -157,14 +164,21 @@ impl AppDelegate {
                 let controller = Controller::new(TabStore::open(tabs_dir), now());
                 let cache = PageCache::on_disk(data.join("Pages"));
                 let keep = known_tabs(&controller);
+                let typography = Typography::from_settings(&mut settings, &saved);
+                let rules = sleep_keys.rules(&settings);
+                let preview_delay_ms = settings.get(&sleep_keys.preview_delay_ms);
                 let browser = Browser::open(
                     mtm,
-                    Typography::from_settings(&mut settings, &saved),
-                    Rc::new(RefCell::new(controller)),
-                    cache.clone(),
-                    sleep_keys.rules(&settings),
-                    Favicons::new(data.join("Favicons")),
-                    settings.get(&sleep_keys.preview_delay_ms),
+                    Launch {
+                        typography,
+                        settings,
+                        data_dir: data.clone(),
+                        controller: Rc::new(RefCell::new(controller)),
+                        cache: cache.clone(),
+                        rules,
+                        favicons: Favicons::new(data.join("Favicons")),
+                        preview_delay_ms,
+                    },
                 );
                 // After the first frame: drop snapshots and history of tabs that are gone.
                 std::thread::spawn(move || cache.prune(&keep));
@@ -182,7 +196,7 @@ impl AppDelegate {
                     ImportResult::AlreadyHaveData | ImportResult::NookNotFound => {}
                 }
                 NSApplication::sharedApplication(mtm)
-                    .setMainMenu(Some(&main_menu(mtm, browser.actions())));
+                    .setMainMenu(Some(&menu::main_menu(mtm, &browser)));
                 if let Some(listener) = listener {
                     listener.spawn(on_forwarded);
                 }
@@ -214,7 +228,6 @@ fn known_tabs(c: &Controller) -> HashSet<Uuid> {
 }
 
 thread_local! {
-    static PRESSURE: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
     static TERM: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
 }
 
@@ -239,39 +252,6 @@ fn quit_on_sigterm() {
 extern "C" fn on_sigterm(_context: *mut std::ffi::c_void) {
     let mtm = MainThreadMarker::new().expect("signal source runs on the main queue");
     NSApplication::sharedApplication(mtm).terminate(None);
-}
-
-/// Forwards the system's memory-pressure warnings to the sleeper.
-fn watch_memory_pressure() {
-    let mask = dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN.0
-        | dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
-    // SAFETY: a memory-pressure source takes no handle; the mask holds memory-pressure flags;
-    // the main queue outlives the source.
-    let source = unsafe {
-        DispatchSource::new(
-            &raw const _dispatch_source_type_memorypressure as *mut _,
-            0,
-            mask as usize,
-            Some(DispatchQueue::main()),
-        )
-    };
-    source.set_event_handler_f(on_memory_pressure);
-    source.resume();
-    PRESSURE.with(|p| *p.borrow_mut() = Some(source));
-}
-
-extern "C" fn on_memory_pressure(_context: *mut std::ffi::c_void) {
-    let data = PRESSURE.with(|p| p.borrow().as_ref().map_or(0, |s| s.data()));
-    let critical = data
-        & dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0 as usize
-        != 0;
-    if let Some(b) = browser() {
-        b.on_memory_pressure(if critical {
-            Level::Critical
-        } else {
-            Level::Warning
-        });
-    }
 }
 
 /// "1 tab", "3 tabs".
@@ -305,115 +285,6 @@ pub fn run(mtm: MainThreadMarker, mode: Mode) {
     let delegate = AppDelegate::new(mtm, mode);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();
-}
-
-fn main_menu(mtm: MainThreadMarker, actions: &Actions) -> Retained<NSMenu> {
-    let bar = NSMenu::new(mtm);
-    let app_menu = submenu(mtm, &bar, "Onyx");
-    add(mtm, &app_menu, "Hide Onyx", Some(sel!(hide:)), "h", None);
-    add(
-        mtm,
-        &app_menu,
-        "Quit Onyx",
-        Some(sel!(terminate:)),
-        "q",
-        None,
-    );
-
-    let edit = submenu(mtm, &bar, "Edit");
-    let navigate = submenu(mtm, &bar, "Navigate");
-    for (action, binding) in Registry::defaults().bindings() {
-        let (menu, title, selector, target) = match action {
-            Action::FocusAddress => (
-                &navigate,
-                "Open location",
-                sel!(focusAddress:),
-                Some(actions),
-            ),
-            Action::Back => (&navigate, "Back", sel!(goBack:), Some(actions)),
-            Action::Forward => (&navigate, "Forward", sel!(goForward:), Some(actions)),
-            Action::Reload => (&navigate, "Reload page", sel!(reload:), Some(actions)),
-            Action::NewTab => (&navigate, "New tab", sel!(newTab:), Some(actions)),
-            Action::CloseTab => (&navigate, "Close tab", sel!(closeTab:), Some(actions)),
-            Action::ReopenClosed => (
-                &navigate,
-                "Reopen closed tab",
-                sel!(reopenClosed:),
-                Some(actions),
-            ),
-            Action::Undo => (&edit, "Undo", sel!(undoTabs:), Some(actions)),
-            Action::Redo => (&edit, "Redo", sel!(redoTabs:), Some(actions)),
-            Action::ToggleSidebar => (
-                &navigate,
-                "Show or hide sidebar",
-                sel!(toggleSidebar:),
-                Some(actions),
-            ),
-            Action::CloseWindow => (&navigate, "Close window", sel!(performClose:), None),
-        };
-        let item = add(
-            mtm,
-            menu,
-            title,
-            Some(selector),
-            &binding.key.to_string(),
-            target,
-        );
-        let mut mask = NSEventModifierFlags::empty();
-        for (on, flag) in [
-            (binding.cmd, NSEventModifierFlags::Command),
-            (binding.opt, NSEventModifierFlags::Option),
-            (binding.ctrl, NSEventModifierFlags::Control),
-            (binding.shift, NSEventModifierFlags::Shift),
-        ] {
-            if on {
-                mask |= flag;
-            }
-        }
-        item.setKeyEquivalentModifierMask(mask);
-    }
-    for (title, action, key) in [
-        ("Cut", sel!(cut:), "x"),
-        ("Copy", sel!(copy:), "c"),
-        ("Paste", sel!(paste:), "v"),
-        ("Select all", sel!(selectAll:), "a"),
-    ] {
-        add(mtm, &edit, title, Some(action), key, None);
-    }
-
-    bar
-}
-
-fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
-    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
-    let item = NSMenuItem::new(mtm);
-    item.setSubmenu(Some(&menu));
-    bar.addItem(&item);
-    menu
-}
-
-/// Adds an item; a `None` target sends the action up the responder chain.
-fn add(
-    mtm: MainThreadMarker,
-    menu: &NSMenu,
-    title: &str,
-    action: Option<Sel>,
-    key: &str,
-    target: Option<&Actions>,
-) -> Retained<NSMenuItem> {
-    // SAFETY: the selectors are implemented by `Actions` or by AppKit responders.
-    let item = unsafe {
-        NSMenuItem::initWithTitle_action_keyEquivalent(
-            NSMenuItem::alloc(mtm),
-            &NSString::from_str(title),
-            action,
-            &NSString::from_str(key),
-        )
-    };
-    // SAFETY: menu item targets are weak; `Actions` lives as long as the browser window.
-    unsafe { item.setTarget(target.map(|t| t as &objc2::runtime::AnyObject)) };
-    menu.addItem(&item);
-    item
 }
 
 /// URLs from argv, skipping `-psn_…` and `-Key value` pairs such as `-NSDocumentRevisionsDebugMode YES`.

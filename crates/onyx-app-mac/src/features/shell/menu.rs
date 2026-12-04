@@ -1,0 +1,147 @@
+//! The main menu: the built-in items, then each feature's `menu_items`.
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Sel};
+use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2_app_kit::{NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_foundation::NSString;
+use onyx_core::shortcuts::{Action, Registry};
+
+use crate::features::FEATURES;
+use crate::features::window::{Actions, Browser};
+
+pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NSMenu> {
+    let actions = browser.actions();
+    let bar = NSMenu::new(mtm);
+    let app_menu = submenu(mtm, &bar, "Onyx");
+    add(mtm, &app_menu, "Hide Onyx", Some(sel!(hide:)), "h", None);
+    add(
+        mtm,
+        &app_menu,
+        "Quit Onyx",
+        Some(sel!(terminate:)),
+        "q",
+        None,
+    );
+
+    let edit = submenu(mtm, &bar, "Edit");
+    let navigate = submenu(mtm, &bar, "Navigate");
+    for (action, binding) in Registry::defaults().bindings() {
+        let (menu, title, selector, target) = match action {
+            Action::FocusAddress => (
+                &navigate,
+                "Open location",
+                sel!(focusAddress:),
+                Some(actions),
+            ),
+            Action::Back => (&navigate, "Back", sel!(goBack:), Some(actions)),
+            Action::Forward => (&navigate, "Forward", sel!(goForward:), Some(actions)),
+            Action::Reload => (&navigate, "Reload page", sel!(reload:), Some(actions)),
+            Action::NewTab => (&navigate, "New tab", sel!(newTab:), Some(actions)),
+            Action::CloseTab => (&navigate, "Close tab", sel!(closeTab:), Some(actions)),
+            Action::ReopenClosed => (
+                &navigate,
+                "Reopen closed tab",
+                sel!(reopenClosed:),
+                Some(actions),
+            ),
+            Action::Undo => (&edit, "Undo", sel!(undoTabs:), Some(actions)),
+            Action::Redo => (&edit, "Redo", sel!(redoTabs:), Some(actions)),
+            Action::ToggleSidebar => (
+                &navigate,
+                "Show or hide sidebar",
+                sel!(toggleSidebar:),
+                Some(actions),
+            ),
+            Action::CloseWindow => (&navigate, "Close window", sel!(performClose:), None),
+        };
+        let item = add(
+            mtm,
+            menu,
+            title,
+            Some(selector),
+            &binding.key.to_string(),
+            target,
+        );
+        let mut mask = NSEventModifierFlags::empty();
+        for (on, flag) in [
+            (binding.cmd, NSEventModifierFlags::Command),
+            (binding.opt, NSEventModifierFlags::Option),
+            (binding.ctrl, NSEventModifierFlags::Control),
+            (binding.shift, NSEventModifierFlags::Shift),
+        ] {
+            if on {
+                mask |= flag;
+            }
+        }
+        item.setKeyEquivalentModifierMask(mask);
+    }
+    for (title, action, key) in [
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Select all", sel!(selectAll:), "a"),
+    ] {
+        add(mtm, &edit, title, Some(action), key, None);
+    }
+
+    let mut menus = vec![("Onyx", app_menu), ("Edit", edit), ("Navigate", navigate)];
+    for f in FEATURES {
+        for entry in f.menu_items(browser.context()) {
+            let menu = match menus.iter().find(|(t, _)| *t == entry.menu) {
+                Some((_, m)) => m.clone(),
+                None => {
+                    let m = submenu(mtm, &bar, entry.menu);
+                    menus.push((entry.menu, m.clone()));
+                    m
+                }
+            };
+            let item = add(
+                mtm,
+                &menu,
+                &entry.title,
+                Some(sel!(featureAction:)),
+                &entry.key,
+                Some(actions),
+            );
+            item.setKeyEquivalentModifierMask(entry.modifiers);
+            let action = NSString::from_str(entry.action);
+            // SAFETY: `featureAction:` reads the represented object back as an NSString.
+            unsafe { item.setRepresentedObject(Some(&action as &AnyObject)) };
+        }
+    }
+
+    bar
+}
+
+fn submenu(mtm: MainThreadMarker, bar: &NSMenu, title: &str) -> Retained<NSMenu> {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+    let item = NSMenuItem::new(mtm);
+    item.setSubmenu(Some(&menu));
+    bar.addItem(&item);
+    menu
+}
+
+/// Adds an item; a `None` target sends the action up the responder chain.
+fn add(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    title: &str,
+    action: Option<Sel>,
+    key: &str,
+    target: Option<&Actions>,
+) -> Retained<NSMenuItem> {
+    // SAFETY: the selectors are implemented by `Actions` or by AppKit responders.
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            action,
+            &NSString::from_str(key),
+        )
+    };
+    // SAFETY: menu item targets are weak; `Actions` lives as long as the browser window.
+    unsafe { item.setTarget(target.map(|t| t as &AnyObject)) };
+    menu.addItem(&item);
+    item
+}

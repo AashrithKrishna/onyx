@@ -25,8 +25,8 @@ use onyx_core::model::{Item, Parent};
 use onyx_core::tree::TabTree;
 use uuid::Uuid;
 
-use crate::favicons::Favicons;
-use crate::window::Typography;
+use crate::context::Typography;
+use crate::features::favicons::Favicons;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
@@ -34,7 +34,7 @@ const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
 
 pub struct Sidebar {
-    view: Retained<NSView>,
+    view: Retained<NSStackView>,
     name: Retained<NSTextField>,
     spaces: Retained<NSPopUpButton>,
     favorites: Retained<NSStackView>,
@@ -166,7 +166,7 @@ impl Sidebar {
         );
 
         Sidebar {
-            view: Retained::into_super(view),
+            view,
             name,
             spaces,
             favorites,
@@ -176,7 +176,14 @@ impl Sidebar {
     }
 
     pub fn view(&self) -> Retained<NSView> {
-        self.view.clone()
+        Retained::into_super(self.view.clone())
+    }
+
+    /// A feature's section, below the tabs and above the "New tab" row.
+    pub fn add_section(&self, section: &NSView) {
+        let before_new_tab = self.view.views().count() - 1;
+        self.view
+            .insertView_atIndex_inGravity(section, before_new_tab, NSStackViewGravity::Top);
     }
 
     /// Redraws everything from the controller and restores expansion and selection.
@@ -466,7 +473,7 @@ define_class!(
                 return;
             };
             let id = outline.itemAtRow(outline.selectedRow()).and_then(|i| uuid_of(&i));
-            if let Some(b) = crate::window::browser() {
+            if let Some(b) = crate::features::window::browser() {
                 b.hover_end();
             }
             if let Some(id) = id {
@@ -511,14 +518,14 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
-            if let Some(b) = crate::window::browser() {
+            if let Some(b) = crate::features::window::browser() {
                 b.hover_end();
             }
         }
 
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
-            if let Some(b) = crate::window::browser() {
+            if let Some(b) = crate::features::window::browser() {
                 b.begin_new_tab();
             }
         }
@@ -561,7 +568,7 @@ impl Source {
                 let c = self.ivars().controller.borrow();
                 c.tree().item(*id).is_some_and(|i| !i.is_folder())
             });
-        if let Some(b) = crate::window::browser() {
+        if let Some(b) = crate::features::window::browser() {
             b.hover_row(id, &outline, outline.rectOfRow(row.max(0)));
         }
     }

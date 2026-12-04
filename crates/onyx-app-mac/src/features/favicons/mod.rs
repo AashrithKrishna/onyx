@@ -72,7 +72,7 @@ impl Favicons {
         std::thread::spawn(move || {
             let bytes = favicons::fetch(&icon);
             DispatchQueue::main().exec_async(move || {
-                if let Some(b) = crate::window::browser() {
+                if let Some(b) = crate::features::window::browser() {
                     b.favicons().store(key, bytes, done);
                 }
             });
