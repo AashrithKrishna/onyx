@@ -5,6 +5,7 @@ pub mod autofill;
 pub mod db;
 pub mod engines;
 pub mod learner;
+pub mod library;
 pub mod page_text;
 pub mod ranker;
 pub mod site_search;
@@ -15,6 +16,9 @@ pub use autofill::HostStat;
 pub use db::{HistoryDb, HistoryRow, RETENTION_DAYS, Visit};
 pub use engines::{CustomEngine, EngineList, SearchEngine, fill_template};
 pub use learner::LearnerScores;
+pub use library::{
+    ClearRange, HistoryQuery, HistorySort, When, group_by_day, group_by_site, local_midnight,
+};
 pub use page_text::{PAGE_TEXT_CAP, PageMatch};
 pub use ranker::{
     Candidate, Group, GroupKind, Limits, RankInput, Ranked, Ranker, Ranking, SiteSearchState,
