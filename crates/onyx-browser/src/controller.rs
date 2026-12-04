@@ -50,7 +50,6 @@ pub struct Controller {
     store: Option<TabStore>,
     prefs: Prefs,
     /// Who opened a link-opened tab; memory only.
-    #[allow(dead_code)] // read by the link-opened tab behaviours in the next commit
     openers: HashMap<Uuid, Uuid>,
     /// The space shown before the current one, for landing back after an undo.
     last_space: Option<Uuid>,
@@ -437,11 +436,16 @@ impl Controller {
 
     /// The most recently selected live tab in a space.
     fn last_active_tab(&self, space: Uuid) -> Option<Uuid> {
+        self.last_active_tab_except(space, None)
+    }
+
+    fn last_active_tab_except(&self, space: Uuid, except: Option<Uuid>) -> Option<Uuid> {
         let stamps = self.device.last_active.as_ref()?;
         stamps
             .iter()
             .filter(|&(&id, _)| {
-                self.tree.item(id).is_some_and(|i| !i.is_folder())
+                Some(id) != except
+                    && self.tree.item(id).is_some_and(|i| !i.is_folder())
                     && self.tree.space_id_of(id) == Some(space)
             })
             .max_by(|a, b| a.1.total_cmp(b.1))
