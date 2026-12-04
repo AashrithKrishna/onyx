@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Onyx spike extension",
+  "version": "1.0",
+  "permissions": ["storage"],
+  "host_permissions": ["https://example.com/*"],
+  "content_scripts": [
+    { "matches": ["https://example.com/*"], "js": ["content.js"], "run_at": "document_end" }
+  ]
+}

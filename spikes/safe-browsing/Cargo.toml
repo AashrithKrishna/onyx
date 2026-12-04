@@ -1,0 +1,17 @@
+[package]
+name = "spike-safe-browsing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+onyx-engine = { path = "../../crates/onyx-engine" }
+onyx-engine-webkit = { path = "../../crates/onyx-engine-webkit" }
+url = "2"
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", features = ["block2"] }
+objc2-app-kit = { version = "=0.3.2", features = ["block2"] }
+objc2-web-kit = { version = "=0.3.2", features = ["block2"] }
+block2 = "0.6"
+dispatch2 = "0.3"
