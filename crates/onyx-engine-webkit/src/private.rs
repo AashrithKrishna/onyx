@@ -1,6 +1,7 @@
 //! The only place private WebKit selectors are called. Each call is guarded
 //! by `respondsToSelector:` and is a no-op (or `None`) when the selector is missing.
 
+use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol};
 use objc2::{msg_send, sel};
 use objc2_foundation::NSString;
@@ -141,9 +142,38 @@ fn send_autoplay(obj: &NSObject, value: isize) {
     }
 }
 
+/// Opens the Web Inspector for `view`; `false` where WebKit lacks the private selectors.
+pub fn show_inspector(view: &WKWebView) -> bool {
+    show_inspector_of(view)
+}
+
+fn show_inspector_of(obj: &NSObject) -> bool {
+    if !obj.respondsToSelector(sel!(_inspector)) {
+        return false;
+    }
+    // SAFETY: guarded by respondsToSelector; `_inspector` takes no arguments and returns an
+    // optional `_WKInspector` object (unretained getter, retained by the Retained wrapper).
+    let inspector: Option<Retained<NSObject>> = unsafe { msg_send![obj, _inspector] };
+    let Some(inspector) = inspector else {
+        return false;
+    };
+    if !inspector.respondsToSelector(sel!(show)) {
+        return false;
+    }
+    // SAFETY: guarded by respondsToSelector; `-[_WKInspector show]` takes no arguments and
+    // returns void.
+    let () = unsafe { msg_send![&*inspector, show] };
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_inspector_selector_is_a_no_op() {
+        assert!(!show_inspector_of(&NSObject::new()));
+    }
 
     #[test]
     fn autoplay_policy_values() {

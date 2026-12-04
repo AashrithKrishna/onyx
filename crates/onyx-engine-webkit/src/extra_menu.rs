@@ -1,0 +1,124 @@
+//! Items a host adds to a page's context menu: "Look it up" (with selected text) and
+//! "Translate page". The host sets one handler; this file only draws the items and reports the
+//! choice, so the engine knows nothing about what they do.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use block2::RcBlock;
+use objc2::Message;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2_app_kit::{NSMenu, NSMenuItem, NSUserInterfaceItemIdentification};
+use objc2_foundation::{NSError, NSString};
+use objc2_web_kit::WKWebView;
+use onyx_engine::link::search_text;
+
+use crate::menu::OnyxWebView;
+
+/// WebKit's public `WKMenuItemIdentifierSearchWeb` value (present only with selected text).
+const SEARCH_WEB: &str = "WKMenuItemIdentifierSearchWeb";
+/// Past the link items' tags (1 to 5).
+const TAG_LOOKUP: isize = 6;
+const TAG_TRANSLATE: isize = 7;
+
+/// What the person chose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuChoice {
+    /// Selected text, trimmed, at most 1,000 characters, never empty.
+    LookUp(String),
+    TranslatePage,
+}
+
+type Handler = Rc<dyn Fn(MenuChoice, &WKWebView)>;
+
+thread_local! {
+    static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
+}
+
+/// Adds the items to every page's context menu and sends the choice to `handler`.
+pub fn set_handler(handler: Handler) {
+    HANDLER.with(|h| *h.borrow_mut() = Some(handler));
+}
+
+fn handler() -> Option<Handler> {
+    HANDLER.with(|h| h.borrow().clone())
+}
+
+fn item(view: &OnyxWebView, title: &str, tag: isize) -> Retained<NSMenuItem> {
+    let mtm = MainThreadMarker::from(view);
+    // SAFETY: `onyxMenuAction:` is implemented by `OnyxWebView`; the target is this view, which
+    // outlives its own context menu.
+    unsafe {
+        let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            Some(sel!(onyxMenuAction:)),
+            &NSString::new(),
+        );
+        item.setTarget(Some(view as &AnyObject));
+        item.setTag(tag);
+        item
+    }
+}
+
+pub(crate) fn add_items(view: &OnyxWebView, menu: &NSMenu) {
+    if handler().is_none() {
+        return;
+    }
+    let search = menu
+        .itemArray()
+        .iter()
+        .find(|i| i.identifier().is_some_and(|s| s.to_string() == SEARCH_WEB));
+    if let Some(search) = search {
+        let at = menu.indexOfItem(&search);
+        menu.insertItem_atIndex(&item(view, "Look it up", TAG_LOOKUP), at + 1);
+    }
+    menu.addItem(&NSMenuItem::separatorItem(MainThreadMarker::from(view)));
+    menu.addItem(&item(view, "Translate page", TAG_TRANSLATE));
+}
+
+/// True when `tag` was one of ours (and so is handled).
+pub(crate) fn handle(view: &OnyxWebView, tag: isize) -> bool {
+    let Some(handler) = handler() else {
+        return false;
+    };
+    match tag {
+        TAG_TRANSLATE => handler(MenuChoice::TranslatePage, view),
+        TAG_LOOKUP => {
+            let me = view.retain();
+            let block = RcBlock::new(move |result: *mut AnyObject, _err: *mut NSError| {
+                // SAFETY: WebKit passes the script's result (an NSString here) or nil.
+                let text = unsafe { result.as_ref() }
+                    .and_then(|o| o.downcast_ref::<NSString>())
+                    .map(|s| s.to_string());
+                if let Some(t) = text.as_deref().and_then(search_text) {
+                    handler(MenuChoice::LookUp(t), &me);
+                }
+            });
+            // SAFETY: the block is retained by WebKit until it runs on the main thread.
+            unsafe {
+                view.evaluateJavaScript_completionHandler(
+                    &NSString::from_str("getSelection().toString()"),
+                    Some(&block),
+                )
+            };
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tags_do_not_collide_with_the_link_items() {
+        for t in [TAG_LOOKUP, TAG_TRANSLATE] {
+            assert!(t > 5, "tags 1 to 5 belong to menu.rs");
+        }
+        assert_ne!(TAG_LOOKUP, TAG_TRANSLATE);
+    }
+}
