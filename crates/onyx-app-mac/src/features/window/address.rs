@@ -3,7 +3,9 @@
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSFontAttributeName, NSTextField};
+use objc2_app_kit::{
+    NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSTextField,
+};
 use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSString,
     ns_string,
@@ -11,6 +13,8 @@ use objc2_foundation::{
 use onyx_core::url_input::{Navigation, RefusalReason, display, interpret};
 use onyx_engine::PageView;
 
+use super::look;
+use super::theme_look::Tone;
 use super::{Browser, SEARCH_TEMPLATE, browser};
 
 pub(crate) const FIELD_SIZE: f64 = 13.0;
@@ -79,15 +83,28 @@ impl Browser {
         self.field.setAttributedStringValue(&text);
     }
 
+    /// The registrable domain bold in full ink; the rest in the secondary ink.
     fn styled(&self, s: &str, bold: bool) -> Retained<NSAttributedString> {
         let font = self.cx.typography.font(FIELD_SIZE, bold);
-        let font: &AnyObject = &font;
-        // SAFETY: NSFontAttributeName is an immutable extern static.
-        let key = unsafe { NSFontAttributeName };
-        let attrs = NSDictionary::from_slices(&[key], &[font]);
-        // SAFETY: the attributes dictionary maps an attribute name to an NSFont, as required.
-        unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(s), &attrs) }
+        let ink = look::color(if bold { Tone::Ink } else { Tone::Ink2 });
+        colored(s, &font, &ink)
     }
+
+    /// Brighter pill while the field is editing.
+    fn set_editing(&self, editing: bool) {
+        let tone = if editing { Tone::Glass2 } else { Tone::Glass };
+        self.pill.setFillColor(&look::color(tone));
+    }
+}
+
+/// `s` in `font` and `color`.
+pub(crate) fn colored(s: &str, font: &NSFont, color: &NSColor) -> Retained<NSAttributedString> {
+    let (font, color): (&AnyObject, &AnyObject) = (font, color);
+    // SAFETY: the attribute names are immutable extern statics.
+    let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+    let attrs = NSDictionary::from_slices(&keys, &[font, color]);
+    // SAFETY: the dictionary maps each attribute name to the type it requires (NSFont, NSColor).
+    unsafe { NSAttributedString::new_with_attributes(&NSString::from_str(s), &attrs) }
 }
 
 define_class!(
@@ -101,8 +118,11 @@ define_class!(
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
             // A pending new tab starts from an empty field.
-            if let Some(b) = browser().filter(|b| !b.new_tab.get()) {
-                b.show_full();
+            if let Some(b) = browser() {
+                b.set_editing(true);
+                if !b.new_tab.get() {
+                    b.show_full();
+                }
             }
             // SAFETY: forwards to NSTextField's implementation.
             unsafe { msg_send![super(self), becomeFirstResponder] }
@@ -114,6 +134,7 @@ define_class!(
             let () = unsafe { msg_send![super(self), textDidEndEditing: notification] };
             if let Some(b) = browser() {
                 b.new_tab.set(false);
+                b.set_editing(false);
                 b.show_display();
             }
         }

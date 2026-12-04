@@ -55,7 +55,8 @@ pub trait Feature: Sync {
         Vec::new()
     }
 
-    /// Toolbar items as (unique id, view), placed after the address field.
+    /// Toolbar items as (unique id, view). There is no toolbar: they sit in the sidebar's top
+    /// row, after reload.
     fn toolbar_items(&self, _cx: &AppContext) -> Vec<(&'static str, Retained<NSView>)> {
         Vec::new()
     }

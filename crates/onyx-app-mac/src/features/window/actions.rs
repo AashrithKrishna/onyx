@@ -1,21 +1,17 @@
-//! `Actions`: target for buttons, the address field and menu items; also the toolbar delegate.
+//! `Actions`: target for buttons, the address field and menu items.
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{
-    NSMenuItem, NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier,
-};
-use objc2_foundation::{NSArray, NSString};
+use objc2_app_kit::{NSAnimatablePropertyContainer, NSMenuItem};
+use objc2_foundation::NSString;
 use onyx_browser::Controller;
 use onyx_engine::PageView;
 
 use super::browser;
 
-const TOOLBAR_ITEMS: [&str; 4] = ["back", "forward", "reload", "address"];
-
 define_class!(
-    /// Target for buttons, the address field and menu items; also the toolbar delegate.
+    /// Target for buttons, the address field and menu items.
     // SAFETY: NSObject has no subclassing requirements and this class has no Drop.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -24,34 +20,6 @@ define_class!(
 
     // SAFETY: NSObjectProtocol has no extra requirements.
     unsafe impl NSObjectProtocol for Actions {}
-
-    // SAFETY: the method signatures match NSToolbarDelegate.
-    unsafe impl NSToolbarDelegate for Actions {
-        #[unsafe(method_id(toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:))]
-        fn toolbar_item(
-            &self,
-            _toolbar: &NSToolbar,
-            id: &NSToolbarItemIdentifier,
-            _flag: bool,
-        ) -> Option<Retained<NSToolbarItem>> {
-            let view = browser().and_then(|b| b.toolbar_view(&id.to_string()));
-            view.map(|view| {
-                let item = NSToolbarItem::initWithItemIdentifier(NSToolbarItem::alloc(self.mtm()), id);
-                item.setView(Some(&view));
-                item
-            })
-        }
-
-        #[unsafe(method_id(toolbarDefaultItemIdentifiers:))]
-        fn default_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
-            toolbar_ids()
-        }
-
-        #[unsafe(method_id(toolbarAllowedItemIdentifiers:))]
-        fn allowed_items(&self, _toolbar: &NSToolbar) -> Retained<NSArray<NSToolbarItemIdentifier>> {
-            toolbar_ids()
-        }
-    }
 
     impl Actions {
         #[unsafe(method(goBack:))]
@@ -128,10 +96,10 @@ define_class!(
         }
 
         #[unsafe(method(toggleSidebar:))]
-        fn toggle_sidebar(&self, sender: Option<&AnyObject>) {
-            if let Some(b) = browser() {
-                // SAFETY: NSSplitViewController's own action; `sender` is the menu item or None.
-                unsafe { b.split.toggleSidebar(sender) };
+        fn toggle_sidebar(&self, _sender: Option<&AnyObject>) {
+            // The sidebar is a plain split item (no material), so collapse it by hand.
+            if let Some(side) = browser().and_then(|b| b.split.splitViewItems().firstObject()) {
+                side.animator().setCollapsed(!side.isCollapsed());
             }
         }
 
@@ -181,35 +149,5 @@ impl Actions {
         } else {
             let _ = tabs(&mut b.controller.borrow_mut());
         }
-    }
-}
-
-/// The built-in items, then each feature's.
-fn toolbar_ids() -> Retained<NSArray<NSToolbarItemIdentifier>> {
-    let extra: Vec<&'static str> = browser()
-        .map(|b| b.extra_toolbar.borrow().iter().map(|(id, _)| *id).collect())
-        .unwrap_or_default();
-    let ids: Vec<Retained<NSString>> = TOOLBAR_ITEMS
-        .iter()
-        .chain(&extra)
-        .map(|s| NSString::from_str(s))
-        .collect();
-    NSArray::from_retained_slice(&ids)
-}
-
-impl super::Browser {
-    fn toolbar_view(&self, id: &str) -> Option<Retained<objc2_app_kit::NSView>> {
-        Some(match id {
-            "back" => Retained::into_super(Retained::into_super(self.back.clone())),
-            "forward" => Retained::into_super(Retained::into_super(self.forward.clone())),
-            "reload" => Retained::into_super(Retained::into_super(self.reload.clone())),
-            "address" => Retained::into_super(Retained::into_super(Retained::into_super(
-                self.field.clone(),
-            ))),
-            _ => {
-                let extra = self.extra_toolbar.borrow();
-                return extra.iter().find(|(e, _)| *e == id).map(|(_, v)| v.clone());
-            }
-        })
     }
 }

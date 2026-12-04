@@ -45,6 +45,16 @@ impl Typography {
             (None, true) => NSFont::boldSystemFontOfSize(size),
         }
     }
+
+    /// Medium weight (headings); a custom family falls back to its regular face.
+    pub fn medium(&self, size: f64) -> Retained<NSFont> {
+        if self.family == "system" {
+            // SAFETY: NSFontWeightMedium is an immutable extern static.
+            NSFont::systemFontOfSize_weight(size, unsafe { objc2_app_kit::NSFontWeightMedium })
+        } else {
+            self.font(size, false)
+        }
+    }
 }
 
 /// Handed to every [`crate::features::Feature`] hook. Lives as long as the browser window.
