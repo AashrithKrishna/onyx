@@ -6,6 +6,9 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+mod web_fonts;
+pub use web_fonts::WebFonts;
+
 /// Something a page reports to its host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageEvent {
@@ -157,6 +160,8 @@ pub trait PageView {
     fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {
         done(None)
     }
+    /// The fonts for text the page does not style itself. The default ignores them.
+    fn set_web_fonts(&self, _fonts: &WebFonts) {}
 }
 
 #[cfg(test)]
@@ -166,6 +171,23 @@ mod tests {
 
     struct Plain;
     impl PageHost for Plain {}
+
+    struct Stub;
+    impl PageView for Stub {
+        fn load(&self, _: &url::Url) {}
+        fn go_back(&self) {}
+        fn go_forward(&self) {}
+        fn reload(&self) {}
+        fn current_url(&self) -> Option<url::Url> {
+            None
+        }
+        fn set_event_sink(&self, _: Box<dyn Fn(PageEvent)>) {}
+    }
+
+    #[test]
+    fn page_view_default_set_web_fonts_is_noop() {
+        Stub.set_web_fonts(&WebFonts::default());
+    }
 
     #[test]
     fn host_defaults_are_safe() {

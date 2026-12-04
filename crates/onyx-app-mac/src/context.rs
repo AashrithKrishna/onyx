@@ -6,54 +6,129 @@ use std::rc::Rc;
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSFont, NSFontManager, NSFontTraitMask, NSView, NSWindow};
+use objc2_app_kit::{
+    NSControl, NSFont, NSFontManager, NSFontTraitMask, NSUserInterfaceItemIdentification, NSView,
+    NSWindow,
+};
 use objc2_foundation::NSString;
 use onyx_browser::Controller;
+use onyx_core::fonts::{FontChoice, FontSettings, Role, WebFontSettings, clamp_scale};
 use onyx_settings::Registry as Settings;
 
-/// Interface fonts, from the `ui.font` setting. Step 10's font picker changes this setting.
-pub struct Typography {
-    family: String,
+/// Interface fonts, from `ui.font` and the `fonts.*` settings. The settings live in one
+/// thread-wide slot, so every window's `Typography` is live: the fonts feature swaps them with
+/// [`Typography::set_settings`] and restyles the views already built.
+pub struct Typography;
+
+thread_local! {
+    static FONTS: RefCell<FontSettings> = RefCell::new(FontSettings::default());
+}
+
+/// Identifiers that give a text view a font role other than the interface font.
+pub const ROLE_IDS: [(&str, Role); 3] = [
+    ("onyx.font.tab_title", Role::TabTitle),
+    ("onyx.font.url_bar", Role::UrlBar),
+    ("onyx.font.heading", Role::Heading),
+];
+
+/// `FontSettings` from the registry; a key that is not registered keeps its default.
+pub fn font_settings(settings: &Settings) -> FontSettings {
+    let text = |k: &str| {
+        settings
+            .value_json(k)
+            .and_then(|v| v.as_str().map(FontChoice::parse))
+    };
+    let num = |k: &str| settings.value_json(k).and_then(|v| v.as_f64());
+    let d = FontSettings::default();
+    let web = WebFontSettings {
+        standard: text("fonts.web.standard").unwrap_or(d.web.standard.clone()),
+        serif: text("fonts.web.serif").unwrap_or(d.web.serif.clone()),
+        sans: text("fonts.web.sans").unwrap_or(d.web.sans.clone()),
+        fixed: text("fonts.web.fixed").unwrap_or(d.web.fixed.clone()),
+        minimum_size: num("fonts.web.minimum_size").map_or(d.web.minimum_size, |n| n as u32),
+        default_size: num("fonts.web.default_size").map_or(d.web.default_size, |n| n as u32),
+        fixed_size: num("fonts.web.fixed_size").map_or(d.web.fixed_size, |n| n as u32),
+    };
+    FontSettings {
+        ui: text("ui.font").unwrap_or(d.ui),
+        tab_titles: text("fonts.tab_titles").unwrap_or(d.tab_titles),
+        url_bar: text("fonts.url_bar").unwrap_or(d.url_bar),
+        headings: text("fonts.headings").unwrap_or(d.headings),
+        scale: clamp_scale(num("fonts.scale").map_or(1.0, |n| n as f32)),
+        web: onyx_core::fonts::clamp_web(&web),
+    }
 }
 
 impl Typography {
-    /// Registers `ui.font`, then reads it from the saved settings `json`.
+    /// Registers `ui.font`, then reads it and every `fonts.*` key from the saved settings.
     pub fn from_settings(settings: &mut Settings, json: &serde_json::Value) -> Self {
-        let key = settings.register(
+        settings.register(
             "ui.font",
             "system".to_string(),
             "Interface font",
             &["font", "typeface"],
         );
         settings.load_json(json);
-        Self {
-            family: settings.get(&key),
-        }
+        let s = font_settings(settings);
+        FONTS.with(|f| *f.borrow_mut() = s);
+        Self
     }
 
+    pub fn settings(&self) -> FontSettings {
+        FONTS.with(|f| f.borrow().clone())
+    }
+
+    /// Swaps the live settings and returns the old ones (the caller restyles).
+    pub fn set_settings(&self, new: FontSettings) -> FontSettings {
+        FONTS.with(|f| std::mem::replace(&mut *f.borrow_mut(), new))
+    }
+
+    /// The interface font.
     pub fn font(&self, size: f64, bold: bool) -> Retained<NSFont> {
-        let custom = (self.family != "system")
-            .then(|| NSFont::fontWithName_size(&NSString::from_str(&self.family), size))
-            .flatten();
-        match (custom, bold) {
-            (Some(f), false) => f,
-            (Some(f), true) => {
-                NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"))
-                    .convertFont_toHaveTrait(&f, NSFontTraitMask::BoldFontMask)
-            }
-            (None, false) => NSFont::systemFontOfSize(size),
-            (None, true) => NSFont::boldSystemFontOfSize(size),
+        self.font_for(Role::Ui, size, bold)
+    }
+
+    /// The role's font at `size` times the scale; an unavailable family is the system font.
+    pub fn font_for(&self, role: Role, size: f64, bold: bool) -> Retained<NSFont> {
+        let s = self.settings();
+        resolve_font(s.choice(role), s.scaled(size), bold)
+    }
+
+    /// Sets `view`'s font for `role` and tags it so a restyle keeps the role.
+    pub fn set_role_font(&self, view: &NSControl, role: Role, size: f64, bold: bool) {
+        if let Some((id, _)) = ROLE_IDS.iter().find(|(_, r)| *r == role) {
+            view.setIdentifier(Some(&NSString::from_str(id)));
         }
+        view.setFont(Some(&self.font_for(role, size, bold)));
     }
 
     /// Medium weight (headings); a custom family falls back to its regular face.
     pub fn medium(&self, size: f64) -> Retained<NSFont> {
-        if self.family == "system" {
+        let s = self.settings();
+        if *s.choice(Role::Heading) == FontChoice::System {
             // SAFETY: NSFontWeightMedium is an immutable extern static.
-            NSFont::systemFontOfSize_weight(size, unsafe { objc2_app_kit::NSFontWeightMedium })
+            NSFont::systemFontOfSize_weight(s.scaled(size), unsafe {
+                objc2_app_kit::NSFontWeightMedium
+            })
         } else {
-            self.font(size, false)
+            self.font_for(Role::Heading, size, false)
         }
+    }
+}
+
+/// `choice` at `size`; a family that is not installed or registered is the system font.
+pub fn resolve_font(choice: &FontChoice, size: f64, bold: bool) -> Retained<NSFont> {
+    let custom = choice
+        .family()
+        .and_then(|f| NSFont::fontWithName_size(&NSString::from_str(f), size));
+    match (custom, bold) {
+        (Some(f), false) => f,
+        (Some(f), true) => {
+            NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"))
+                .convertFont_toHaveTrait(&f, NSFontTraitMask::BoldFontMask)
+        }
+        (None, false) => NSFont::systemFontOfSize(size),
+        (None, true) => NSFont::boldSystemFontOfSize(size),
     }
 }
 
@@ -83,4 +158,29 @@ pub fn context() -> Option<Rc<AppContext>> {
 
 pub(crate) fn set_context(cx: Rc<AppContext>) {
     CONTEXT.with(|c| *c.borrow_mut() = Some(cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_settings_read_every_key_and_default_the_rest() {
+        let mut r = Settings::default();
+        onyx_settings::unowned::register_unowned(&mut r);
+        r.register("ui.font", "system".to_string(), "Interface font", &[]);
+        assert_eq!(font_settings(&r), FontSettings::default());
+        r.set_json("ui.font", "Inter".into()).unwrap();
+        r.set_json("fonts.url_bar", "Menlo".into()).unwrap();
+        r.set_json("fonts.scale", 3.0.into()).unwrap();
+        r.set_json("fonts.web.default_size", 99.into()).unwrap();
+        let s = font_settings(&r);
+        assert_eq!(
+            s.choice(Role::TabTitle),
+            &FontChoice::Family("Inter".into())
+        );
+        assert_eq!(s.choice(Role::UrlBar), &FontChoice::Family("Menlo".into()));
+        assert_eq!(s.scale, 1.4);
+        assert_eq!(s.web.default_size, 32);
+    }
 }

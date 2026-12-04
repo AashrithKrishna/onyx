@@ -46,7 +46,7 @@ pub fn apply_preset(r: &mut Registry, id: PresetId) -> ApplyReport {
     }
     let mut report = ApplyReport::default();
     for (k, v) in values(id) {
-        if r.set_json(k, v) {
+        if r.set_json(k, v).is_ok() {
             report.applied.push(k);
         } else {
             report.not_registered.push(k);
@@ -59,7 +59,7 @@ pub fn apply_preset(r: &mut Registry, id: PresetId) -> ApplyReport {
 pub fn apply_missing(r: &mut Registry, chosen: PresetId) -> usize {
     let mut n = 0;
     for (k, v) in values(chosen) {
-        if !r.is_set(k) && r.set_json(k, v) {
+        if !r.is_set(k) && r.set_json(k, v).is_ok() {
             n += 1;
         }
     }
@@ -104,7 +104,7 @@ mod tests {
     #[test]
     fn apply_missing_skips_explicitly_set_keys() {
         let mut r = registry();
-        r.set_json("tabs.sleep.mode", json!("standard"));
+        r.set_json("tabs.sleep.mode", json!("standard")).unwrap();
         r.register("layout.compact.sidebar", false, "Compact sidebar", &[]);
         let n = apply_missing(&mut r, PresetId::Calm);
         // tabs.switcher.card and layout.compact.sidebar; layout.compact.toolbar is unregistered.

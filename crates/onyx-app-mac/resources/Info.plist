@@ -15,6 +15,7 @@
   <key>NSPrincipalClass</key><string>OnyxApplication</string>
   <key>NSCameraUsageDescription</key><string>Onyx needs access when a site you allow asks to use it.</string>
   <key>NSMicrophoneUsageDescription</key><string>Onyx needs access when a site you allow asks to use it.</string>
+  <key>NSDockTilePlugIn</key><string>OnyxDock.docktileplugin</string>
   <key>CFBundleURLTypes</key>
   <array><dict>
     <key>CFBundleURLName</key><string>Onyx command</string>

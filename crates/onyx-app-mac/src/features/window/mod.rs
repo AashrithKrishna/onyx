@@ -199,7 +199,7 @@ impl Browser {
         forward.setEnabled(false);
 
         let field = AddressField::new(mtm);
-        field.setFont(Some(&typography.font(FIELD_SIZE, false)));
+        typography.set_role_font(&field, onyx_core::fonts::Role::UrlBar, FIELD_SIZE, false);
         field.setBordered(false);
         field.setDrawsBackground(false);
         field.setTextColor(Some(&look::color(Tone::Ink)));
@@ -207,7 +207,7 @@ impl Browser {
         field.setFocusRingType(NSFocusRingType::None);
         field.setPlaceholderAttributedString(Some(&address::colored(
             "Search or enter address",
-            &typography.font(FIELD_SIZE, false),
+            &typography.font_for(onyx_core::fonts::Role::UrlBar, FIELD_SIZE, false),
             &look::color(Tone::Ink3),
         )));
         field.setAccessibilityLabel(Some(ns_string!("Address")));

@@ -152,7 +152,8 @@ impl Welcome {
                     .cx
                     .settings
                     .borrow_mut()
-                    .set_json("ui.font", f.family().into());
+                    .set_json("ui.font", f.family().into())
+                    .is_ok();
                 if ok {
                     super::save_settings(&self.cx, &[]);
                 }

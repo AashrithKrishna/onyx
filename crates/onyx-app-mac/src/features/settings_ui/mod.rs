@@ -1,15 +1,135 @@
-//! Step 10: settings window, fonts, theme files and app icons.
-//! Plan: `docs/superpowers/plans/ (step 10 plan, not written yet)`.
-//!
-//! Stub: build this step here, inside `features/settings_ui/` only (see `features/mod.rs`).
+//! Step 10: the Settings window. Plan: `docs/superpowers/plans/2026-12-05-onyx-step-10.md`.
+
+pub mod model;
+pub mod pages;
+pub mod shortcuts;
+pub mod window;
+
+use std::path::PathBuf;
+
+use objc2_app_kit::NSEventModifierFlags;
+use onyx_settings::Registry as Settings;
+
+pub use model::contribute;
 
 use crate::context::AppContext;
-use crate::features::Feature;
+use crate::features::{FEATURES, Feature, MenuItem};
 
 pub struct SettingsUi;
 
 pub static FEATURE: SettingsUi = SettingsUi;
 
-impl Feature for SettingsUi {
-    fn install(&self, _cx: &AppContext) {}
+const OPEN: &str = "settings.open";
+
+/// A resource: `Contents/Resources/<bundled>` inside Onyx.app, else the source tree's
+/// `crates/onyx-app-mac/resources/<source>` (a `cargo run` build).
+pub fn resource(bundled: &str, source: &str) -> PathBuf {
+    let in_bundle = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources")))
+        .filter(|r| r.is_dir());
+    match in_bundle {
+        Some(r) => r.join(bundled),
+        None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join(source),
+    }
 }
+
+/// Whether `cx` is the normal window's context, the one Settings edits. `install` runs once
+/// per window; page bodies are contributed only for this one.
+pub fn is_main(cx: &AppContext) -> bool {
+    crate::context::context().is_some_and(|c| std::ptr::eq(&*c, cx))
+}
+
+/// Sends `action` to every feature (a notification, unlike `dispatch_action`, which stops at
+/// the first feature that handles it).
+pub fn broadcast(cx: &AppContext, action: &str) {
+    for f in FEATURES {
+        f.on_action(cx, action);
+    }
+}
+
+/// Writes `key` from code outside the window (a page body), saves and tells every feature.
+pub fn set(cx: &AppContext, key: &str, v: serde_json::Value) -> bool {
+    let ok = cx.settings.borrow_mut().set_json(key, v).is_ok();
+    if ok {
+        window::changed(cx, key);
+    }
+    ok
+}
+
+impl Feature for SettingsUi {
+    fn register_settings(&self, settings: &mut Settings) {
+        onyx_settings::unowned::register_unowned(settings);
+    }
+
+    fn install(&self, cx: &AppContext) {
+        if is_main(cx) {
+            pages::contribute_all();
+            pages::apply_appearance(cx);
+            // The main menu is set right after the window opens.
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                if let Some(cx) = crate::context::context() {
+                    shortcuts::after_menu(&cx);
+                }
+            });
+        }
+        // Debug builds: `ONYX_DEBUG_SETTINGS=<key>` opens Settings on that key after launch
+        // (`settings.open` for the first tab), for checking the window without input.
+        #[cfg(debug_assertions)]
+        if let Ok(what) = std::env::var("ONYX_DEBUG_SETTINGS") {
+            let _ = dispatch2::DispatchQueue::main().after(
+                dispatch2::DispatchTime::try_from(std::time::Duration::from_secs(2))
+                    .expect("a short delay"),
+                move || {
+                    if let Some(cx) = crate::context::context() {
+                        let action = if what.contains('.') && what != OPEN {
+                            format!("settings.open:{what}")
+                        } else {
+                            OPEN.to_string()
+                        };
+                        crate::features::dispatch_action(&cx, &action);
+                    }
+                },
+            );
+        }
+    }
+
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        vec![MenuItem {
+            menu: "Onyx",
+            title: "Settings…".into(),
+            key: ",".into(),
+            modifiers: NSEventModifierFlags::Command,
+            action: OPEN,
+        }]
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action == OPEN {
+            window::open(cx);
+            return true;
+        }
+        if let Some(key) = model::deep_link(action) {
+            window::open_at(key);
+            return true;
+        }
+        if action == "settings.changed:ui.appearance" {
+            pages::apply_appearance(cx);
+        }
+        if action.starts_with("settings.changed:") || action == "fonts.changed" {
+            window::refresh();
+        }
+        false
+    }
+
+    fn on_event(&self, cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        shortcuts::on_event(cx, event)
+    }
+
+    fn on_quit(&self, _cx: &AppContext) {
+        window::save_now();
+    }
+}
+

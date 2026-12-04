@@ -1,0 +1,573 @@
+//! The Shortcuts page: every action with its binding, a recorder to change it, conflict and
+//! reserved-key checks, and `shortcuts.json` for the user's overrides. A new binding is applied
+//! to the menu item that carries the old one, so it works at once.
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSButton, NSEvent,
+    NSEventModifierFlags, NSEventType, NSLayoutAttribute, NSMenu, NSMenuItem, NSStackView, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView,
+};
+use objc2_foundation::NSString;
+use onyx_core::shortcuts::{Action, Binding, LEFT_ARROW, RIGHT_ARROW, Registry};
+use serde_json::{Map, Value};
+
+use crate::context::{AppContext, Typography};
+
+/// No key: the action has no shortcut.
+pub const NONE: Binding = Binding {
+    key: '\0',
+    cmd: false,
+    opt: false,
+    ctrl: false,
+    shift: false,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// macOS keeps these: Cmd-Q, Cmd-H, Cmd-Space, Cmd-Tab.
+    Reserved,
+    /// Already used by this action.
+    Taken(Action),
+    /// A shortcut needs Command or Control (Option alone types characters).
+    NeedsModifier,
+}
+
+pub fn label(a: Action) -> &'static str {
+    use Action::*;
+    match a {
+        FocusAddress => "Focus the address bar",
+        Back => "Back",
+        Forward => "Forward",
+        Reload => "Reload",
+        NewTab => "New tab",
+        CloseTab => "Close tab",
+        ReopenClosed => "Reopen closed tab",
+        Undo => "Undo",
+        Redo => "Redo",
+        ToggleSidebar => "Show or hide the sidebar",
+        CloseWindow => "Close window",
+        SwitcherNext => "Next tab (switcher)",
+        SwitcherPrevious => "Previous tab (switcher)",
+        NextSpace => "Next space",
+        PreviousSpace => "Previous space",
+        ShowMemoryHungry => "Show memory-hungry tabs",
+        NewSpace => "New space",
+        NewPrivateWindow => "New private window",
+        ToggleLibrary => "Show or hide the Library",
+    }
+}
+
+fn reserved(b: &Binding) -> bool {
+    let only_cmd = b.cmd && !b.opt && !b.ctrl && !b.shift;
+    only_cmd && matches!(b.key.to_ascii_lowercase(), 'q' | 'h' | ' ' | '\t')
+}
+
+/// Checks `b` for `action`: refused when reserved, modifier-less or taken by another action.
+pub fn check(reg: &Registry, action: Action, b: Binding) -> Result<(), Refusal> {
+    if b == NONE {
+        return Ok(());
+    }
+    if reserved(&b) {
+        return Err(Refusal::Reserved);
+    }
+    if !b.cmd && !b.ctrl {
+        return Err(Refusal::NeedsModifier);
+    }
+    match reg.bindings().iter().find(|(a, x)| *a != action && *x == b) {
+        Some((other, _)) => Err(Refusal::Taken(*other)),
+        None => Ok(()),
+    }
+}
+
+/// Binds `b` to `action`; the action that had it is left with no shortcut.
+pub fn replace(reg: &mut Registry, action: Action, b: Binding) {
+    let others: Vec<Action> = reg
+        .bindings()
+        .iter()
+        .filter(|(a, x)| *a != action && *x == b)
+        .map(|(a, _)| *a)
+        .collect();
+    for o in others {
+        reg.bind(o, NONE);
+    }
+    reg.bind(action, b);
+}
+
+/// "⌃⌥⇧⌘T", or "None".
+pub fn text(b: &Binding) -> String {
+    if *b == NONE {
+        return "None".into();
+    }
+    let mut s = String::new();
+    for (on, sym) in [(b.ctrl, '⌃'), (b.opt, '⌥'), (b.shift, '⇧'), (b.cmd, '⌘')] {
+        if on {
+            s.push(sym);
+        }
+    }
+    match b.key {
+        '\t' => s.push_str("Tab"),
+        ' ' => s.push_str("Space"),
+        LEFT_ARROW => s.push('←'),
+        RIGHT_ARROW => s.push('→'),
+        k => s.extend(k.to_uppercase()),
+    }
+    s
+}
+
+/// The saved form: "cmd+shift+t", "" for none.
+pub fn encode(b: &Binding) -> String {
+    if *b == NONE {
+        return String::new();
+    }
+    let mut parts: Vec<String> = [(b.ctrl, "ctrl"), (b.opt, "opt"), (b.shift, "shift"), (b.cmd, "cmd")]
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, n)| (*n).to_string())
+        .collect();
+    parts.push(match b.key {
+        '\t' => "tab".into(),
+        ' ' => "space".into(),
+        LEFT_ARROW => "left".into(),
+        RIGHT_ARROW => "right".into(),
+        k => k.to_string(),
+    });
+    parts.join("+")
+}
+
+pub fn decode(s: &str) -> Option<Binding> {
+    if s.is_empty() {
+        return Some(NONE);
+    }
+    let mut b = NONE;
+    let mut parts: Vec<&str> = s.split('+').collect();
+    let key = parts.pop()?;
+    for p in parts {
+        match p {
+            "ctrl" => b.ctrl = true,
+            "opt" => b.opt = true,
+            "shift" => b.shift = true,
+            "cmd" => b.cmd = true,
+            _ => return None,
+        }
+    }
+    b.key = match key {
+        "tab" => '\t',
+        "space" => ' ',
+        "left" => LEFT_ARROW,
+        "right" => RIGHT_ARROW,
+        k if k.chars().count() == 1 => k.chars().next()?,
+        _ => return None,
+    };
+    Some(b)
+}
+
+fn all_actions() -> Vec<Action> {
+    Registry::defaults().bindings().iter().map(|(a, _)| *a).collect()
+}
+
+fn name(a: Action) -> String {
+    format!("{a:?}")
+}
+
+pub fn path(data: &Path) -> PathBuf {
+    data.join("shortcuts.json")
+}
+
+/// The overrides as JSON: only actions whose binding differs from the default.
+pub fn overrides(reg: &Registry) -> Value {
+    let defaults = Registry::defaults();
+    let mut out = Map::new();
+    for (a, b) in reg.bindings() {
+        if defaults.bindings().iter().any(|(d, db)| d == a && db != b) {
+            out.insert(name(*a), Value::from(encode(b)));
+        }
+    }
+    Value::Object(out)
+}
+
+/// The defaults with the saved overrides; unknown actions and bad bindings are skipped. A file
+/// that isn't JSON is moved to `shortcuts.json.bad` and the defaults load.
+pub fn load(data: &Path) -> Registry {
+    let mut reg = Registry::defaults();
+    let p = path(data);
+    let Ok(bytes) = std::fs::read(&p) else {
+        return reg;
+    };
+    let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&bytes) else {
+        let _ = std::fs::rename(&p, data.join("shortcuts.json.bad"));
+        return reg;
+    };
+    for a in all_actions() {
+        if let Some(b) = map.get(&name(a)).and_then(Value::as_str).and_then(decode) {
+            reg.bind(a, b);
+        }
+    }
+    reg
+}
+
+pub fn save(data: &Path, reg: &Registry) {
+    let bytes = serde_json::to_vec_pretty(&overrides(reg)).unwrap_or_default();
+    if let Err(e) = onyx_store::atomic::write(&path(data), &bytes) {
+        eprintln!("onyx: couldn't save shortcuts: {e}");
+    }
+}
+
+fn mask(b: &Binding) -> NSEventModifierFlags {
+    let mut m = NSEventModifierFlags::empty();
+    for (on, f) in [
+        (b.cmd, NSEventModifierFlags::Command),
+        (b.opt, NSEventModifierFlags::Option),
+        (b.ctrl, NSEventModifierFlags::Control),
+        (b.shift, NSEventModifierFlags::Shift),
+    ] {
+        if on {
+            m |= f;
+        }
+    }
+    m
+}
+
+thread_local! {
+    static REG: RefCell<Option<Registry>> = const { RefCell::new(None) };
+    static RECORDING: Cell<Option<Action>> = const { Cell::new(None) };
+    static BUTTONS: RefCell<Vec<(Action, Retained<NSButton>)>> = const { RefCell::new(Vec::new()) };
+    static TARGET: std::cell::OnceCell<Retained<Target>> = const { std::cell::OnceCell::new() };
+    /// Each action's menu item, found by its default key when the menu was built.
+    static ITEMS: RefCell<Vec<(Action, Retained<NSMenuItem>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn with_reg<R>(cx: &AppContext, f: impl FnOnce(&mut Registry) -> R) -> R {
+    REG.with(|r| {
+        let mut r = r.borrow_mut();
+        f(r.get_or_insert_with(|| load(&cx.data_dir)))
+    })
+}
+
+fn find_item(menu: &NSMenu, b: &Binding) -> Option<Retained<NSMenuItem>> {
+    for item in menu.itemArray().iter() {
+        if let Some(sub) = item.submenu()
+            && let Some(i) = find_item(&sub, b)
+        {
+            return Some(i);
+        }
+        if item.keyEquivalent().to_string() == b.key.to_string()
+            && item.keyEquivalentModifierMask() == mask(b)
+        {
+            return Some(item);
+        }
+    }
+    None
+}
+
+/// Gives every action's menu item its current binding. An action with no menu item (a key
+/// the app reads itself, like Ctrl-Tab) keeps its built-in key.
+fn apply(cx: &AppContext) {
+    let bindings = with_reg(cx, |reg| reg.bindings().to_vec());
+    ITEMS.with(|items| {
+        for (a, item) in items.borrow().iter() {
+            if let Some((_, b)) = bindings.iter().find(|(x, _)| x == a) {
+                let key = if *b == NONE { String::new() } else { b.key.to_string() };
+                item.setKeyEquivalent(&NSString::from_str(&key));
+                item.setKeyEquivalentModifierMask(mask(b));
+            }
+        }
+    });
+}
+
+/// Runs once the main menu exists: notes each action's menu item, then applies the saved
+/// overrides.
+pub fn after_menu(cx: &AppContext) {
+    let Some(menu) = NSApplication::sharedApplication(cx.mtm).mainMenu() else {
+        return;
+    };
+    let found: Vec<_> = Registry::defaults()
+        .bindings()
+        .iter()
+        .filter_map(|(a, b)| Some((*a, find_item(&menu, b)?)))
+        .collect();
+    ITEMS.with(|i| *i.borrow_mut() = found);
+    apply(cx);
+}
+
+fn set_binding(cx: &AppContext, action: Action, new: Binding) {
+    let mtm = cx.mtm;
+    match with_reg(cx, |reg| check(reg, action, new)) {
+        Err(Refusal::Reserved) => {
+            alert(mtm, "macOS uses this one.", None);
+            return refresh_buttons(cx);
+        }
+        Err(Refusal::NeedsModifier) => {
+            alert(mtm, "Use Command or Control in a shortcut.", None);
+            return refresh_buttons(cx);
+        }
+        Err(Refusal::Taken(other)) => {
+            let msg = format!("Already used by {}. Replace it?", label(other));
+            if !alert(mtm, &msg, Some("Replace")) {
+                return refresh_buttons(cx);
+            }
+        }
+        Ok(()) => {}
+    }
+    with_reg(cx, |reg| replace(reg, action, new));
+    saved(cx);
+}
+
+/// After a change: menus, file and buttons.
+fn saved(cx: &AppContext) {
+    apply(cx);
+    with_reg(cx, |reg| save(&cx.data_dir, reg));
+    refresh_buttons(cx);
+}
+
+fn alert(mtm: MainThreadMarker, msg: &str, confirm: Option<&str>) -> bool {
+    let a = NSAlert::new(mtm);
+    a.setMessageText(&NSString::from_str(msg));
+    if let Some(c) = confirm {
+        a.addButtonWithTitle(&NSString::from_str(c));
+        a.addButtonWithTitle(&NSString::from_str("Cancel"));
+    }
+    a.runModal() == NSAlertFirstButtonReturn
+}
+
+fn refresh_buttons(cx: &AppContext) {
+    let bindings = with_reg(cx, |reg| reg.bindings().to_vec());
+    BUTTONS.with(|b| {
+        for (a, button) in b.borrow().iter() {
+            if let Some((_, binding)) = bindings.iter().find(|(x, _)| x == a) {
+                let t = text(binding);
+                button.setTitle(&NSString::from_str(&t));
+                button.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+                    "{}, shortcut {t}",
+                    label(*a)
+                ))));
+            }
+        }
+    });
+}
+
+define_class!(
+    /// The recorder buttons and the reset buttons.
+    // SAFETY: NSObject may be subclassed; no ivars.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxShortcutsTarget"]
+    struct Target;
+
+    unsafe impl NSObjectProtocol for Target {}
+
+    impl Target {
+        #[unsafe(method(record:))]
+        fn record(&self, sender: &NSButton) {
+            let actions = all_actions();
+            let Some(a) = usize::try_from(sender.tag()).ok().and_then(|i| actions.get(i).copied())
+            else {
+                return;
+            };
+            RECORDING.set(Some(a));
+            sender.setTitle(&NSString::from_str("Press the new shortcut"));
+            sender.setAccessibilityLabel(Some(&NSString::from_str(
+                "Press the new shortcut. Escape cancels, Delete removes it.",
+            )));
+        }
+
+        #[unsafe(method(resetAll:))]
+        fn reset_all(&self, _sender: Option<&AnyObject>) {
+            let Some(cx) = crate::context::context() else { return };
+            REG.with(|r| *r.borrow_mut() = Some(Registry::defaults()));
+            saved(&cx);
+        }
+    }
+);
+
+fn target(mtm: MainThreadMarker) -> Retained<Target> {
+    TARGET.with(|t| {
+        t.get_or_init(|| {
+            // SAFETY: NSObject's `init`.
+            unsafe { msg_send![Target::alloc(mtm), init] }
+        })
+        .clone()
+    })
+}
+
+/// The binding a key press makes.
+fn binding_of(e: &NSEvent) -> Option<Binding> {
+    let chars = e.charactersIgnoringModifiers()?.to_string().to_lowercase();
+    let key = chars.chars().next()?;
+    let f = e.modifierFlags();
+    Some(Binding {
+        key,
+        cmd: f.contains(NSEventModifierFlags::Command),
+        opt: f.contains(NSEventModifierFlags::Option),
+        ctrl: f.contains(NSEventModifierFlags::Control),
+        shift: f.contains(NSEventModifierFlags::Shift),
+    })
+}
+
+/// While recording, the next key press becomes the shortcut. Escape cancels, Delete removes.
+pub fn on_event(cx: &AppContext, e: &NSEvent) -> bool {
+    let Some(action) = RECORDING.get() else {
+        return false;
+    };
+    if e.r#type() != NSEventType::KeyDown {
+        return false;
+    }
+    RECORDING.set(None);
+    match e.keyCode() {
+        53 => refresh_buttons(cx),
+        51 | 117 => set_binding(cx, action, NONE),
+        _ => match binding_of(e) {
+            Some(b) => set_binding(cx, action, b),
+            None => refresh_buttons(cx),
+        },
+    }
+    true
+}
+
+/// The page body.
+pub fn body(cx: &AppContext) -> Retained<NSView> {
+    let mtm = cx.mtm;
+    let t = target(mtm);
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(NSLayoutAttribute::Leading);
+    let note = NSTextField::wrappingLabelWithString(
+        &NSString::from_str("Click a shortcut, then press the new keys."),
+        mtm,
+    );
+    note.setFont(Some(&Typography.font(11.0, false)));
+    stack.addArrangedSubview(&note);
+    let mut buttons = Vec::new();
+    for (i, a) in all_actions().into_iter().enumerate() {
+        let row = NSStackView::new(mtm);
+        row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        let l = NSTextField::labelWithString(&NSString::from_str(label(a)), mtm);
+        l.setFont(Some(&Typography.font(13.0, false)));
+        l.widthAnchor().constraintEqualToConstant(240.0).setActive(true);
+        // SAFETY: `Target` implements `record:` and lives for the whole session.
+        let b = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str(""),
+                Some(&*t as &AnyObject),
+                Some(sel!(record:)),
+                mtm,
+            )
+        };
+        b.setTag(i as isize);
+        b.widthAnchor().constraintEqualToConstant(200.0).setActive(true);
+        row.addArrangedSubview(&l);
+        row.addArrangedSubview(&b);
+        stack.addArrangedSubview(&row);
+        buttons.push((a, b));
+    }
+    BUTTONS.with(|b| *b.borrow_mut() = buttons);
+    refresh_buttons(cx);
+    // SAFETY: `Target` implements `resetAll:` and lives for the whole session.
+    let reset = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("Reset all shortcuts"),
+            Some(&*t as &AnyObject),
+            Some(sel!(resetAll:)),
+            mtm,
+        )
+    };
+    reset.setAccessibilityLabel(Some(&NSString::from_str("Reset all shortcuts")));
+    stack.addArrangedSubview(&reset);
+    Retained::into_super(stack)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn record_rejects_conflict_and_names_other_action() {
+        let reg = Registry::defaults();
+        assert_eq!(
+            check(&reg, Action::Back, Binding::cmd('t')),
+            Err(Refusal::Taken(Action::NewTab))
+        );
+        assert_eq!(check(&reg, Action::Back, Binding::cmd('j')), Ok(()));
+        // Its own binding is not a conflict.
+        assert_eq!(check(&reg, Action::NewTab, Binding::cmd('t')), Ok(()));
+    }
+
+    #[test]
+    fn replace_moves_binding_and_clears_other() {
+        let mut reg = Registry::defaults();
+        replace(&mut reg, Action::Back, Binding::cmd('t'));
+        let get = |a| reg.bindings().iter().find(|(x, _)| *x == a).unwrap().1;
+        assert_eq!(get(Action::Back), Binding::cmd('t'));
+        assert_eq!(get(Action::NewTab), NONE);
+        assert!(reg.conflicts().is_empty());
+    }
+
+    #[test]
+    fn reserved_bindings_are_refused() {
+        let reg = Registry::defaults();
+        for k in ['q', 'h', ' ', '\t'] {
+            assert_eq!(check(&reg, Action::Back, Binding::cmd(k)), Err(Refusal::Reserved));
+        }
+    }
+
+    #[test]
+    fn option_only_binding_is_refused() {
+        let reg = Registry::defaults();
+        let opt = Binding {
+            opt: true,
+            ..NONE
+        };
+        let b = Binding { key: 'k', ..opt };
+        assert_eq!(check(&reg, Action::Back, b), Err(Refusal::NeedsModifier));
+    }
+
+    #[test]
+    fn reset_all_restores_defaults_and_has_no_conflicts() {
+        let mut reg = Registry::defaults();
+        replace(&mut reg, Action::Back, Binding::cmd('t'));
+        for (a, d) in Registry::defaults().bindings().to_vec() {
+            reg.bind(a, d);
+        }
+        assert!(reg.conflicts().is_empty());
+        assert_eq!(overrides(&reg), serde_json::json!({}));
+    }
+
+    #[test]
+    fn overrides_file_round_trips_and_ignores_unknown_actions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut reg = Registry::defaults();
+        replace(&mut reg, Action::Back, Binding::cmd_opt('b'));
+        save(dir.path(), &reg);
+        let back = load(dir.path());
+        assert_eq!(back.bindings(), reg.bindings());
+        std::fs::write(path(dir.path()), r#"{"Nope":"cmd+x","Back":"zzz+q"}"#).unwrap();
+        assert_eq!(load(dir.path()).bindings(), Registry::defaults().bindings());
+    }
+
+    #[test]
+    fn corrupt_overrides_file_loads_defaults_and_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(path(dir.path()), b"not json").unwrap();
+        assert_eq!(load(dir.path()).bindings(), Registry::defaults().bindings());
+        assert!(dir.path().join("shortcuts.json.bad").is_file());
+        assert!(!path(dir.path()).exists());
+    }
+
+    #[test]
+    fn bindings_encode_decode_and_read() {
+        for (_, b) in Registry::defaults().bindings() {
+            assert_eq!(decode(&encode(b)), Some(*b));
+        }
+        assert_eq!(decode(""), Some(NONE));
+        assert_eq!(text(&Binding::cmd_shift('t')), "⇧⌘T");
+        assert_eq!(text(&NONE), "None");
+        for a in all_actions() {
+            assert!(label(a).chars().next().unwrap().is_uppercase());
+        }
+    }
+}

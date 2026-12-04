@@ -85,7 +85,7 @@ impl Browser {
 
     /// The registrable domain bold in full ink; the rest in the secondary ink.
     fn styled(&self, s: &str, bold: bool) -> Retained<NSAttributedString> {
-        let font = self.cx.typography.font(FIELD_SIZE, bold);
+        let font = (self.cx.typography).font_for(onyx_core::fonts::Role::UrlBar, FIELD_SIZE, bold);
         let ink = look::color(if bold { Tone::Ink } else { Tone::Ink2 });
         colored(s, &font, &ink)
     }

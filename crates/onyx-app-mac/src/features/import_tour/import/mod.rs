@@ -249,7 +249,7 @@ impl ImportFlow {
         }
         if let Some(engine) = report.search_engine {
             let mut s = self.cx.settings.borrow_mut();
-            if !s.is_set("bar.search_engine") && s.set_json("bar.search_engine", engine.into()) {
+            if !s.is_set("bar.search_engine") && s.set_json("bar.search_engine", engine.into()).is_ok() {
                 drop(s);
                 super::save_settings(&self.cx, &[]);
             }

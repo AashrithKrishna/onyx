@@ -59,3 +59,7 @@ harness = false
 [[test]]
 name = "welcome_page"
 harness = false
+
+[[test]]
+name = "fonts"
+harness = false

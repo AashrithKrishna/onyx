@@ -5,6 +5,7 @@ pub mod blocking;
 mod challenge;
 mod delegate;
 mod download;
+pub mod fonts;
 pub mod image;
 pub mod local_page;
 pub mod memory;

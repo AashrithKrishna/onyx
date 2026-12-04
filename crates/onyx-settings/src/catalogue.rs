@@ -1,0 +1,172 @@
+//! The option catalogue: every option in technical-plan §5b (plus the step 10 keys), with the
+//! crate or app feature that registers it and the step that ships it. `tests/audit.rs` checks
+//! each row against a registry built from every register function.
+
+/// One option the Settings window must offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Required {
+    pub item: &'static str,
+    pub key: &'static str,
+    /// The registering crate (`onyx-browser::prefs`) or app feature (`app-mac/themes`).
+    pub owner: &'static str,
+    /// The plan that registers it: "4", "5b", "10", …
+    pub step: &'static str,
+    /// Whether code on this branch applies the value.
+    pub applied: bool,
+}
+
+/// "5b" is 5.5, "10" is 10.0; an unparsable step sorts last.
+pub fn step_number(step: &str) -> f32 {
+    let digits: String = step.chars().take_while(char::is_ascii_digit).collect();
+    let n: f32 = digits.parse().unwrap_or(f32::MAX);
+    if step.len() > digits.len() {
+        n + 0.5
+    } else {
+        n
+    }
+}
+
+const fn r(
+    item: &'static str,
+    key: &'static str,
+    owner: &'static str,
+    step: &'static str,
+    applied: bool,
+) -> Required {
+    Required {
+        item,
+        key,
+        owner,
+        step,
+        applied,
+    }
+}
+
+const PREFS: &str = "onyx-browser::prefs";
+const SLEEPER: &str = "onyx-browser::sleeper";
+const BAR: &str = "onyx-settings::bar_keys";
+const SECURITY: &str = "onyx-security::keys";
+const UNOWNED: &str = "onyx-settings::unowned";
+const THEMES: &str = "app-mac/themes";
+const PAGER: &str = "app-mac/pager";
+const LIBRARY: &str = "app-mac/library";
+const COMPACT: &str = "app-mac/compact";
+const LITTLE: &str = "app-mac/little_window";
+const STEP13: &str = "app-mac/step13";
+
+#[rustfmt::skip]
+pub static REQUIRED: &[Required] = &[
+    // Favourites
+    r("Favourites shared across spaces", "favorites.shared", PREFS, "4", true),
+    r("Maximum favourites", "favorites.max", PREFS, "4", true),
+    r("Favourite page previews", "favorites.previews", PREFS, "4", true),
+    // Pinned tabs
+    r("Pinned tab close behaviour", "pinned.close_behaviour", PREFS, "4", true),
+    r("Restore pinned tabs to their home URL", "pinned.restore_home_on_launch", PREFS, "4", true),
+    r("Middle click closes unloaded pinned tabs", "pinned.middle_click_closes_unloaded", PREFS, "4", true),
+    r("Close on back with no history", "tabs.close_on_back_without_history", PREFS, "4", true),
+    r("Select the recent tab on close", "tabs.select_recent_on_close", PREFS, "4", true),
+    // Spaces
+    r("Continue where you left off", "session.continue_where_left_off", UNOWNED, "10", false),
+    r("New tab when the last tab closes", "spaces.new_tab_when_last_closed", PREFS, "4", true),
+    r("Drag to switch padding", "spaces.drag_switch_padding", PREFS, "4", true),
+    r("Drag to switch delay", "spaces.drag_switch_delay_ms", PREFS, "4", true),
+    r("Space switching key", "spaces.switch_modifier", BAR, "6", true),
+    r("Swipe between spaces", "spaces.swipe", PAGER, "5b", true),
+    r("Wrap around", "spaces.wrap_around", PAGER, "5b", true),
+    r("Natural scroll", "spaces.natural_scroll", PAGER, "5b", true),
+    // Folders
+    r("Maximum subfolders", "folders.max_depth", PREFS, "4", true),
+    r("Owned tabs in folders", "folders.owned_tabs", PREFS, "4", true),
+    r("Folder search hover delay", "folders.search_hover_ms", PREFS, "4", true),
+    r("Nest tabs from links", "tabs.nest_from_links", PREFS, "4", true),
+    // Layout
+    r("Layout", "layout.mode", UNOWNED, "10", false),
+    r("Tabs on top", "layout.tabs_on_top", UNOWNED, "10", false),
+    r("Sidebar on the right", "layout.sidebar_right", UNOWNED, "10", false),
+    r("Sidebar width", "layout.sidebar_width", UNOWNED, "10", false),
+    r("Expand sidebar on hover", "layout.sidebar_expand_on_hover", UNOWNED, "10", false),
+    r("Sidebar can be dragged", "layout.sidebar_draggable", UNOWNED, "10", false),
+    r("New tab button", "layout.show_new_tab_button", UNOWNED, "10", false),
+    r("Clear tabs button", "layout.show_clear_tabs_button", UNOWNED, "10", false),
+    r("Scroll to selected tab button", "layout.show_scroll_to_selected_button", UNOWNED, "10", false),
+    r("Window controls", "layout.window_controls", UNOWNED, "10", false),
+    r("Grey out inactive windows", "layout.grey_inactive_windows", UNOWNED, "10", false),
+    r("Drag the window from content", "layout.drag_from_content", UNOWNED, "10", false),
+    r("Drag area height", "layout.drag_from_content_percent", UNOWNED, "10", false),
+    r("Hide the content border", "layout.hide_content_border", UNOWNED, "10", false),
+    r("Link status bar", "layout.link_status_bar", UNOWNED, "10", false),
+    r("Compact mode", "compact.enabled", COMPACT, "9", true),
+    // Session
+    r("Startup", "session.startup_mode", UNOWNED, "10", false),
+    r("Ask before quitting", "session.ask_before_quit", UNOWNED, "10", false),
+    r("Maximum backups", "session.max_backups", UNOWNED, "10", false),
+    r("Hours between backups", "session.backup_hours", UNOWNED, "10", false),
+    r("Restore unsynced windows", "session.restore_unsynced_windows", UNOWNED, "10", false),
+    r("Archive tabs after", "tabs.archive_after_hours", LIBRARY, "5c", true),
+    // Tabs (step 3 sleeper)
+    r("Tab sleeping", "tabs.sleep.mode", SLEEPER, "3", true),
+    r("Sleep after", "tabs.sleep.after_secs", SLEEPER, "3", true),
+    r("Maximum awake tabs", "tabs.sleep.max_awake", SLEEPER, "3", true),
+    r("Sleep in the background", "tabs.sleep.in_background", SLEEPER, "3", true),
+    r("Memory pressure limit", "tabs.sleep.pressure_percent", SLEEPER, "3", true),
+    r("Hover preview delay", "tabs.preview.delay_ms", SLEEPER, "3", true),
+    // Search bar and switcher (step 6)
+    r("Search engine", "bar.search_engine", BAR, "6", true),
+    r("Search suggestions", "bar.search_suggestions", BAR, "6", true),
+    r("Keep bar text after closing", "bar.wait_to_clear_secs", BAR, "6", true),
+    r("Ctrl+Tab order", "tabs.switcher.order", BAR, "6", true),
+    r("Ctrl+Tab scope", "tabs.switcher.scope", BAR, "6", true),
+    // Media and downloads
+    r("Media controls", "media.controls", STEP13, "13", true),
+    r("Auto picture in picture", "media.auto_pip", STEP13, "13", true),
+    r("Download animation", "downloads.animation", STEP13, "13", true),
+    r("Download animation length", "downloads.animation_ms", STEP13, "13", true),
+    r("Downloads popup position", "downloads.popup_position", STEP13, "13", true),
+    // Feel
+    r("Haptics", "ui.haptics", UNOWNED, "10", false),
+    r("Smooth scrolling in the tab list", "ui.smooth_tab_scroll", UNOWNED, "10", false),
+    r("Window vibrancy", "ui.window_vibrancy", UNOWNED, "10", false),
+    r("Window material", "ui.window_material", UNOWNED, "10", false),
+    // Appearance
+    r("Appearance", "ui.appearance", UNOWNED, "10", true),
+    r("Dark style", "theme.dark_style", THEMES, "5a", true),
+    r("Dark mode bias", "theme.dark_mode_bias", THEMES, "5a", true),
+    r("Use system colours", "theme.use_system_colors", THEMES, "5a", true),
+    r("App icon", "app_icon.style", UNOWNED, "10", true),
+    r("App icon follows the space", "app_icon.follow_space", UNOWNED, "10", true),
+    // Fonts
+    r("Interface font", "ui.font", "app-mac/context", "1", true),
+    r("Tab title font", "fonts.tab_titles", UNOWNED, "10", true),
+    r("Address bar font", "fonts.url_bar", UNOWNED, "10", true),
+    r("Heading font", "fonts.headings", UNOWNED, "10", true),
+    r("Text size", "fonts.scale", UNOWNED, "10", true),
+    r("Website standard font", "fonts.web.standard", UNOWNED, "10", true),
+    r("Website serif font", "fonts.web.serif", UNOWNED, "10", true),
+    r("Website sans serif font", "fonts.web.sans", UNOWNED, "10", true),
+    r("Website fixed width font", "fonts.web.fixed", UNOWNED, "10", true),
+    r("Website minimum font size", "fonts.web.minimum_size", UNOWNED, "10", true),
+    r("Website default font size", "fonts.web.default_size", UNOWNED, "10", true),
+    r("Website fixed width font size", "fonts.web.fixed_size", UNOWNED, "10", true),
+    // Shortcuts
+    r("Override page shortcuts", "shortcuts.override_page", UNOWNED, "10", false),
+    r("Global shortcuts", "shortcuts.global_enabled", UNOWNED, "10", false),
+    // Privacy and ad blocker (step 7)
+    r("Ad blocker", "adblock.enabled", SECURITY, "7", true),
+    r("Ad blocker allowlist", "adblock.allowlist", SECURITY, "7", true),
+    r("Remove tracking parameters", "privacy.strip_tracking_params", SECURITY, "7", true),
+    r("Skip tracking redirects", "privacy.skip_redirects", SECURITY, "7", true),
+    // Links and windows
+    r("Little window activation", "links.little_window_activation", LITTLE, "12", true),
+    // Tweaks and Boosts
+    r("YouTube: hide Shorts", "tweaks.youtube.hide_shorts", STEP13, "13", true),
+    r("SponsorBlock", "tweaks.youtube.sponsorblock", STEP13, "13", true),
+    r("Boosts", "boosts.enabled", STEP13, "13", true),
+    // Developer
+    r("Web Inspector", "developer.web_inspector", UNOWNED, "10", false),
+];
+
+/// The row for `key`, if the catalogue lists it.
+pub fn required(key: &str) -> Option<&'static Required> {
+    REQUIRED.iter().find(|r| r.key == key)
+}

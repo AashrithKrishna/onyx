@@ -3,7 +3,8 @@
 
 use objc2::runtime::{NSObject, NSObjectProtocol};
 use objc2::{msg_send, sel};
-use objc2_web_kit::{WKWebView, WKWebpagePreferences};
+use objc2_foundation::NSString;
+use objc2_web_kit::{WKPreferences, WKWebView, WKWebpagePreferences};
 use onyx_engine::Autoplay;
 
 /// Starts the first web content process early so the first load is faster.
@@ -49,6 +50,63 @@ pub fn is_capturing_display(view: &WKWebView) -> Option<bool> {
     // returns an NSInteger enum where 0 means none.
     let state: isize = unsafe { msg_send![view, _displayCaptureState] };
     Some(state != 0)
+}
+
+/// One private `WKPreferences` setter taking an `NSString`: `true` when it ran.
+macro_rules! string_pref {
+    ($name:ident, $sel:ident) => {
+        pub fn $name(prefs: &WKPreferences, value: &str) -> bool {
+            if !prefs.respondsToSelector(sel!($sel:)) {
+                return false;
+            }
+            let value = NSString::from_str(value);
+            // SAFETY: guarded by respondsToSelector; the setter takes one NSString (copied)
+            // and returns void. Called on the thread that owns the preferences.
+            let () = unsafe { msg_send![prefs, $sel: &*value] };
+            true
+        }
+    };
+}
+
+/// One private `WKPreferences` setter taking an `NSUInteger`: `true` when it ran.
+macro_rules! size_pref {
+    ($name:ident, $sel:ident) => {
+        pub fn $name(prefs: &WKPreferences, value: usize) -> bool {
+            if !prefs.respondsToSelector(sel!($sel:)) {
+                return false;
+            }
+            // SAFETY: guarded by respondsToSelector; the setter takes one NSUInteger and
+            // returns void.
+            let () = unsafe { msg_send![prefs, $sel: value] };
+            true
+        }
+    };
+}
+
+string_pref!(set_standard_font_family, _setStandardFontFamily);
+string_pref!(set_serif_font_family, _setSerifFontFamily);
+string_pref!(set_sans_serif_font_family, _setSansSerifFontFamily);
+string_pref!(set_fixed_font_family, _setFixedPitchFontFamily);
+size_pref!(set_default_font_size, _setDefaultFontSize);
+size_pref!(set_default_fixed_font_size, _setDefaultFixedPitchFontSize);
+
+/// The private font selectors this macOS lacks, by name.
+pub fn missing_font_selectors(prefs: &WKPreferences) -> Vec<&'static str> {
+    [
+        (sel!(_setStandardFontFamily:), "_setStandardFontFamily:"),
+        (sel!(_setSerifFontFamily:), "_setSerifFontFamily:"),
+        (sel!(_setSansSerifFontFamily:), "_setSansSerifFontFamily:"),
+        (sel!(_setFixedPitchFontFamily:), "_setFixedPitchFontFamily:"),
+        (sel!(_setDefaultFontSize:), "_setDefaultFontSize:"),
+        (
+            sel!(_setDefaultFixedPitchFontSize:),
+            "_setDefaultFixedPitchFontSize:",
+        ),
+    ]
+    .into_iter()
+    .filter(|(s, _)| !prefs.respondsToSelector(*s))
+    .map(|(_, n)| n)
+    .collect()
 }
 
 /// `_WKWebsiteAutoplayPolicy`: 0 default, 2 allow without sound, 3 deny.
