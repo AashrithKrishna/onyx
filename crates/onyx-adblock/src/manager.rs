@@ -1,0 +1,772 @@
+//! Filter list updates and the compile cache. Ports Nook's `FilterListManager.swift` and the
+//! cache half of `ContentRuleListCompiler.swift`, with the HTTP client injected.
+//!
+//! Layout under the manager's directory:
+//!   `lists/<file>`, `lists/<file>.etag`, `lists/<file>.last-modified`, `lists/<file>.checked`
+//!   `cache/<sha>.rules.json` (a `Compiled`), `cache/<sha>.cosmetic` (a `CosmeticEngine`)
+
+use crate::{
+    BUNDLED, BUNDLED_REMOVALS, Compiled, CosmeticEngine, Error, FilterList, apply_removals,
+    compile_rule_lists, preprocess, removal_lines, rules_sha,
+};
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// An HTTP response, reduced to what list updates need.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+/// A conditional GET. Implemented by `UreqFetcher` in the app and by canned responses in tests.
+pub trait Fetch {
+    fn fetch(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<Response, Error>;
+}
+
+/// Largest body read from the network; the per-list size range is checked after.
+const MAX_BODY: u64 = 32 * 1024 * 1024;
+
+/// The real fetcher: blocking ureq with a 30 s overall timeout. Run it off the main thread.
+pub struct UreqFetcher {
+    agent: ureq::Agent,
+}
+
+impl Default for UreqFetcher {
+    fn default() -> Self {
+        let tls = ureq::tls::TlsConfig::builder()
+            .provider(ureq::tls::TlsProvider::NativeTls)
+            .build();
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(30)))
+            .http_status_as_error(false)
+            .tls_config(tls)
+            .build()
+            .into();
+        UreqFetcher { agent }
+    }
+}
+
+impl Fetch for UreqFetcher {
+    fn fetch(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        last_modified: Option<&str>,
+    ) -> Result<Response, Error> {
+        let mut req = self.agent.get(url);
+        if let Some(etag) = etag {
+            req = req.header("If-None-Match", etag);
+        }
+        if let Some(lm) = last_modified {
+            req = req.header("If-Modified-Since", lm);
+        }
+        let mut resp = req.call().map_err(|e| Error::Fetch(e.to_string()))?;
+        let header = |name: &str| {
+            resp.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        let (etag, last_modified) = (header("etag"), header("last-modified"));
+        let status = resp.status().as_u16();
+        let body = if status == 200 {
+            resp.body_mut()
+                .with_config()
+                .limit(MAX_BODY)
+                .read_to_vec()
+                .map_err(|e| Error::Fetch(e.to_string()))?
+        } else {
+            Vec::new()
+        };
+        Ok(Response {
+            status,
+            body,
+            etag,
+            last_modified,
+        })
+    }
+}
+
+/// Where a list comes from. `size` is the accepted byte range, to catch gross tampering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListSource {
+    pub name: String,
+    pub url: String,
+    pub filename: String,
+    pub size: (usize, usize),
+    pub trusted: bool,
+}
+
+impl ListSource {
+    fn new(name: &str, url: &str, filename: &str, size: (usize, usize)) -> Self {
+        ListSource {
+            name: name.into(),
+            url: url.into(),
+            filename: filename.into(),
+            size,
+            trusted: false,
+        }
+    }
+}
+
+/// The remote lists Onyx ships bundled copies of. (Nook's other defaults are not bundled.)
+pub fn default_sources() -> Vec<ListSource> {
+    vec![
+        ListSource::new(
+            "EasyList",
+            "https://easylist.to/easylist/easylist.txt",
+            "easylist.txt",
+            (100_000, 10_000_000),
+        ),
+        ListSource::new(
+            "EasyPrivacy",
+            "https://easylist.to/easylist/easyprivacy.txt",
+            "easyprivacy.txt",
+            (50_000, 5_000_000),
+        ),
+        ListSource::new(
+            "AdGuard URL Tracking Protection",
+            "https://filters.adtidy.org/extension/ublock/filters/17.txt",
+            "adguard-url-tracking.txt",
+            (20_000, 5_000_000),
+        ),
+    ]
+}
+
+/// Lines taken out of every list at load. Fetched from Onyx's repo so one bad upstream rule
+/// can be dropped without an app update; the bundled copy stands in until then.
+pub fn removals_source() -> ListSource {
+    ListSource::new(
+        "Removals",
+        "https://raw.githubusercontent.com/AashrithKrishna/onyx/main/crates/onyx-adblock/resources/nook-filter-removals.list",
+        "nook-filter-removals.list",
+        (0, 100_000),
+    )
+}
+
+/// Update interval from a list's `! Expires: N days|hours` header (uBO semantics), in
+/// seconds. Defaults to 24 h; clamped to 1 h..7 d.
+pub fn update_interval(header: &str) -> u64 {
+    const FALLBACK: u64 = 24 * 3600;
+    for line in header.lines().take(40) {
+        if !line.starts_with('!') {
+            if line.starts_with('[') {
+                continue;
+            }
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        let Some((_, rest)) = lower.split_once("expires:") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let (Some(n), Some(unit)) = (
+            parts.next().and_then(|n| n.parse::<f64>().ok()),
+            parts.next(),
+        ) else {
+            return FALLBACK;
+        };
+        let secs = if unit.starts_with("hour") {
+            n * 3600.0
+        } else if unit.starts_with("day") {
+            n * 86400.0
+        } else {
+            return FALLBACK;
+        };
+        return (secs as u64).clamp(3600, 7 * 86400);
+    }
+    FALLBACK
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpdateReport {
+    /// Names of lists whose file changed.
+    pub changed: Vec<String>,
+    /// Names of lists that could not be fetched or failed validation; their old copy stays.
+    pub failed: Vec<String>,
+}
+
+pub struct FilterListManager {
+    dir: PathBuf,
+    sources: Vec<ListSource>,
+}
+
+impl FilterListManager {
+    /// `dir` is the app's `ContentBlocker` directory; `sources` usually `default_sources()`.
+    pub fn new(dir: impl Into<PathBuf>, sources: Vec<ListSource>) -> Self {
+        FilterListManager {
+            dir: dir.into(),
+            sources,
+        }
+    }
+
+    fn lists_dir(&self) -> PathBuf {
+        self.dir.join("lists")
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        self.dir.join("cache")
+    }
+
+    fn file(&self, source: &ListSource, suffix: &str) -> PathBuf {
+        self.lists_dir()
+            .join(format!("{}{suffix}", source.filename))
+    }
+
+    /// Fetches every list (and the removals file) that is due, or all of them with `force`.
+    /// `now` is Unix seconds. A failed or invalid download keeps the previous copy.
+    pub fn update(&self, fetch: &dyn Fetch, now: u64, force: bool) -> Result<UpdateReport, Error> {
+        fs::create_dir_all(self.lists_dir())?;
+        let mut report = UpdateReport::default();
+        let removals = removals_source();
+        for source in self.sources.iter().chain([&removals]) {
+            if !force && !self.is_due(source, now) {
+                continue;
+            }
+            match self.update_one(fetch, source, now) {
+                Ok(true) => report.changed.push(source.name.clone()),
+                Ok(false) => {}
+                Err(_) => report.failed.push(source.name.clone()),
+            }
+        }
+        Ok(report)
+    }
+
+    fn update_one(&self, fetch: &dyn Fetch, source: &ListSource, now: u64) -> Result<bool, Error> {
+        let path = self.file(source, "");
+        let has_file = path.exists();
+        let etag = has_file
+            .then(|| read_trimmed(&self.file(source, ".etag")))
+            .flatten();
+        let last_modified = has_file
+            .then(|| read_trimmed(&self.file(source, ".last-modified")))
+            .flatten();
+        let resp = fetch.fetch(&source.url, etag.as_deref(), last_modified.as_deref())?;
+        match resp.status {
+            304 => {
+                self.mark_checked(source, now)?;
+                return Ok(false);
+            }
+            200 => {}
+            status => {
+                // The removals file may not exist upstream yet; do not ask again every launch.
+                if source.filename == removals_source().filename {
+                    self.mark_checked(source, now)?;
+                }
+                return Err(Error::Fetch(format!("HTTP {status}")));
+            }
+        }
+        let text =
+            String::from_utf8(resp.body).map_err(|_| Error::Fetch("body is not UTF-8".into()))?;
+        validate(&text, source)?;
+        write_atomic(&path, text.as_bytes())?;
+        for (suffix, value) in [
+            (".etag", &resp.etag),
+            (".last-modified", &resp.last_modified),
+        ] {
+            let p = self.file(source, suffix);
+            match value {
+                Some(v) => write_atomic(&p, v.as_bytes())?,
+                None => {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+        self.mark_checked(source, now)?;
+        Ok(true)
+    }
+
+    fn mark_checked(&self, source: &ListSource, now: u64) -> Result<(), Error> {
+        write_atomic(&self.file(source, ".checked"), now.to_string().as_bytes())
+    }
+
+    fn is_due(&self, source: &ListSource, now: u64) -> bool {
+        let Some(text) = self.current_text(source) else {
+            return true;
+        };
+        let checked =
+            read_trimmed(&self.file(source, ".checked")).and_then(|s| s.parse::<u64>().ok());
+        let header: String = text.chars().take(4096).collect();
+        checked.is_none_or(|t| now.saturating_sub(t) >= update_interval(&header))
+    }
+
+    /// The downloaded copy, else the bundled one.
+    fn current_text(&self, source: &ListSource) -> Option<String> {
+        if let Ok(text) = fs::read_to_string(self.file(source, "")) {
+            return Some(text);
+        }
+        if source.filename == removals_source().filename {
+            return Some(BUNDLED_REMOVALS.to_owned());
+        }
+        BUNDLED
+            .iter()
+            .find(|(_, file, _, _)| *file == source.filename)
+            .map(|(_, _, text, _)| (*text).to_owned())
+    }
+
+    /// Every list to block with: each source's downloaded or bundled copy, plus the
+    /// bundled-only lists, preprocessed and with the removals applied.
+    pub fn load(&self) -> Vec<FilterList> {
+        let removals = removal_lines(&self.current_text(&removals_source()).unwrap_or_default());
+        let mut lists: Vec<FilterList> = self
+            .sources
+            .iter()
+            .filter_map(|s| {
+                self.current_text(s).map(|text| FilterList {
+                    name: s.name.clone(),
+                    text: apply_removals(&preprocess(&text), &removals),
+                    trusted: s.trusted,
+                })
+            })
+            .collect();
+        for (name, file, text, trusted) in BUNDLED {
+            if !self.sources.iter().any(|s| s.filename == file) {
+                lists.push(FilterList {
+                    name: name.into(),
+                    text: apply_removals(&preprocess(text), &removals),
+                    trusted,
+                });
+            }
+        }
+        lists
+    }
+
+    /// The compiled rule lists, from `cache/<sha>.rules.json` when present, else compiled
+    /// and cached. Older cache entries are removed.
+    pub fn compiled(&self, lists: &[FilterList], allowlist: &[String]) -> Result<Compiled, Error> {
+        let sha = rules_sha(lists, allowlist);
+        let path = self.cache_dir().join(format!("{sha}.rules.json"));
+        if let Some(c) = fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Compiled>(&b).ok())
+            .filter(|c| c.sha == sha)
+        {
+            return Ok(c);
+        }
+        let compiled = compile_rule_lists(lists, allowlist);
+        fs::create_dir_all(self.cache_dir())?;
+        write_atomic(&path, &serde_json::to_vec(&compiled)?)?;
+        self.prune(".rules.json", &path);
+        Ok(compiled)
+    }
+
+    /// The cosmetic engine, from `cache/<sha>.cosmetic` when present and valid, else built
+    /// and cached. Scriptlet resources are not cached; call `use_resources` after.
+    pub fn cosmetic(&self, lists: &[FilterList]) -> Result<CosmeticEngine, Error> {
+        let sha = rules_sha(lists, &[]);
+        let path = self.cache_dir().join(format!("{sha}.cosmetic"));
+        if let Some(engine) = fs::read(&path)
+            .ok()
+            .and_then(|b| CosmeticEngine::deserialize(&b).ok())
+        {
+            return Ok(engine);
+        }
+        let engine = CosmeticEngine::from_lists(lists);
+        fs::create_dir_all(self.cache_dir())?;
+        write_atomic(&path, &engine.serialize())?;
+        self.prune(".cosmetic", &path);
+        Ok(engine)
+    }
+
+    /// Removes cache files with `suffix` other than `keep`. Best effort.
+    fn prune(&self, suffix: &str, keep: &Path) {
+        let Ok(entries) = fs::read_dir(self.cache_dir()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p != keep && p.to_string_lossy().ends_with(suffix) {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+}
+
+fn read_trimmed(path: &Path) -> Option<String> {
+    fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+/// Write a temp file, fsync, rename over `path`.
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Lines that should not appear outside scriptlet rules in a filter list.
+const SUSPICIOUS: [&str; 11] = [
+    "eval(",
+    "Function(",
+    "new Function",
+    "document.cookie",
+    "localStorage.",
+    "sessionStorage.",
+    "XMLHttpRequest",
+    "fetch(",
+    ".send(",
+    "window.location =",
+    "window.location.href =",
+];
+
+fn validate(text: &str, source: &ListSource) -> Result<(), Error> {
+    let bad = |why: &str| Err(Error::Fetch(format!("{}: {why}", source.name)));
+    let (min, max) = source.size;
+    if text.len() < min || text.len() > max {
+        return bad("size out of range");
+    }
+    if text.is_empty() {
+        return bad("empty");
+    }
+    // A few lines by design, and it can only remove rules.
+    if source.filename == removals_source().filename {
+        return if text.starts_with('!') {
+            Ok(())
+        } else {
+            bad("not a removals file")
+        };
+    }
+    if text.lines().count() <= 10 {
+        return bad("too few lines");
+    }
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    if !["[Adblock", "!", "#"].iter().any(|h| first.starts_with(h)) {
+        return bad("not a filter list");
+    }
+    let suspicious: usize = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with('!') && !l.starts_with('#') && !l.contains("#+js("))
+        .map(|l| SUSPICIOUS.iter().filter(|p| l.contains(*p)).count())
+        .sum();
+    if suspicious > 50 {
+        return bad("suspicious content");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    /// One request: URL, If-None-Match, If-Modified-Since.
+    type Seen = (String, Option<String>, Option<String>);
+
+    /// Canned responses by URL; records each request's validators.
+    #[derive(Default)]
+    struct Canned {
+        responses: HashMap<String, Response>,
+        seen: RefCell<Vec<Seen>>,
+    }
+
+    impl Fetch for Canned {
+        fn fetch(
+            &self,
+            url: &str,
+            etag: Option<&str>,
+            lm: Option<&str>,
+        ) -> Result<Response, Error> {
+            self.seen
+                .borrow_mut()
+                .push((url.into(), etag.map(Into::into), lm.map(Into::into)));
+            self.responses
+                .get(url)
+                .cloned()
+                .ok_or_else(|| Error::Fetch("offline".into()))
+        }
+    }
+
+    fn list_body(rule: &str) -> Vec<u8> {
+        let mut s = String::from("! Title: Test\n! Expires: 2 days\n");
+        for i in 0..20 {
+            s.push_str(&format!("||{rule}{i}.test^\n"));
+        }
+        s.into_bytes()
+    }
+
+    fn source() -> ListSource {
+        ListSource::new("Test", "https://lists.test/a.txt", "a.txt", (10, 100_000))
+    }
+
+    fn ok(body: Vec<u8>) -> Response {
+        Response {
+            status: 200,
+            body,
+            etag: Some("\"v1\"".into()),
+            last_modified: Some("Wed, 02 Dec 2026 10:00:00 GMT".into()),
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("onyx-adblock-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn manager(name: &str) -> FilterListManager {
+        FilterListManager::new(temp_dir(name), vec![source()])
+    }
+
+    fn canned(body: Response) -> Canned {
+        let mut c = Canned::default();
+        c.responses.insert(source().url, body);
+        c
+    }
+
+    #[test]
+    fn first_update_writes_list_and_validators() {
+        let m = manager("first");
+        let report = m
+            .update(&canned(ok(list_body("ads"))), 1000, false)
+            .unwrap();
+        assert_eq!(report.changed, ["Test"]);
+        assert_eq!(report.failed, ["Removals"]); // offline in the canned fetcher
+        assert!(
+            fs::read_to_string(m.file(&source(), ""))
+                .unwrap()
+                .contains("||ads0.test^")
+        );
+        assert_eq!(read_trimmed(&m.file(&source(), ".etag")).unwrap(), "\"v1\"");
+        assert_eq!(
+            read_trimmed(&m.file(&source(), ".checked")).unwrap(),
+            "1000"
+        );
+    }
+
+    #[test]
+    fn sends_etag_and_last_modified() {
+        let m = manager("validators");
+        let c = canned(ok(list_body("ads")));
+        m.update(&c, 1000, false).unwrap();
+        m.update(&c, 1000, true).unwrap();
+        let seen = c.seen.borrow();
+        let ours: Vec<_> = seen.iter().filter(|s| s.0 == source().url).collect();
+        assert_eq!(ours[0].1, None);
+        assert_eq!(ours[1].1.as_deref(), Some("\"v1\""));
+        assert_eq!(ours[1].2.as_deref(), Some("Wed, 02 Dec 2026 10:00:00 GMT"));
+    }
+
+    #[test]
+    fn not_modified_keeps_file_and_marks_checked() {
+        let m = manager("304");
+        m.update(&canned(ok(list_body("ads"))), 1000, false)
+            .unwrap();
+        let not_modified = canned(Response {
+            status: 304,
+            ..Response::default()
+        });
+        let report = m.update(&not_modified, 2000, true).unwrap();
+        assert!(report.changed.is_empty());
+        assert!(
+            fs::read_to_string(m.file(&source(), ""))
+                .unwrap()
+                .contains("||ads0.test^")
+        );
+        assert_eq!(
+            read_trimmed(&m.file(&source(), ".checked")).unwrap(),
+            "2000"
+        );
+    }
+
+    #[test]
+    fn not_due_is_not_fetched_until_expiry() {
+        let m = manager("due");
+        let c = canned(ok(list_body("ads")));
+        m.update(&c, 1000, false).unwrap();
+        let before = c.seen.borrow().len();
+        m.update(&c, 1000 + 3600, false).unwrap();
+        let ours = |c: &Canned| {
+            c.seen
+                .borrow()
+                .iter()
+                .filter(|s| s.0 == source().url)
+                .count()
+        };
+        assert_eq!(ours(&c), 1, "fetched before the 2-day expiry");
+        m.update(&c, 1000 + 2 * 86400, false).unwrap();
+        assert_eq!(ours(&c), 2);
+        assert!(c.seen.borrow().len() > before);
+    }
+
+    #[test]
+    fn force_fetches_everything() {
+        let m = manager("force");
+        let c = canned(ok(list_body("ads")));
+        m.update(&c, 1000, false).unwrap();
+        m.update(&c, 1001, true).unwrap();
+        assert_eq!(
+            c.seen
+                .borrow()
+                .iter()
+                .filter(|s| s.0 == source().url)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn rejects_bad_bodies_and_keeps_previous_file() {
+        let m = manager("reject");
+        m.update(&canned(ok(list_body("good"))), 1000, false)
+            .unwrap();
+        let mut huge = list_body("x");
+        huge.resize(200_000, b'a');
+        let mut suspicious = String::from("! Title: x\n");
+        for _ in 0..60 {
+            suspicious.push_str("document.cookie\n");
+        }
+        for body in [
+            vec![0xff, 0xfe, 0x00],
+            b"! tiny\n||a.test^\n".to_vec(),
+            huge,
+            [b"<html>".to_vec(), list_body("x")].concat(),
+            suspicious.into_bytes(),
+        ] {
+            let report = m.update(&canned(ok(body)), 2000, true).unwrap();
+            assert!(report.failed.contains(&"Test".to_string()));
+            assert!(
+                fs::read_to_string(m.file(&source(), ""))
+                    .unwrap()
+                    .contains("||good0.test^")
+            );
+        }
+        let server_error = canned(Response {
+            status: 500,
+            ..Response::default()
+        });
+        assert!(
+            m.update(&server_error, 3000, true)
+                .unwrap()
+                .failed
+                .contains(&"Test".to_string())
+        );
+    }
+
+    #[test]
+    fn load_prefers_download_over_bundled_and_applies_removals() {
+        let dir = temp_dir("load");
+        let easylist = ListSource {
+            size: (10, 10_000_000),
+            ..default_sources().remove(0)
+        };
+        let m = FilterListManager::new(&dir, vec![easylist.clone()]);
+        let bundled = m.load();
+        // EasyList from the bundle plus the bundled-only lists.
+        assert_eq!(bundled.len(), 4);
+        assert!(bundled[0].text.len() > 100_000);
+
+        let mut c = Canned::default();
+        let mut body = list_body("fresh");
+        body.extend_from_slice(b"||removed.test^\n");
+        c.responses.insert(easylist.url.clone(), ok(body));
+        c.responses.insert(
+            removals_source().url,
+            ok(b"! Title: removals\n||removed.test^\n".to_vec()),
+        );
+        let report = m.update(&c, 1000, false).unwrap();
+        assert_eq!(report.changed, ["EasyList", "Removals"]);
+        let lists = m.load();
+        assert!(lists[0].text.contains("||fresh0.test^"));
+        assert!(!lists[0].text.contains("||removed.test^"));
+        assert!(lists.iter().any(|l| l.trusted));
+    }
+
+    #[test]
+    fn compile_cache_hits_on_second_call() {
+        let m = manager("cache");
+        let lists = vec![FilterList {
+            name: "t".into(),
+            text: "||ads.test^\n".into(),
+            trusted: false,
+        }];
+        let first = m.compiled(&lists, &[]).unwrap();
+        assert_eq!(first.rule_count, 1);
+        // Tamper with the cached entry: a hit returns it unchanged.
+        let path = m.cache_dir().join(format!("{}.rules.json", first.sha));
+        let mut tampered = first.clone();
+        tampered.chunks = vec!["[]".into()];
+        fs::write(&path, serde_json::to_vec(&tampered).unwrap()).unwrap();
+        assert_eq!(m.compiled(&lists, &[]).unwrap(), tampered);
+    }
+
+    #[test]
+    fn cache_key_changes_when_a_list_changes() {
+        let m = manager("cache-key");
+        let mk = |t: &str| {
+            vec![FilterList {
+                name: "t".into(),
+                text: t.into(),
+                trusted: false,
+            }]
+        };
+        let a = m.compiled(&mk("||a.test^"), &[]).unwrap();
+        let b = m.compiled(&mk("||b.test^"), &[]).unwrap();
+        assert_ne!(a.sha, b.sha);
+        let files: Vec<_> = fs::read_dir(m.cache_dir()).unwrap().flatten().collect();
+        assert_eq!(files.len(), 1, "old cache entries are pruned");
+    }
+
+    #[test]
+    fn cosmetic_cache_round_trips_and_survives_garbage() {
+        let m = manager("cosmetic");
+        let lists = vec![FilterList {
+            name: "t".into(),
+            text: "google.*##.ad\n".into(),
+            trusted: false,
+        }];
+        let built = m.cosmetic(&lists).unwrap();
+        let cached = m.cosmetic(&lists).unwrap();
+        assert_eq!(
+            cached.selectors_for("https://google.fr/"),
+            built.selectors_for("https://google.fr/")
+        );
+        let path = m
+            .cache_dir()
+            .join(format!("{}.cosmetic", rules_sha(&lists, &[])));
+        fs::write(&path, b"garbage").unwrap();
+        assert_eq!(
+            m.cosmetic(&lists)
+                .unwrap()
+                .selectors_for("https://google.fr/"),
+            [".ad"]
+        );
+    }
+
+    #[test]
+    fn expires_header_parsing() {
+        assert_eq!(
+            update_interval("! Title: x\n! Expires: 4 days (update frequency)\n"),
+            4 * 86400
+        );
+        assert_eq!(
+            update_interval("[Adblock Plus 2.0]\n! Expires: 8 hours\n"),
+            8 * 3600
+        );
+        assert_eq!(
+            update_interval("! Title: x\n||a.test^\n! Expires: 1 hours"),
+            86400
+        );
+        assert_eq!(update_interval("! Expires: 30 days"), 7 * 86400);
+        assert_eq!(update_interval("! Expires: 10 minutes"), 86400);
+        assert_eq!(update_interval("! Expires: 0.1 hours"), 3600);
+    }
+}
