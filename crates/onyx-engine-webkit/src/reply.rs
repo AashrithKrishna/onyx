@@ -2,8 +2,10 @@
 //! called. A `Reply` answers exactly once: with the value it is given, or with its safe default
 //! when it is dropped unanswered (a host that discards its callback, a closed tab).
 
+type Pending<T> = (T, Box<dyn FnOnce(T)>);
+
 pub(crate) struct Reply<T> {
-    inner: Option<(T, Box<dyn FnOnce(T)>)>,
+    inner: Option<Pending<T>>,
 }
 
 impl<T> Reply<T> {

@@ -26,8 +26,10 @@ fn key_window() -> Option<(MainThreadMarker, Retained<NSWindow>)> {
     Some((mtm, window))
 }
 
+type Once<T> = Rc<Cell<Option<Box<dyn FnOnce(T)>>>>;
+
 /// Wraps a reply so the AppKit block (an `Fn`) can call it once.
-fn once<T: 'static>(reply: Box<dyn FnOnce(T)>) -> Rc<Cell<Option<Box<dyn FnOnce(T)>>>> {
+fn once<T: 'static>(reply: Box<dyn FnOnce(T)>) -> Once<T> {
     Rc::new(Cell::new(Some(reply)))
 }
 
