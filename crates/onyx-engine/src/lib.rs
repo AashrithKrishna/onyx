@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
+pub mod caps;
 pub mod link;
 use link::LinkRouter;
 use url::Url;

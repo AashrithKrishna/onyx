@@ -1174,6 +1174,7 @@ dependencies = [
  "serde",
  "serde_json",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -1189,6 +1190,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "onyx-core",
+ "onyx-downloads",
  "onyx-engine",
  "onyx-onboarding",
  "percent-encoding",

@@ -18,6 +18,7 @@ use crate::delegate::{NavigationDelegate, to_url};
 pub(crate) struct Ivars {
     host: Rc<dyn PageHost>,
     path: RefCell<Option<PathBuf>>,
+    tracker: RefCell<Option<crate::caps::download_progress::Tracker>>,
 }
 
 thread_local! {
@@ -66,6 +67,7 @@ impl DownloadDelegate {
         let this = Self::alloc(mtm).set_ivars(Ivars {
             host,
             path: RefCell::default(),
+            tracker: RefCell::default(),
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
@@ -101,11 +103,19 @@ impl DownloadDelegate {
             clicked,
         };
         let me = self.retain();
+        let (dl, watch_url, expected) = (download.retain(), req.url.clone(), req.expected_len);
         self.ivars().host.download(
             req,
             Box::new(move |answer| match answer {
                 DownloadAnswer::Save(path) => {
                     let file = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                    *me.ivars().tracker.borrow_mut() = crate::caps::download_progress::begin(
+                        &dl,
+                        &watch_url,
+                        &name.unwrap_or_default(),
+                        expected,
+                    );
                     *me.ivars().path.borrow_mut() = Some(path);
                     handler.call((Retained::as_ptr(&file).cast_mut(),));
                 }
@@ -120,6 +130,14 @@ impl DownloadDelegate {
     /// Reports the end of a download the host chose a file for, then lets the delegate go.
     fn end(&self, result: Result<(), String>) {
         let path = self.ivars().path.borrow_mut().take();
+        if let Some(t) = self.ivars().tracker.borrow_mut().take() {
+            let result = match (&result, &path) {
+                (Ok(()), Some(p)) => Ok(p.clone()),
+                (Ok(()), None) => Err("The file went missing.".to_string()),
+                (Err(e), _) => Err(e.clone()),
+            };
+            crate::caps::download_progress::end(t, result);
+        }
         if let Some(path) = path {
             self.ivars().host.download_finished(&path, result);
         }
