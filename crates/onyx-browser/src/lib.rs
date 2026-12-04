@@ -3,6 +3,7 @@
 pub mod bar;
 pub mod click;
 pub mod commands;
+pub mod compact;
 pub mod controller;
 pub mod favicons;
 pub mod import_nook;
