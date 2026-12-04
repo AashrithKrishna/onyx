@@ -21,10 +21,6 @@ mod version;
 use anyhow::{Result, bail};
 use std::process::Command;
 
-fn not_yet(name: &str) -> Result<()> {
-    bail!("`cargo xtask {name}` is not implemented yet")
-}
-
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let release = args
@@ -71,7 +67,7 @@ fn main() -> Result<()> {
         Some("keys") => keys::run(&args[1..])?,
         Some("release") => release::cli(&args[1..])?,
         Some("gate") => gate::run(&args[1..])?,
-        Some(name @ "notices") => not_yet(name)?,
+        Some("notices") => notices::run()?,
         _ => bail!(
             "usage: cargo xtask <bundle|run|bench|frames|release|sign|verify-dr|signing-identity|sparkle|keys|secrets|gate|notices> [--release] [-- app args]"
         ),

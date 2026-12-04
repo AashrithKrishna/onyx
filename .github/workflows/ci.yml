@@ -1,3 +1,5 @@
+# No job here has secrets, signs, or publishes. Releases are built by hand on the owner's Mac
+# (docs/release.md); nothing in this file needs a repository secret.
 name: ci
 on:
   push:
@@ -10,8 +12,38 @@ jobs:
       - uses: actions/checkout@v4
       - name: Toolchain
         run: rustup show active-toolchain
+      - run: rustup target add x86_64-pc-windows-msvc
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --exclude onyx-app-mac
-      - name: Shared crates build for Windows
-        run: cargo check -p onyx-core -p onyx-engine -p onyx-settings -p onyx-security -p onyx-adblock --target x86_64-pc-windows-msvc
+      - name: Pure crates build for Windows
+        # Stub C compiler and archiver: bundled SQLite and ring cannot compile for MSVC on a Mac,
+        # but all of our own Rust is still type-checked.
+        env:
+          CC_x86_64_pc_windows_msvc: /usr/bin/true
+          AR_x86_64_pc_windows_msvc: /usr/bin/true
+        run: cargo check -p onyx-core -p onyx-engine -p onyx-settings -p onyx-security -p onyx-adblock -p onyx-store -p onyx-browser -p onyx-importers -p onyx-onboarding -p onyx-diagnostics --target x86_64-pc-windows-msvc
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+  secrets:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo xtask secrets
+  ax-smoke:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo xtask bundle
+      - name: Accessibility smoke test
+        run: |
+          set +e
+          ONYX_DATA_DIR="$RUNNER_TEMP/onyx" timeout 90 dist/Onyx.app/Contents/MacOS/onyx --ax-smoke
+          code=$?
+          if [ "$code" = 77 ]; then echo "::warning::AX smoke skipped (no window server)"; exit 0; fi
+          exit $code
