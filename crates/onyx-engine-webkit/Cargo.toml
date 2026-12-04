@@ -20,6 +20,8 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigation", "WKNavigationAction", "WKPreferences", "WKWebsiteDataStore", "WKProcessPool", "WKHTTPCookieStore", "WKUIDelegate", "WKWindowFeatures", "WKBackForwardList", "WKBackForwardListItem", "WKSnapshotConfiguration", "WKUserScript", "WKUserContentController", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKURLSchemeHandler", "WKURLSchemeTask", "WKSecurityOrigin"] }
 
 [dev-dependencies]
+onyx-core = { path = "../onyx-core" }
+onyx-onboarding = { path = "../onyx-onboarding" }
 tempfile = "3"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSRunningApplication", "NSWindow", "NSResponder", "NSView", "NSGraphics"] }
 
@@ -37,4 +39,8 @@ harness = false
 
 [[test]]
 name = "local_page"
+harness = false
+
+[[test]]
+name = "welcome_page"
 harness = false
