@@ -111,7 +111,6 @@ impl Pages {
     }
 
     /// The tabs of the split group on screen (empty when none).
-    #[allow(dead_code, reason = "used by split view (step 9)")]
     pub fn set_visible_split(&mut self, ids: Vec<Uuid>) {
         self.visible_split = ids;
     }

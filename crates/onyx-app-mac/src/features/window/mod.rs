@@ -88,7 +88,6 @@ pub fn browser() -> Option<Rc<Browser>> {
 }
 
 /// The window whose context `cx` is.
-#[allow(dead_code, reason = "used by split view (step 9)")]
 pub fn for_context(cx: &AppContext) -> Option<Rc<Browser>> {
     windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx))
 }

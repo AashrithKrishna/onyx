@@ -110,6 +110,10 @@ pub struct Handle {
     pub vertical: bool,
     /// The size of the child before the handle, for VoiceOver.
     pub percent: f64,
+    /// The size of the child after the handle.
+    pub after: f64,
+    /// The node's length along the drag axis, gaps excluded: 100 percent in points.
+    pub span: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -514,6 +518,8 @@ fn frames_of(node: &SplitNode, r: Rect, gap: f64, path: &mut Vec<usize>, out: &m
                 rect: gr,
                 vertical: row,
                 percent: child.size(),
+                after: children[i + 1].size(),
+                span: available,
             });
             cursor += gap;
         }
@@ -923,6 +929,7 @@ mod tests {
         assert!(root.vertical);
         assert_eq!(root.rect, Rect::new(400.0, 0.0, 8.0, 608.0));
         assert!(close(root.percent, 50.0));
+        assert!(close(root.span, 800.0));
         let col = l.handles.iter().find(|h| h.path == [0]).unwrap();
         assert!(!col.vertical);
         assert_eq!(col.rect, Rect::new(0.0, 300.0, 400.0, 8.0));

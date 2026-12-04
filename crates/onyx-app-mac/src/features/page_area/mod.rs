@@ -113,7 +113,6 @@ impl Browser {
 
     /// Tab `id`'s live page, made through the same path as any tab's (profile store, rule
     /// lists, host, extensions) if it has none. Not attached: the caller places its view.
-    #[allow(dead_code, reason = "used by split view (step 9)")]
     pub(crate) fn page_for(&self, id: Uuid) -> Rc<WebKitPage> {
         let existing = self.pages.borrow().get(id);
         existing.unwrap_or_else(|| self.make_page(id, self.tab_url(id)))
@@ -121,7 +120,6 @@ impl Browser {
 
     /// Asks the features' `page_content` again for the shown tab (a split group changed
     /// without the selection changing) and shows their view or the tab's own page.
-    #[allow(dead_code, reason = "used by split view (step 9)")]
     pub(crate) fn refresh_content(&self) {
         let Some(id) = self.shown() else {
             return;
