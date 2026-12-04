@@ -161,10 +161,8 @@ mod tests {
         assert_eq!(n, 0);
     }
 
-    /// The font files are not in the repo yet (see REPORT-app-10.md): remove the ignore once
-    /// they are committed.
+    /// Every bundled family ships its files and its OFL text, 8 MB at most in all.
     #[test]
-    #[ignore = "bundled font files still need downloading"]
     fn bundled_files_exist_with_ofl_text_under_8_mb() {
         let mut total = 0;
         for b in BUNDLED {

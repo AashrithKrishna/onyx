@@ -204,7 +204,7 @@ pub static BUNDLED: &[BundledFont] = &[
         "inter",
         "Inter",
         Kind::Sans,
-        &["InterVariable.ttf", "InterVariable-Italic.ttf"],
+        &["Inter[opsz,wght].ttf"],
     ),
     font("geist", "Geist", Kind::Sans, &["Geist[wght].ttf"]),
     font(
