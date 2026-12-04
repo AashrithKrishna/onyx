@@ -58,18 +58,44 @@ fn round_trip<T: serde::Serialize + serde::de::DeserializeOwned + PartialEq + st
     assert_eq!(normalize(a), normalize(b));
 }
 
-/// Sorts arrays so that hash-ordered sets and flat maps compare equal.
+/// Swift `Set<UUID>` fields: hash-ordered, so compared sorted.
+const SETS: &[&str] = &["openFolders", "collapsedPinned", "guarded"];
+/// Swift `[UUID: T]` fields: flat arrays, compared as sorted key/value pairs.
+const FLAT_MAPS: &[&str] = &[
+    "openPages",
+    "selectedItemBySpace",
+    "lastActive",
+    "liveDismissed",
+];
+
+/// Makes hash-ordered sets and flat maps compare equal; every other array keeps its order.
 fn normalize(v: serde_json::Value) -> serde_json::Value {
+    normalize_field("", v)
+}
+
+fn normalize_field(key: &str, v: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match v {
         Value::Array(items) => {
             let mut items: Vec<Value> = items.into_iter().map(normalize).collect();
-            items.sort_by_key(|v| v.to_string());
+            if SETS.contains(&key) {
+                items.sort_by_key(|v| v.to_string());
+            } else if FLAT_MAPS.contains(&key) {
+                let mut pairs: Vec<Value> =
+                    items.chunks(2).map(|p| Value::Array(p.to_vec())).collect();
+                pairs.sort_by_key(|p| p[0].to_string());
+                items = pairs;
+            }
             Value::Array(items)
         }
-        Value::Object(map) => {
-            Value::Object(map.into_iter().map(|(k, v)| (k, normalize(v))).collect())
-        }
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .map(|(k, v)| {
+                    let v = normalize_field(&k, v);
+                    (k, v)
+                })
+                .collect(),
+        ),
         // Integers and floats with equal value compare equal (Swift writes `1`, serde `1.0`).
         Value::Number(n) => serde_json::json!(n.as_f64().unwrap()),
         other => other,
