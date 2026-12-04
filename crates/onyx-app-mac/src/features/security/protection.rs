@@ -127,6 +127,12 @@ impl Protection {
                 Box::new(NoFetch)
             };
             match refresh(&manager, &*fetch, unix_now(), &[]) {
+                Ok(r) if online && !r.failed.is_empty() => {
+                    eprintln!("onyx: filter lists not updated: {}", r.failed.join(", "));
+                    if !ready || !r.changed.is_empty() {
+                        on_main(move |p| p.activate(r));
+                    }
+                }
                 Ok(r) if !ready || !r.changed.is_empty() => on_main(move |p| p.activate(r)),
                 Ok(_) => {}
                 // Keeps the previous rules; the next tick tries again.
@@ -136,9 +142,6 @@ impl Protection {
     }
 
     fn activate(self: &Rc<Self>, r: Refresh) {
-        if !r.failed.is_empty() {
-            eprintln!("onyx: filter lists not updated: {}", r.failed.join(", "));
-        }
         let ids = chunk_ids(&r.sha, r.chunks.len());
         let chunks: Vec<(String, String)> = ids.iter().cloned().zip(r.chunks).collect();
         let me = self.clone();
