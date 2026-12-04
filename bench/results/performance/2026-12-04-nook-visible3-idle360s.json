@@ -1,0 +1,3034 @@
+{
+  "app": "/Applications/Nook.app",
+  "bundle_id": "com.gstudios.nook",
+  "cold": false,
+  "idle_secs": 360,
+  "runs": [
+    {
+      "launch_ms": 882,
+      "samples": [
+        [
+          {
+            "footprint": 13828672,
+            "name": "MTLCompilerService",
+            "pid": 37889
+          },
+          {
+            "footprint": 25150016,
+            "name": "VTDecoderXPCService",
+            "pid": 37605
+          },
+          {
+            "footprint": 532645760,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37459
+          },
+          {
+            "footprint": 492406416,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37458
+          },
+          {
+            "footprint": 503023248,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37425
+          },
+          {
+            "footprint": 69780704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37424
+          },
+          {
+            "footprint": 359827112,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37423
+          },
+          {
+            "footprint": 264586440,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37422
+          },
+          {
+            "footprint": 355288816,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37421
+          },
+          {
+            "footprint": 345802504,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37420
+          },
+          {
+            "footprint": 383092656,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37419
+          },
+          {
+            "footprint": 198837472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37418
+          },
+          {
+            "footprint": 111756464,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37416
+          },
+          {
+            "footprint": 152159576,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37415
+          },
+          {
+            "footprint": 126240184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37399
+          },
+          {
+            "footprint": 646186616,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37397
+          },
+          {
+            "footprint": 149750984,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37396
+          },
+          {
+            "footprint": 178455680,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37393
+          },
+          {
+            "footprint": 177112192,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37284
+          },
+          {
+            "footprint": 176571496,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37272
+          },
+          {
+            "footprint": 159057144,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37223
+          },
+          {
+            "footprint": 223594008,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37222
+          },
+          {
+            "footprint": 60883856,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37209
+          },
+          {
+            "footprint": 3097032,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 37197
+          },
+          {
+            "footprint": 140723568,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37196
+          },
+          {
+            "footprint": 63849480,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37181
+          },
+          {
+            "footprint": 47383560,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37169
+          },
+          {
+            "footprint": 86639672,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37157
+          },
+          {
+            "footprint": 43189160,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37155
+          },
+          {
+            "footprint": 402245432,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37143
+          },
+          {
+            "footprint": 992381496,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37131
+          },
+          {
+            "footprint": 543197416,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37119
+          },
+          {
+            "footprint": 164906136,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37118
+          },
+          {
+            "footprint": 357614984,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37084
+          },
+          {
+            "footprint": 200973584,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 37060
+          },
+          {
+            "footprint": 2802024,
+            "name": "SetStoreUpdateService",
+            "pid": 36960
+          },
+          {
+            "footprint": 101090144,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 36801
+          },
+          {
+            "footprint": 23118832,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 36778
+          },
+          {
+            "footprint": 575440768,
+            "name": "Nook",
+            "pid": 36700
+          }
+        ],
+        [
+          {
+            "footprint": 13828672,
+            "name": "MTLCompilerService",
+            "pid": 37889
+          },
+          {
+            "footprint": 25150016,
+            "name": "VTDecoderXPCService",
+            "pid": 37605
+          },
+          {
+            "footprint": 532481920,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37459
+          },
+          {
+            "footprint": 492439184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37458
+          },
+          {
+            "footprint": 509511312,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37425
+          },
+          {
+            "footprint": 69780704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37424
+          },
+          {
+            "footprint": 359122600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37423
+          },
+          {
+            "footprint": 264570056,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37422
+          },
+          {
+            "footprint": 355288816,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37421
+          },
+          {
+            "footprint": 345802504,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37420
+          },
+          {
+            "footprint": 383076272,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37419
+          },
+          {
+            "footprint": 198755552,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37418
+          },
+          {
+            "footprint": 111740080,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37416
+          },
+          {
+            "footprint": 152110424,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37415
+          },
+          {
+            "footprint": 126240184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37399
+          },
+          {
+            "footprint": 646153848,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37397
+          },
+          {
+            "footprint": 149701832,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37396
+          },
+          {
+            "footprint": 178455680,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37393
+          },
+          {
+            "footprint": 177112192,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37284
+          },
+          {
+            "footprint": 176571496,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37272
+          },
+          {
+            "footprint": 159057144,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37223
+          },
+          {
+            "footprint": 223577624,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37222
+          },
+          {
+            "footprint": 60883856,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37209
+          },
+          {
+            "footprint": 3097032,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 37197
+          },
+          {
+            "footprint": 140723568,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37196
+          },
+          {
+            "footprint": 63865864,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37181
+          },
+          {
+            "footprint": 47399944,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37169
+          },
+          {
+            "footprint": 86623288,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37157
+          },
+          {
+            "footprint": 43205544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37155
+          },
+          {
+            "footprint": 401983288,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37143
+          },
+          {
+            "footprint": 993479224,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37131
+          },
+          {
+            "footprint": 543262952,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37119
+          },
+          {
+            "footprint": 164906136,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37118
+          },
+          {
+            "footprint": 357811592,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37084
+          },
+          {
+            "footprint": 201006352,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 37060
+          },
+          {
+            "footprint": 2802024,
+            "name": "SetStoreUpdateService",
+            "pid": 36960
+          },
+          {
+            "footprint": 100795232,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 36801
+          },
+          {
+            "footprint": 23167984,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 36778
+          },
+          {
+            "footprint": 575424384,
+            "name": "Nook",
+            "pid": 36700
+          }
+        ],
+        [
+          {
+            "footprint": 13828672,
+            "name": "MTLCompilerService",
+            "pid": 37889
+          },
+          {
+            "footprint": 25150016,
+            "name": "VTDecoderXPCService",
+            "pid": 37605
+          },
+          {
+            "footprint": 533235584,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37459
+          },
+          {
+            "footprint": 498681488,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37458
+          },
+          {
+            "footprint": 509494928,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37425
+          },
+          {
+            "footprint": 69666016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37424
+          },
+          {
+            "footprint": 359483048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37423
+          },
+          {
+            "footprint": 264668360,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37422
+          },
+          {
+            "footprint": 355321584,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37421
+          },
+          {
+            "footprint": 345818888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37420
+          },
+          {
+            "footprint": 383322032,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37419
+          },
+          {
+            "footprint": 198755552,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37418
+          },
+          {
+            "footprint": 111740080,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37416
+          },
+          {
+            "footprint": 152143192,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37415
+          },
+          {
+            "footprint": 126240184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37399
+          },
+          {
+            "footprint": 645580408,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37397
+          },
+          {
+            "footprint": 149734600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37396
+          },
+          {
+            "footprint": 178455680,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37393
+          },
+          {
+            "footprint": 177112192,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37284
+          },
+          {
+            "footprint": 176587880,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37272
+          },
+          {
+            "footprint": 159057144,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37223
+          },
+          {
+            "footprint": 223594008,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37222
+          },
+          {
+            "footprint": 60916624,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37209
+          },
+          {
+            "footprint": 3097032,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 37197
+          },
+          {
+            "footprint": 140756336,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37196
+          },
+          {
+            "footprint": 63816712,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37181
+          },
+          {
+            "footprint": 47399944,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37169
+          },
+          {
+            "footprint": 86656056,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37157
+          },
+          {
+            "footprint": 43205544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37155
+          },
+          {
+            "footprint": 402458424,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37143
+          },
+          {
+            "footprint": 992922168,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37131
+          },
+          {
+            "footprint": 543344872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37119
+          },
+          {
+            "footprint": 164906136,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37118
+          },
+          {
+            "footprint": 357827976,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37084
+          },
+          {
+            "footprint": 201661712,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 37060
+          },
+          {
+            "footprint": 2802024,
+            "name": "SetStoreUpdateService",
+            "pid": 36960
+          },
+          {
+            "footprint": 101106528,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 36801
+          },
+          {
+            "footprint": 23167984,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 36778
+          },
+          {
+            "footprint": 575440768,
+            "name": "Nook",
+            "pid": 36700
+          }
+        ],
+        [
+          {
+            "footprint": 13828672,
+            "name": "MTLCompilerService",
+            "pid": 37889
+          },
+          {
+            "footprint": 25150016,
+            "name": "VTDecoderXPCService",
+            "pid": 37605
+          },
+          {
+            "footprint": 546457472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37459
+          },
+          {
+            "footprint": 498681488,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37458
+          },
+          {
+            "footprint": 509527696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37425
+          },
+          {
+            "footprint": 69174496,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37424
+          },
+          {
+            "footprint": 359777960,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37423
+          },
+          {
+            "footprint": 264668360,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37422
+          },
+          {
+            "footprint": 355321584,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37421
+          },
+          {
+            "footprint": 345818888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37420
+          },
+          {
+            "footprint": 383289264,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37419
+          },
+          {
+            "footprint": 198755552,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37418
+          },
+          {
+            "footprint": 111740080,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37416
+          },
+          {
+            "footprint": 152143192,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37415
+          },
+          {
+            "footprint": 126240184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37399
+          },
+          {
+            "footprint": 646203000,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37397
+          },
+          {
+            "footprint": 149734600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37396
+          },
+          {
+            "footprint": 178455680,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37393
+          },
+          {
+            "footprint": 177112192,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37284
+          },
+          {
+            "footprint": 176587880,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37272
+          },
+          {
+            "footprint": 160007416,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37223
+          },
+          {
+            "footprint": 223594008,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37222
+          },
+          {
+            "footprint": 60916624,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37209
+          },
+          {
+            "footprint": 3097032,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 37197
+          },
+          {
+            "footprint": 140756336,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37196
+          },
+          {
+            "footprint": 63816712,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37181
+          },
+          {
+            "footprint": 47399944,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37169
+          },
+          {
+            "footprint": 86656056,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37157
+          },
+          {
+            "footprint": 43205544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37155
+          },
+          {
+            "footprint": 402802488,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37143
+          },
+          {
+            "footprint": 992905784,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37131
+          },
+          {
+            "footprint": 543443176,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37119
+          },
+          {
+            "footprint": 164906136,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37118
+          },
+          {
+            "footprint": 358106504,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37084
+          },
+          {
+            "footprint": 201694480,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 37060
+          },
+          {
+            "footprint": 2802024,
+            "name": "SetStoreUpdateService",
+            "pid": 36960
+          },
+          {
+            "footprint": 101172064,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 36801
+          },
+          {
+            "footprint": 23167984,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 36778
+          },
+          {
+            "footprint": 575473536,
+            "name": "Nook",
+            "pid": 36700
+          }
+        ],
+        [
+          {
+            "footprint": 13828672,
+            "name": "MTLCompilerService",
+            "pid": 37889
+          },
+          {
+            "footprint": 25150016,
+            "name": "VTDecoderXPCService",
+            "pid": 37605
+          },
+          {
+            "footprint": 546621312,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37459
+          },
+          {
+            "footprint": 504940176,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37458
+          },
+          {
+            "footprint": 516687504,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37425
+          },
+          {
+            "footprint": 69190880,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37424
+          },
+          {
+            "footprint": 360040104,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37423
+          },
+          {
+            "footprint": 264701128,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37422
+          },
+          {
+            "footprint": 355256048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37421
+          },
+          {
+            "footprint": 345523976,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37420
+          },
+          {
+            "footprint": 383338416,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37419
+          },
+          {
+            "footprint": 198755552,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37418
+          },
+          {
+            "footprint": 111756464,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37416
+          },
+          {
+            "footprint": 152241496,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37415
+          },
+          {
+            "footprint": 126240184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37399
+          },
+          {
+            "footprint": 646284920,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37397
+          },
+          {
+            "footprint": 149800136,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37396
+          },
+          {
+            "footprint": 178455680,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37393
+          },
+          {
+            "footprint": 177112192,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37284
+          },
+          {
+            "footprint": 176587880,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37272
+          },
+          {
+            "footprint": 159991032,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37223
+          },
+          {
+            "footprint": 223610392,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37222
+          },
+          {
+            "footprint": 60916624,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37209
+          },
+          {
+            "footprint": 3097032,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 37197
+          },
+          {
+            "footprint": 140756336,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37196
+          },
+          {
+            "footprint": 63816712,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37181
+          },
+          {
+            "footprint": 47399944,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37169
+          },
+          {
+            "footprint": 86656056,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37157
+          },
+          {
+            "footprint": 43221928,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37155
+          },
+          {
+            "footprint": 403375928,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37143
+          },
+          {
+            "footprint": 993102392,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37131
+          },
+          {
+            "footprint": 543525096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37119
+          },
+          {
+            "footprint": 164906136,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37118
+          },
+          {
+            "footprint": 358172040,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 37084
+          },
+          {
+            "footprint": 201760016,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 37060
+          },
+          {
+            "footprint": 2802024,
+            "name": "SetStoreUpdateService",
+            "pid": 36960
+          },
+          {
+            "footprint": 101450592,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 36801
+          },
+          {
+            "footprint": 23151600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 36778
+          },
+          {
+            "footprint": 575473536,
+            "name": "Nook",
+            "pid": 36700
+          }
+        ]
+      ],
+      "summary": {
+        "by_kind": {
+          "MTLCompilerService": 13828672,
+          "Nook": 575440768,
+          "SetStoreUpdateService": 2802024,
+          "VTDecoderXPCService": 25150016,
+          "com.apple.WebKit.GPU": 201661712,
+          "com.apple.WebKit.Networking": 101106528,
+          "com.apple.WebKit.WebContent": 8546071624,
+          "com.apple.audio.SandboxHelper": 3097032
+        },
+        "median_total": 9469158376,
+        "spread_pct": 0.4752993477653921
+      }
+    },
+    {
+      "launch_ms": 767,
+      "samples": [
+        [
+          {
+            "footprint": 36569712,
+            "name": "VTDecoderXPCService",
+            "pid": 41584
+          },
+          {
+            "footprint": 652445856,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41492
+          },
+          {
+            "footprint": 462079944,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41485
+          },
+          {
+            "footprint": 544147352,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41455
+          },
+          {
+            "footprint": 130008312,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41449
+          },
+          {
+            "footprint": 58410184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41448
+          },
+          {
+            "footprint": 346883752,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41447
+          },
+          {
+            "footprint": 185648328,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41446
+          },
+          {
+            "footprint": 387499760,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41445
+          },
+          {
+            "footprint": 345753352,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41444
+          },
+          {
+            "footprint": 370149176,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41443
+          },
+          {
+            "footprint": 115213536,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41442
+          },
+          {
+            "footprint": 75662464,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41441
+          },
+          {
+            "footprint": 140445016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41440
+          },
+          {
+            "footprint": 118212000,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41439
+          },
+          {
+            "footprint": 194331896,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41437
+          },
+          {
+            "footprint": 179799288,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41436
+          },
+          {
+            "footprint": 186680520,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41435
+          },
+          {
+            "footprint": 686933672,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41396
+          },
+          {
+            "footprint": 141870376,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41270
+          },
+          {
+            "footprint": 196904472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41258
+          },
+          {
+            "footprint": 49038248,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41234
+          },
+          {
+            "footprint": 118342928,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41220
+          },
+          {
+            "footprint": 44975112,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41219
+          },
+          {
+            "footprint": 47514632,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41205
+          },
+          {
+            "footprint": 3047856,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 41204
+          },
+          {
+            "footprint": 67503112,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41192
+          },
+          {
+            "footprint": 38716304,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41180
+          },
+          {
+            "footprint": 410846960,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41177
+          },
+          {
+            "footprint": 839502032,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41167
+          },
+          {
+            "footprint": 560334792,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41155
+          },
+          {
+            "footprint": 169821408,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41154
+          },
+          {
+            "footprint": 292095296,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41131
+          },
+          {
+            "footprint": 158308880,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 41097
+          },
+          {
+            "footprint": 2802024,
+            "name": "SetStoreUpdateService",
+            "pid": 41007
+          },
+          {
+            "footprint": 99959696,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 40870
+          },
+          {
+            "footprint": 20759560,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 40858
+          },
+          {
+            "footprint": 589727424,
+            "name": "Nook",
+            "pid": 40791
+          }
+        ],
+        [
+          {
+            "footprint": 38142576,
+            "name": "VTDecoderXPCService",
+            "pid": 41584
+          },
+          {
+            "footprint": 636045472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41492
+          },
+          {
+            "footprint": 501385160,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41485
+          },
+          {
+            "footprint": 571951000,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41455
+          },
+          {
+            "footprint": 148456696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41449
+          },
+          {
+            "footprint": 58787016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41448
+          },
+          {
+            "footprint": 366790312,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41447
+          },
+          {
+            "footprint": 200197344,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41446
+          },
+          {
+            "footprint": 437372656,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41445
+          },
+          {
+            "footprint": 406931208,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41444
+          },
+          {
+            "footprint": 416417592,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41443
+          },
+          {
+            "footprint": 133301544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41442
+          },
+          {
+            "footprint": 120571104,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41441
+          },
+          {
+            "footprint": 151815512,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41440
+          },
+          {
+            "footprint": 128189856,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41439
+          },
+          {
+            "footprint": 181224696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41437
+          },
+          {
+            "footprint": 181159160,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41436
+          },
+          {
+            "footprint": 186680520,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41435
+          },
+          {
+            "footprint": 667829928,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41396
+          },
+          {
+            "footprint": 147948840,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41270
+          },
+          {
+            "footprint": 202507800,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41258
+          },
+          {
+            "footprint": 70779816,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41234
+          },
+          {
+            "footprint": 146425104,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41220
+          },
+          {
+            "footprint": 63472648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41219
+          },
+          {
+            "footprint": 47694856,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41205
+          },
+          {
+            "footprint": 3047856,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 41204
+          },
+          {
+            "footprint": 85935112,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41192
+          },
+          {
+            "footprint": 42484624,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41180
+          },
+          {
+            "footprint": 390825712,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41177
+          },
+          {
+            "footprint": 843729128,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41167
+          },
+          {
+            "footprint": 520882120,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41155
+          },
+          {
+            "footprint": 168084704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41154
+          },
+          {
+            "footprint": 311215424,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41131
+          },
+          {
+            "footprint": 281041520,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 41097
+          },
+          {
+            "footprint": 2818408,
+            "name": "SetStoreUpdateService",
+            "pid": 41007
+          },
+          {
+            "footprint": 101303184,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 40870
+          },
+          {
+            "footprint": 20825096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 40858
+          },
+          {
+            "footprint": 640288472,
+            "name": "Nook",
+            "pid": 40791
+          }
+        ],
+        [
+          {
+            "footprint": 33833584,
+            "name": "VTDecoderXPCService",
+            "pid": 41584
+          },
+          {
+            "footprint": 644040840,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41492
+          },
+          {
+            "footprint": 715999224,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41485
+          },
+          {
+            "footprint": 680626096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41455
+          },
+          {
+            "footprint": 130417912,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41449
+          },
+          {
+            "footprint": 71091400,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41448
+          },
+          {
+            "footprint": 356812456,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41447
+          },
+          {
+            "footprint": 192529632,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41446
+          },
+          {
+            "footprint": 418072304,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41445
+          },
+          {
+            "footprint": 382338824,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41444
+          },
+          {
+            "footprint": 402212664,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41443
+          },
+          {
+            "footprint": 195003736,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41442
+          },
+          {
+            "footprint": 121685216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41441
+          },
+          {
+            "footprint": 150652248,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41440
+          },
+          {
+            "footprint": 127976864,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41439
+          },
+          {
+            "footprint": 176817400,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41437
+          },
+          {
+            "footprint": 163120376,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41436
+          },
+          {
+            "footprint": 185959624,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41435
+          },
+          {
+            "footprint": 670959272,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41396
+          },
+          {
+            "footprint": 143197480,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41270
+          },
+          {
+            "footprint": 202262040,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41258
+          },
+          {
+            "footprint": 42927016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41234
+          },
+          {
+            "footprint": 118916368,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41220
+          },
+          {
+            "footprint": 45237256,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41219
+          },
+          {
+            "footprint": 47662088,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41205
+          },
+          {
+            "footprint": 3047856,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 41204
+          },
+          {
+            "footprint": 67847176,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41192
+          },
+          {
+            "footprint": 38994832,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41180
+          },
+          {
+            "footprint": 404588272,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41177
+          },
+          {
+            "footprint": 838387944,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41167
+          },
+          {
+            "footprint": 527386568,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41155
+          },
+          {
+            "footprint": 168690912,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41154
+          },
+          {
+            "footprint": 298190144,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41131
+          },
+          {
+            "footprint": 250075904,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 41097
+          },
+          {
+            "footprint": 2851176,
+            "name": "SetStoreUpdateService",
+            "pid": 41007
+          },
+          {
+            "footprint": 113820560,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 40870
+          },
+          {
+            "footprint": 20907016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 40858
+          },
+          {
+            "footprint": 607602392,
+            "name": "Nook",
+            "pid": 40791
+          }
+        ],
+        [
+          {
+            "footprint": 35226224,
+            "name": "VTDecoderXPCService",
+            "pid": 41584
+          },
+          {
+            "footprint": 641190048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41492
+          },
+          {
+            "footprint": 673892368,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41485
+          },
+          {
+            "footprint": 645957552,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41455
+          },
+          {
+            "footprint": 130401528,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41449
+          },
+          {
+            "footprint": 70993096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41448
+          },
+          {
+            "footprint": 356501160,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41447
+          },
+          {
+            "footprint": 192333024,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41446
+          },
+          {
+            "footprint": 412042992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41445
+          },
+          {
+            "footprint": 382240520,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41444
+          },
+          {
+            "footprint": 402966328,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41443
+          },
+          {
+            "footprint": 186664280,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41442
+          },
+          {
+            "footprint": 115606752,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41441
+          },
+          {
+            "footprint": 144704856,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41440
+          },
+          {
+            "footprint": 125404576,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41439
+          },
+          {
+            "footprint": 176801016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41437
+          },
+          {
+            "footprint": 163087608,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41436
+          },
+          {
+            "footprint": 185681096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41435
+          },
+          {
+            "footprint": 670893736,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41396
+          },
+          {
+            "footprint": 142165288,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41270
+          },
+          {
+            "footprint": 202245656,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41258
+          },
+          {
+            "footprint": 42861480,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41234
+          },
+          {
+            "footprint": 118883600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41220
+          },
+          {
+            "footprint": 45188104,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41219
+          },
+          {
+            "footprint": 47662088,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41205
+          },
+          {
+            "footprint": 3047856,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 41204
+          },
+          {
+            "footprint": 67650568,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41192
+          },
+          {
+            "footprint": 38929296,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41180
+          },
+          {
+            "footprint": 395871984,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41177
+          },
+          {
+            "footprint": 871090408,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41167
+          },
+          {
+            "footprint": 530548680,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41155
+          },
+          {
+            "footprint": 168608992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41154
+          },
+          {
+            "footprint": 297813312,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41131
+          },
+          {
+            "footprint": 242440960,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 41097
+          },
+          {
+            "footprint": 2851176,
+            "name": "SetStoreUpdateService",
+            "pid": 41007
+          },
+          {
+            "footprint": 106349456,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 40870
+          },
+          {
+            "footprint": 20956168,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 40858
+          },
+          {
+            "footprint": 606504664,
+            "name": "Nook",
+            "pid": 40791
+          }
+        ],
+        [
+          {
+            "footprint": 36700784,
+            "name": "VTDecoderXPCService",
+            "pid": 41584
+          },
+          {
+            "footprint": 646891680,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41492
+          },
+          {
+            "footprint": 575162384,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41485
+          },
+          {
+            "footprint": 665667504,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41455
+          },
+          {
+            "footprint": 130401528,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41449
+          },
+          {
+            "footprint": 70976712,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41448
+          },
+          {
+            "footprint": 356501160,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41447
+          },
+          {
+            "footprint": 192283872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41446
+          },
+          {
+            "footprint": 369231600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41445
+          },
+          {
+            "footprint": 382191368,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41444
+          },
+          {
+            "footprint": 403818296,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41443
+          },
+          {
+            "footprint": 186615128,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41442
+          },
+          {
+            "footprint": 115541216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41441
+          },
+          {
+            "footprint": 144590168,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41440
+          },
+          {
+            "footprint": 125371808,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41439
+          },
+          {
+            "footprint": 176801016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41437
+          },
+          {
+            "footprint": 163087608,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41436
+          },
+          {
+            "footprint": 185664712,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41435
+          },
+          {
+            "footprint": 670746280,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41396
+          },
+          {
+            "footprint": 140592424,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41270
+          },
+          {
+            "footprint": 201950744,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41258
+          },
+          {
+            "footprint": 42861480,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41234
+          },
+          {
+            "footprint": 118867216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41220
+          },
+          {
+            "footprint": 45171720,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41219
+          },
+          {
+            "footprint": 47662088,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41205
+          },
+          {
+            "footprint": 3047856,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 41204
+          },
+          {
+            "footprint": 67634184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41192
+          },
+          {
+            "footprint": 38929296,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41180
+          },
+          {
+            "footprint": 395937520,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41177
+          },
+          {
+            "footprint": 926550272,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41167
+          },
+          {
+            "footprint": 530597832,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41155
+          },
+          {
+            "footprint": 168608992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41154
+          },
+          {
+            "footprint": 297829696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 41131
+          },
+          {
+            "footprint": 238508800,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 41097
+          },
+          {
+            "footprint": 2785640,
+            "name": "SetStoreUpdateService",
+            "pid": 41007
+          },
+          {
+            "footprint": 108725136,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 40870
+          },
+          {
+            "footprint": 20956168,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 40858
+          },
+          {
+            "footprint": 606111400,
+            "name": "Nook",
+            "pid": 40791
+          }
+        ]
+      ],
+      "summary": {
+        "by_kind": {
+          "Nook": 640288472,
+          "SetStoreUpdateService": 2818408,
+          "VTDecoderXPCService": 38142576,
+          "com.apple.WebKit.GPU": 281041520,
+          "com.apple.WebKit.Networking": 101303184,
+          "com.apple.WebKit.WebContent": 8557917760,
+          "com.apple.audio.SandboxHelper": 3047856
+        },
+        "median_total": 9624559776,
+        "spread_pct": 7.208614795349575
+      }
+    },
+    {
+      "launch_ms": 1066,
+      "samples": [
+        [
+          {
+            "footprint": 25199216,
+            "name": "VTDecoderXPCService",
+            "pid": 44937
+          },
+          {
+            "footprint": 8585888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44882
+          },
+          {
+            "footprint": 833931424,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44872
+          },
+          {
+            "footprint": 632571872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44871
+          },
+          {
+            "footprint": 528811808,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44837
+          },
+          {
+            "footprint": 149488888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44835
+          },
+          {
+            "footprint": 70894864,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44834
+          },
+          {
+            "footprint": 353912512,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44833
+          },
+          {
+            "footprint": 264946936,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44832
+          },
+          {
+            "footprint": 361055984,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44829
+          },
+          {
+            "footprint": 358434616,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44825
+          },
+          {
+            "footprint": 404424336,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44824
+          },
+          {
+            "footprint": 211764544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44823
+          },
+          {
+            "footprint": 111822048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44817
+          },
+          {
+            "footprint": 158237992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44816
+          },
+          {
+            "footprint": 127944096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44815
+          },
+          {
+            "footprint": 189465872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44814
+          },
+          {
+            "footprint": 188876024,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44813
+          },
+          {
+            "footprint": 185271544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44812
+          },
+          {
+            "footprint": 608667352,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44715
+          },
+          {
+            "footprint": 17712184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44669
+          },
+          {
+            "footprint": 162448632,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44657
+          },
+          {
+            "footprint": 233309648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44645
+          },
+          {
+            "footprint": 60949464,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44619
+          },
+          {
+            "footprint": 137905400,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44604
+          },
+          {
+            "footprint": 63783992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44592
+          },
+          {
+            "footprint": 48071688,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44580
+          },
+          {
+            "footprint": 88474704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44567
+          },
+          {
+            "footprint": 42353600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44554
+          },
+          {
+            "footprint": 406423280,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44542
+          },
+          {
+            "footprint": 874285528,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44530
+          },
+          {
+            "footprint": 575179080,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44507
+          },
+          {
+            "footprint": 2998680,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 44495
+          },
+          {
+            "footprint": 167527648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44494
+          },
+          {
+            "footprint": 359531936,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44471
+          },
+          {
+            "footprint": 2851176,
+            "name": "SetStoreUpdateService",
+            "pid": 44381
+          },
+          {
+            "footprint": 188916352,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 44284
+          },
+          {
+            "footprint": 101286800,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 44162
+          },
+          {
+            "footprint": 19661832,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44128
+          },
+          {
+            "footprint": 575014688,
+            "name": "Nook",
+            "pid": 44028
+          }
+        ],
+        [
+          {
+            "footprint": 25199216,
+            "name": "VTDecoderXPCService",
+            "pid": 44937
+          },
+          {
+            "footprint": 8585888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44882
+          },
+          {
+            "footprint": 833308832,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44872
+          },
+          {
+            "footprint": 647956472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44871
+          },
+          {
+            "footprint": 545949472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44837
+          },
+          {
+            "footprint": 149488888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44835
+          },
+          {
+            "footprint": 70862096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44834
+          },
+          {
+            "footprint": 354092736,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44833
+          },
+          {
+            "footprint": 264946936,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44832
+          },
+          {
+            "footprint": 361891568,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44829
+          },
+          {
+            "footprint": 358434616,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44825
+          },
+          {
+            "footprint": 404293264,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44824
+          },
+          {
+            "footprint": 211764544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44823
+          },
+          {
+            "footprint": 111822048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44817
+          },
+          {
+            "footprint": 158237992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44816
+          },
+          {
+            "footprint": 127944096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44815
+          },
+          {
+            "footprint": 189465872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44814
+          },
+          {
+            "footprint": 188876024,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44813
+          },
+          {
+            "footprint": 185271544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44812
+          },
+          {
+            "footprint": 608798424,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44715
+          },
+          {
+            "footprint": 17712184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44669
+          },
+          {
+            "footprint": 162448632,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44657
+          },
+          {
+            "footprint": 233309648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44645
+          },
+          {
+            "footprint": 60916696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44619
+          },
+          {
+            "footprint": 137905400,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44604
+          },
+          {
+            "footprint": 63783992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44592
+          },
+          {
+            "footprint": 48071688,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44580
+          },
+          {
+            "footprint": 88474704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44567
+          },
+          {
+            "footprint": 42353600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44554
+          },
+          {
+            "footprint": 406636272,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44542
+          },
+          {
+            "footprint": 874727896,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44530
+          },
+          {
+            "footprint": 575211848,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44507
+          },
+          {
+            "footprint": 2998680,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 44495
+          },
+          {
+            "footprint": 167527648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44494
+          },
+          {
+            "footprint": 359876000,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44471
+          },
+          {
+            "footprint": 2851176,
+            "name": "SetStoreUpdateService",
+            "pid": 44381
+          },
+          {
+            "footprint": 188818048,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 44284
+          },
+          {
+            "footprint": 101352336,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 44162
+          },
+          {
+            "footprint": 19678216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44128
+          },
+          {
+            "footprint": 575014688,
+            "name": "Nook",
+            "pid": 44028
+          }
+        ],
+        [
+          {
+            "footprint": 25199216,
+            "name": "VTDecoderXPCService",
+            "pid": 44937
+          },
+          {
+            "footprint": 8585888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44882
+          },
+          {
+            "footprint": 851708064,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44872
+          },
+          {
+            "footprint": 647907320,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44871
+          },
+          {
+            "footprint": 545949472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44837
+          },
+          {
+            "footprint": 149488888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44835
+          },
+          {
+            "footprint": 70862096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44834
+          },
+          {
+            "footprint": 354141888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44833
+          },
+          {
+            "footprint": 264946936,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44832
+          },
+          {
+            "footprint": 362317552,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44829
+          },
+          {
+            "footprint": 358844216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44825
+          },
+          {
+            "footprint": 403850896,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44824
+          },
+          {
+            "footprint": 211764544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44823
+          },
+          {
+            "footprint": 111822048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44817
+          },
+          {
+            "footprint": 158237992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44816
+          },
+          {
+            "footprint": 127944096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44815
+          },
+          {
+            "footprint": 189465872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44814
+          },
+          {
+            "footprint": 188876024,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44813
+          },
+          {
+            "footprint": 185271544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44812
+          },
+          {
+            "footprint": 608798424,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44715
+          },
+          {
+            "footprint": 17712184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44669
+          },
+          {
+            "footprint": 162448632,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44657
+          },
+          {
+            "footprint": 233309648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44645
+          },
+          {
+            "footprint": 60916696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44619
+          },
+          {
+            "footprint": 137905400,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44604
+          },
+          {
+            "footprint": 63783992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44592
+          },
+          {
+            "footprint": 48071688,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44580
+          },
+          {
+            "footprint": 88474704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44567
+          },
+          {
+            "footprint": 42353600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44554
+          },
+          {
+            "footprint": 407209712,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44542
+          },
+          {
+            "footprint": 874695128,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44530
+          },
+          {
+            "footprint": 575654216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44507
+          },
+          {
+            "footprint": 2998680,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 44495
+          },
+          {
+            "footprint": 167527648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44494
+          },
+          {
+            "footprint": 359597472,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44471
+          },
+          {
+            "footprint": 2851176,
+            "name": "SetStoreUpdateService",
+            "pid": 44381
+          },
+          {
+            "footprint": 188850816,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 44284
+          },
+          {
+            "footprint": 101073808,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 44162
+          },
+          {
+            "footprint": 19678216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44128
+          },
+          {
+            "footprint": 575014688,
+            "name": "Nook",
+            "pid": 44028
+          }
+        ],
+        [
+          {
+            "footprint": 25199216,
+            "name": "VTDecoderXPCService",
+            "pid": 44937
+          },
+          {
+            "footprint": 8585888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44882
+          },
+          {
+            "footprint": 851609760,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44872
+          },
+          {
+            "footprint": 661686288,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44871
+          },
+          {
+            "footprint": 563906336,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44837
+          },
+          {
+            "footprint": 149488888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44835
+          },
+          {
+            "footprint": 70862096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44834
+          },
+          {
+            "footprint": 354223808,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44833
+          },
+          {
+            "footprint": 264946936,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44832
+          },
+          {
+            "footprint": 363136752,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44829
+          },
+          {
+            "footprint": 358844216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44825
+          },
+          {
+            "footprint": 403883664,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44824
+          },
+          {
+            "footprint": 211764544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44823
+          },
+          {
+            "footprint": 111822048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44817
+          },
+          {
+            "footprint": 158237992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44816
+          },
+          {
+            "footprint": 127944096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44815
+          },
+          {
+            "footprint": 189465872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44814
+          },
+          {
+            "footprint": 188876024,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44813
+          },
+          {
+            "footprint": 185271544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44812
+          },
+          {
+            "footprint": 608126656,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44715
+          },
+          {
+            "footprint": 17712184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44669
+          },
+          {
+            "footprint": 162448632,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44657
+          },
+          {
+            "footprint": 233309648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44645
+          },
+          {
+            "footprint": 60916696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44619
+          },
+          {
+            "footprint": 137905400,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44604
+          },
+          {
+            "footprint": 63783992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44592
+          },
+          {
+            "footprint": 48071688,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44580
+          },
+          {
+            "footprint": 88474704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44567
+          },
+          {
+            "footprint": 42353600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44554
+          },
+          {
+            "footprint": 407570160,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44542
+          },
+          {
+            "footprint": 874531288,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44530
+          },
+          {
+            "footprint": 575523144,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44507
+          },
+          {
+            "footprint": 2998680,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 44495
+          },
+          {
+            "footprint": 167527648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44494
+          },
+          {
+            "footprint": 359613856,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44471
+          },
+          {
+            "footprint": 2851176,
+            "name": "SetStoreUpdateService",
+            "pid": 44381
+          },
+          {
+            "footprint": 188818048,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 44284
+          },
+          {
+            "footprint": 100533136,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 44162
+          },
+          {
+            "footprint": 19678216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44128
+          },
+          {
+            "footprint": 575014688,
+            "name": "Nook",
+            "pid": 44028
+          }
+        ],
+        [
+          {
+            "footprint": 25199216,
+            "name": "VTDecoderXPCService",
+            "pid": 44937
+          },
+          {
+            "footprint": 8585888,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44882
+          },
+          {
+            "footprint": 851658912,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44872
+          },
+          {
+            "footprint": 661637136,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44871
+          },
+          {
+            "footprint": 563709728,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44837
+          },
+          {
+            "footprint": 149472504,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44835
+          },
+          {
+            "footprint": 70878480,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44834
+          },
+          {
+            "footprint": 354322088,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44833
+          },
+          {
+            "footprint": 264946936,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44832
+          },
+          {
+            "footprint": 363546352,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44829
+          },
+          {
+            "footprint": 358844216,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44825
+          },
+          {
+            "footprint": 403883664,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44824
+          },
+          {
+            "footprint": 211764544,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44823
+          },
+          {
+            "footprint": 111822048,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44817
+          },
+          {
+            "footprint": 158205224,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44816
+          },
+          {
+            "footprint": 127944096,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44815
+          },
+          {
+            "footprint": 189465872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44814
+          },
+          {
+            "footprint": 188826872,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44813
+          },
+          {
+            "footprint": 185222392,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44812
+          },
+          {
+            "footprint": 608126656,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44715
+          },
+          {
+            "footprint": 17712184,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44669
+          },
+          {
+            "footprint": 162465016,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44657
+          },
+          {
+            "footprint": 233309648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44645
+          },
+          {
+            "footprint": 60916696,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44619
+          },
+          {
+            "footprint": 137905400,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44604
+          },
+          {
+            "footprint": 63783992,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44592
+          },
+          {
+            "footprint": 48071688,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44580
+          },
+          {
+            "footprint": 88474704,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44567
+          },
+          {
+            "footprint": 42353600,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44554
+          },
+          {
+            "footprint": 407537392,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44542
+          },
+          {
+            "footprint": 875170264,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44530
+          },
+          {
+            "footprint": 575539528,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44507
+          },
+          {
+            "footprint": 2998680,
+            "name": "com.apple.audio.SandboxHelper",
+            "pid": 44495
+          },
+          {
+            "footprint": 167527648,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44494
+          },
+          {
+            "footprint": 359630240,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44471
+          },
+          {
+            "footprint": 2851176,
+            "name": "SetStoreUpdateService",
+            "pid": 44381
+          },
+          {
+            "footprint": 188818048,
+            "name": "com.apple.WebKit.GPU",
+            "pid": 44284
+          },
+          {
+            "footprint": 100385680,
+            "name": "com.apple.WebKit.Networking",
+            "pid": 44162
+          },
+          {
+            "footprint": 19661832,
+            "name": "com.apple.WebKit.WebContent",
+            "pid": 44128
+          },
+          {
+            "footprint": 574981920,
+            "name": "Nook",
+            "pid": 44028
+          }
+        ]
+      ],
+      "summary": {
+        "by_kind": {
+          "Nook": 575014688,
+          "SetStoreUpdateService": 2851176,
+          "VTDecoderXPCService": 25199216,
+          "com.apple.WebKit.GPU": 188850816,
+          "com.apple.WebKit.Networking": 101073808,
+          "com.apple.WebKit.WebContent": 9060122696,
+          "com.apple.audio.SandboxHelper": 2998680
+        },
+        "median_total": 9956111080,
+        "spread_pct": 0.8553945543162822
+      }
+    }
+  ],
+  "scenario": "visible3-idle360s",
+  "summary": {
+    "by_kind": {
+      "Nook": 640288472,
+      "SetStoreUpdateService": 2818408,
+      "VTDecoderXPCService": 38142576,
+      "com.apple.WebKit.GPU": 281041520,
+      "com.apple.WebKit.Networking": 101303184,
+      "com.apple.WebKit.WebContent": 8557917760,
+      "com.apple.audio.SandboxHelper": 3047856
+    },
+    "median_total": 9624559776,
+    "spread_pct": 5.059480281002309
+  },
+  "urls": 30,
+  "visible": 3
+}
