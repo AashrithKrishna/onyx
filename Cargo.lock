@@ -1146,6 +1146,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-diagnostics"
+version = "1.0.0"
+dependencies = [
+ "onyx-store",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "onyx-docktile"
 version = "1.0.0"
 dependencies = [

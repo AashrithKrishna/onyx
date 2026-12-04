@@ -17,11 +17,11 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --exclude onyx-app-mac
       - name: Pure crates build for Windows
-        # Stub C compiler and archiver: bundled SQLite and ring cannot compile for MSVC on a Mac,
-        # but all of our own Rust is still type-checked.
+        # Stub C compiler and archiver (scripts/stub-ar.sh): bundled SQLite and ring cannot compile
+        # for MSVC on a Mac, but all of our own Rust is still type-checked.
         env:
           CC_x86_64_pc_windows_msvc: /usr/bin/true
-          AR_x86_64_pc_windows_msvc: /usr/bin/true
+          AR_x86_64_pc_windows_msvc: ${{ github.workspace }}/scripts/stub-ar.sh
         run: cargo check -p onyx-core -p onyx-engine -p onyx-settings -p onyx-security -p onyx-adblock -p onyx-store -p onyx-browser -p onyx-importers -p onyx-onboarding -p onyx-diagnostics --target x86_64-pc-windows-msvc
   deny:
     runs-on: ubuntu-latest
