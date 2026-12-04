@@ -6,6 +6,7 @@ pub mod order_key;
 mod repair;
 pub mod shortcuts;
 pub mod swift_codable;
+pub mod theme;
 pub mod tree;
 pub mod url_input;
 
