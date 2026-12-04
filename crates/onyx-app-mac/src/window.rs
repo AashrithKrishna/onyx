@@ -514,6 +514,7 @@ impl Browser {
             }
             PageEvent::CanGoBackChanged(b) => self.back.setEnabled(b),
             PageEvent::CanGoForwardChanged(b) => self.forward.setEnabled(b),
+            PageEvent::FirstPaint | PageEvent::FormDirty(_) | PageEvent::IconLinks(_) => {}
         }
     }
 

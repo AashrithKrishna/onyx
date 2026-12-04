@@ -13,6 +13,12 @@ pub enum PageEvent {
     },
     CanGoBackChanged(bool),
     CanGoForwardChanged(bool),
+    /// The page drew its first content (or finished loading without any).
+    FirstPaint,
+    /// A form on the page has input that hasn't been submitted.
+    FormDirty(bool),
+    /// The page's `<link rel=icon>` elements, as a JSON array of `{href, rel, sizes, type}`.
+    IconLinks(String),
 }
 
 /// One web page view, backed by some engine.

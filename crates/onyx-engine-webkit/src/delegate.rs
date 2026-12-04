@@ -12,7 +12,10 @@ use objc2_foundation::{
     NSError, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey,
     ns_string,
 };
-use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKWebView};
+use objc2_web_kit::{
+    WKNavigation, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler,
+    WKUserContentController, WKWebView,
+};
 use onyx_engine::PageEvent;
 
 pub(crate) type Sink = Rc<dyn Fn(PageEvent)>;
@@ -62,6 +65,19 @@ define_class!(
             error: &NSError,
         ) {
             self.fail(web_view, error);
+        }
+    }
+
+    // SAFETY: the method signature matches WKScriptMessageHandler.
+    unsafe impl WKScriptMessageHandler for NavigationDelegate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: property getter on a message delivered on the main thread.
+            let body = unsafe { message.body() };
+            let Ok(text) = body.downcast::<NSString>() else { return };
+            if let Some(event) = script_event(&text.to_string()) {
+                self.emit(event);
+            }
         }
     }
 
@@ -140,7 +156,58 @@ impl NavigationDelegate {
     }
 }
 
+/// Turns a page-script message into an event. The page is untrusted: anything unexpected is dropped.
+fn script_event(text: &str) -> Option<PageEvent> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    match v.get("t")?.as_str()? {
+        "paint" => Some(PageEvent::FirstPaint),
+        "dirty" => Some(PageEvent::FormDirty(v.get("v")?.as_bool()?)),
+        "icons" => {
+            let list = v.get("v")?.as_array()?;
+            // A page could post thousands; a handful is plenty to pick from.
+            let list: Vec<_> = list.iter().take(32).cloned().collect();
+            Some(PageEvent::IconLinks(
+                serde_json::Value::Array(list).to_string(),
+            ))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn to_url(url: &NSURL) -> Option<url::Url> {
     url.absoluteString()
         .and_then(|s| url::Url::parse(&s.to_string()).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn script_events_parse_and_reject_junk() {
+        assert_eq!(
+            script_event(r#"{"t":"paint"}"#),
+            Some(PageEvent::FirstPaint)
+        );
+        assert_eq!(
+            script_event(r#"{"t":"dirty","v":true}"#),
+            Some(PageEvent::FormDirty(true))
+        );
+        assert_eq!(script_event(r#"{"t":"dirty","v":"yes"}"#), None);
+        assert_eq!(script_event("not json"), None);
+        assert_eq!(script_event(r#"{"t":"other"}"#), None);
+        let many = format!(
+            r#"{{"t":"icons","v":[{}]}}"#,
+            vec![r#"{"href":"x"}"#; 100].join(",")
+        );
+        let Some(PageEvent::IconLinks(json)) = script_event(&many) else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::from_str::<Vec<serde_json::Value>>(&json)
+                .unwrap()
+                .len(),
+            32
+        );
+    }
 }
