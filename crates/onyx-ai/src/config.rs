@@ -8,6 +8,7 @@ use url::{Host, Url};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ProviderKind {
+    Anthropic,
     Gemini,
     OpenRouter,
     Ollama,
@@ -17,6 +18,7 @@ pub enum ProviderKind {
 impl ProviderKind {
     pub fn default_base_url(self) -> Option<&'static str> {
         match self {
+            Self::Anthropic => Some("https://api.anthropic.com/v1"),
             Self::Gemini => Some("https://generativelanguage.googleapis.com/v1beta"),
             Self::OpenRouter => Some("https://openrouter.ai/api/v1"),
             Self::Ollama => Some("http://localhost:11434"),
@@ -24,7 +26,7 @@ impl ProviderKind {
         }
     }
     pub fn requires_key(self) -> bool {
-        matches!(self, Self::Gemini | Self::OpenRouter)
+        matches!(self, Self::Anthropic | Self::Gemini | Self::OpenRouter)
     }
 }
 

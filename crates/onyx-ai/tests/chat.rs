@@ -222,6 +222,7 @@ fn request_bodies() {
                 assert_eq!(b["messages"][3]["role"], "tool");
                 assert_eq!(b["messages"][3]["tool_name"], "searchInPage");
             }
+            ProviderKind::Anthropic => unreachable!("covered in tests/anthropic.rs"),
         }
     }
 }

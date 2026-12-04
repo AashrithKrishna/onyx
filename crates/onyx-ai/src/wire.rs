@@ -10,6 +10,12 @@ use serde_json::{Map, Value, json};
 pub fn auth_headers(kind: ProviderKind, key: Option<&str>) -> Vec<(String, String)> {
     let mut h = vec![];
     match (kind, key) {
+        (ProviderKind::Anthropic, k) => {
+            if let Some(k) = k {
+                h.push(("x-api-key".into(), k.into()));
+            }
+            h.push(("anthropic-version".into(), ANTHROPIC_VERSION.into()));
+        }
         (ProviderKind::Gemini, Some(k)) => h.push(("x-goog-api-key".into(), k.into())),
         (ProviderKind::OpenRouter | ProviderKind::OpenAiCompatible, Some(k)) => {
             h.push(("Authorization".into(), format!("Bearer {k}")));
@@ -27,6 +33,10 @@ pub fn build_chat(
     tools: &[ReadOnlyTool],
 ) -> Request {
     let (url, body) = match cfg.kind {
+        ProviderKind::Anthropic => (
+            format!("{base}/messages"),
+            anthropic_body(cfg, messages, tools),
+        ),
         ProviderKind::Gemini => (
             format!("{base}/models/{}:streamGenerateContent?alt=sse", cfg.model),
             gemini_body(cfg, messages, tools),
@@ -42,12 +52,80 @@ pub fn build_chat(
     };
     let mut headers = vec![("Content-Type".to_string(), "application/json".to_string())];
     headers.extend(auth_headers(cfg.kind, key));
+    if cfg.kind == ProviderKind::Anthropic && has_fallbacks(&cfg.model) {
+        headers.push(("anthropic-beta".into(), FALLBACK_BETA.into()));
+    }
     Request {
         method: Method::Post,
         url,
         headers,
         body: Some(body.to_string().into_bytes()),
     }
+}
+
+const ANTHROPIC_VERSION: &str = "2023-06-01";
+const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// Streaming default: room for a long reply without hitting the cap mid-thought.
+const ANTHROPIC_MAX_TOKENS: u32 = 64_000;
+
+/// Models that take `fallbacks: "default"` (a safety-classifier decline is re-run server-side
+/// on Anthropic's recommended model). Others would reject the field.
+fn has_fallbacks(model: &str) -> bool {
+    model.starts_with("claude-opus-5") || model.starts_with("claude-sonnet-5-5")
+}
+
+/// Messages API body. No sampling parameters: current Claude models reject them.
+fn anthropic_body(cfg: &ProviderConfig, messages: &[Message], tools: &[ReadOnlyTool]) -> Value {
+    let mut system = vec![];
+    let mut msgs = vec![];
+    for m in messages {
+        match m.role {
+            Role::System => system.push(m.content.as_str()),
+            Role::User => msgs.push(json!({"role":"user","content":m.content})),
+            Role::Assistant => {
+                let content = m.provider_content.clone().unwrap_or_else(|| {
+                    let mut blocks = vec![];
+                    if !m.content.is_empty() {
+                        blocks.push(json!({"type":"text","text":m.content}));
+                    }
+                    for c in &m.tool_calls {
+                        blocks.push(
+                            json!({"type":"tool_use","id":c.id,"name":c.name,"input":c.arguments}),
+                        );
+                    }
+                    Value::Array(blocks)
+                });
+                if content.as_array().is_some_and(|a| !a.is_empty()) {
+                    msgs.push(json!({"role":"assistant","content":content}));
+                }
+            }
+            Role::Tool => {
+                let blocks: Vec<Value> = m
+                    .tool_results
+                    .iter()
+                    .map(|r| json!({"type":"tool_result","tool_use_id":r.tool_call_id,"content":r.content,"is_error":r.is_error}))
+                    .collect();
+                msgs.push(json!({"role":"user","content":blocks}));
+            }
+        }
+    }
+    let mut b = json!({
+        "model": cfg.model, "messages": msgs, "stream": true,
+        "max_tokens": cfg.max_tokens.unwrap_or(ANTHROPIC_MAX_TOKENS),
+    });
+    let system: Vec<&str> = system.into_iter().filter(|s| !s.is_empty()).collect();
+    if !system.is_empty() {
+        b["system"] = json!(system.join("\n\n"));
+    }
+    if has_fallbacks(&cfg.model) {
+        b["fallbacks"] = json!("default");
+    }
+    if !tools.is_empty() {
+        b["tools"] = defs(tools)
+            .map(|(n, d, p)| json!({"name":n,"description":d,"input_schema":p}))
+            .collect();
+    }
+    b
 }
 
 fn defs(tools: &[ReadOnlyTool]) -> impl Iterator<Item = (&'static str, &'static str, Value)> + '_ {
@@ -227,6 +305,27 @@ pub fn fix_rejected_body(body: &[u8], error_body: &str) -> Option<Vec<u8>> {
     Some(b.to_string().into_bytes())
 }
 
+/// After a mid-output fallback, thinking and tool_use blocks before the last `fallback` block
+/// are not echoed back; the `fallback` block itself stays where it was.
+fn replayable(blocks: Vec<Value>) -> Vec<Value> {
+    let blocks: Vec<Value> = blocks.into_iter().filter(|b| !b.is_null()).collect();
+    let Some(last) = blocks.iter().rposition(|b| b["type"] == "fallback") else {
+        return blocks;
+    };
+    blocks
+        .into_iter()
+        .enumerate()
+        .filter(|(i, b)| {
+            *i >= last
+                || !matches!(
+                    b["type"].as_str(),
+                    Some("thinking" | "redacted_thinking" | "tool_use")
+                )
+        })
+        .map(|(_, b)| b)
+        .collect()
+}
+
 #[derive(Default)]
 struct Partial {
     id: String,
@@ -243,6 +342,9 @@ pub struct Decoder {
     usage: Option<Usage>,
     finish: Option<FinishReason>,
     finished: bool,
+    /// Anthropic: content blocks by index, and each tool_use block's raw input JSON so far.
+    blocks: Vec<Value>,
+    inputs: Vec<String>,
 }
 
 fn trunc(s: &str) -> String {
@@ -259,6 +361,8 @@ impl Decoder {
             usage: None,
             finish: None,
             finished: false,
+            blocks: vec![],
+            inputs: vec![],
         }
     }
 
@@ -278,6 +382,7 @@ impl Decoder {
             return Err(Error::Provider(trunc(msg)));
         }
         match self.kind {
+            ProviderKind::Anthropic => return self.anthropic(&v, out),
             ProviderKind::Gemini => self.gemini(&v, out),
             ProviderKind::Ollama => self.ollama(&v, out),
             _ => self.openai(&v, out)?,
@@ -302,6 +407,9 @@ impl Decoder {
         m.tool_calls = self.calls;
         m.usage = self.usage;
         m.finish_reason = Some(reason);
+        if self.kind == ProviderKind::Anthropic {
+            m.provider_content = Some(Value::Array(replayable(self.blocks)));
+        }
         Ok(m)
     }
 
@@ -396,6 +504,102 @@ impl Decoder {
             self.finished = true;
         }
         Ok(())
+    }
+
+    fn anthropic(&mut self, v: &Value, out: &mut dyn FnMut(Delta)) -> Result<Flow, Error> {
+        let idx = v["index"].as_u64().unwrap_or(0) as usize;
+        if idx > 256 {
+            return Err(Error::Parse("content block index out of range".into()));
+        }
+        match v["type"].as_str().unwrap_or_default() {
+            "message_start" => {
+                let u = &v["message"]["usage"];
+                self.usage = Some(Usage {
+                    prompt_tokens: u["input_tokens"].as_u64().unwrap_or(0),
+                    completion_tokens: u["output_tokens"].as_u64().unwrap_or(0),
+                });
+            }
+            "content_block_start" => {
+                if self.blocks.len() <= idx {
+                    self.blocks.resize(idx + 1, Value::Null);
+                    self.inputs.resize(idx + 1, String::new());
+                }
+                let block = v["content_block"].clone();
+                if block["type"] == "fallback" {
+                    // A mid-output fallback: the declined attempt's calls must not run.
+                    self.calls.clear();
+                }
+                if let Some(t) = block["text"].as_str().filter(|_| block["type"] == "text") {
+                    let t = t.to_string();
+                    self.text(&t, out);
+                }
+                self.blocks[idx] = block;
+            }
+            "content_block_delta" => {
+                let d = &v["delta"];
+                let Some(block) = self.blocks.get_mut(idx) else {
+                    return Err(Error::Parse("delta for an unknown block".into()));
+                };
+                match d["type"].as_str().unwrap_or_default() {
+                    "text_delta" => {
+                        let t = d["text"].as_str().unwrap_or_default().to_string();
+                        let joined = format!("{}{t}", block["text"].as_str().unwrap_or_default());
+                        block["text"] = json!(joined);
+                        self.text(&t, out);
+                    }
+                    "input_json_delta" => {
+                        self.inputs[idx].push_str(d["partial_json"].as_str().unwrap_or_default())
+                    }
+                    "thinking_delta" => {
+                        let t = d["thinking"].as_str().unwrap_or_default();
+                        let joined =
+                            format!("{}{t}", block["thinking"].as_str().unwrap_or_default());
+                        block["thinking"] = json!(joined);
+                    }
+                    "signature_delta" => block["signature"] = d["signature"].clone(),
+                    _ => {}
+                }
+            }
+            "content_block_stop" => {
+                let Some(block) = self.blocks.get_mut(idx) else {
+                    return Ok(Flow::Continue);
+                };
+                if block["type"] == "tool_use" {
+                    let raw = std::mem::take(&mut self.inputs[idx]);
+                    if !raw.trim().is_empty() {
+                        block["input"] = serde_json::from_str(&raw)
+                            .map_err(|e| Error::Parse(format!("tool arguments: {e}")))?;
+                    }
+                    let (name, id) = (block["name"].as_str(), block["id"].as_str());
+                    let (name, id) = (name.unwrap_or_default().to_string(), id.map(str::to_string));
+                    let args = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                    self.call(&name, args, id.as_deref(), None, out);
+                }
+            }
+            "message_delta" => {
+                if let Some(n) = v["usage"]["output_tokens"].as_u64() {
+                    let u = self.usage.get_or_insert(Usage {
+                        prompt_tokens: 0,
+                        completion_tokens: 0,
+                    });
+                    u.completion_tokens = n;
+                }
+                match v["delta"]["stop_reason"].as_str() {
+                    Some("refusal") => {
+                        return Err(Error::Provider("the model declined this request".into()));
+                    }
+                    Some("max_tokens") => self.finish = Some(FinishReason::MaxTokens),
+                    Some(_) => self.finish = Some(FinishReason::Stop),
+                    None => {}
+                }
+            }
+            "message_stop" => {
+                self.finished = true;
+                return Ok(Flow::Done);
+            }
+            _ => {} // ping and future event types
+        }
+        Ok(Flow::Continue)
     }
 
     fn gemini(&mut self, v: &Value, out: &mut dyn FnMut(Delta)) {
