@@ -2,6 +2,7 @@
 #![cfg(target_os = "macos")]
 
 mod delegate;
+pub mod fonts;
 pub mod image;
 pub mod memory;
 pub mod private;

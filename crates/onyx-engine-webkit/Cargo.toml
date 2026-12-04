@@ -32,3 +32,7 @@ harness = false
 [[test]]
 name = "page_text"
 harness = false
+
+[[test]]
+name = "fonts"
+harness = false

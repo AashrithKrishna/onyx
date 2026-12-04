@@ -17,7 +17,7 @@ use objc2_web_kit::{
     WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
-use onyx_engine::{PageEvent, PageView};
+use onyx_engine::{PageEvent, PageView, WebFonts};
 
 use crate::delegate::{NavigationDelegate, OBSERVED_KEYS, to_url};
 use crate::{image, private, script};
@@ -60,6 +60,7 @@ impl WebKitPage {
             let prefs = WKPreferences::new(mtm);
             prefs.setFraudulentWebsiteWarningEnabled(true);
             prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
+            crate::fonts::apply(&prefs, &crate::fonts::current());
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
@@ -235,6 +236,10 @@ impl PageView for WebKitPage {
 
     fn set_event_sink(&self, sink: Box<dyn Fn(PageEvent)>) {
         self.delegate.set_sink(Rc::from(sink));
+    }
+
+    fn set_web_fonts(&self, fonts: &WebFonts) {
+        crate::fonts::apply(&self.prefs, fonts);
     }
 
     fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {
