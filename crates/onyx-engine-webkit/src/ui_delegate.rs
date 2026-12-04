@@ -2,10 +2,13 @@
 //! shows its own prompt. No host means deny.
 
 use block2::DynBlock;
+use objc2::rc::Retained;
+use objc2_foundation::{NSArray, NSString, NSURL};
 use objc2_web_kit::{
-    WKFrameInfo, WKMediaCaptureType, WKPermissionDecision, WKSecurityOrigin, WKWebView,
+    WKFrameInfo, WKMediaCaptureType, WKOpenPanelParameters, WKPermissionDecision, WKSecurityOrigin,
+    WKWebView,
 };
-use onyx_engine::{MediaKind, MediaRequest};
+use onyx_engine::{FilePick, JsDialog, JsDialogKind, MediaKind, MediaRequest};
 
 use crate::delegate::{NavigationDelegate, to_url};
 use crate::reply::Reply;
@@ -43,6 +46,61 @@ pub(crate) fn media_capture(
         },))
     });
     host.media_capture(req, Box::new(move |grant| reply.answer(grant)));
+}
+
+/// A file input: the host shows the panel. Cancel (nil) when there is no host or no answer.
+pub(crate) fn open_panel(
+    delegate: &NavigationDelegate,
+    params: &WKOpenPanelParameters,
+    handler: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+) {
+    let handler = handler.copy();
+    let reply = Reply::new(None, move |files: Option<Vec<std::path::PathBuf>>| {
+        let urls: Option<Retained<NSArray<NSURL>>> = files.map(|files| {
+            let urls: Vec<_> = files
+                .iter()
+                .map(|f| NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy())))
+                .collect();
+            NSArray::from_retained_slice(&urls)
+        });
+        handler.call((urls
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |a| Retained::as_ptr(a).cast_mut()),));
+    });
+    let Some(host) = delegate.host() else {
+        return reply.answer(None);
+    };
+    // SAFETY: property getters on live parameters, on the main thread.
+    let req = unsafe {
+        FilePick {
+            multiple: params.allowsMultipleSelection(),
+            directories: params.allowsDirectories(),
+        }
+    };
+    host.pick_files(req, Box::new(move |files| reply.answer(files)));
+}
+
+/// `alert`, `confirm` and `prompt`. `answer` gets `None` for Cancel and `Some(text)` for OK. The
+/// dialog is dismissed (Cancel) when there is no host or the host never answers.
+pub(crate) fn js_dialog(
+    delegate: &NavigationDelegate,
+    frame: &WKFrameInfo,
+    message: &NSString,
+    kind: JsDialogKind,
+    answer: impl FnOnce(Option<String>) + 'static,
+) {
+    let reply = Reply::new(None, answer);
+    let Some(host) = delegate.host() else {
+        return reply.answer(None);
+    };
+    // SAFETY: property getters on a live frame, on the main thread.
+    let origin = unsafe { frame.securityOrigin().host().to_string() };
+    let dialog = JsDialog {
+        origin,
+        message: message.to_string(),
+        kind,
+    };
+    host.js_dialog(dialog, Box::new(move |a| reply.answer(a)));
 }
 
 /// An unknown capture type is treated as the strictest: both devices.

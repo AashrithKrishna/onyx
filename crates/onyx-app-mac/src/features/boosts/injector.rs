@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use onyx_engine::{
-    DownloadAnswer, DownloadRequest, MediaRequest, NavDecision, NavRequest, PageHost,
+    DownloadAnswer, DownloadRequest, FilePick, JsDialog, MediaRequest, NavDecision, NavRequest, PageHost,
 };
 use onyx_engine_webkit::{ScriptWorld, TweakScripts, UserScriptSpec};
 use onyx_tweaks::tweakset::{Injection, Kind, TweakSet, TweakSettings, World, Time, tweaks_for};
@@ -195,6 +195,20 @@ impl PageHost for TweakHost {
             && let Some(b) = crate::features::window::find(self.window)
         {
             b.toast(&text);
+        }
+    }
+
+    fn pick_files(&self, req: FilePick, reply: Box<dyn FnOnce(Option<Vec<std::path::PathBuf>>)>) {
+        match &self.inner {
+            Some(h) => h.pick_files(req, reply),
+            None => reply(None),
+        }
+    }
+
+    fn js_dialog(&self, req: JsDialog, reply: Box<dyn FnOnce(Option<String>)>) {
+        match &self.inner {
+            Some(h) => h.js_dialog(req, reply),
+            None => reply(None),
         }
     }
 }

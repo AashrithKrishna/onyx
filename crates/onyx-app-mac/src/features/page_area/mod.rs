@@ -2,6 +2,7 @@
 //! panel and page events.
 
 pub mod pages;
+pub mod sheets;
 
 use std::rc::Rc;
 use std::time::Duration;

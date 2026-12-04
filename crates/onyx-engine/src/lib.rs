@@ -113,6 +113,28 @@ pub enum DownloadAnswer {
     Cancel,
 }
 
+/// A page's file input asking for files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FilePick {
+    pub multiple: bool,
+    pub directories: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsDialogKind {
+    Alert,
+    Confirm,
+    Prompt { default: String },
+}
+
+/// A page's `alert`, `confirm` or `prompt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsDialog {
+    pub origin: String,
+    pub message: String,
+    pub kind: JsDialogKind,
+}
+
 /// Why a server certificate was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CertErrorKind {
@@ -147,6 +169,15 @@ pub trait PageHost {
         reply(DownloadAnswer::Cancel)
     }
     fn download_finished(&self, _path: &Path, _result: Result<(), String>) {}
+    /// The files the user picked for a file input, or `None` for cancel.
+    fn pick_files(&self, _req: FilePick, reply: Box<dyn FnOnce(Option<Vec<PathBuf>>)>) {
+        reply(None)
+    }
+    /// Answers a JavaScript dialog: `None` is Cancel, `Some(text)` is OK (the text matters only
+    /// for a prompt). The default dismisses it.
+    fn js_dialog(&self, _req: JsDialog, reply: Box<dyn FnOnce(Option<String>)>) {
+        reply(None)
+    }
 }
 
 /// One web page view, backed by some engine.
@@ -246,6 +277,17 @@ mod tests {
         let s = script.clone();
         h.cosmetic_script(&url, Box::new(move |o| s.set(Some(o.is_some()))));
         assert_eq!(script.get(), Some(false));
+
+        let picked = Rc::new(Cell::new(Some(true)));
+        let p = picked.clone();
+        h.pick_files(
+            FilePick {
+                multiple: true,
+                directories: false,
+            },
+            Box::new(move |f| p.set(Some(f.is_some()))),
+        );
+        assert_eq!(picked.get(), Some(false));
     }
 
     #[test]

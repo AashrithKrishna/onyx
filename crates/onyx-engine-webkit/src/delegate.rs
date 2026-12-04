@@ -8,21 +8,22 @@ use std::rc::Rc;
 
 use block2::DynBlock;
 use objc2::rc::Retained;
+use objc2::runtime::Bool;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSError, NSString, NSURL, NSURLAuthenticationChallenge, NSURLCredential, NSURLErrorCancelled,
-    NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLSessionAuthChallengeDisposition,
-    ns_string,
+    NSArray, NSError, NSString, NSURL, NSURLAuthenticationChallenge, NSURLCredential,
+    NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey,
+    NSURLSessionAuthChallengeDisposition, ns_string,
 };
 use objc2_web_kit::{
     WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler,
-    WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
-    WKWebpagePreferences, WKWindowFeatures,
+    WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage,
+    WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView,
+    WKWebViewConfiguration, WKWebpagePreferences, WKWindowFeatures,
 };
-use onyx_engine::{PageEvent, PageHost};
+use onyx_engine::{JsDialogKind, PageEvent, PageHost};
 
 use crate::blocking::RuleLists;
 use crate::{challenge, download, policy, ui_delegate};
@@ -47,7 +48,12 @@ pub(crate) struct Ivars {
     fingerprint_skip_once: Cell<bool>,
     /// The error domain and code of the last failed load, for `WebKitPage::last_load_error`.
     last_error: RefCell<Option<(String, i64)>>,
+    /// When the web content process last died.
+    crashed_at: Cell<Option<std::time::Instant>>,
 }
+
+/// A second crash within this long of the first is not retried.
+const CRASH_LOOP: std::time::Duration = std::time::Duration::from_secs(60);
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements and this class does
@@ -119,6 +125,11 @@ define_class!(
             challenge::handle(self, challenge, handler);
         }
 
+        #[unsafe(method(webViewWebContentProcessDidTerminate:))]
+        fn process_terminated(&self, web_view: &WKWebView) {
+            self.content_process_gone(web_view);
+        }
+
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
         fn action_download(&self, _web_view: &WKWebView, _action: &WKNavigationAction, d: &WKDownload) {
             download::attach(self, d);
@@ -169,6 +180,66 @@ define_class!(
                 self.emit(PageEvent::OpenRequested { url });
             }
             std::ptr::null_mut()
+        }
+
+        #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+        fn open_panel(
+            &self,
+            _web_view: &WKWebView,
+            params: &WKOpenPanelParameters,
+            _frame: &WKFrameInfo,
+            handler: &DynBlock<dyn Fn(*mut NSArray<NSURL>)>,
+        ) {
+            ui_delegate::open_panel(self, params, handler);
+        }
+
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_alert(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            handler: &DynBlock<dyn Fn()>,
+        ) {
+            let handler = handler.copy();
+            ui_delegate::js_dialog(self, frame, message, JsDialogKind::Alert, move |_| {
+                handler.call(())
+            });
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn js_confirm(
+            &self,
+            _web_view: &WKWebView,
+            message: &NSString,
+            frame: &WKFrameInfo,
+            handler: &DynBlock<dyn Fn(Bool)>,
+        ) {
+            let handler = handler.copy();
+            ui_delegate::js_dialog(self, frame, message, JsDialogKind::Confirm, move |a| {
+                handler.call((Bool::new(a.is_some()),))
+            });
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn js_prompt(
+            &self,
+            _web_view: &WKWebView,
+            prompt: &NSString,
+            default_text: Option<&NSString>,
+            frame: &WKFrameInfo,
+            handler: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let handler = handler.copy();
+            let kind = JsDialogKind::Prompt {
+                default: default_text.map(|t| t.to_string()).unwrap_or_default(),
+            };
+            ui_delegate::js_dialog(self, frame, prompt, kind, move |a| {
+                let text = a.map(|t| NSString::from_str(&t));
+                handler.call((text.as_ref().map_or(std::ptr::null_mut(), |t| {
+                    Retained::as_ptr(t).cast_mut()
+                }),))
+            });
         }
 
         #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
@@ -275,6 +346,25 @@ impl NavigationDelegate {
         if let Some(sink) = sink {
             sink(event);
         }
+    }
+
+    /// The web content process died and left the page blank. Reload it once; a page that kills
+    /// its process again within a minute is reported as failed instead of looping.
+    fn content_process_gone(&self, web_view: &WKWebView) {
+        let now = std::time::Instant::now();
+        let again = self
+            .ivars()
+            .crashed_at
+            .replace(Some(now))
+            .is_some_and(|t| now.duration_since(t) < CRASH_LOOP);
+        if again {
+            // SAFETY: property getter on a live WKWebView on the main thread.
+            let url = unsafe { web_view.URL() }.and_then(|u| to_url(&u));
+            let reason = "This page stopped responding.".to_string();
+            return self.emit(PageEvent::LoadFailed { url, reason });
+        }
+        // SAFETY: reload on the main thread; the web view keeps its last URL after a crash.
+        unsafe { web_view.reload() };
     }
 
     fn fail(&self, web_view: &WKWebView, error: &NSError) {

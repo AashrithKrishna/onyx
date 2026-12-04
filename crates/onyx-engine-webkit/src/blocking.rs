@@ -271,7 +271,9 @@ impl RuleLists {
         TIMERS.with(|t| t.borrow_mut().insert(id, Rc::downgrade(self)));
         let when = DispatchTime::try_from(self.wait_limit.get()).unwrap_or(DispatchTime::NOW);
         let _ = DispatchQueue::main().after(when, move || {
-            if let Some(lists) = TIMERS.with(|t| t.borrow_mut().remove(&id)).and_then(|w| w.upgrade())
+            if let Some(lists) = TIMERS
+                .with(|t| t.borrow_mut().remove(&id))
+                .and_then(|w| w.upgrade())
             {
                 lists.fail_open();
             }

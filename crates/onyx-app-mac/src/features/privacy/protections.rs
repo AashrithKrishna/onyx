@@ -5,11 +5,11 @@
 //! blocker's and the tracking-parameter strip's answers are never overridden.
 
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use onyx_engine::{
-    Autoplay, DownloadAnswer, DownloadRequest, MediaRequest, NavDecision, NavKind, NavRequest, PageHost,
+    Autoplay, DownloadAnswer, DownloadRequest, FilePick, JsDialog, MediaRequest, NavDecision, NavKind, NavRequest, PageHost,
 };
 use onyx_privacy::https::{Decision, HttpsFirst};
 use url::Url;
@@ -89,6 +89,20 @@ impl PageHost for HttpsHost {
     fn download_finished(&self, path: &Path, result: Result<(), String>) {
         if let Some(h) = &self.inner {
             h.download_finished(path, result);
+        }
+    }
+
+    fn pick_files(&self, req: FilePick, reply: Box<dyn FnOnce(Option<Vec<PathBuf>>)>) {
+        match &self.inner {
+            Some(h) => h.pick_files(req, reply),
+            None => reply(None),
+        }
+    }
+
+    fn js_dialog(&self, req: JsDialog, reply: Box<dyn FnOnce(Option<String>)>) {
+        match &self.inner {
+            Some(h) => h.js_dialog(req, reply),
+            None => reply(None),
         }
     }
 }

@@ -27,12 +27,13 @@ type ActionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpageP
 struct AllowOnce {
     handler: Option<ActionHandler>,
     prefs: Retained<WKWebpagePreferences>,
+    download: bool,
 }
 
 impl AllowOnce {
     fn allow(mut self) {
         if let Some(h) = self.handler.take() {
-            allow(&h, &self.prefs);
+            allow(&h, &self.prefs, self.download);
         }
     }
 }
@@ -40,13 +41,19 @@ impl AllowOnce {
 impl Drop for AllowOnce {
     fn drop(&mut self) {
         if let Some(h) = self.handler.take() {
-            allow(&h, &self.prefs);
+            allow(&h, &self.prefs, self.download);
         }
     }
 }
 
-fn allow(handler: &ActionHandler, prefs: &WKWebpagePreferences) {
-    handler.call((WKNavigationActionPolicy::Allow, NonNull::from(prefs)));
+/// Allows the navigation, or turns it into a download (`<a download>`).
+fn allow(handler: &ActionHandler, prefs: &WKWebpagePreferences, download: bool) {
+    let policy = if download {
+        WKNavigationActionPolicy::Download
+    } else {
+        WKNavigationActionPolicy::Allow
+    };
+    handler.call((policy, NonNull::from(prefs)));
 }
 
 pub(crate) fn action(
@@ -61,14 +68,15 @@ pub(crate) fn action(
         return handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(prefs)));
     }
     // SAFETY: property getters on a live navigation action, on the main thread.
-    let (main_frame, url) = unsafe {
+    let (main_frame, url, download) = unsafe {
         (
             action.targetFrame().is_some_and(|f| f.isMainFrame()),
             action.request().URL().and_then(|u| to_url(&u)),
+            action.shouldPerformDownload(),
         )
     };
     let (Some(host), Some(url), true) = (delegate.host(), url, main_frame) else {
-        return allow(&handler, prefs);
+        return allow(&handler, prefs, download);
     };
     let job = Job {
         delegate: delegate.retain(),
@@ -78,6 +86,7 @@ pub(crate) fn action(
         handler,
         host,
         url,
+        download,
     };
     // The first page never loads unblocked: its navigation waits for the rule lists.
     match delegate.rule_lists() {
@@ -94,6 +103,8 @@ struct Job {
     handler: ActionHandler,
     host: Rc<dyn PageHost>,
     url: url::Url,
+    /// The page marked the link `download`: an allowed navigation becomes a download.
+    download: bool,
 }
 
 impl Job {
@@ -141,11 +152,12 @@ impl Job {
         crate::caps::auth::apply_fingerprint(&self.delegate, &self.prefs);
         if exempt || !matches!(self.url.scheme(), "http" | "https") {
             replace_config_script(&controller, None);
-            return allow(&self.handler, &self.prefs);
+            return allow(&self.handler, &self.prefs, self.download);
         }
         let once = AllowOnce {
             handler: Some(self.handler),
             prefs: self.prefs,
+            download: self.download,
         };
         self.host.cosmetic_script(
             &self.url,

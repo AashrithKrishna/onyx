@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use onyx_engine::{
-    Autoplay, DownloadAnswer, DownloadRequest, MediaRequest, NavDecision, NavRequest, PageHost,
+    Autoplay, DownloadAnswer, DownloadRequest, FilePick, JsDialog, MediaRequest, NavDecision, NavRequest, PageHost,
 };
 use onyx_security::certs::{CertExceptions, HstsSet};
 use onyx_security::downloads::{
@@ -292,6 +292,14 @@ impl PageHost for TabHost {
             }
             Err(reason) => self.env.notify(&format!("Couldn't download {name}: {reason}")),
         }
+    }
+
+    fn pick_files(&self, req: FilePick, reply: Box<dyn FnOnce(Option<Vec<PathBuf>>)>) {
+        crate::features::page_area::sheets::pick_files(req, reply);
+    }
+
+    fn js_dialog(&self, req: JsDialog, reply: Box<dyn FnOnce(Option<String>)>) {
+        crate::features::page_area::sheets::js_dialog(req, reply);
     }
 }
 
