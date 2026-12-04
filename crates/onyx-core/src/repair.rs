@@ -189,6 +189,7 @@ mod tests {
             modified_at: FIXED_NOW,
             deleted_at: None,
             live: None,
+            origin_space: None,
         }
     }
 
@@ -383,7 +384,7 @@ mod tests {
         assert_eq!(f.tree.item(stray).unwrap().parent, tabs_a);
         for id in chain.iter().copied().chain([leaf_id]) {
             assert!(f.tree.item(id).is_some(), "repair dropped a live record");
-            assert!(f.tree.folder_depth(id) <= TabTree::MAX_FOLDER_DEPTH);
+            assert!(f.tree.depth_of(id) <= TabTree::MAX_FOLDER_DEPTH);
         }
         assert!(f.tree.raw_item(old).is_none());
         assert!(!f.tree.repair(FIXED_NOW));

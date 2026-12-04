@@ -1,0 +1,1390 @@
+//! Step 6: the floating search bar (Cmd-T), history and page-text recording, Option+digit space
+//! switching and the Ctrl+Tab card. Plan: `docs/superpowers/plans/2026-12-05-onyx-step-6.md`.
+//!
+//! Everything plugs in through `Feature` hooks: keys arrive in `on_event`, visits in
+//! `on_page_event`, tree and space changes in `on_controller_event`. The logic lives in
+//! `onyx_browser::{bar, commands, recorder, switcher, tint, memory}`; this folder draws it.
+
+mod card;
+mod glue;
+mod panel;
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::HashSet;
+use std::ptr::NonNull;
+use std::rc::Rc;
+use std::sync::LazyLock;
+use std::time::Duration;
+
+use block2::RcBlock;
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{AnyThread, msg_send};
+use objc2_app_kit::{
+    NSAppearance, NSApplication, NSBeep, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSImage, NSPasteboard, NSPasteboardTypeString,
+};
+use objc2_foundation::{NSData, NSString};
+use onyx_browser::bar::{
+    ActionResult, BarContext, BarIndex, BarMode, BarOutcome, BarSession, BarView, ResultAction,
+    ResultRef, Target, row_subtitle,
+};
+use onyx_browser::commands::{self, CommandContext, CommandRegistry, RunOutcome};
+use onyx_browser::memory::{self, HungryTab};
+use onyx_browser::recorder::{HistoryService, PageRecorder};
+use onyx_browser::runtime::{MemoryUse, TabRuntime};
+use onyx_browser::switcher::{SwitcherOptions, SwitcherOrder, SwitcherState, switcher_items};
+use onyx_browser::tint::tint_for_space;
+use onyx_browser::{Controller, Event};
+use onyx_core::model::Parent;
+use onyx_core::shortcuts::space_index;
+use onyx_core::url_input::RefusalReason;
+use onyx_engine::{PageEvent, PageView};
+use onyx_history::suggest::suggestions;
+use onyx_history::{
+    EngineList, PageMatch, Ranker, SearchEngine, SiteSearchRegistry, Source, TopRow, UreqFetch,
+};
+use onyx_settings::Registry as Settings;
+use onyx_settings::bar_keys::{self, BarKeys};
+use url::Url;
+use uuid::Uuid;
+
+use crate::context::{AppContext, context};
+use crate::features::Feature;
+use crate::features::window::{Browser, browser};
+use card::{Card, CardTile};
+use glue::*;
+use panel::{Hint, Panel, Row};
+
+pub struct CommandBar;
+
+pub static FEATURE: CommandBar = CommandBar;
+
+/// Step 4 adds private windows; until then no tab is private. Every recording call and the bar
+/// pass this, so a private tab will reach no history, page text, learner or suggestion request.
+fn is_private(_tab: Option<Uuid>) -> bool {
+    false
+}
+
+/// Seconds a page settles before its text is indexed.
+const PAGE_TEXT_DELAY: Duration = Duration::from_secs(2);
+const SUGGESTIONS_MAX: usize = 5;
+
+static RANKER: LazyLock<Ranker> = LazyLock::new(Ranker::default);
+static SITES: LazyLock<SiteSearchRegistry> = LazyLock::new(SiteSearchRegistry::with_defaults);
+static ENGINES: LazyLock<EngineList> = LazyLock::new(EngineList::default);
+static COMMANDS: CommandRegistry = CommandRegistry;
+static SUPPORTED: LazyLock<HashSet<&'static str>> = LazyLock::new(supported);
+
+thread_local! {
+    static KEYS: OnceCell<BarKeys> = const { OnceCell::new() };
+    /// The app's context for the bar's whole life (it lives as long as the process).
+    static CX: OnceCell<&'static AppContext> = const { OnceCell::new() };
+    static HISTORY: OnceCell<(&'static HistoryService, PageRecorder)> = const { OnceCell::new() };
+    static TIMERS: RefCell<TextTimers> = RefCell::default();
+    static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
+    static SWITCH: RefCell<Option<Switch>> = const { RefCell::new(None) };
+    static CARD: OnceCell<Card> = const { OnceCell::new() };
+}
+
+fn keys<T>(f: impl FnOnce(&BarKeys) -> T) -> Option<T> {
+    KEYS.with(|k| k.get().map(f))
+}
+
+fn app_cx() -> Option<&'static AppContext> {
+    CX.with(|c| c.get().copied())
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
+    let when = DispatchTime::try_from(delay).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, f);
+}
+
+/// Cmd-L (the "Open location" menu item) and the bar's "Edit address" command: closes the bar
+/// if open and focuses the toolbar's address field. Cmd-L never opens the bar.
+pub fn focus_toolbar_field() {
+    if bar_open() {
+        with_bar(|bar, b| bar.close(b));
+    }
+    if let Some(b) = browser() {
+        b.focus_address();
+    }
+}
+
+// MARK: - History
+
+/// The history database, opened on first use (the runloop turn after the first frame, or the
+/// first Cmd-T if that comes sooner). A database that won't open is replaced by a throwaway
+/// one, so the bar still works.
+fn history() -> Option<&'static HistoryService> {
+    let cx = app_cx()?;
+    Some(HISTORY.with(|h| {
+        h.get_or_init(|| {
+            let dir = cx.data_dir.join("History");
+            let _ = std::fs::create_dir_all(&dir);
+            let service = HistoryService::open(&dir.join("history.db"), "default")
+                .or_else(|e| {
+                    eprintln!("onyx: history unavailable, using a temporary one: {e}");
+                    HistoryService::open_in_memory("default")
+                })
+                .expect("a temporary history database opens");
+            // Lives for the whole run; quit only waits for its queue (`on_quit`).
+            let service: &'static Rc<HistoryService> = Box::leak(Box::new(Rc::new(service)));
+            let recorder = PageRecorder::new(service.clone());
+            recorder.prune_if_due(unix_now());
+            (&**service, recorder)
+        })
+        .0
+    }))
+}
+
+fn on_load_started(tab: Uuid) {
+    TIMERS.with(|t| t.borrow_mut().cancel(tab));
+}
+
+/// Records the selected tab's visit, then indexes its text once the page has settled.
+fn on_load_finished(b: &Browser, tab: Uuid) {
+    if b.controller.borrow().selected() != Some(tab) || history().is_none() {
+        return;
+    }
+    let Some((Some(url), title)) = b.pages.borrow().page_info(tab) else {
+        return;
+    };
+    let private = is_private(Some(tab));
+    let timer = HISTORY.with(|h| {
+        let (_, recorder) = h.get()?;
+        TIMERS.with(|t| {
+            t.borrow_mut()
+                .commit(recorder, tab, &url, &title, unix_now(), private)
+        })
+    });
+    let Some(timer) = timer else { return };
+    after(PAGE_TEXT_DELAY, move || {
+        if !TIMERS.with(|t| t.borrow_mut().fire(tab, timer)) {
+            return;
+        }
+        let Some(page) = browser().and_then(|b| b.pages.borrow().get(tab)) else {
+            return;
+        };
+        page.page_text(Box::new(move |text| {
+            let Some(text) = text else { return };
+            HISTORY.with(|h| {
+                if let Some((_, recorder)) = h.get() {
+                    recorder.on_page_text(&url, &title, text, unix_now(), private);
+                }
+            });
+        }));
+    });
+}
+
+// MARK: - Tab runtime
+
+/// Step 3's sleeper and web views behind `TabRuntime`.
+struct AppRuntime<'a> {
+    b: &'a Browser,
+    pids: Vec<(Uuid, i32)>,
+}
+
+impl<'a> AppRuntime<'a> {
+    fn new(b: &'a Browser) -> Self {
+        let pids = b.pages.borrow().pids();
+        Self { b, pids }
+    }
+}
+
+impl TabRuntime for AppRuntime<'_> {
+    fn is_asleep(&self, item: Uuid) -> bool {
+        self.b.pages.borrow().get(item).is_none()
+    }
+
+    fn memory(&self, item: Uuid) -> Option<MemoryUse> {
+        let pid = self.pids.iter().find(|(id, _)| *id == item)?.1;
+        let shared = self.pids.iter().filter(|(_, p)| *p == pid).count() - 1;
+        Some(MemoryUse {
+            bytes: onyx_engine_webkit::memory::footprint(pid)?,
+            pid: pid as u32,
+            shared_with: shared as u32,
+        })
+    }
+
+    /// shortcut: refuses the shown tab and tabs playing audio or capturing, but cannot see a
+    /// dirty form (`Pages` keeps that private); upgrade when page_area exposes its protection.
+    fn sleep(&mut self, item: Uuid) -> bool {
+        let page = self.b.pages.borrow().get(item);
+        let Some(page) = page else { return false };
+        let media = page.media();
+        if media.audio || media.capture {
+            return false;
+        }
+        let taken = self.b.pages.borrow_mut().take(item);
+        match taken {
+            Some(p) => {
+                p.ns_view().removeFromSuperview();
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+/// A tab's title and URL as the sidebar shows them.
+fn tab_info(c: &Controller, id: Uuid) -> (String, Option<Url>) {
+    let live = c.device().open_pages.get(&id);
+    let item = c.tree().item(id);
+    let url = live.map(|p| p.url.clone()).or_else(|| item?.url().cloned());
+    let title = item
+        .and_then(|i| i.custom_title.clone().filter(|t| !t.is_empty()))
+        .or_else(|| live.map(|p| p.title.clone()).filter(|t| !t.is_empty()))
+        .or_else(|| item?.page_title().map(str::to_owned).filter(|t| !t.is_empty()))
+        .or_else(|| url.as_ref()?.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "Untitled".into());
+    (title, url)
+}
+
+// MARK: - The bar
+
+/// A bar session. It reads settings through `&cx.settings`, borrowing per query.
+struct Live {
+    session: BarSession<'static>,
+}
+
+enum List {
+    Results(Vec<ResultRef>),
+    Actions {
+        row: ResultRef,
+        title: String,
+        actions: Vec<ResultAction>,
+    },
+    Spaces {
+        tab: Uuid,
+        spaces: Vec<(Uuid, String)>,
+    },
+    Hungry(Vec<HungryTab>),
+}
+
+struct Bar {
+    panel: Panel,
+    live: Option<Live>,
+    view: Option<BarView>,
+    list: List,
+    selected: usize,
+    /// The text when the bar last closed, and when (unix seconds).
+    last: (String, i64),
+}
+
+/// What to do once the bar's borrow is released.
+enum After {
+    Nothing,
+    Outcome(BarOutcome),
+    Copy(String),
+    Beep,
+    Toast(String),
+}
+
+impl Bar {
+    fn open(&mut self, b: &Browser, cx: &'static AppContext) {
+        let Some(history) = history() else { return };
+        let now = unix_now();
+        self.live = None;
+        let (suggestions_on, engine, wait) = keys(|k| {
+            let s = cx.settings.borrow();
+            (
+                s.get(&k.search_suggestions),
+                s.get(&k.search_engine),
+                s.get(&k.wait_to_clear_secs),
+            )
+        })
+        .unwrap_or((true, "google".into(), 45));
+        let (index, command_ctx, tint, space) = {
+            let c = b.controller.borrow();
+            let rt = AppRuntime::new(b);
+            let space = c.tree().space(c.current_space());
+            (
+                BarIndex::build(c.tree(), c.device(), &rt),
+                CommandContext::from(&c),
+                space.map(tint_for_space),
+                space.map(|s| s.name.clone()).unwrap_or_default(),
+            )
+        };
+        let session = BarSession::open(
+            BarMode::NewTab,
+            index,
+            BarContext {
+                history,
+                ranker: &RANKER,
+                sites: &SITES,
+                engines: &ENGINES,
+                engine_id: SearchEngine::from_id(&engine).map_or("google", SearchEngine::id),
+                commands: &COMMANDS,
+                supported: &SUPPORTED,
+                command_ctx,
+                settings: &cx.settings,
+                suggestions_on,
+                private: is_private(b.controller.borrow().selected()),
+                now,
+            },
+        );
+        let text = BarSession::reopen_text(&self.last.0, self.last.1, now, wait)
+            .unwrap_or_else(|| session.initial().text);
+        self.live = Some(Live { session });
+        if let Some(tint) = tint {
+            self.panel.set_tint(tint, &space);
+        }
+        self.panel.show(&b.window, &text, !text.is_empty());
+        self.query(b, &text);
+    }
+
+    fn close(&mut self, b: &Browser) {
+        if self.live.take().is_some() {
+            self.last = (self.panel.text(), unix_now());
+        }
+        self.view = None;
+        self.panel.hide();
+        b.window.makeKeyAndOrderFront(None);
+    }
+
+    /// The synchronous pass, then the page-text and suggestion jobs for the same token.
+    fn query(&mut self, b: &Browser, typed: &str) {
+        let Some(live) = self.live.as_mut() else {
+            return;
+        };
+        let view = live.session.set_query(typed);
+        let (token, pending) = (view.token, view.pending);
+        let want = live.session.want_suggestions(typed);
+        self.show_view(b, view, 0);
+        if !pending || typed.trim().is_empty() {
+            return;
+        }
+        if let Some(h) = history() {
+            h.search_text(
+                typed.to_owned(),
+                token,
+                Box::new(move |token, matches| {
+                    DispatchQueue::main().exec_async(move || on_text_matches(token, matches));
+                }),
+            );
+        }
+        if want {
+            let q = typed.to_owned();
+            std::thread::spawn(move || {
+                let list = suggestions(&UreqFetch::default(), &q, SUGGESTIONS_MAX);
+                DispatchQueue::main().exec_async(move || on_suggestions(token, list));
+            });
+        }
+    }
+
+    fn show_view(&mut self, b: &Browser, view: BarView, selected: usize) {
+        let mut refs = Vec::new();
+        if view.ranking.top.is_some() {
+            refs.push(ResultRef::Top);
+        }
+        for (g, group) in view.ranking.groups.iter().enumerate() {
+            refs.extend((0..group.results.len()).map(|i| ResultRef::Group(g, i)));
+        }
+        let n = refs.len();
+        self.selected = selected.min(n.saturating_sub(1));
+        self.list = List::Results(refs);
+        self.view = Some(view);
+        self.render(b);
+        self.panel.announce(&match n {
+            1 => "1 result".to_owned(),
+            n => format!("{n} results"),
+        });
+    }
+
+    fn source_at(&self, row: &ResultRef) -> Option<Source> {
+        let view = self.view.as_ref()?;
+        match row {
+            ResultRef::Top => match &view.ranking.top {
+                Some(TopRow::Tab(c)) => Some(c.source),
+                _ => None,
+            },
+            ResultRef::Group(g, i) => Some(view.ranking.groups[*g].results[*i].candidate.source),
+        }
+    }
+
+    fn tab_at(&self, row: &ResultRef) -> Option<Uuid> {
+        let view = self.view.as_ref()?;
+        let c = match row {
+            ResultRef::Top => match &view.ranking.top {
+                Some(TopRow::Tab(c)) => c,
+                _ => return None,
+            },
+            ResultRef::Group(g, i) => &view.ranking.groups[*g].results[*i].candidate,
+        };
+        Uuid::parse_str(c.id.strip_prefix("tab:")?).ok()
+    }
+
+    fn render(&self, b: &Browser) {
+        let typed = self.panel.text();
+        let mut rows = Vec::new();
+        let mut hints = Vec::new();
+        let item = |symbol, icon, title: String, mark: &str, detail: String, n: usize| Row::Item {
+            symbol,
+            icon,
+            title,
+            mark: mark.to_owned(),
+            detail,
+            selected: n == self.selected,
+            enabled: true,
+        };
+        let icon = |url: Option<&str>| {
+            let url = Url::parse(url?).ok()?;
+            b.favicons().image(&url)
+        };
+        match &self.list {
+            List::Results(refs) => {
+                let (Some(view), Some(live)) = (&self.view, &self.live) else {
+                    return;
+                };
+                let now = unix_now();
+                let mut group = None;
+                for (n, r) in refs.iter().enumerate() {
+                    match r {
+                        ResultRef::Top => {
+                            let top = view.ranking.top.as_ref().expect("top row listed");
+                            let (symbol, detail, url) = match top {
+                                TopRow::Tab(c) => (
+                                    symbol_for(c.source),
+                                    live.session.subtitle_for(&c.id).unwrap_or("").to_owned(),
+                                    c.url.as_deref(),
+                                ),
+                                TopRow::Url(u) => ("globe", "Open address".into(), Some(u.as_str())),
+                                TopRow::Autofill(_) => ("globe", "Open site".into(), None),
+                                TopRow::Search(_) | TopRow::SiteSearch { .. } => {
+                                    ("magnifyingglass", "Search".into(), None)
+                                }
+                            };
+                            rows.push(item(
+                                symbol,
+                                icon(url),
+                                top_title(top, &typed),
+                                &typed,
+                                detail,
+                                n,
+                            ));
+                        }
+                        ResultRef::Group(g, i) => {
+                            let grp = &view.ranking.groups[*g];
+                            if group != Some(*g) {
+                                group = Some(*g);
+                                rows.push(Row::Header(group_title(grp.kind).into()));
+                            }
+                            let c = &grp.results[*i].candidate;
+                            let host = c
+                                .url
+                                .as_deref()
+                                .map(|u| row_subtitle(u).host)
+                                .unwrap_or_default();
+                            let (title, detail) = match c.source {
+                                Source::OpenTab | Source::Favourite | Source::Pinned => (
+                                    c.title.clone(),
+                                    live.session.subtitle_for(&c.id).unwrap_or("").to_owned(),
+                                ),
+                                Source::History => (
+                                    if host.is_empty() {
+                                        c.title.clone()
+                                    } else {
+                                        format!("{} \u{b7} {host}", c.title)
+                                    },
+                                    when(c.last_visit, now),
+                                ),
+                                Source::PageText => {
+                                    let snippet = live.session.subtitle_for(&c.id).unwrap_or("");
+                                    let title = if snippet.is_empty() {
+                                        c.title.clone()
+                                    } else {
+                                        format!("\u{201c}{snippet}\u{201d} in {}", c.title)
+                                    };
+                                    (title, "Words on page".into())
+                                }
+                                Source::Command => (c.title.clone(), "Command".into()),
+                                Source::Setting => (c.title.clone(), "Setting".into()),
+                                Source::Suggestion => (c.title.clone(), "Search suggestion".into()),
+                            };
+                            rows.push(item(
+                                symbol_for(c.source),
+                                icon(c.url.as_deref()),
+                                title,
+                                &typed,
+                                detail,
+                                n,
+                            ));
+                        }
+                    }
+                }
+                let sel = refs.get(self.selected);
+                let source = sel.and_then(|r| self.source_at(r));
+                hints.push(Hint {
+                    key: "Return",
+                    label: return_label(view.ranking.top.as_ref(), source).into(),
+                    left: true,
+                });
+                if sel.is_some_and(|r| !live.session.actions_for(r, &features()).is_empty()) {
+                    hints.push(Hint {
+                        key: "\u{2318}K",
+                        label: "Actions".into(),
+                        left: true,
+                    });
+                }
+                if view.tab_hint.is_some() {
+                    hints.push(Hint {
+                        key: "Tab",
+                        label: "Search a site".into(),
+                        left: false,
+                    });
+                }
+            }
+            List::Actions {
+                title, actions, ..
+            } => {
+                rows.push(Row::Header(format!("Actions for {title}")));
+                for (n, a) in actions.iter().enumerate() {
+                    rows.push(item("chevron.right", None, action_title(*a).into(), "", String::new(), n));
+                }
+                hints.push(Hint {
+                    key: "Return",
+                    label: "Do it".into(),
+                    left: true,
+                });
+            }
+            List::Spaces { spaces, .. } => {
+                rows.push(Row::Header("Move to space".into()));
+                for (n, (_, name)) in spaces.iter().enumerate() {
+                    rows.push(item("rectangle.stack", None, name.clone(), "", String::new(), n));
+                }
+                hints.push(Hint {
+                    key: "Return",
+                    label: "Move".into(),
+                    left: true,
+                });
+            }
+            List::Hungry(list) => {
+                rows.push(Row::Header("Memory-hungry tabs".into()));
+                let c = b.controller.borrow();
+                for (n, t) in list.iter().enumerate() {
+                    let (title, url) = tab_info(&c, t.item);
+                    rows.push(item(
+                        "memorychip",
+                        icon(url.as_ref().map(Url::as_str)),
+                        title,
+                        "",
+                        memory::label(t),
+                        n,
+                    ));
+                }
+                rows.push(if list.is_empty() {
+                    Row::Item {
+                        symbol: "moon.zzz",
+                        icon: None,
+                        title: "Asleep tabs aren't listed".into(),
+                        mark: String::new(),
+                        detail: String::new(),
+                        selected: false,
+                        enabled: false,
+                    }
+                } else {
+                    item(
+                        "moon.zzz",
+                        None,
+                        "Sleep these".into(),
+                        "",
+                        format!("{} MB", memory::total_bytes(list) / 1_000_000),
+                        list.len(),
+                    )
+                });
+                hints.push(Hint {
+                    key: "Return",
+                    label: if self.selected < list.len() {
+                        "Switch to tab".into()
+                    } else {
+                        "Sleep".into()
+                    },
+                    left: true,
+                });
+            }
+        }
+        hints.push(Hint {
+            key: "Esc",
+            label: if matches!(self.list, List::Results(_)) {
+                "Close".into()
+            } else {
+                "Back".into()
+            },
+            left: false,
+        });
+        self.panel.render(&b.window, &rows, &hints);
+    }
+
+    fn len(&self) -> usize {
+        match &self.list {
+            List::Results(r) => r.len(),
+            List::Actions { actions, .. } => actions.len(),
+            List::Spaces { spaces, .. } => spaces.len(),
+            // The "Sleep these" row counts only when there is something to sleep.
+            List::Hungry(l) if l.is_empty() => 0,
+            List::Hungry(l) => l.len() + 1,
+        }
+    }
+
+    fn step(&mut self, b: &Browser, by: isize) {
+        let n = self.len() as isize;
+        if n > 0 {
+            self.selected = (self.selected as isize + by).rem_euclid(n) as usize;
+            self.render(b);
+        }
+    }
+
+    fn back(&mut self, b: &Browser) {
+        match self.view.clone() {
+            Some(view) if !matches!(self.list, List::Results(_)) => self.show_view(b, view, 0),
+            _ => self.close(b),
+        }
+    }
+
+    fn show_actions(&mut self, b: &Browser) {
+        let (List::Results(refs), Some(live)) = (&self.list, &self.live) else {
+            return;
+        };
+        let Some(row) = refs.get(self.selected).copied() else {
+            return;
+        };
+        let actions = live.session.actions_for(&row, &features());
+        if actions.is_empty() {
+            return;
+        }
+        let title = match (row, self.view.as_ref()) {
+            (ResultRef::Group(g, i), Some(v)) => v.ranking.groups[g].results[i].candidate.title.clone(),
+            (ResultRef::Top, Some(v)) => v
+                .ranking
+                .top
+                .as_ref()
+                .map(|t| top_title(t, &self.panel.text()))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        self.list = List::Actions {
+            row,
+            title,
+            actions,
+        };
+        self.selected = 0;
+        self.render(b);
+    }
+
+    fn show_hungry(&mut self, b: &Browser) {
+        let ids = b.pages.borrow().ids();
+        let list = memory::hungry_tabs(&ids, &AppRuntime::new(b));
+        self.list = List::Hungry(list);
+        self.selected = 0;
+        self.render(b);
+    }
+
+    /// Return (or a click) on the selected row. `alt` is Cmd-Return.
+    fn accept(&mut self, b: &Browser, alt: bool) -> After {
+        let typed = self.panel.text();
+        let sel = self.selected;
+        let list = std::mem::replace(&mut self.list, List::Results(vec![]));
+        let after = match &list {
+            List::Results(refs) => {
+                let (Some(row), Some(live)) = (refs.get(sel), self.live.as_mut()) else {
+                    return After::Nothing;
+                };
+                match live.session.accept(row, &typed, alt) {
+                    BarOutcome::RunCommand("show-memory-hungry-tabs") => {
+                        self.show_hungry(b);
+                        return After::Nothing;
+                    }
+                    o => After::Outcome(o),
+                }
+            }
+            List::Actions { row, actions, .. } => {
+                let (Some(action), Some(live)) = (actions.get(sel).copied(), self.live.as_mut())
+                else {
+                    return After::Nothing;
+                };
+                let mut rt = AppRuntime::new(b);
+                let result = live
+                    .session
+                    .perform(action, row, &mut b.controller.borrow_mut(), &mut rt);
+                match result {
+                    ActionResult::Done => After::Nothing,
+                    ActionResult::Copy(s) => After::Copy(s),
+                    ActionResult::Outcome(BarOutcome::RunCommand("show-memory-hungry-tabs")) => {
+                        self.show_hungry(b);
+                        return After::Nothing;
+                    }
+                    ActionResult::Outcome(o) => After::Outcome(o),
+                    ActionResult::NeedsUi(ResultAction::MoveToSpace) => {
+                        let Some(tab) = self.tab_at(row) else {
+                            return After::Beep;
+                        };
+                        let c = b.controller.borrow();
+                        let here = c.tree().space_id_of(tab);
+                        let spaces = c
+                            .tree()
+                            .ordered_spaces()
+                            .iter()
+                            .filter(|s| Some(s.id) != here)
+                            .map(|s| (s.id, s.name.clone()))
+                            .collect();
+                        drop(c);
+                        self.list = List::Spaces { tab, spaces };
+                        self.selected = 0;
+                        self.render(b);
+                        return After::Nothing;
+                    }
+                    ActionResult::NeedsUi(_) | ActionResult::Declined => After::Beep,
+                    ActionResult::Failed(e) => {
+                        eprintln!("onyx: bar action failed: {e:?}");
+                        After::Beep
+                    }
+                }
+            }
+            List::Spaces { tab, spaces } => {
+                let Some((space_id, _)) = spaces.get(sel) else {
+                    return After::Nothing;
+                };
+                let moved = b.controller.borrow_mut().set_parent(
+                    *tab,
+                    Parent::Tabs {
+                        space_id: *space_id,
+                    },
+                );
+                if moved.is_err() {
+                    After::Beep
+                } else {
+                    After::Nothing
+                }
+            }
+            List::Hungry(l) => match l.get(sel) {
+                Some(t) => After::Outcome(BarOutcome::SwitchTab(t.item)),
+                None if l.is_empty() => {
+                    self.list = list;
+                    return After::Nothing;
+                }
+                None => {
+                    let n = memory::sleep_these(l, &mut AppRuntime::new(b));
+                    After::Toast(match n {
+                        1 => "Put 1 tab to sleep".into(),
+                        n => format!("Put {n} tabs to sleep"),
+                    })
+                }
+            },
+        };
+        self.list = list;
+        self.close(b);
+        after
+    }
+}
+
+/// What `actions_for` may offer beyond the basics.
+fn features() -> HashSet<&'static str> {
+    HashSet::from(["sleep"])
+}
+
+fn with_bar<T>(f: impl FnOnce(&mut Bar, &Browser) -> T) -> Option<T> {
+    let b = browser()?;
+    BAR.with(|bar| bar.borrow_mut().as_mut().map(|bar| f(bar, &b)))
+}
+
+fn bar_open() -> bool {
+    BAR.with(|bar| bar.borrow().as_ref().is_some_and(|b| b.live.is_some()))
+}
+
+/// Cmd-T: opens the floating bar for a new tab.
+pub fn open_bar() {
+    let (Some(b), Some(cx)) = (browser(), app_cx()) else {
+        return;
+    };
+    BAR.with(|bar| {
+        let mut bar = bar.borrow_mut();
+        let bar = bar.get_or_insert_with(|| Bar {
+            panel: Panel::new(cx.mtm, &cx.typography),
+            live: None,
+            view: None,
+            list: List::Results(vec![]),
+            selected: 0,
+            last: (String::new(), 0),
+        });
+        bar.open(&b, cx);
+    });
+}
+
+fn on_text_changed() {
+    with_bar(|bar, b| {
+        let text = bar.panel.text();
+        bar.query(b, &text);
+    });
+}
+
+fn on_text_matches(token: u64, matches: Vec<PageMatch>) {
+    with_bar(|bar, b| {
+        let view = bar.live.as_mut()?.session.apply_text_matches(token, matches)?;
+        if matches!(bar.list, List::Results(_)) {
+            let sel = bar.selected;
+            bar.show_view(b, view, sel);
+        }
+        Some(())
+    });
+}
+
+fn on_suggestions(token: u64, list: Vec<String>) {
+    with_bar(|bar, b| {
+        let view = bar.live.as_mut()?.session.apply_suggestions(token, list)?;
+        if matches!(bar.list, List::Results(_)) {
+            let sel = bar.selected;
+            bar.show_view(b, view, sel);
+        }
+        Some(())
+    });
+}
+
+/// Runs after the bar's borrow is released, so the controller and settings are free.
+fn finish(b: &Browser, after: After) {
+    match after {
+        After::Nothing => {}
+        After::Beep => NSBeep(),
+        After::Toast(t) => b.toast(&t),
+        After::Copy(s) => copy(b, &s),
+        After::Outcome(o) => match o {
+            BarOutcome::SwitchTab(id) => {
+                let _ = b.controller.borrow_mut().select(id);
+            }
+            BarOutcome::Open { url, target } => match (target, b.shown_page()) {
+                (Target::Current, Some(page)) => {
+                    page.load(&url);
+                    b.window.makeFirstResponder(Some(&page.ns_view()));
+                }
+                _ => b.open_tab(url),
+            },
+            BarOutcome::RunCommand(id) => run_command(b, id),
+            BarOutcome::ToggleSetting(key) => toggle_setting(b, key),
+            BarOutcome::Refused(RefusalReason::Empty) | BarOutcome::Nothing => {}
+            BarOutcome::Refused(_) => b.notice.setHidden(false),
+        },
+    }
+}
+
+fn copy(b: &Browser, text: &str) {
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: an immutable extern static naming the plain-text type.
+    pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
+    b.toast("Copied link");
+}
+
+fn run_command(b: &Browser, id: &'static str) {
+    let outcome = commands::run(&mut b.controller.borrow_mut(), id);
+    let ui = match outcome {
+        RunOutcome::Done => return,
+        RunOutcome::Failed(e) => {
+            eprintln!("onyx: command {id} failed: {e:?}");
+            return NSBeep();
+        }
+        RunOutcome::NeedsUi(id) => ui_command(id),
+    };
+    let page = b.shown_page();
+    match ui {
+        Some(UiCommand::Reload) => {
+            if let Some(p) = page {
+                p.reload();
+            }
+        }
+        Some(UiCommand::ReloadFromOrigin) => {
+            if let Some(p) = page {
+                // SAFETY: -[WKWebView reloadFromOrigin] is public API, called on the main thread.
+                let _: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![p.web_view(), reloadFromOrigin] };
+            }
+        }
+        Some(UiCommand::CopyUrl) => {
+            let url = b.current.borrow().as_ref().map(Url::to_string);
+            match url {
+                Some(u) => copy(b, &u),
+                None => NSBeep(),
+            }
+        }
+        Some(UiCommand::Settings) => b.toast("Settings come in a later step"),
+        Some(UiCommand::NewTab) => DispatchQueue::main().exec_async(open_bar),
+        Some(UiCommand::EditAddress) => focus_toolbar_field(),
+        Some(UiCommand::Appearance(name)) => {
+            let appearance = name.and_then(|n| NSAppearance::appearanceNamed(&NSString::from_str(n)));
+            NSApplication::sharedApplication(b.cx.mtm).setAppearance(appearance.as_deref());
+        }
+        // Handled while the bar is still open.
+        Some(UiCommand::MemoryHungry) | None => {}
+    }
+}
+
+fn toggle_setting(b: &Browser, key: &'static str) {
+    let cx = &b.cx;
+    let (flipped, hit) = {
+        let mut s = cx.settings.borrow_mut();
+        let flipped = s.toggle_bool(key);
+        (flipped, s.search_hits("").into_iter().find(|h| h.key == key))
+    };
+    if !flipped {
+        return NSBeep();
+    }
+    let path = onyx_store::settings_file(&cx.data_dir);
+    let saved = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let json = merge_settings(saved, cx.settings.borrow().to_json());
+    let bytes = serde_json::to_vec_pretty(&json).unwrap_or_default();
+    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
+        eprintln!("onyx: couldn't save settings: {e}");
+    }
+    if let Some(h) = hit {
+        let state = if h.value.as_bool() == Some(true) { "on" } else { "off" };
+        b.toast(&format!("{} turned {state}", h.label));
+    }
+}
+
+/// Keys and clicks for the open bar. `true` swallows the event.
+fn bar_event(event: &NSEvent, b: &Browser) -> bool {
+    let ty = event.r#type();
+    let mtm = b.cx.mtm;
+    let in_panel = BAR.with(|bar| {
+        bar.borrow().as_ref().is_some_and(|bar| {
+            event
+                .window(mtm)
+                .is_some_and(|w| std::ptr::eq(&*w, bar.panel.window()))
+        })
+    });
+    if ty == NSEventType::LeftMouseDown {
+        if !in_panel {
+            with_bar(|bar, b| bar.close(b));
+            return false;
+        }
+        let after = with_bar(|bar, b| {
+            let n = bar.panel.row_at(event.locationInWindow())?;
+            bar.selected = n;
+            Some(bar.accept(b, false))
+        })
+        .flatten();
+        if let Some(after) = after {
+            finish(b, after);
+            return true;
+        }
+        return false;
+    }
+    if ty != NSEventType::KeyDown || !in_panel {
+        return false;
+    }
+    let m = mods(event.modifierFlags());
+    let plain = m == onyx_core::shortcuts::Mods::default();
+    let after = with_bar(|bar, b| match event.keyCode() {
+        KEY_ESC => {
+            bar.back(b);
+            Some(After::Nothing)
+        }
+        KEY_DOWN if plain => {
+            bar.step(b, 1);
+            Some(After::Nothing)
+        }
+        KEY_UP if plain => {
+            bar.step(b, -1);
+            Some(After::Nothing)
+        }
+        KEY_RETURN | KEY_ENTER if !m.opt && !m.ctrl => Some(bar.accept(b, m.cmd)),
+        KEY_TAB => {
+            if plain
+                && matches!(bar.list, List::Results(_))
+                && let Some(view) = bar.live.as_mut().and_then(|l| l.session.press_tab())
+            {
+                bar.panel.show(&b.window, "", false);
+                bar.show_view(b, view, 0);
+            }
+            Some(After::Nothing)
+        }
+        KEY_K if m.cmd && !m.opt && !m.ctrl => {
+            bar.show_actions(b);
+            Some(After::Nothing)
+        }
+        _ => None,
+    })
+    .flatten();
+    match after {
+        Some(after) => {
+            finish(b, after);
+            true
+        }
+        None => false,
+    }
+}
+
+// MARK: - Ctrl+Tab
+
+struct Switch {
+    state: SwitcherState,
+    monitor: Option<Retained<AnyObject>>,
+    generation: u64,
+}
+
+thread_local! {
+    static SWITCH_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn switcher_options(cx: &AppContext) -> (SwitcherOptions, bool) {
+    let s = cx.settings.borrow();
+    keys(|k| {
+        (
+            SwitcherOptions {
+                order: SwitcherOrder::from_setting(&s.get(&k.tab_order)),
+                all_spaces: s.get(&k.tab_scope) == "all",
+                favourites: s.get(&k.tab_favourites),
+                pinned: s.get(&k.tab_pinned),
+                sleeping: s.get(&k.tab_sleeping),
+                max: s.get(&k.tab_card_size).max(2) as usize,
+            },
+            s.get(&k.tab_card),
+        )
+    })
+    .unwrap_or((SwitcherOptions::default(), true))
+}
+
+fn ctrl_tab(b: &Browser, backwards: bool) {
+    let step = if backwards { -1 } else { 1 };
+    let advanced = SWITCH.with(|s| {
+        let mut s = s.borrow_mut();
+        let sw = s.as_mut()?;
+        sw.state.advance(step);
+        if sw.state.presented {
+            CARD.with(|c| c.get().map(|c| c.highlight(sw.state.index())));
+        }
+        Some(())
+    });
+    if advanced.is_some() {
+        return;
+    }
+    let (opts, show_card) = switcher_options(&b.cx);
+    let items = {
+        let c = b.controller.borrow();
+        let rt = AppRuntime::new(b);
+        switcher_items(
+            c.tree(),
+            c.device(),
+            c.current_space(),
+            c.selected(),
+            &opts,
+            &rt,
+        )
+    };
+    let Some(state) = SwitcherState::start(items, step) else {
+        return;
+    };
+    if !NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control) {
+        let _ = b.controller.borrow_mut().select(state.highlighted());
+        return;
+    }
+    let generation = SWITCH_GEN.with(|g| {
+        g.set(g.get() + 1);
+        g.get()
+    });
+    let block = RcBlock::new(|e: NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: AppKit hands the monitor a valid event.
+        let event = unsafe { e.as_ref() };
+        match event.r#type() {
+            NSEventType::FlagsChanged
+                if !event.modifierFlags().contains(NSEventModifierFlags::Control) =>
+            {
+                DispatchQueue::main().exec_async(|| end_switch(true));
+            }
+            NSEventType::KeyDown if event.keyCode() == KEY_ESC => {
+                DispatchQueue::main().exec_async(|| end_switch(false));
+                return std::ptr::null_mut();
+            }
+            _ => {}
+        }
+        e.as_ptr()
+    });
+    // SAFETY: the block returns the event it was given or null; the monitor is removed in
+    // `end_switch`.
+    let monitor = unsafe {
+        NSEvent::addLocalMonitorForEventsMatchingMask_handler(
+            NSEventMask::FlagsChanged | NSEventMask::KeyDown,
+            &block,
+        )
+    };
+    SWITCH.with(|s| {
+        *s.borrow_mut() = Some(Switch {
+            state,
+            monitor,
+            generation,
+        })
+    });
+    if show_card {
+        after(
+            Duration::from_secs_f64(SwitcherState::PRESENT_DELAY),
+            move || present_card(generation),
+        );
+    }
+}
+
+fn present_card(generation: u64) {
+    let (Some(b), Some(cx)) = (browser(), app_cx()) else {
+        return;
+    };
+    let Some((items, index)) = SWITCH.with(|s| {
+        let mut s = s.borrow_mut();
+        let sw = s.as_mut().filter(|sw| sw.generation == generation)?;
+        sw.state.presented = true;
+        Some((sw.state.items().to_vec(), sw.state.index()))
+    }) else {
+        return;
+    };
+    let (tiles, tint) = {
+        let c = b.controller.borrow();
+        let pages = b.pages.borrow();
+        let tiles: Vec<CardTile> = items
+            .iter()
+            .map(|&id| {
+                let (title, url) = tab_info(&c, id);
+                let snapshot = pages.cache().snapshot(id).and_then(|jpeg| {
+                    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&jpeg))
+                });
+                CardTile {
+                    title,
+                    host: url
+                        .as_ref()
+                        .map(|u| row_subtitle(u.as_str()).host)
+                        .unwrap_or_default(),
+                    icon: url.as_ref().and_then(|u| b.favicons().image(u)),
+                    snapshot,
+                    asleep: pages.get(id).is_none(),
+                }
+            })
+            .collect();
+        let tint = c.tree().space(c.current_space()).map(tint_for_space);
+        (tiles, tint)
+    };
+    let Some(tint) = tint else { return };
+    CARD.with(|card| {
+        card.get_or_init(|| Card::new(cx.mtm, &cx.typography))
+            .show(&b.window, tint, &tiles, index)
+    });
+}
+
+/// Ends the switcher: `commit` selects the highlighted tab, otherwise nothing changes.
+fn end_switch(commit: bool) {
+    let Some(sw) = SWITCH.with(|s| s.borrow_mut().take()) else {
+        return;
+    };
+    if let Some(m) = &sw.monitor {
+        // SAFETY: `m` is the monitor `addLocalMonitorForEventsMatchingMask` returned.
+        unsafe { NSEvent::removeMonitor(m) };
+    }
+    CARD.with(|c| c.get().map(Card::hide));
+    if commit && let Some(b) = browser() {
+        let _ = b.controller.borrow_mut().select(sw.state.highlighted());
+    }
+}
+
+/// Tabs closed under the card leave it; with fewer than two left it closes.
+fn switch_tree_changed(c: &Controller) {
+    let gone = SWITCH.with(|s| {
+        let mut s = s.borrow_mut();
+        let sw = s.as_mut()?;
+        let missing: Vec<Uuid> = sw
+            .state
+            .items()
+            .iter()
+            .copied()
+            .filter(|&id| c.tree().item(id).is_none())
+            .collect();
+        let mut alive = true;
+        for id in missing {
+            alive &= sw.state.drop_item(id);
+        }
+        Some((alive, sw.state.presented, sw.generation))
+    });
+    match gone {
+        Some((false, ..)) => end_switch(false),
+        Some((true, true, generation)) => present_card(generation),
+        _ => {}
+    }
+}
+
+// MARK: - Keys
+
+/// Option+digit: the space for this key, if any (no space for the digit passes the key on).
+fn space_switch(event: &NSEvent, b: &Browser) -> bool {
+    let Some(want) = keys(|k| space_modifier(&b.cx.settings.borrow().get(&k.space_modifier)))
+        .flatten()
+    else {
+        return false;
+    };
+    let spaces: Vec<Uuid> = {
+        let c = b.controller.borrow();
+        c.tree().ordered_spaces().iter().map(|s| s.id).collect()
+    };
+    let Some(i) = space_index(event.keyCode(), mods(event.modifierFlags()), want, spaces.len())
+    else {
+        return false;
+    };
+    let _ = b.controller.borrow_mut().switch_space(spaces[i]);
+    true
+}
+
+/// Every event, before AppKit. `true` swallows it.
+fn handle_event(event: &NSEvent, b: &Browser) -> bool {
+    match event.r#type() {
+        NSEventType::KeyDown => {}
+        NSEventType::LeftMouseDown if bar_open() => return bar_event(event, b),
+        // The app went to the background: nothing of ours stays up.
+        NSEventType::AppKitDefined if event.subtype().0 == 1 => {
+            end_switch(false);
+            with_bar(|bar, b| bar.close(b));
+            return false;
+        }
+        _ => return false,
+    }
+    if space_switch(event, b) {
+        return true;
+    }
+    let m = mods(event.modifierFlags());
+    if event.keyCode() == KEY_TAB && m.ctrl && !m.cmd && !m.opt {
+        ctrl_tab(b, m.shift);
+        return true;
+    }
+    if bar_open() && bar_event(event, b) {
+        return true;
+    }
+    let is_t = event
+        .charactersIgnoringModifiers()
+        .is_some_and(|c| c.to_string().eq_ignore_ascii_case("t"));
+    if is_t
+        && m == (onyx_core::shortcuts::Mods {
+            cmd: true,
+            ..Default::default()
+        })
+    {
+        open_bar();
+        return true;
+    }
+    false
+}
+
+/// Debug builds only: `ONYX_DEBUG_BAR=<text>` opens the bar with `<text>` typed, and
+/// `ONYX_DEBUG_CARD=1` shows the Ctrl+Tab card, three seconds after launch, so the look can be
+/// checked without sending keys to the app.
+#[cfg(debug_assertions)]
+fn debug_show() {
+    if let Ok(text) = std::env::var("ONYX_DEBUG_BAR") {
+        after(Duration::from_secs(3), move || {
+            open_bar();
+            with_bar(|bar, b| {
+                bar.panel.show(&b.window, &text, false);
+                bar.query(b, &text);
+            });
+        });
+    }
+    if std::env::var_os("ONYX_DEBUG_CARD").is_some() {
+        after(Duration::from_secs(3), || {
+            let Some(b) = browser() else { return };
+            let items = {
+                let c = b.controller.borrow();
+                let opts = SwitcherOptions::default();
+                switcher_items(
+                    c.tree(),
+                    c.device(),
+                    c.current_space(),
+                    c.selected(),
+                    &opts,
+                    &AppRuntime::new(&b),
+                )
+            };
+            if let Some(state) = SwitcherState::start(items, 1) {
+                SWITCH.with(|s| {
+                    *s.borrow_mut() = Some(Switch {
+                        state,
+                        monitor: None,
+                        generation: 0,
+                    })
+                });
+                present_card(0);
+            }
+        });
+    }
+}
+
+impl Feature for CommandBar {
+    fn register_settings(&self, settings: &mut Settings) {
+        let k = bar_keys::register(settings);
+        KEYS.with(|keys| {
+            let _ = keys.set(k);
+        });
+    }
+
+    fn install(&self, _cx: &AppContext) {
+        if let Some(rc) = context() {
+            let leaked: &'static Rc<AppContext> = Box::leak(Box::new(rc));
+            CX.with(|c| {
+                let _ = c.set(&**leaked);
+            });
+        }
+        // The history database opens on the runloop turn after the first frame.
+        DispatchQueue::main().exec_async(|| {
+            history();
+        });
+        #[cfg(debug_assertions)]
+        debug_show();
+    }
+
+    fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
+        browser().is_some_and(|b| handle_event(event, &b))
+    }
+
+    fn on_page_event(&self, _cx: &AppContext, tab: Uuid, event: &PageEvent) {
+        match event {
+            PageEvent::LoadStarted => on_load_started(tab),
+            PageEvent::LoadFinished => {
+                if let Some(b) = browser() {
+                    on_load_finished(&b, tab);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_controller_event(&self, _cx: &AppContext, event: &Event) {
+        let Some(b) = browser() else { return };
+        match event {
+            Event::TreeChanged => switch_tree_changed(&b.controller.borrow()),
+            Event::SpaceChanged(_) => {
+                end_switch(false);
+                // An open bar takes the new space's colour.
+                with_bar(|bar, b| {
+                    if bar.live.is_some() {
+                        let c = b.controller.borrow();
+                        if let Some(space) = c.tree().space(c.current_space()) {
+                            bar.panel.set_tint(tint_for_space(space), &space.name);
+                        }
+                        drop(c);
+                        bar.render(b);
+                    }
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn on_quit(&self, _cx: &AppContext) {
+        // Page text still queued is written before Onyx exits.
+        HISTORY.with(|h| {
+            if let Some((service, _)) = h.get() {
+                service.sync();
+            }
+        });
+    }
+}

@@ -10,7 +10,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use onyx_core::archive::Archive;
 use onyx_core::device::{DeviceFile, DeviceState};
+use onyx_core::migrate::{migrate_device, migrate_structure};
 use onyx_core::model::{FORMAT_VERSION, Item, Parent, SCHEMA_VERSION, StructureFile};
 use onyx_core::swift_codable::{Date, now};
 use onyx_core::tree::TabTree;
@@ -20,6 +22,8 @@ use uuid::Uuid;
 use crate::{atomic, backups};
 
 pub const COALESCE: Duration = Duration::from_millis(500);
+const ARCHIVE_FILE: &str = "archive.json";
+const ARCHIVE_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadOutcome {
@@ -108,9 +112,9 @@ impl TabStore {
         if let Some(pair) = decode_pair(&dir.join("structure.json"), &dir.join("device.json")) {
             let mut loaded = finish(pair, LoadOutcome::Loaded, now);
             if let Some(schema) = loaded.migrated_from {
-                // Keep the Nook-shaped files apart from the daily backups, which would be
+                // Keep the old-schema files apart from the daily backups, which would be
                 // overwritten with migrated data.
-                if let Err(e) = backups::copy_into(dir, "pre-migrate-v0") {
+                if let Err(e) = backups::copy_into(dir, &format!("pre-migrate-v{schema}")) {
                     eprintln!("onyx-store: pre-migrate backup failed: {e}");
                 }
                 loaded.out.outcome = LoadOutcome::Migrated {
@@ -167,6 +171,53 @@ impl TabStore {
     /// Writes any queued save now.
     pub fn flush(&self) {
         self.shared.write_pending();
+    }
+
+    /// The Library's archive (`archive.json`). A missing file is empty; an unreadable or newer
+    /// one is kept aside as `archive.json.bad` and an empty archive used. Never an error.
+    pub fn load_archive(&self, now: Date) -> Archive {
+        let path = self.shared.dir.join(ARCHIVE_FILE);
+        let Ok(bytes) = fs::read(&path) else {
+            return Archive::default();
+        };
+        let parsed = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .filter(|v| v["formatVersion"].as_u64().unwrap_or(1) <= u64::from(ARCHIVE_VERSION))
+            .and_then(|v| serde_json::from_value::<Archive>(v).ok());
+        match parsed {
+            Some(mut archive) => {
+                archive.trim(now);
+                archive
+            }
+            None => {
+                let _ = fs::rename(&path, self.shared.dir.join(format!("{ARCHIVE_FILE}.bad")));
+                Archive::default()
+            }
+        }
+    }
+
+    /// Writes `archive.json` at once, crash-safely; refused when the store is read-only.
+    // shortcut: written synchronously, not coalesced; it changes only on close and restore, so
+    // move it onto the store thread if a profile shows it.
+    pub fn save_archive(&self, archive: &Archive) {
+        if self.refuse_if_read_only() {
+            return;
+        }
+        let file = serde_json::json!({
+            "formatVersion": ARCHIVE_VERSION,
+            "schemaVersion": ARCHIVE_VERSION,
+            "entries": archive.entries,
+        });
+        let result = serde_json::to_vec(&file)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                let _io = lock(&self.shared.io);
+                fs::create_dir_all(&self.shared.dir)?;
+                atomic::write(&self.shared.dir.join(ARCHIVE_FILE), &bytes)
+            });
+        if let Err(e) = result {
+            *lock(&self.shared.last_error) = Some(format!("saving the archive failed: {e}"));
+        }
     }
 
     fn refuse_if_read_only(&self) -> bool {
@@ -342,14 +393,15 @@ struct Pair {
 /// Both files must parse and structure must hold a live space. A missing `device.json` is a
 /// fresh device state; an unreadable one fails the pair.
 fn decode_pair(structure: &Path, device: &Path) -> Option<Pair> {
-    let file: StructureFile = serde_json::from_slice(&fs::read(structure).ok()?).ok()?;
+    let (file, structure_schema): (StructureFile, _) =
+        decode(&fs::read(structure).ok()?, migrate_structure)?;
     if !file.spaces.iter().any(|s| s.deleted_at.is_none()) {
         return None;
     }
     let (items, state, device_schema) = match fs::read(device) {
         Ok(bytes) => {
-            let f: DeviceFile = serde_json::from_slice(&bytes).ok()?;
-            (f.items, f.state, f.schema_version)
+            let (f, schema): (DeviceFile, _) = decode(&bytes, migrate_device)?;
+            (f.items, f.state, schema)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             (vec![], DeviceState::default(), None)
@@ -365,14 +417,29 @@ fn decode_pair(structure: &Path, device: &Path) -> Option<Pair> {
             items: all,
         },
         device: state,
-        structure_schema: file.schema_version,
+        structure_schema,
         device_schema,
     })
 }
 
+/// Parses a file, migrating an older schema first. Returns the schema the file was written
+/// with (`None` for Nook's files, which have none).
+fn decode<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    migrate: fn(serde_json::Value, u32) -> serde_json::Value,
+) -> Option<(T, Option<u32>)> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let schema = value
+        .get("schemaVersion")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let value = migrate(value, schema.unwrap_or(0));
+    Some((serde_json::from_value(value).ok()?, schema))
+}
+
 struct Finished {
     out: Loaded,
-    /// `Some(0)` when the structure file had no `schemaVersion`.
+    /// The older schema the structure file was written with (0 for Nook's files).
     migrated_from: Option<u32>,
 }
 
@@ -390,7 +457,8 @@ fn finish(pair: Pair, outcome: LoadOutcome, now: Date) -> Finished {
         tree.repair(now);
     }
     Finished {
-        migrated_from: (pair.structure_schema.is_none()).then_some(0),
+        migrated_from: Some(pair.structure_schema.unwrap_or(0))
+            .filter(|&v| !read_only && v < SCHEMA_VERSION),
         out: Loaded {
             tree,
             device,
@@ -430,6 +498,7 @@ mod tests {
                 modified_at: 0.0,
                 deleted_at: None,
                 live: None,
+                origin_space: None,
             });
         }
         tree
@@ -515,10 +584,115 @@ mod tests {
         assert!(backup.join("structure.json").exists() && backup.join("device.json").exists());
     }
 
+    fn archive_with_one() -> Archive {
+        let tree = tree_with(1);
+        let item = tree
+            .items
+            .iter()
+            .find(|i| matches!(i.parent, Parent::Tabs { .. }) && !i.is_folder())
+            .unwrap()
+            .clone();
+        let closed = onyx_core::device::ClosedEntry {
+            section: item.parent.clone(),
+            items: vec![item],
+            closed_at: 0.0,
+            ended_page: None,
+            guarded: None,
+        };
+        let entry = onyx_core::archive::ArchiveEntry::from_closed(
+            &closed,
+            onyx_core::archive::ArchiveReason::Closed,
+            0.0,
+        )
+        .expect("a tab in a tabs section");
+        Archive {
+            entries: vec![entry],
+        }
+    }
+
+    #[test]
+    fn archive_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = archive_with_one();
+        store(&dir).save_archive(&archive);
+        assert_eq!(store(&dir).load_archive(0.0), archive);
+    }
+
+    #[test]
+    fn corrupt_archive_loads_empty_and_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("archive.json"), b"{not json").unwrap();
+        assert!(store(&dir).load_archive(0.0).entries.is_empty());
+        assert!(dir.path().join("archive.json.bad").exists());
+        fs::write(
+            dir.path().join("archive.json"),
+            br#"{"formatVersion":99,"entries":[]}"#,
+        )
+        .unwrap();
+        assert!(store(&dir).load_archive(0.0).entries.is_empty());
+        assert!(!dir.path().join("archive.json").exists());
+    }
+
+    #[test]
+    fn read_only_store_refuses_archive_save() {
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(SCHEMA_VERSION + 1));
+        let s = store(&dir);
+        assert!(s.load(0.0).read_only);
+        s.save_archive(&archive_with_one());
+        assert!(!dir.path().join("archive.json").exists());
+    }
+
+    #[test]
+    fn v1_file_migrates_straight_to_current_with_pre_migrate_v1_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(1));
+        let s = store(&dir);
+        let loaded = s.load(0.0);
+        assert_eq!(loaded.outcome, LoadOutcome::Migrated { from_schema: 1 });
+        assert!(!loaded.read_only);
+        let backup = backups::backups_dir(dir.path()).join("pre-migrate-v1");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(backup.join("structure.json")).unwrap()).unwrap();
+        assert_eq!(saved["schemaVersion"], 1);
+        assert!(backup.join("device.json").exists());
+        save_now(&s, &loaded.tree);
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("structure.json")).unwrap()).unwrap();
+        assert_eq!(written["schemaVersion"], 3);
+        assert_eq!(store(&dir).load(0.0).outcome, LoadOutcome::Loaded);
+    }
+
+    #[test]
+    fn v2_file_with_nook_theme_migrates_to_3_with_pre_migrate_v2_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(2));
+        // Schema 2 kept Nook's theme as it was.
+        let path = dir.path().join("structure.json");
+        let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["spaces"][0]["theme"] = serde_json::json!({
+            "colorCount": 2, "grain": 0.25, "intensity": 0.5, "mode": "dark",
+            "overlay": "sand", "points": [{ "x": 0.448, "y": 0.205 }], "wheel": "complementary"
+        });
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let s = store(&dir);
+        let loaded = s.load(0.0);
+        assert_eq!(loaded.outcome, LoadOutcome::Migrated { from_schema: 2 });
+        let backup = backups::backups_dir(dir.path()).join("pre-migrate-v2");
+        assert!(backup.join("structure.json").exists() && backup.join("device.json").exists());
+        assert!(loaded.tree.spaces[0].theme.is_some());
+        save_now(&s, &loaded.tree);
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["schemaVersion"], 3);
+        assert_eq!(written["spaces"][0]["theme"]["type"], "gradient");
+        // A file already at the current schema is not migrated.
+        assert_eq!(store(&dir).load(0.0).outcome, LoadOutcome::Loaded);
+    }
+
     #[test]
     fn newer_schema_is_read_only_and_refuses_save() {
         let dir = tempfile::tempdir().unwrap();
-        write_nook_files(dir.path(), Some(2));
+        write_nook_files(dir.path(), Some(SCHEMA_VERSION + 1));
         let before = fs::read(dir.path().join("structure.json")).unwrap();
         let s = store(&dir);
         let loaded = s.load(0.0);

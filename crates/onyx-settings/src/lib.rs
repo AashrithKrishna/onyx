@@ -8,6 +8,16 @@ pub struct Key<T> {
     _t: PhantomData<fn() -> T>,
 }
 
+pub mod bar_keys;
+
+/// A settings search result with its current value.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SettingHit {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub value: Value,
+}
+
 struct Meta {
     key: &'static str,
     label: &'static str,
@@ -85,6 +95,11 @@ impl Registry {
 
     /// Keys whose label or keywords contain `q` (case-insensitive), in registration order.
     pub fn search(&self, q: &str) -> Vec<&'static str> {
+        self.search_hits(q).into_iter().map(|h| h.key).collect()
+    }
+
+    /// Like `search`, with each setting's label and current value.
+    pub fn search_hits(&self, q: &str) -> Vec<SettingHit> {
         let q = q.to_lowercase();
         self.meta
             .iter()
@@ -92,8 +107,28 @@ impl Registry {
                 m.label.to_lowercase().contains(&q)
                     || m.keywords.iter().any(|k| k.to_lowercase().contains(&q))
             })
-            .map(|m| m.key)
+            .map(|m| SettingHit {
+                key: m.key,
+                label: m.label,
+                value: self
+                    .values
+                    .get(m.key)
+                    .unwrap_or(&self.defaults[m.key])
+                    .clone(),
+            })
             .collect()
+    }
+
+    /// Flips a bool setting. `false` when the key is missing or its value is not a bool.
+    pub fn toggle_bool(&mut self, key: &str) -> bool {
+        let Some((name, default)) = self.defaults.get_key_value(key) else {
+            return false;
+        };
+        let Some(now) = self.values.get(name).unwrap_or(default).as_bool() else {
+            return false;
+        };
+        self.values.insert(name, Value::Bool(!now));
+        true
     }
 }
 
@@ -136,6 +171,36 @@ mod tests {
         r.register("a.b", 1u8, "Other", &[]);
         assert_eq!(r.search("type"), vec!["ui.font"]);
         assert_eq!(r.search("OTHER"), vec!["a.b"]);
+    }
+
+    #[test]
+    fn search_hits_return_label_and_value() {
+        let mut r = Registry::default();
+        let k = r.register(
+            "ui.font",
+            "Inter".to_string(),
+            "Interface font",
+            &["typeface"],
+        );
+        let hits = r.search_hits("type");
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].key, hits[0].label), ("ui.font", "Interface font"));
+        assert_eq!(hits[0].value, "Inter");
+        r.set(&k, "Menlo".to_string());
+        assert_eq!(r.search_hits("font")[0].value, "Menlo");
+    }
+
+    #[test]
+    fn toggle_bool_flips_and_rejects_other_types() {
+        let mut r = Registry::default();
+        let b = r.register("a.on", true, "On", &[]);
+        r.register("a.n", 1u8, "N", &[]);
+        assert!(r.toggle_bool("a.on"));
+        assert!(!r.get(&b));
+        assert!(r.toggle_bool("a.on"));
+        assert!(r.get(&b));
+        assert!(!r.toggle_bool("a.n"));
+        assert!(!r.toggle_bool("missing"));
     }
 
     #[test]

@@ -1,11 +1,18 @@
 //! onyx-core
+pub mod archive;
 pub mod changes;
 pub mod device;
+pub mod icon;
+pub mod library;
+pub mod migrate;
 pub mod model;
 pub mod order_key;
+pub mod profiles;
 mod repair;
+pub mod sections;
 pub mod shortcuts;
 pub mod swift_codable;
+pub mod theme;
 pub mod tree;
 pub mod url_input;
 

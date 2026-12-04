@@ -4,7 +4,6 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[cfg_attr(not(test), allow(dead_code))] // used by `bench` in task 2
 pub const BUNDLE_ID: &str = "io.github.aashrithkrishna.onyx";
 
 /// Workspace root (the parent of `xtask/`).
@@ -49,6 +48,21 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         contents.join("Info.plist"),
     )
     .context("copying Info.plist")?;
+    std::fs::copy(
+        root.join("crates/onyx-app-mac/resources/Onyx.icns"),
+        contents.join("Resources/Onyx.icns"),
+    )
+    .context("copying app icon")?;
+    // The in-app icon styles (step 10), one PNG per finish.
+    let icons = contents.join("Resources/icons");
+    std::fs::create_dir_all(&icons)?;
+    for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources/icons"))? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "png") {
+            std::fs::copy(&path, icons.join(path.file_name().expect("a file")))
+                .context("copying icon styles")?;
+        }
+    }
 
     // Ad-hoc signature with hardened runtime; a stable self-signed identity replaces this in step 14.
     let signed = Command::new("codesign")
@@ -75,6 +89,8 @@ mod tests {
         assert!(exe.exists());
         assert!(exe.metadata().unwrap().permissions().mode() & 0o111 != 0);
         assert!(app.join("Contents/Resources").is_dir());
+        assert!(app.join("Contents/Resources/Onyx.icns").is_file());
+        assert!(app.join("Contents/Resources/icons/gold-onyx.png").is_file());
         let plist: plist::Dictionary = plist::from_file(app.join("Contents/Info.plist")).unwrap();
         assert_eq!(
             plist.get("CFBundleIdentifier").and_then(|v| v.as_string()),

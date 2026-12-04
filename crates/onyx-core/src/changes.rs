@@ -328,6 +328,7 @@ impl TabTree {
             deleted_at: None,
             data_store_id: None,
             profile_name: None,
+            profile_icon: None,
             theme: None,
         };
         self.record_space(&mut change, space);
@@ -357,6 +358,24 @@ impl TabTree {
         if self.raw_space(id) == Some(&target) {
             return Ok(Change::default());
         }
+        target.modified_at = now;
+        let mut change = Change::default();
+        self.record_space(&mut change, target);
+        Ok(change)
+    }
+
+    /// Sets or clears a space's theme.
+    pub fn set_space_theme(
+        &mut self,
+        id: Uuid,
+        theme: Option<crate::theme::SpaceTheme>,
+        now: Date,
+    ) -> Result<Change, TreeError> {
+        let mut target = self.space(id).cloned().ok_or(TreeError::MissingSpace)?;
+        if target.theme == theme {
+            return Ok(Change::default());
+        }
+        target.theme = theme;
         target.modified_at = now;
         let mut change = Change::default();
         self.record_space(&mut change, target);
@@ -475,7 +494,7 @@ impl TabTree {
 
     // MARK: - Helpers
 
-    fn record(&mut self, change: &mut Change, item: Item) {
+    pub(crate) fn record(&mut self, change: &mut Change, item: Item) {
         let id = item.id;
         change
             .items
@@ -484,7 +503,7 @@ impl TabTree {
         self.set_item(id, Some(item));
     }
 
-    fn record_space(&mut self, change: &mut Change, space: SpaceRecord) {
+    pub(crate) fn record_space(&mut self, change: &mut Change, space: SpaceRecord) {
         let id = space.id;
         change
             .spaces
@@ -674,6 +693,7 @@ fn new_item(
         modified_at: now,
         deleted_at: None,
         live: None,
+        origin_space: None,
     }
 }
 
@@ -1303,6 +1323,30 @@ mod tests {
             Err(Cycle)
         );
         check_invariants(&f.tree);
+    }
+
+    #[test]
+    fn set_space_theme_then_undo_restores_old_theme() {
+        let mut f = Fixture::new();
+        let before = f.tree.clone();
+        let theme = crate::theme::SpaceTheme::default();
+        let change = f
+            .tree
+            .set_space_theme(f.space_a, Some(theme.clone()), FIXED_NOW)
+            .unwrap();
+        assert_eq!(f.tree.space(f.space_a).unwrap().theme, Some(theme.clone()));
+        // Setting the same theme again changes nothing.
+        let same = f
+            .tree
+            .set_space_theme(f.space_a, Some(theme), FIXED_NOW)
+            .unwrap();
+        assert!(same.is_empty());
+        f.tree.apply(change);
+        assert!(f.tree == before);
+        assert_eq!(
+            f.tree.set_space_theme(Uuid::new_v4(), None, FIXED_NOW),
+            Err(MissingSpace)
+        );
     }
 
     // MARK: - Review focus 4: close, undo, reopen

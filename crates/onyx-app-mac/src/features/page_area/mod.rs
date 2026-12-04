@@ -1,0 +1,350 @@
+//! The page area: which tab's web view is shown, lazy page creation, snapshot covers, the error
+//! panel and page events.
+
+pub mod pages;
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::{AnyThread, MainThreadOnly};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSImage, NSWindowOrderingMode};
+use objc2_foundation::{NSData, NSString, ns_string};
+use onyx_engine::{PageEvent, PageView};
+use onyx_engine_webkit::{WebKitPage, private};
+use url::Url;
+use uuid::Uuid;
+
+use crate::features::FEATURES;
+use crate::features::window::Browser;
+
+/// Snapshot width in pixels (spec §3: about 700 px).
+pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
+
+impl Browser {
+    /// The URL a tab opens at: its live page for pinned tabs and favourites, else its own.
+    fn tab_url(&self, id: Uuid) -> Url {
+        let c = self.controller.borrow();
+        let open = c.device().open_pages.get(&id).map(|p| p.url.clone());
+        open.or_else(|| c.tree().item(id)?.url().cloned())
+            .unwrap_or_else(|| Url::parse("about:blank").expect("valid URL"))
+    }
+
+    /// Shows the selected tab: the old page is snapshotted while still on screen, then
+    /// hidden; the new one is attached, or made (lazily) if it has no page yet. `defer` makes
+    /// the web view on the next runloop turn, so the first frame shows only the snapshot.
+    pub(crate) fn show_selected(&self, defer: bool) {
+        let selected = self.controller.borrow().selected();
+        let previous = self.shown();
+        if selected == previous && previous.is_some() {
+            return;
+        }
+        let old = previous.and_then(|id| Some((id, self.pages.borrow().get(id)?)));
+        self.pages.borrow_mut().set_shown(selected);
+        if let Some((id, page)) = old {
+            self.snapshot_then_detach(id, &page);
+        }
+        self.notice.setHidden(true);
+        self.error.setHidden(true);
+        self.cover_off(None);
+        let Some(id) = selected else {
+            *self.current.borrow_mut() = None;
+            self.show_display();
+            self.window.setTitle(ns_string!("Onyx"));
+            self.back.setEnabled(false);
+            self.forward.setEnabled(false);
+            return;
+        };
+        let existing = self.pages.borrow().get(id);
+        match existing {
+            Some(page) => {
+                self.attach(&page);
+                self.sync_chrome(id, &page);
+            }
+            None => {
+                let url = self.tab_url(id);
+                *self.current.borrow_mut() = Some(url.clone());
+                self.show_display();
+                self.back.setEnabled(false);
+                self.forward.setEnabled(false);
+                self.cover_with_snapshot(id);
+                if defer {
+                    let me = self.id;
+                    DispatchQueue::main().exec_async(move || {
+                        if let Some(b) = crate::features::window::find(me) {
+                            b.create_page(id, url);
+                        }
+                    });
+                } else {
+                    self.create_page(id, url);
+                }
+            }
+        }
+        self.run_sleeper();
+    }
+
+    /// Makes the tab's web view, restoring its saved history, else loading its URL.
+    fn create_page(&self, id: Uuid, url: Url) {
+        if self.shown() != Some(id) || self.pages.borrow().get(id).is_some() {
+            return;
+        }
+        let mtm = self.window.mtm();
+        let store = crate::features::spaces::store_for(self, id);
+        let page = Rc::new(WebKitPage::with_store(mtm, &store));
+        // A weak link back: the page owns the sink, so holding an Rc would leak.
+        let me = self.id;
+        page.set_event_sink(Box::new(move |event| {
+            if let Some(b) = crate::features::window::find(me) {
+                b.handle(id, event);
+            }
+        }));
+        let state = self.pages.borrow().cache().state(id);
+        self.pages
+            .borrow_mut()
+            .insert(id, page.clone(), url.clone());
+        self.attach(&page);
+        let restored = state.is_some_and(|s| page.restore_state(&s));
+        if !restored {
+            page.load(&url);
+        }
+    }
+
+    fn attach(&self, page: &WebKitPage) {
+        let view = page.ns_view();
+        view.setHidden(false);
+        view.setFrame(self.content.bounds());
+        view.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        self.content.addSubview_positioned_relativeTo(
+            &view,
+            NSWindowOrderingMode::Below,
+            Some(&self.cover),
+        );
+        // Typing in the address field (at launch, after Cmd-T) keeps the focus.
+        if self.field.currentEditor().is_none() {
+            self.window.makeFirstResponder(Some(&view));
+        }
+    }
+
+    /// Takes the hidden page's snapshot while its view is still in the window (behind the new
+    /// one), then detaches it. A page that never answers is detached after a second anyway.
+    fn snapshot_then_detach(&self, id: Uuid, page: &WebKitPage) {
+        // Only the newest hide of a tab may detach it: an older one's callback can land after
+        // the tab was shown and hidden again.
+        let token = {
+            let mut hides = self.hides.borrow_mut();
+            let t = hides.entry(id).or_default();
+            *t += 1;
+            *t
+        };
+        let cache = self.pages.borrow().cache().clone();
+        let (me, me2) = (self.id, self.id);
+        page.snapshot_jpeg(
+            SNAPSHOT_PIXELS,
+            Box::new(move |jpeg| {
+                if let Some(jpeg) = jpeg {
+                    std::thread::spawn(move || {
+                        if let Err(e) = cache.put_snapshot(id, &jpeg) {
+                            eprintln!("onyx: couldn't save a tab snapshot: {e}");
+                        }
+                    });
+                }
+                if let Some(b) = crate::features::window::find(me) {
+                    b.detach_if_hidden(id, token);
+                }
+            }),
+        );
+        let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
+        let _ = DispatchQueue::main().after(when, move || {
+            if let Some(b) = crate::features::window::find(me2) {
+                b.detach_if_hidden(id, token);
+            }
+        });
+    }
+
+    fn detach_if_hidden(&self, id: Uuid, token: u64) {
+        if self.shown() == Some(id) || self.hides.borrow().get(&id) != Some(&token) {
+            return;
+        }
+        if let Some(page) = self.pages.borrow().get(id) {
+            page.ns_view().removeFromSuperview();
+        }
+    }
+
+    fn cover_with_snapshot(&self, id: Uuid) {
+        let jpeg = self.pages.borrow().cache().snapshot(id);
+        let image =
+            jpeg.and_then(|j| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&j)));
+        if let Some(image) = image {
+            self.cover.setImage(Some(&image));
+            self.cover.setHidden(false);
+            self.covering.set(Some(id));
+        }
+    }
+
+    /// Removes the snapshot cover, if it covers `id` (or anything, for `None`).
+    fn cover_off(&self, id: Option<Uuid>) {
+        if id.is_none() || self.covering.get() == id {
+            self.cover.setHidden(true);
+            self.cover.setImage(None);
+            self.covering.set(None);
+        }
+    }
+
+    /// Address field, title and buttons for the shown page.
+    fn sync_chrome(&self, id: Uuid, page: &WebKitPage) {
+        let (url, title) = self.pages.borrow().page_info(id).unwrap_or_default();
+        *self.current.borrow_mut() = page.current_url().or(url);
+        if self.field.currentEditor().is_none() {
+            self.show_display();
+        }
+        let title = if title.is_empty() { "Onyx" } else { &title };
+        self.window.setTitle(&NSString::from_str(title));
+        // SAFETY: property getters on the main thread.
+        let (back, forward) =
+            unsafe { (page.web_view().canGoBack(), page.web_view().canGoForward()) };
+        self.back.setEnabled(back);
+        self.forward.setEnabled(forward);
+        let failure = self.pages.borrow().failure(id);
+        self.show_failure(failure, page);
+    }
+
+    /// The error panel for the shown page's last failed load, or the page if it has none.
+    fn show_failure(&self, failure: Option<(Option<Url>, String)>, page: &WebKitPage) {
+        match failure {
+            Some((url, reason)) => {
+                *self.failed.borrow_mut() = url;
+                self.error_reason
+                    .setStringValue(&NSString::from_str(&reason));
+                page.ns_view().setHidden(true);
+                self.error.setHidden(false);
+            }
+            None => {
+                self.failed.borrow_mut().take();
+                page.ns_view().setHidden(false);
+                self.error.setHidden(true);
+            }
+        }
+    }
+
+    /// Releases pages of tabs that were closed.
+    pub(crate) fn drop_closed_pages(&self) {
+        let ids = self.pages.borrow().ids();
+        let gone: Vec<Uuid> = {
+            let c = self.controller.borrow();
+            ids.into_iter()
+                .filter(|id| c.tree().item(*id).is_none())
+                .collect()
+        };
+        for id in gone {
+            let page = self.pages.borrow_mut().drop_closed(id);
+            if let Some(page) = page {
+                page.ns_view().removeFromSuperview();
+            }
+        }
+    }
+
+    /// Records the page a tab committed.
+    fn record_page(&self, id: Uuid) {
+        let Some((Some(url), title)) = self.pages.borrow().page_info(id) else {
+            return;
+        };
+        if url.scheme() == "about" {
+            return;
+        }
+        let _ = self.controller.borrow_mut().set_page(id, url, &title);
+    }
+
+    pub(crate) fn try_again(&self) {
+        // Take first: `load` may emit LoadFailed synchronously, which writes `failed` again.
+        let failed = self.failed.borrow_mut().take();
+        let Some(page) = self.shown_page() else {
+            return;
+        };
+        match failed {
+            Some(u) => page.load(&u),
+            None => page.reload(),
+        }
+    }
+
+    /// An event from tab `id`'s page. Only the shown tab drives the toolbar and error view.
+    fn handle(&self, id: Uuid, event: PageEvent) {
+        for f in FEATURES {
+            f.on_page_event(&self.cx, id, &event);
+        }
+        let shown = self.shown() == Some(id);
+        match event {
+            PageEvent::UrlChanged(u) => {
+                self.pages.borrow_mut().set_url(id, u.clone());
+                if shown {
+                    *self.current.borrow_mut() = Some(u);
+                    if self.field.currentEditor().is_none() {
+                        self.show_display();
+                    }
+                }
+                self.record_page(id);
+            }
+            PageEvent::TitleChanged(t) => {
+                if shown {
+                    let title = if t.is_empty() { "Onyx" } else { &t };
+                    self.window.setTitle(&NSString::from_str(title));
+                }
+                self.pages.borrow_mut().set_title(id, t);
+                self.record_page(id);
+            }
+            PageEvent::LoadStarted => {
+                self.pages.borrow_mut().set_failure(id, None);
+                if let Some(page) = self.shown_page().filter(|_| shown) {
+                    self.notice.setHidden(true);
+                    self.show_failure(None, &page);
+                }
+            }
+            PageEvent::LoadFinished => {
+                self.cover_off(Some(id));
+                if !self.warmed.replace(true)
+                    && let Some(page) = self.pages.borrow().get(id)
+                {
+                    private::warm_initial_process(page.web_view());
+                }
+            }
+            PageEvent::LoadFailed { url, reason } => {
+                let failure = Some((url, reason));
+                self.pages.borrow_mut().set_failure(id, failure.clone());
+                if let Some(page) = self.shown_page().filter(|_| shown) {
+                    self.cover_off(Some(id));
+                    self.show_failure(failure, &page);
+                }
+            }
+            PageEvent::CanGoBackChanged(b) if shown => self.back.setEnabled(b),
+            PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
+            PageEvent::FirstPaint => self.cover_off(Some(id)),
+            PageEvent::FormDirty(dirty) => self.pages.borrow_mut().set_dirty(id, dirty),
+            PageEvent::IconLinks(json) => {
+                let url = self.pages.borrow().page_info(id).and_then(|(u, _)| u);
+                if let Some(url) = url {
+                    self.favicons.refresh(&url, &json, || {
+                        for b in crate::features::window::windows() {
+                            b.sidebar.reload();
+                        }
+                    });
+                }
+            }
+            PageEvent::CanGoBackChanged(_) | PageEvent::CanGoForwardChanged(_) => {}
+            // Pages may only open ordinary web links in new tabs, never file:, data:, javascript: or app schemes.
+            PageEvent::OpenRequested { url } if matches!(url.scheme(), "http" | "https") => {
+                let opened = self.controller.borrow_mut().open_from_link(id, url);
+                match opened {
+                    Ok(new) => {
+                        let _ = self.controller.borrow_mut().select(new);
+                    }
+                    Err(e) => eprintln!("onyx: couldn't open the link: {e}"),
+                }
+            }
+            PageEvent::OpenRequested { url } => {
+                eprintln!("onyx: refused page request to open {}", url.scheme())
+            }
+        }
+    }
+}

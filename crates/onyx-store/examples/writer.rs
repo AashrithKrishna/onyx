@@ -34,6 +34,7 @@ fn main() {
             modified_at: 0.0,
             deleted_at: None,
             live: None,
+            origin_space: None,
         });
         store.save(&tree, &device);
         store.flush();

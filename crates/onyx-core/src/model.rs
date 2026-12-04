@@ -12,7 +12,9 @@ use crate::swift_codable::{uuid_upper, uuid_upper_opt};
 /// Nook's file format (`TabStore.formatVersion`).
 pub const FORMAT_VERSION: u32 = 2;
 /// Onyx's own schema on top of format 2. A missing `schemaVersion` means Nook v2.
-pub const SCHEMA_VERSION: u32 = 1;
+/// 2 added `SpaceRecord.profileIcon`; 3 stores `SpaceRecord.theme` in Zen's model (Nook's shape is
+/// converted on load).
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// A space: one login context, one favourites grid, one pinned section and one tabs section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,9 +39,17 @@ pub struct SpaceRecord {
     pub data_store_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_name: Option<String>,
-    /// Nook's `SpaceTheme`, passed through unchanged until step 5a converts it.
+    /// The profile's icon string (same shape as `icon`); the first set one among a profile's
+    /// spaces wins.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme: Option<serde_json::Value>,
+    pub profile_icon: Option<String>,
+    /// Zen-model theme. Nook's shape is converted on load; anything unreadable is `None`.
+    #[serde(
+        default,
+        deserialize_with = "crate::theme::nook::deserialize_theme",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub theme: Option<crate::theme::SpaceTheme>,
 }
 
 /// Where an item sits. Sections (favourites, pinned, tabs) are parent values with no record.
@@ -113,6 +123,15 @@ pub struct Item {
     /// Set on a folder whose tabs follow a source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub live: Option<LiveSource>,
+    /// The space a favourite came from while favourites are shared; turning sharing off sends
+    /// it back there.
+    #[serde(
+        rename = "originSpaceID",
+        default,
+        with = "uuid_upper_opt",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin_space: Option<Uuid>,
 }
 
 impl Item {
@@ -191,6 +210,9 @@ pub enum TreeError {
     ChildOutsideTabs,
     NotATab,
     LastSpace,
+    /// The favourites grid already holds its maximum.
+    FavoritesFull,
+    NotAFolder,
 }
 
 impl std::fmt::Display for TreeError {

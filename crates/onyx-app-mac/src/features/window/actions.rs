@@ -1,0 +1,171 @@
+//! `Actions`: target for buttons, the address field and menu items.
+
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSAnimatablePropertyContainer, NSMenuItem, NSWindowDelegate};
+use objc2_foundation::{NSNotification, NSString};
+use onyx_browser::Controller;
+use onyx_engine::PageView;
+
+use super::browser;
+
+define_class!(
+    /// Target for buttons, the address field and menu items.
+    // SAFETY: NSObject has no subclassing requirements and this class has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxActions"]
+    pub struct Actions;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for Actions {}
+
+    // SAFETY: the method signature matches NSWindowDelegate.
+    unsafe impl NSWindowDelegate for Actions {
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, notification: &NSNotification) {
+            let window = notification.object();
+            let closing = super::windows().into_iter().find(|b| {
+                window.as_deref().is_some_and(|w| std::ptr::eq(w, &*b.window as &AnyObject))
+            });
+            if let Some(b) = closing {
+                b.closed();
+            }
+        }
+    }
+
+    impl Actions {
+        #[unsafe(method(goBack:))]
+        fn go_back(&self, _sender: Option<&AnyObject>) {
+            let Some(b) = browser() else { return };
+            let Some(page) = b.shown_page() else { return };
+            // SAFETY: property getter on the main thread.
+            if unsafe { page.web_view().canGoBack() } {
+                page.go_back();
+            } else if let Some(id) = b.shown() {
+                // A link-opened tab with no history closes back to its opener.
+                b.controller.borrow_mut().back_without_history(id);
+            }
+        }
+
+        #[unsafe(method(goForward:))]
+        fn go_forward(&self, _sender: Option<&AnyObject>) {
+            if let Some(page) = browser().and_then(|b| b.shown_page()) {
+                page.go_forward();
+            }
+        }
+
+        #[unsafe(method(reload:))]
+        fn reload(&self, _sender: Option<&AnyObject>) {
+            if let Some(page) = browser().and_then(|b| b.shown_page()) {
+                page.reload();
+            }
+        }
+
+        #[unsafe(method(addressEntered:))]
+        fn address_entered(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                b.submit();
+            }
+        }
+
+        #[unsafe(method(tryAgain:))]
+        fn try_again(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                b.try_again();
+            }
+        }
+
+        /// Cmd-L: the toolbar's address field (the user's decision; the field stays typeable).
+        #[unsafe(method(focusAddress:))]
+        fn focus_address(&self, _sender: Option<&AnyObject>) {
+            crate::features::command_bar::focus_toolbar_field();
+        }
+
+        /// Cmd-T: the command bar for a new tab.
+        #[unsafe(method(newTab:))]
+        fn new_tab(&self, _sender: Option<&AnyObject>) {
+            crate::features::command_bar::open_bar();
+        }
+
+        #[unsafe(method(closeTab:))]
+        fn close_tab(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                b.close_tab();
+            }
+        }
+
+        #[unsafe(method(reopenClosed:))]
+        fn reopen_closed(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                let _ = b.controller.borrow_mut().reopen_last();
+            }
+        }
+
+        #[unsafe(method(undoTabs:))]
+        fn undo_tabs(&self, _sender: Option<&AnyObject>) {
+            self.undo_or(sel!(undo:), Controller::undo);
+        }
+
+        #[unsafe(method(redoTabs:))]
+        fn redo_tabs(&self, _sender: Option<&AnyObject>) {
+            self.undo_or(sel!(redo:), Controller::redo);
+        }
+
+        #[unsafe(method(toggleSidebar:))]
+        fn toggle_sidebar(&self, _sender: Option<&AnyObject>) {
+            // The sidebar is a plain split item (no material), so collapse it by hand.
+            if let Some(side) = browser().and_then(|b| b.split.splitViewItems().firstObject()) {
+                side.animator().setCollapsed(!side.isCollapsed());
+            }
+        }
+
+        /// A feature's menu item: its action id is the item's represented object.
+        #[unsafe(method(featureAction:))]
+        fn feature_action(&self, sender: Option<&AnyObject>) {
+            let action = sender
+                .and_then(|s| s.downcast_ref::<NSMenuItem>())
+                .and_then(|item| item.representedObject())
+                .and_then(|o| o.downcast::<NSString>().ok());
+            if let (Some(b), Some(action)) = (browser(), action) {
+                crate::features::dispatch_action(b.context(), &action.to_string());
+            }
+        }
+    }
+);
+
+impl Actions {
+    pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSObject's designated initialiser.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+
+    /// Text undo while the address field is editing; tab undo otherwise.
+    fn undo_or(
+        &self,
+        text: objc2::runtime::Sel,
+        tabs: fn(&mut Controller) -> Result<(), onyx_core::model::TreeError>,
+    ) {
+        let Some(b) = browser() else { return };
+        // The focused editor (address field or a text box in the page) has its own undo.
+        let editing = b.field.currentEditor().is_some()
+            || b.window
+                .firstResponder()
+                .and_then(|r| r.undoManager())
+                .is_some_and(|m| {
+                    if text == sel!(undo:) {
+                        m.canUndo()
+                    } else {
+                        m.canRedo()
+                    }
+                });
+        if editing {
+            let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm());
+            // SAFETY: a nil target sends the standard action to the first responder.
+            unsafe { app.sendAction_to_from(text, None, None) };
+        } else {
+            let _ = tabs(&mut b.controller.borrow_mut());
+        }
+    }
+}
