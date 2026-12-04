@@ -1,6 +1,10 @@
 //! Live folders' choices and badges, free of AppKit so they can be tested.
 
-use onyx_live::{LiveError, LiveKind};
+use std::collections::HashMap;
+
+use onyx_core::model::Date;
+use onyx_live::{FolderSchedule, LiveError, LiveKind, LiveScheduler};
+use uuid::Uuid;
 
 /// The built-in sources, as (raw value, menu title). A feed is added through "RSS or Atom feed…".
 pub const SOURCES: [(&str, &str); 4] = [
@@ -50,6 +54,57 @@ pub fn badge(unread: usize, error: Option<&LiveError>) -> Option<(String, String
     }
 }
 
+/// What the refresh timer remembers per folder: when it last ran, whether it failed, and which
+/// folders are being fetched. Nothing is saved: a launch refreshes every folder once.
+#[derive(Default)]
+pub struct Tracker {
+    scheduler: LiveScheduler,
+    last: HashMap<Uuid, Date>,
+    errors: HashMap<Uuid, LiveError>,
+}
+
+impl Tracker {
+    /// Folders to fetch now; each is marked in flight, so a slow fetch is never doubled.
+    pub fn take_due(&mut self, folders: &[Uuid], now: Date) -> Vec<Uuid> {
+        let sched: Vec<_> = folders
+            .iter()
+            .map(|id| {
+                let s = FolderSchedule { last_fetched: self.last.get(id).copied(), ..Default::default() };
+                (*id, s)
+            })
+            .collect();
+        let due = self.scheduler.due(&sched, now);
+        due.iter().for_each(|id| self.scheduler.started(*id));
+        due
+    }
+
+    /// "Refresh now": due on the next tick whatever the interval.
+    pub fn request(&mut self, folder: Uuid) {
+        self.scheduler.request_refresh(folder);
+    }
+
+    /// A fetch ended. A failure is remembered for the badge and is retried on the interval, not
+    /// at once.
+    pub fn finish(&mut self, folder: Uuid, result: Result<(), LiveError>, now: Date) {
+        self.scheduler.finished(folder);
+        self.last.insert(folder, now);
+        match result {
+            Ok(()) => self.errors.remove(&folder),
+            Err(e) => self.errors.insert(folder, e),
+        };
+    }
+
+    pub fn error(&self, folder: Uuid) -> Option<&LiveError> {
+        self.errors.get(&folder)
+    }
+}
+
+/// A feed names its folder only while the folder still has the placeholder name.
+pub fn feed_title_to_apply(current: &str, kind: &LiveKind, fetched: Option<&str>) -> Option<String> {
+    let t = fetched?.trim();
+    (!t.is_empty() && current == kind.placeholder_title()).then(|| t.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,5 +147,37 @@ mod tests {
                 .1,
             "last refresh failed"
         );
+    }
+
+    #[test]
+    fn tracker_fetches_once_then_on_the_interval() {
+        let (mut t, id) = (Tracker::default(), Uuid::new_v4());
+        assert_eq!(t.take_due(&[id], 1000.0), [id]);
+        assert!(t.take_due(&[id], 1001.0).is_empty(), "in flight");
+        t.finish(id, Ok(()), 1002.0);
+        assert!(t.take_due(&[id], 1100.0).is_empty());
+        assert_eq!(t.take_due(&[id], 1602.0), [id]);
+    }
+
+    #[test]
+    fn tracker_failure_shows_a_badge_until_a_good_fetch_and_waits_for_the_interval() {
+        let (mut t, id) = (Tracker::default(), Uuid::new_v4());
+        t.take_due(&[id], 0.0);
+        t.finish(id, Err(LiveError::NoToken), 1.0);
+        assert_eq!(t.error(id), Some(&LiveError::NoToken));
+        assert!(t.take_due(&[id], 30.0).is_empty());
+        t.request(id);
+        assert_eq!(t.take_due(&[id], 31.0), [id]);
+        t.finish(id, Ok(()), 32.0);
+        assert_eq!(t.error(id), None);
+    }
+
+    #[test]
+    fn feed_names_only_a_placeholder_folder() {
+        let kind = LiveKind::parse("feed:https://blog.test/rss").unwrap();
+        assert_eq!(feed_title_to_apply("blog.test", &kind, Some(" Blog ")).as_deref(), Some("Blog"));
+        assert_eq!(feed_title_to_apply("My reading", &kind, Some("Blog")), None);
+        assert_eq!(feed_title_to_apply("blog.test", &kind, Some("  ")), None);
+        assert_eq!(feed_title_to_apply("blog.test", &kind, None), None);
     }
 }

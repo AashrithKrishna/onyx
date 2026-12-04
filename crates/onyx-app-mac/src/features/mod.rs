@@ -146,6 +146,7 @@ features! {
     little_window,
     privacy,
     ai,
+    live,
     fonts,
     appicon,
 }
@@ -161,6 +162,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 15);
+        assert_eq!(FEATURES.len(), 16);
     }
 }
