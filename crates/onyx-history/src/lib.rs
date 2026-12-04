@@ -13,7 +13,7 @@ pub mod suggest;
 pub mod url_utils;
 
 pub use autofill::HostStat;
-pub use db::{HistoryDb, HistoryRow, RETENTION_DAYS, Visit};
+pub use db::{HistoryDb, HistoryRow, ImportedVisit, RETENTION_DAYS, Visit};
 pub use engines::{CustomEngine, EngineList, SearchEngine, fill_template};
 pub use learner::LearnerScores;
 pub use library::{
