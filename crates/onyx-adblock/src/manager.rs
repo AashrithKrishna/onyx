@@ -3,11 +3,12 @@
 //!
 //! Layout under the manager's directory:
 //!   `lists/<file>`, `lists/<file>.etag`, `lists/<file>.last-modified`, `lists/<file>.checked`
-//!   `cache/<sha>.rules.json` (a `Compiled`), `cache/<sha>.cosmetic` (a `CosmeticEngine`)
+//!   `cache/<sha>.rules.d/` (`meta.json`, a `CompiledFiles`, and one `<n>.json` per chunk),
+//!   `cache/<sha>.cosmetic` (a `CosmeticEngine`)
 
 use crate::{
-    BUNDLED, BUNDLED_REMOVALS, Compiled, CosmeticEngine, Error, FilterList, apply_removals,
-    compile_rule_lists, preprocess, removal_lines, rules_sha,
+    BUNDLED, BUNDLED_REMOVALS, ChunkStats, CosmeticEngine, Error, FilterList, apply_removals,
+    preprocess, removal_lines, rules_sha, write_rule_chunks,
 };
 use std::fs;
 use std::io::Write as _;
@@ -346,23 +347,45 @@ impl FilterListManager {
         lists
     }
 
-    /// The compiled rule lists, from `cache/<sha>.rules.json` when present, else compiled
-    /// and cached. Older cache entries are removed.
-    pub fn compiled(&self, lists: &[FilterList], allowlist: &[String]) -> Result<Compiled, Error> {
+    /// The compiled rule lists as files, from `cache/<sha>.rules.d/` when complete, else
+    /// compiled and written there one chunk at a time (nothing holds a chunk's JSON as one
+    /// string). Older cache entries are removed.
+    pub fn compiled_files(
+        &self,
+        lists: &[FilterList],
+        allowlist: &[String],
+    ) -> Result<CompiledFiles, Error> {
         let sha = rules_sha(lists, allowlist);
-        let path = self.cache_dir().join(format!("{sha}.rules.json"));
-        if let Some(c) = fs::read(&path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Compiled>(&b).ok())
-            .filter(|c| c.sha == sha)
-        {
+        let dir = self.cache_dir().join(format!("{sha}.rules.d"));
+        if let Some(c) = read_compiled_files(&dir, &sha) {
             return Ok(c);
         }
-        let compiled = compile_rule_lists(lists, allowlist);
         fs::create_dir_all(self.cache_dir())?;
-        write_atomic(&path, &serde_json::to_vec(&compiled)?)?;
-        self.prune(".rules.json", &path);
-        Ok(compiled)
+        let tmp = self
+            .cache_dir()
+            .join(format!(".{sha}.rules.d.{}.tmp", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir(&tmp)?;
+        let written = (|| {
+            let stats = write_rule_chunks(lists, allowlist, |n, rules| {
+                let mut w =
+                    std::io::BufWriter::new(fs::File::create(tmp.join(format!("{n}.json")))?);
+                serde_json::to_writer(&mut w, rules)?;
+                w.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+                Ok(())
+            })?;
+            fs::write(tmp.join("meta.json"), serde_json::to_vec(&stats)?)?;
+            Ok::<_, Error>(())
+        })();
+        if let Err(e) = written {
+            let _ = fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
+        let _ = fs::remove_dir_all(&dir);
+        fs::rename(&tmp, &dir)?;
+        self.prune(".rules.d", &dir);
+        self.prune(".rules.json", &dir);
+        read_compiled_files(&dir, &sha).ok_or(Error::BadCache)
     }
 
     /// The cosmetic engine, from `cache/<sha>.cosmetic` when present and valid, else built
@@ -391,10 +414,28 @@ impl FilterListManager {
         for entry in entries.flatten() {
             let p = entry.path();
             if p != keep && p.to_string_lossy().ends_with(suffix) {
-                let _ = fs::remove_file(p);
+                let _ = fs::remove_file(&p).or_else(|_| fs::remove_dir_all(&p));
             }
         }
     }
+}
+
+/// The chunk files of a compile: where `FilterListManager::compiled_files` put them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompiledFiles {
+    pub stats: ChunkStats,
+    /// `stats.chunk_count` paths, in chunk order.
+    pub chunks: Vec<PathBuf>,
+}
+
+/// `dir`'s compile when its meta matches `sha` and every chunk file is there.
+fn read_compiled_files(dir: &Path, sha: &str) -> Option<CompiledFiles> {
+    let stats: ChunkStats = serde_json::from_slice(&fs::read(dir.join("meta.json")).ok()?).ok()?;
+    let chunks: Vec<PathBuf> = (0..stats.chunk_count)
+        .map(|n| dir.join(format!("{n}.json")))
+        .collect();
+    (stats.sha == sha && chunks.iter().all(|c| c.is_file()))
+        .then_some(CompiledFiles { stats, chunks })
 }
 
 fn read_trimmed(path: &Path) -> Option<String> {
@@ -702,6 +743,13 @@ mod tests {
         assert!(lists.iter().any(|l| l.trusted));
     }
 
+    fn chunk_texts(c: &CompiledFiles) -> Vec<String> {
+        c.chunks
+            .iter()
+            .map(|p| fs::read_to_string(p).unwrap())
+            .collect()
+    }
+
     #[test]
     fn compile_cache_hits_on_second_call() {
         let m = manager("cache");
@@ -710,14 +758,40 @@ mod tests {
             text: "||ads.test^\n".into(),
             trusted: false,
         }];
-        let first = m.compiled(&lists, &[]).unwrap();
-        assert_eq!(first.rule_count, 1);
-        // Tamper with the cached entry: a hit returns it unchanged.
-        let path = m.cache_dir().join(format!("{}.rules.json", first.sha));
-        let mut tampered = first.clone();
-        tampered.chunks = vec!["[]".into()];
-        fs::write(&path, serde_json::to_vec(&tampered).unwrap()).unwrap();
-        assert_eq!(m.compiled(&lists, &[]).unwrap(), tampered);
+        let first = m.compiled_files(&lists, &[]).unwrap();
+        assert_eq!(first.stats.rule_count, 1);
+        // Tamper with a cached chunk: a hit returns the cached files untouched.
+        fs::write(&first.chunks[0], "[]").unwrap();
+        let second = m.compiled_files(&lists, &[]).unwrap();
+        assert_eq!(second, first);
+        assert_eq!(chunk_texts(&second), ["[]"]);
+        // A missing chunk file is a miss: it is rebuilt.
+        fs::remove_file(&first.chunks[0]).unwrap();
+        let third = m.compiled_files(&lists, &[]).unwrap();
+        assert!(chunk_texts(&third)[0].contains("ads"));
+    }
+
+    #[test]
+    fn chunk_files_match_the_in_memory_compile_byte_for_byte() {
+        let m = manager("identical");
+        let mut text: String = (0..65_000).map(|i| format!("||ads{i}.test^\n")).collect();
+        text.push_str(
+            "@@||cdn.test/ok.js\nexample.com##.sponsored\n##.generic\nsite.test#@#.generic\n",
+        );
+        let lists = vec![FilterList {
+            name: "t".into(),
+            text,
+            trusted: false,
+        }];
+        let allow = vec!["Allowed.example".to_string()];
+        let files = m.compiled_files(&lists, &allow).unwrap();
+        let mem = crate::compile_rule_lists(&lists, &allow);
+        assert_eq!(files.chunks.len(), 3);
+        assert_eq!(chunk_texts(&files), mem.chunks);
+        assert_eq!(files.stats.sha, mem.sha);
+        assert_eq!(files.stats.rule_count, mem.rule_count);
+        assert_eq!(files.stats.skipped, mem.skipped);
+        assert_eq!(files.stats.unconverted, mem.unconverted);
     }
 
     #[test]
@@ -730,9 +804,9 @@ mod tests {
                 trusted: false,
             }]
         };
-        let a = m.compiled(&mk("||a.test^"), &[]).unwrap();
-        let b = m.compiled(&mk("||b.test^"), &[]).unwrap();
-        assert_ne!(a.sha, b.sha);
+        let a = m.compiled_files(&mk("||a.test^"), &[]).unwrap();
+        let b = m.compiled_files(&mk("||b.test^"), &[]).unwrap();
+        assert_ne!(a.stats.sha, b.stats.sha);
         let files: Vec<_> = fs::read_dir(m.cache_dir()).unwrap().flatten().collect();
         assert_eq!(files.len(), 1, "old cache entries are pruned");
     }

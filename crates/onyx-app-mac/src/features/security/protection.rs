@@ -13,12 +13,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
 use onyx_adblock::{
-    CosmeticEngine, Fetch, FilterListManager, Response, SCRIPTLET_RESOURCES, UreqFetcher,
+    CosmeticEngine, Fetch, FilterListManager, SCRIPTLET_RESOURCES, UreqFetcher,
     default_sources, page_script,
 };
 use onyx_engine_webkit::RuleLists;
 use onyx_security::blocking::{
-    ActiveRules, CHECK_EVERY_SECS, FIRST_CHECK_SECS, Refresh, chunk_ids, refresh,
+    ActiveRules, CHECK_EVERY_SECS, FIRST_CHECK_SECS, Offline, Refresh, chunk_ids, refresh,
+    refresh_in_helper,
 };
 use url::Url;
 
@@ -72,15 +73,6 @@ fn on_main(f: impl FnOnce(&Rc<Protection>) + Send + 'static) {
     });
 }
 
-/// The first compile uses only what is on disk or bundled: no network before the first page.
-struct NoFetch;
-
-impl Fetch for NoFetch {
-    fn fetch(&self, _: &str, _: Option<&str>, _: Option<&str>) -> Result<Response, onyx_adblock::Error> {
-        Err(onyx_adblock::Error::Fetch("offline at startup".into()))
-    }
-}
-
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -119,14 +111,21 @@ impl Protection {
     /// result when it changed or nothing is active yet.
     fn update(&self, online: bool) {
         let manager = self.manager();
+        let dir = self.dir.clone();
         let ready = self.lists.is_ready();
         std::thread::spawn(move || {
-            let fetch: Box<dyn Fetch> = if online {
-                Box::new(UreqFetcher::default())
-            } else {
-                Box::new(NoFetch)
-            };
-            match refresh(&manager, &*fetch, unix_now(), &[]) {
+            // The helper process takes the compile's memory with it; in-process is the fallback.
+            let result = refresh_in_helper(&dir, online).or_else(|e| {
+                eprintln!("onyx: list helper failed ({e}); refreshing in process");
+                let fetch: Box<dyn Fetch> = if online {
+                    Box::new(UreqFetcher::default())
+                } else {
+                    Box::new(Offline)
+                };
+                refresh(&manager, &*fetch, unix_now(), &[])
+                    .map_err(|e| std::io::Error::other(e.to_string()))
+            });
+            match result {
                 Ok(r) if online && !r.failed.is_empty() => {
                     eprintln!("onyx: filter lists not updated: {}", r.failed.join(", "));
                     if !ready || !r.changed.is_empty() {
@@ -143,7 +142,13 @@ impl Protection {
 
     fn activate(self: &Rc<Self>, r: Refresh) {
         let ids = chunk_ids(&r.sha, r.chunks.len());
-        let chunks: Vec<(String, String)> = ids.iter().cloned().zip(r.chunks).collect();
+        // Read here, one file each at its exact size; the compile hands them to WebKit.
+        let texts: Result<Vec<String>, _> = r.chunks.iter().map(std::fs::read_to_string).collect();
+        let texts = match texts {
+            Ok(t) => t,
+            Err(e) => return eprintln!("onyx: couldn't read the compiled rule lists: {e}"),
+        };
+        let chunks: Vec<(String, String)> = ids.iter().cloned().zip(texts).collect();
         let me = self.clone();
         let (sha, count) = (r.sha, chunks.len());
         self.lists.activate_compiled(

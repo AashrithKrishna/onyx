@@ -67,6 +67,10 @@ pub fn report_first_frame() {
 }
 
 fn main() {
+    // Hidden helper mode: the rule-list compile runs here and exits, before any AppKit.
+    if onyx_security::blocking::run_helper_if_requested() {
+        return;
+    }
     // `--delivery-probe` (the release gate's Keychain check) runs without a window and exits.
     if features::updates::probe::run_if_requested() {
         return;
