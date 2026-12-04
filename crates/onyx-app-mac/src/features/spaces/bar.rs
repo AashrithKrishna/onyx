@@ -425,6 +425,12 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !private {
         move_to_space(mtm, &c, &m, id);
     }
+    // Items other features add (live folders' "Refresh").
+    if let Some(cx) = crate::context::context() {
+        for f in crate::features::FEATURES {
+            f.item_menu(&cx, id, &m);
+        }
+    }
     m.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &m, "Close", &format!("close:{id}"));
     m

@@ -38,6 +38,10 @@ pub struct Message {
     pub tool_results: Vec<ToolResult>,
     pub usage: Option<Usage>,
     pub finish_reason: Option<FinishReason>,
+    /// Anthropic only: the assistant turn's content blocks as received (thinking blocks and
+    /// their signatures included), replayed unchanged in later requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_content: Option<Value>,
 }
 
 impl Message {
@@ -49,6 +53,7 @@ impl Message {
             tool_results: vec![],
             usage: None,
             finish_reason: None,
+            provider_content: None,
         }
     }
     pub fn system(content: impl Into<String>) -> Self {

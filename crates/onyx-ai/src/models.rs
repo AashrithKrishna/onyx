@@ -20,6 +20,7 @@ impl Client {
         let url = match cfg.kind {
             ProviderKind::Gemini => format!("{base}/models?pageSize=1000"),
             ProviderKind::Ollama => format!("{base}/api/tags"),
+            ProviderKind::Anthropic => format!("{base}/models?limit=1000"),
             _ => format!("{base}/models"),
         };
         let req = Request {
@@ -75,7 +76,8 @@ fn parse_models(kind: ProviderKind, v: &Value) -> Result<Vec<ModelInfo>, Error> 
             }
             _ => {
                 let Some(id) = m["id"].as_str() else { continue };
-                (id, m["name"].as_str().unwrap_or(id))
+                let name = m["name"].as_str().or(m["display_name"].as_str());
+                (id, name.unwrap_or(id))
             }
         };
         out.push(ModelInfo {

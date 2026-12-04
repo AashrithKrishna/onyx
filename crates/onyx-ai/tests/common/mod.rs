@@ -52,6 +52,7 @@ pub fn client(t: &Arc<Canned>) -> Client {
         ProviderKind::Gemini,
         ProviderKind::OpenRouter,
         ProviderKind::OpenAiCompatible,
+        ProviderKind::Anthropic,
     ] {
         keys.set(k, KEY).unwrap();
     }
