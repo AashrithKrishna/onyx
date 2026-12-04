@@ -143,6 +143,15 @@ impl Controller {
         Ok(id)
     }
 
+    /// Sets or clears a space's theme. Undoable.
+    pub fn set_space_theme(
+        &mut self,
+        space: Uuid,
+        theme: Option<onyx_core::theme::SpaceTheme>,
+    ) -> Result<(), TreeError> {
+        self.edit(|tree, now| tree.set_space_theme(space, theme, now))
+    }
+
     /// Moves an item to the end of `parent` (pin, unpin, add to or remove from favourites).
     pub fn set_parent(&mut self, item: Uuid, parent: Parent) -> Result<(), TreeError> {
         let after = self
@@ -746,6 +755,28 @@ mod tests {
         c.undo().unwrap();
         assert!(c.tree().space(id).is_none());
         assert_eq!(c.current_space(), first);
+    }
+
+    #[test]
+    fn set_space_theme_saves_and_undoes() {
+        let (_dir, mut c) = controller();
+        let space = c.current_space();
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counter = std::rc::Rc::clone(&seen);
+        c.subscribe(Box::new(move |e| {
+            if matches!(e, Event::TreeChanged) {
+                counter.set(counter.get() + 1);
+            }
+        }));
+        let theme = onyx_core::theme::presets::PRESETS[0].theme();
+        c.set_space_theme(space, Some(theme.clone())).unwrap();
+        assert_eq!(seen.get(), 1);
+        c.flush();
+        assert!(c.save_error().is_none());
+        assert_eq!(c.tree().space(space).unwrap().theme, Some(theme));
+        c.undo().unwrap();
+        assert_eq!(c.tree().space(space).unwrap().theme, None);
+        assert!(c.set_space_theme(Uuid::new_v4(), None).is_err());
     }
 
     #[test]

@@ -90,7 +90,11 @@ fn first_point(v: &Value) -> Option<(f64, f64)> {
         .iter()
         .map(|p| Some((number(p.get("x"))?, number(p.get("y"))?)))
         .collect();
-    Some(decoded.and_then(|d| d.first().copied()).unwrap_or((0.5, 0.5)))
+    Some(
+        decoded
+            .and_then(|d| d.first().copied())
+            .unwrap_or((0.5, 0.5)),
+    )
 }
 
 /// Converts a Nook theme. `None` when `points` is not an array; every other field decodes on

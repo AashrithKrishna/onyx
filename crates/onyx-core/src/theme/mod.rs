@@ -7,6 +7,7 @@
 
 pub mod color;
 pub mod contrast;
+pub mod file;
 pub mod gradient;
 pub mod harmony;
 pub mod nook;

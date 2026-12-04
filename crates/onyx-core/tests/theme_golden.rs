@@ -41,7 +41,11 @@ fn close(a: &Value, b: &Value, path: &str) {
         (Value::Number(x), Value::Number(y)) => {
             let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
             // Colour channels are integers (±1); positions and opacity are fractions.
-            let tol = if x.fract() == 0.0 && y.fract() == 0.0 { 1.0 } else { 0.005 };
+            let tol = if x.fract() == 0.0 && y.fract() == 0.0 {
+                1.0
+            } else {
+                0.005
+            };
             assert!((x - y).abs() <= tol, "{path}: {x} vs {y}");
         }
         (Value::Array(x), Value::Array(y)) => {
@@ -126,7 +130,11 @@ fn converted_theme_keeps_hue() {
         let t = from_nook(theme).unwrap();
         let (got, want) = (oklch_hue(t.dots[0].rgb), oklch_hue(accent_color(x, y)));
         let diff = (got - want).abs();
-        assert!(diff.min(360.0 - diff) < 10.0, "{}: {got} vs {want}", f["name"]);
+        assert!(
+            diff.min(360.0 - diff) < 10.0,
+            "{}: {got} vs {want}",
+            f["name"]
+        );
     }
 }
 
