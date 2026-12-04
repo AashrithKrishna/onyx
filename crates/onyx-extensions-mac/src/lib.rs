@@ -5,6 +5,7 @@
 
 pub mod compat;
 pub mod crx;
+pub mod native;
 pub mod registry;
 pub mod unpack;
 pub mod webstore;
