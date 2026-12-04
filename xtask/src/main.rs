@@ -1,6 +1,9 @@
-//! Dev tasks: `cargo xtask bundle [--release]`, `cargo xtask run [--release] [-- args]`.
+//! Dev tasks: `cargo xtask bundle [--release]`, `cargo xtask run [--release] [-- args]`,
+//! `cargo xtask bench --app <path.app> [--urls f] [--visible n] [--idle-secs s] [--runs n] [--cold]`.
 
+mod bench;
 mod bundle;
+mod procs;
 
 use anyhow::{Result, bail};
 use std::process::Command;
@@ -25,7 +28,8 @@ fn main() -> Result<()> {
                 .status()?;
             std::process::exit(status.code().unwrap_or(1));
         }
-        _ => bail!("usage: cargo xtask <bundle|run> [--release] [-- app args]"),
+        Some("bench") => bench::run(&args[1..])?,
+        _ => bail!("usage: cargo xtask <bundle|run|bench> [--release] [-- app args]"),
     }
     Ok(())
 }
