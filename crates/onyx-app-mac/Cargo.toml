@@ -1,0 +1,11 @@
+[package]
+name = "onyx-app-mac"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "onyx"
+path = "src/main.rs"
+
+[dependencies]
