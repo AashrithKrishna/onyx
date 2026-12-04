@@ -13,6 +13,10 @@ pub enum PageEvent {
     },
     CanGoBackChanged(bool),
     CanGoForwardChanged(bool),
+    /// A link with `target=_blank` or `window.open` asked for a new tab. The host opens it.
+    OpenRequested {
+        url: url::Url,
+    },
 }
 
 /// One web page view, backed by some engine.

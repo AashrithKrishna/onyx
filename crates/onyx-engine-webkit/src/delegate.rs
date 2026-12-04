@@ -12,7 +12,10 @@ use objc2_foundation::{
     NSError, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey,
     ns_string,
 };
-use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKWebView};
+use objc2_web_kit::{
+    WKNavigation, WKNavigationAction, WKNavigationDelegate, WKUIDelegate, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
+};
 use onyx_engine::PageEvent;
 
 pub(crate) type Sink = Rc<dyn Fn(PageEvent)>;
@@ -62,6 +65,27 @@ define_class!(
             error: &NSError,
         ) {
             self.fail(web_view, error);
+        }
+    }
+
+    // SAFETY: the method signature matches the WKUIDelegate protocol.
+    unsafe impl WKUIDelegate for NavigationDelegate {
+        /// Links with `target=_blank` and `window.open`. The host opens the tab, so no web view
+        /// is returned and WebKit drops the request.
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(
+            &self,
+            _web_view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> *mut WKWebView {
+            // SAFETY: property getters on a live navigation action, on the main thread.
+            let url = unsafe { action.request().URL() }.and_then(|u| to_url(&u));
+            if let Some(url) = url {
+                self.emit(PageEvent::OpenRequested { url });
+            }
+            std::ptr::null_mut()
         }
     }
 

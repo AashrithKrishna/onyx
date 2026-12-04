@@ -3,6 +3,8 @@
 
 mod delegate;
 pub mod private;
+mod stores;
 mod view;
 
+pub use stores::{DataStores, StoreChoice};
 pub use view::WebKitPage;

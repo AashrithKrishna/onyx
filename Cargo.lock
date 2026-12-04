@@ -1101,6 +1101,7 @@ dependencies = [
 name = "onyx-engine-webkit"
 version = "0.0.1"
 dependencies = [
+ "block2",
  "dispatch2",
  "objc2",
  "objc2-app-kit",
@@ -1108,6 +1109,7 @@ dependencies = [
  "objc2-web-kit",
  "onyx-engine",
  "url",
+ "uuid",
 ]
 
 [[package]]
