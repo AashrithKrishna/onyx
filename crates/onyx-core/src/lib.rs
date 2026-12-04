@@ -1,7 +1,9 @@
 //! onyx-core
+pub mod archive;
 pub mod changes;
 pub mod device;
 pub mod icon;
+pub mod library;
 pub mod migrate;
 pub mod model;
 pub mod order_key;

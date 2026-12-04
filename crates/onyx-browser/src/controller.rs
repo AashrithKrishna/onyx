@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use crate::prefs::Prefs;
+use onyx_core::archive::{Archive, ArchiveEntry, ArchiveReason};
 use onyx_core::changes::Change;
 use onyx_core::device::{ClosedEntry, DeviceState, OpenPage, WindowRecord};
 use onyx_core::model::{ItemKind, Parent, Scope, SidebarSection, TreeError};
@@ -62,6 +63,7 @@ pub struct Controller {
     redo: Vec<Step>,
     listeners: Vec<Listener>,
     reported_error: Option<String>,
+    archive: Archive,
 }
 
 impl Controller {
@@ -69,7 +71,8 @@ impl Controller {
 
     pub fn new(store: TabStore, now: Date) -> Controller {
         let loaded = store.load(now);
-        Self::build(Some(store), loaded.tree, loaded.device)
+        let archive = store.load_archive(now);
+        Self::build(Some(store), loaded.tree, loaded.device, archive)
     }
 
     /// A private window's controller: one space "Private", no favourites, no store.
@@ -77,7 +80,8 @@ impl Controller {
         let mut tree = TabTree::default();
         tree.create_space(Uuid::new_v4(), "Private", "eye.slash", "#7C7C7C", None, now)
             .expect("an empty tree takes a space");
-        Self::build(None, tree, DeviceState::default())
+        // A private window has no archive: the Library never sees its tabs.
+        Self::build(None, tree, DeviceState::default(), Archive::default())
     }
 
     pub fn is_private(&self) -> bool {
@@ -92,7 +96,12 @@ impl Controller {
         self.prefs = prefs;
     }
 
-    fn build(store: Option<TabStore>, tree: TabTree, device: DeviceState) -> Controller {
+    fn build(
+        store: Option<TabStore>,
+        tree: TabTree,
+        device: DeviceState,
+        archive: Archive,
+    ) -> Controller {
         let mut c = Controller {
             store,
             prefs: Prefs::default(),
@@ -104,6 +113,7 @@ impl Controller {
             redo: Vec::new(),
             listeners: Vec::new(),
             reported_error: None,
+            archive,
         };
         c.device.prune(&c.tree);
         if c.device.windows.is_empty() {
@@ -128,6 +138,11 @@ impl Controller {
 
     pub fn device(&self) -> &DeviceState {
         &self.device
+    }
+
+    /// Closed tabs kept for the Library, newest last.
+    pub fn archive(&self) -> &Archive {
+        &self.archive
     }
 
     /// A loaded tree always holds a live space (the store falls back to a fresh one).
@@ -314,6 +329,13 @@ impl Controller {
                 .collect::<HashSet<_>>()
         });
         entry.guarded = guarded.filter(|s| !s.is_empty());
+        // Pinned tabs and favourites aren't archived (Nook's rule): `from_closed` refuses them.
+        // Private windows never archive, so the Library can't list their tabs.
+        let archived = ArchiveEntry::from_closed(&entry, ArchiveReason::Closed, now());
+        if let Some(archived) = archived.filter(|_| !self.is_private()) {
+            self.archive.add(archived);
+            self.save_archive();
+        }
         self.device.push_closed(entry);
         self.commit(Step { change, ..before });
         self.check_last_tab(tabs_space);
@@ -333,6 +355,61 @@ impl Controller {
         if !any_tab {
             self.emit(&Event::LastTabClosed(space));
         }
+    }
+
+    fn save_archive(&self) {
+        if let Some(store) = &self.store {
+            store.save_archive(&self.archive);
+        }
+    }
+
+    /// Puts an archived tab or folder back in its space (the current one if its space is gone)
+    /// and selects its first tab. One undo step.
+    // shortcut: lands at the end of the Tabs section (`reopen`'s placement), not Nook's top;
+    // port `restore(_:toTopOf:)` if users miss it. Undo doesn't put the archive entry back.
+    pub fn restore_archived(&mut self, id: Uuid) -> Result<(), TreeError> {
+        let entry = self
+            .archive
+            .entries
+            .iter()
+            .find(|e| e.id == id)
+            .cloned()
+            .ok_or(TreeError::MissingItem)?;
+        let space = if self.tree.space(entry.space_id).is_some() {
+            entry.space_id
+        } else {
+            self.current_space()
+        };
+        let closed = ClosedEntry {
+            items: entry.items.clone(),
+            section: Parent::Tabs { space_id: space },
+            closed_at: entry.archived_at,
+            ended_page: None,
+            guarded: entry.guarded.clone(),
+        };
+        let before = self.snapshot();
+        let fallback = Parent::Tabs { space_id: space };
+        let change = self.tree.reopen(&closed, fallback, now())?;
+        let ids: HashSet<Uuid> = entry.items.iter().map(|i| i.id).collect();
+        self.archive.remove_containing(&ids);
+        self.save_archive();
+        self.device
+            .closed
+            .retain(|c| !c.items.iter().any(|i| ids.contains(&i.id)));
+        self.device
+            .open_folders
+            .extend(entry.items.iter().filter(|i| i.is_folder()).map(|i| i.id));
+        self.commit(Step { change, ..before });
+        match entry.items.iter().find(|i| !i.is_folder()) {
+            Some(tab) => self.select(tab.id),
+            None => Ok(()),
+        }
+    }
+
+    pub fn remove_archived(&mut self, id: Uuid) {
+        self.archive.entries.retain(|e| e.id != id);
+        self.save_archive();
+        self.emit(&Event::TreeChanged);
     }
 
     /// Closes the selected tab and returns its id.
@@ -613,6 +690,73 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn second_space(c: &mut Controller) -> Uuid {
+        c.new_space("School", "circle", "#7C7C7C", false).unwrap()
+    }
+
+    #[test]
+    fn close_tab_archives_and_restore_returns_it_to_its_space() {
+        let (dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let id = c.selected().unwrap();
+        let space = c.current_space();
+        c.close(id).unwrap();
+        assert_eq!(c.archive().entries.len(), 1);
+        assert!(dir.path().join("archive.json").exists());
+        let other = second_space(&mut c);
+        c.switch_space(other).unwrap();
+        c.restore_archived(id).unwrap();
+        assert!(c.archive().entries.is_empty());
+        assert_eq!(c.tree().space_id_of(id), Some(space));
+        assert_eq!(c.selected(), Some(id));
+    }
+
+    #[test]
+    fn restore_into_current_space_when_its_space_was_deleted() {
+        let (_dir, mut c) = controller();
+        let other = second_space(&mut c);
+        c.switch_space(other).unwrap();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let id = c.selected().unwrap();
+        c.close(id).unwrap();
+        let first = c.tree().ordered_spaces()[0].id;
+        c.switch_space(first).unwrap();
+        c.tree.delete_space(other, now()).unwrap();
+        c.restore_archived(id).unwrap();
+        assert_eq!(c.tree().space_id_of(id), Some(first));
+    }
+
+    #[test]
+    fn pinned_close_is_not_archived() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Pinned).unwrap();
+        let id = c.selected().unwrap();
+        c.close(id).unwrap();
+        assert!(c.archive().entries.is_empty());
+    }
+
+    #[test]
+    fn private_close_is_not_archived() {
+        let mut c = Controller::new_private(now());
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let id = c.selected().unwrap();
+        c.close(id).unwrap();
+        assert!(c.archive().entries.is_empty());
+    }
+
+    #[test]
+    fn move_to_space_then_undo_restores_position() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let id = c.selected().unwrap();
+        let space = c.current_space();
+        let other = second_space(&mut c);
+        c.move_to_space(id, other).unwrap();
+        assert_eq!(c.tree().space_id_of(id), Some(other));
+        c.undo().unwrap();
+        assert_eq!(c.tree().space_id_of(id), Some(space));
+    }
 
     fn controller() -> (tempfile::TempDir, Controller) {
         let dir = tempfile::tempdir().unwrap();

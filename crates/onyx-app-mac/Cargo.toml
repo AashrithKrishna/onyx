@@ -13,6 +13,7 @@ onyx-browser = { path = "../onyx-browser" }
 onyx-core = { path = "../onyx-core" }
 onyx-engine = { path = "../onyx-engine" }
 onyx-engine-webkit = { path = "../onyx-engine-webkit" }
+onyx-history = { path = "../onyx-history" }
 onyx-settings = { path = "../onyx-settings" }
 onyx-store = { path = "../onyx-store" }
 uuid = "1"
@@ -22,9 +23,9 @@ serde_json = "1"
 dispatch2 = "0.3"
 block2 = "0.6"
 objc2 = "=0.6.5"
-objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSAttributedString", "NSDictionary", "NSEnumerator", "NSGeometry", "NSIndexSet", "NSNotification", "NSObject", "NSString", "NSUndoManager", "NSURL", "NSData", "NSDictionary", "NSValue", "NSFileManager", "NSPathUtilities"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSAttributedString", "NSDictionary", "NSEnumerator", "NSGeometry", "NSIndexSet", "NSNotification", "NSObject", "NSString", "NSUndoManager", "NSURL", "NSData", "NSValue", "NSFileManager", "NSPathUtilities", "NSTimeZone"] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "WKWebsiteDataStore"] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityProtocols", "NSAnimation", "NSColorList", "NSFontDescriptor", "NSAppearance", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSBox", "NSColorSpace", "NSGradient", "NSImageRep", "NSTableRowView", "NSVisualEffectView", "NSWorkspace", "NSAttributedString", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSDragging", "NSEvent", "NSImageView", "NSOutlineView", "NSParagraphStyle", "NSPasteboard", "NSPasteboardItem", "NSPopover", "NSPopUpButton", "NSScrollView", "NSSplitView", "NSSplitViewController", "NSSplitViewItem", "NSTableCellView", "NSTableColumn", "NSTableHeaderView", "NSTableView", "NSViewController", "NSFont", "NSFontManager", "NSImage", "NSLayoutAnchor", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStackView", "NSText", "NSTextField", "NSToolbar", "NSToolbarItem", "NSTrackingArea", "NSUserInterfaceLayout", "NSView", "NSWindow", "NSGraphics", "NSColor", "NSGraphicsContext", "NSStringDrawing", "NSColorWell", "NSSegmentedControl", "NSSegmentedCell", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSSearchField", "NSAlert", "NSAccessibilityCustomAction", "NSAccessibilityConstants", "NSAccessibilityElement", "NSFontDescriptor"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibility", "NSAccessibilityProtocols", "NSAnimation", "NSColorList", "NSFontDescriptor", "NSAppearance", "NSApplication", "NSBezierPath", "NSBitmapImageRep", "NSBox", "NSColorSpace", "NSGradient", "NSImageRep", "NSTableRowView", "NSVisualEffectView", "NSWorkspace", "NSAttributedString", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSDragging", "NSEvent", "NSImageView", "NSOutlineView", "NSParagraphStyle", "NSPasteboard", "NSPasteboardItem", "NSPopover", "NSPopUpButton", "NSScrollView", "NSSplitView", "NSSplitViewController", "NSSplitViewItem", "NSTableCellView", "NSTableColumn", "NSTableHeaderView", "NSTableView", "NSViewController", "NSFont", "NSFontManager", "NSImage", "NSLayoutAnchor", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStackView", "NSText", "NSTextField", "NSToolbar", "NSToolbarItem", "NSTrackingArea", "NSUserInterfaceLayout", "NSView", "NSWindow", "NSGraphics", "NSColor", "NSGraphicsContext", "NSStringDrawing", "NSColorWell", "NSSegmentedControl", "NSSegmentedCell", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSSearchField", "NSAlert", "NSAccessibilityCustomAction", "NSAccessibilityConstants", "NSAccessibilityElement", "NSAnimationContext", "NSClipView", "NSUserInterfaceItemIdentification"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,6 +1,7 @@
 //! The command bar's logic: the candidate index, the query pipeline that feeds the ranker, the
 //! outcome of accepting a row, Cmd-K actions and the results learner. No UI here; the panel in
 //! `onyx-app-mac` draws `BarView`s and calls the `apply_*` methods when workers answer.
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use onyx_core::device::DeviceState;
@@ -148,7 +149,8 @@ pub struct BarContext<'a> {
     pub commands: &'a CommandRegistry,
     pub supported: &'a HashSet<&'static str>,
     pub command_ctx: CommandContext,
-    pub settings: &'a Registry,
+    /// Borrowed briefly per query, never held, so settings stay writable while the bar is open.
+    pub settings: &'a RefCell<Registry>,
     /// The "search suggestions" setting.
     pub suggestions_on: bool,
     pub private: bool,
@@ -347,7 +349,8 @@ impl<'a> BarSession<'a> {
         if !typed.is_empty() && self.site_active.is_none() {
             let q: String = typed.chars().take(QUERY_CAP).collect();
             candidates.extend(self.commands.iter().cloned());
-            for hit in self.ctx.settings.search_hits(&q) {
+            let hits = self.ctx.settings.borrow().search_hits(&q);
+            for hit in hits {
                 candidates.push(Candidate::new(
                     &format!("set:{}", hit.key),
                     Source::Setting,
@@ -502,6 +505,7 @@ impl<'a> BarSession<'a> {
                     .and_then(|key| {
                         self.ctx
                             .settings
+                            .borrow()
                             .search_hits("")
                             .into_iter()
                             .find(|h| h.key == key && h.value.is_boolean())
@@ -749,7 +753,7 @@ mod tests {
         engines: EngineList,
         commands: CommandRegistry,
         supported: HashSet<&'static str>,
-        settings: Registry,
+        settings: RefCell<Registry>,
         engine_id: String,
         suggestions_on: bool,
     }
@@ -775,7 +779,7 @@ mod tests {
                 engines: EngineList::default(),
                 commands: CommandRegistry::defaults(),
                 supported: HashSet::new(),
-                settings,
+                settings: RefCell::new(settings),
                 engine_id: "google".into(),
                 suggestions_on: true,
             }
@@ -961,6 +965,18 @@ mod tests {
         let mut s = env.session(BarMode::NewTab, false);
         let v = s.set_query("font");
         assert_eq!(ids(&v, GroupKind::Settings), vec!["set:font.size"]);
+    }
+
+    #[test]
+    fn settings_stay_writable_while_the_bar_is_open() {
+        let env = Env::new();
+        let mut s = env.session(BarMode::NewTab, false);
+        s.set_query("font");
+        env.settings.borrow_mut().toggle_bool("font.size");
+        assert_eq!(
+            ids(&s.set_query("font"), GroupKind::Settings),
+            vec!["set:font.size"]
+        );
     }
 
     #[test]

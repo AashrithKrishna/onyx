@@ -149,6 +149,11 @@ pub trait PageView {
     fn set_event_sink(&self, sink: Box<dyn Fn(PageEvent)>);
     /// Gives the page its host. The default ignores it (an engine without the hooks yet).
     fn set_host(&self, _host: Rc<dyn PageHost>) {}
+    /// The page's visible text for the history index, at most 50 KB, or `None` for a page with
+    /// a password field, a document that is not HTML, or an empty body. The default has none.
+    fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        done(None)
+    }
 }
 
 #[cfg(test)]

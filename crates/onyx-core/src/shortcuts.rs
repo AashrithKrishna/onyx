@@ -20,6 +20,8 @@ pub enum Action {
     ShowMemoryHungry,
     NewSpace,
     NewPrivateWindow,
+    /// Opens or closes the Library overlay.
+    ToggleLibrary,
 }
 
 /// AppKit's key-equivalent characters for the arrow keys.
@@ -158,6 +160,7 @@ impl Registry {
                     },
                 ),
                 (NewPrivateWindow, Binding::cmd_shift('n')),
+                (ToggleLibrary, Binding::cmd_shift('l')),
             ],
         }
     }
@@ -215,6 +218,7 @@ mod tests {
             PreviousSpace,
             NewSpace,
             NewPrivateWindow,
+            ToggleLibrary,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
