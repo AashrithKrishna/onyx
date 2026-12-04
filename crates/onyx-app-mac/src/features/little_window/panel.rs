@@ -504,12 +504,9 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
     little.bar.open_in.setEnabled(true);
     PANELS.with(|p| p.borrow_mut().push(little.clone()));
     super::on_opened(&little);
-    match &url {
-        Some(u) => {
-            little.bar.set_address(u.as_str());
-            page.load(u);
-        }
-        None => {}
+    if let Some(u) = &url {
+        little.bar.set_address(u.as_str());
+        page.load(u);
     }
     // Never `NSApp.activate`: the panel is non-activating and Onyx's windows stay where they are.
     panel.makeKeyAndOrderFront(None);

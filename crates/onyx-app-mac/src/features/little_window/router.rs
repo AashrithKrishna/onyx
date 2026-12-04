@@ -15,12 +15,12 @@ pub enum LinkAction {
 
 /// Reads a link action; only `http` and `https` addresses are accepted.
 pub fn parse(action: &str) -> Option<LinkAction> {
-    let (make, rest): (fn(Url) -> LinkAction, &str) = if let Some(r) = action.strip_prefix(LITTLE) {
-        (LinkAction::OpenInLittleWindow, r)
-    } else if let Some(r) = action.strip_prefix(WINDOW) {
-        (LinkAction::OpenInNewWindow, r)
-    } else {
-        return None;
+    let (make, rest): (fn(Url) -> LinkAction, &str) = match action.strip_prefix(LITTLE) {
+        Some(r) => (LinkAction::OpenInLittleWindow, r),
+        None => (
+            LinkAction::OpenInNewWindow,
+            action.strip_prefix(WINDOW)?,
+        ),
     };
     let url = Url::parse(rest).ok()?;
     matches!(url.scheme(), "http" | "https").then(|| make(url))
