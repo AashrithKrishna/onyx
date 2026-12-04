@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn read_only_store_refuses_archive_save() {
         let dir = tempfile::tempdir().unwrap();
-        write_nook_files(dir.path(), Some(2));
+        write_nook_files(dir.path(), Some(SCHEMA_VERSION + 1));
         let s = store(&dir);
         assert!(s.load(0.0).read_only);
         s.save_archive(&archive_with_one());
