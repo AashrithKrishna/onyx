@@ -23,6 +23,7 @@ onyx-onboarding = { path = "../onyx-onboarding" }
 onyx-settings = { path = "../onyx-settings" }
 onyx-privacy = { path = "../onyx-privacy" }
 onyx-store = { path = "../onyx-store" }
+onyx-diagnostics = { path = "../onyx-diagnostics" }
 onyx-extensions-mac = { path = "../onyx-extensions-mac" }
 security-framework = "3"
 uuid = "1"

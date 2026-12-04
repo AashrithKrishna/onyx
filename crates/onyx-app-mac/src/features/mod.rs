@@ -220,6 +220,7 @@ features! {
     translate,
     devtools,
     pinned_names,
+    crash_dialog,
 }
 
 /// Sends `action` to the features until one handles it.
@@ -249,6 +250,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 20);
+        assert_eq!(FEATURES.len(), 21);
     }
 }
