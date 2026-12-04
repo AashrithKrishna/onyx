@@ -74,6 +74,15 @@ pub trait Feature: Sync {
     /// Items for space `space`'s context menu (right-click on its button). Add them to `menu`.
     fn space_menu(&self, _cx: &AppContext, _space: Uuid, _menu: &NSMenu) {}
 
+    /// Items for sidebar row `item`'s context menu (a tab or a folder). Add them to `menu`.
+    fn item_menu(&self, _cx: &AppContext, _item: Uuid, _menu: &NSMenu) {}
+
+    /// Short text at the end of sidebar row `item` (such as an unread count), and what VoiceOver
+    /// reads after the row's label ("3 unread"). The first feature to return one wins.
+    fn row_badge(&self, _cx: &AppContext, _item: Uuid) -> Option<(String, String)> {
+        None
+    }
+
     /// A menu item or another feature fired `action`. Return true if handled.
     fn on_action(&self, _cx: &AppContext, _action: &str) -> bool {
         false

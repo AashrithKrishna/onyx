@@ -746,7 +746,30 @@ impl Source {
             cell.setImageView(Some(&image));
             cell.setTextField(Some(&text));
         }
-        cell.setAccessibilityLabel(Some(&NSString::from_str(&row_label(item, c.tree()))));
+        let mut label = row_label(item, c.tree());
+        let badge = crate::context::context().and_then(|cx| {
+            crate::features::FEATURES
+                .iter()
+                .find_map(|f| f.row_badge(&cx, id))
+        });
+        if let Some((badge, spoken)) = badge {
+            let b = NSTextField::labelWithString(&NSString::from_str(&badge), mtm);
+            b.setFont(Some(&self.ivars().small));
+            b.setTextColor(Some(&color(Tone::Ink2)));
+            b.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+            b.setFrame(NSRect::new(
+                NSPoint::new(200.0 - TRAILING - 30.0, 8.0),
+                NSSize::new(28.0, 14.0),
+            ));
+            b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            text.setFrame(NSRect::new(
+                NSPoint::new(25.0, 7.0),
+                NSSize::new(170.0 - TRAILING - 32.0, 16.0),
+            ));
+            cell.addSubview(&b);
+            label = format!("{label}, {spoken}");
+        }
+        cell.setAccessibilityLabel(Some(&NSString::from_str(&label)));
         Some(Retained::into_super(cell))
     }
 
