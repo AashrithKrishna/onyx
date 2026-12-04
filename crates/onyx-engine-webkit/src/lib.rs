@@ -23,5 +23,7 @@ mod ui_delegate;
 mod view;
 
 pub use blocking::RuleLists;
+pub use caps::download_progress::{cancel_download, set_download_observer};
+pub use caps::scripts::{ScriptWorld, TweakScripts, UserScriptSpec};
 pub use stores::{DataStores, StoreChoice};
 pub use view::{InactivePolicy, Media, WebKitPage};

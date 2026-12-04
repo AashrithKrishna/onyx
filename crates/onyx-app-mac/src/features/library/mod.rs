@@ -12,6 +12,8 @@
 //! TODO(step 4): when private windows get their own controller in the app, never pass it here.
 
 mod archive;
+mod boosts;
+mod downloads;
 mod history;
 mod media;
 mod spaces;
@@ -84,6 +86,14 @@ pub fn open(tab: Option<LibraryTab>) {
 pub fn close() {
     if let Some(p) = panel() {
         p.settle(false, 0.0);
+    }
+}
+
+/// Redraws the Downloads section (the downloads list changed).
+pub fn reload_downloads() {
+    // Closed, it is rebuilt when it opens.
+    if is_open() {
+        downloads::reload();
     }
 }
 
@@ -391,6 +401,8 @@ impl Panel {
                 LibraryTab::History => history.view.clone(),
                 LibraryTab::Archive => archive.view.clone(),
                 LibraryTab::Media => media::view(cx),
+                LibraryTab::Boosts => boosts::body(cx),
+                LibraryTab::Downloads => downloads::body(cx, &target),
                 _ => archive::placeholder(cx, &target, tab),
             };
             body.addSubview(&view);
@@ -528,6 +540,8 @@ impl Panel {
             LibraryTab::History => self.history.reload(&cx),
             LibraryTab::Archive => self.archive.reload(&cx),
             LibraryTab::Media => media::reload(&cx),
+            LibraryTab::Boosts => boosts::reload(&cx),
+            LibraryTab::Downloads => downloads::reload(),
             _ => {}
         }
     }

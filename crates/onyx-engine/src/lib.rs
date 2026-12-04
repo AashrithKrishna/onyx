@@ -5,11 +5,11 @@ use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 
+pub mod caps;
 pub mod link;
 use link::LinkRouter;
 use url::Url;
 
-pub mod caps;
 mod web_fonts;
 pub use web_fonts::WebFonts;
 

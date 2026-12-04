@@ -238,6 +238,30 @@ impl WebKitPage {
         unsafe { self.prefs.isFraudulentWebsiteWarningEnabled() }
     }
 
+    /// The host last given to `set_host`, so a feature can wrap it.
+    pub fn current_host(&self) -> Option<Rc<dyn onyx_engine::PageHost>> {
+        self.delegate.host()
+    }
+
+    /// Starts a download of `url` in this page's session. The host hears of it through
+    /// `PageHost::download` like any other, so naming and quarantine still apply.
+    pub fn download_url(&self, url: &url::Url) {
+        let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url.as_str())) else {
+            return;
+        };
+        let request = NSURLRequest::requestWithURL(&ns_url);
+        let delegate = self.delegate.clone();
+        let block = RcBlock::new(move |d: std::ptr::NonNull<objc2_web_kit::WKDownload>| {
+            // SAFETY: WebKit passes a live download, on the main thread.
+            crate::download::attach(&delegate, unsafe { d.as_ref() });
+        });
+        // SAFETY: the block is retained by WebKit until it runs on the main thread.
+        unsafe {
+            self.view
+                .startDownloadUsingRequest_completionHandler(&request, &block)
+        };
+    }
+
     pub fn web_process_id(&self) -> Option<i32> {
         private::web_process_identifier(&self.view)
     }

@@ -596,7 +596,11 @@ impl Browser {
                 continue;
             }
             match interpret(s, SEARCH_TEMPLATE) {
-                Navigation::Go(u) | Navigation::Search(u) => self.open_tab(u),
+                Navigation::Go(u) | Navigation::Search(u) => {
+                    if !crate::features::new_tab_request(&self.cx, &u) {
+                        self.open_tab(u);
+                    }
+                }
                 Navigation::Refused(r) => eprintln!("onyx: refused to open {s:?}: {r:?}"),
             }
         }

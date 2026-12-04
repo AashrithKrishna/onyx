@@ -3,14 +3,20 @@
 
 pub mod auth;
 pub mod capture;
+pub mod download_progress;
 pub mod find;
 pub mod history;
+pub mod media;
+pub mod pip;
 pub mod zoom;
 
 pub use auth::{AuthAnswer, AuthChallenge, AuthHost};
 pub use capture::PageCapture;
+pub use download_progress::DownloadObserver;
 pub use find::{FindOutcome, PageFind};
 pub use history::{BackForwardEntry, PageHistory};
+pub use media::PageMedia;
+pub use pip::{PagePip, Rect};
 pub use zoom::PageZoom;
 
 #[cfg(test)]

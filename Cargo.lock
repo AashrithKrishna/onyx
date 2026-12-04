@@ -1095,6 +1095,7 @@ dependencies = [
  "onyx-ai",
  "onyx-browser",
  "onyx-core",
+ "onyx-downloads",
  "onyx-engine",
  "onyx-engine-webkit",
  "onyx-extensions-mac",
@@ -1106,6 +1107,7 @@ dependencies = [
  "onyx-security",
  "onyx-settings",
  "onyx-store",
+ "onyx-tweaks",
  "security-framework",
  "serde",
  "serde_json",
@@ -1157,12 +1159,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-downloads"
+version = "0.0.1"
+dependencies = [
+ "onyx-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "onyx-engine"
 version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -1178,6 +1193,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-web-kit",
  "onyx-core",
+ "onyx-downloads",
  "onyx-engine",
  "onyx-onboarding",
  "onyx-privacy",
@@ -1328,6 +1344,7 @@ name = "onyx-tweaks"
 version = "0.0.1"
 dependencies = [
  "onyx-core",
+ "onyx-settings",
  "onyx-store",
  "serde",
  "serde_json",
