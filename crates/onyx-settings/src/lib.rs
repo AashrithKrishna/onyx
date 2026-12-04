@@ -93,6 +93,8 @@ pub enum Widget {
     Text,
     List,
     Json,
+    /// Drawn by the tab's own page body (a font picker); Advanced edits it as text.
+    Custom,
 }
 
 /// Where and how a key shows in the Settings window.

@@ -95,7 +95,7 @@ pub fn register_unowned(reg: &mut Registry) {
         ),
     ];
     for (key, label, kw) in roles {
-        add(r, key, "inherit".to_string(), label, kw, None, "", true);
+        add(r, key, "inherit".to_string(), label, kw, Some(Widget::Custom), "", true);
     }
     add(
         r,
@@ -136,7 +136,7 @@ pub fn register_unowned(reg: &mut Registry) {
             "system".to_string(),
             label,
             kw,
-            None,
+            Some(Widget::Custom),
             "Websites that set their own fonts keep them.",
             true,
         );

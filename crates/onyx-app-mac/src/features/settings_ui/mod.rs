@@ -1,6 +1,7 @@
 //! Step 10: the Settings window. Plan: `docs/superpowers/plans/2026-12-05-onyx-step-10.md`.
 
 pub mod model;
+pub mod pages;
 pub mod window;
 
 use std::path::PathBuf;
@@ -34,6 +35,12 @@ pub fn resource(bundled: &str, source: &str) -> PathBuf {
     }
 }
 
+/// Whether `cx` is the normal window's context, the one Settings edits. `install` runs once
+/// per window; page bodies are contributed only for this one.
+pub fn is_main(cx: &AppContext) -> bool {
+    crate::context::context().is_some_and(|c| std::ptr::eq(&*c, cx))
+}
+
 /// Sends `action` to every feature (a notification, unlike `dispatch_action`, which stops at
 /// the first feature that handles it).
 pub fn broadcast(cx: &AppContext, action: &str) {
@@ -56,7 +63,11 @@ impl Feature for SettingsUi {
         onyx_settings::unowned::register_unowned(settings);
     }
 
-    fn install(&self, _cx: &AppContext) {
+    fn install(&self, cx: &AppContext) {
+        if is_main(cx) {
+            pages::contribute_all();
+            pages::apply_appearance(cx);
+        }
         // Debug builds: `ONYX_DEBUG_SETTINGS=<key>` opens Settings on that key after launch
         // (`settings.open` for the first tab), for checking the window without input.
         #[cfg(debug_assertions)]
@@ -96,6 +107,9 @@ impl Feature for SettingsUi {
         if let Some(key) = model::deep_link(action) {
             window::open_at(key);
             return true;
+        }
+        if action == "settings.changed:ui.appearance" {
+            pages::apply_appearance(cx);
         }
         if action.starts_with("settings.changed:") || action == "fonts.changed" {
             window::refresh();

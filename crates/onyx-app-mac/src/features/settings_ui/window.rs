@@ -509,9 +509,12 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             p.setAccessibilityLabel(Some(&ax));
             Retained::into_super(Retained::into_super(Retained::into_super(p)))
         }
-        Widget::Text => text_field(v.as_str().unwrap_or("").to_string(), false),
+        Widget::Text | Widget::Custom if v.is_string() => {
+            text_field(v.as_str().unwrap_or("").to_string(), false)
+        }
+        Widget::Text => text_field(String::new(), false),
         Widget::List => text_field(model::list_text(v), false),
-        Widget::Json => text_field(v.to_string(), true),
+        Widget::Json | Widget::Custom => text_field(v.to_string(), true),
     }
 }
 
@@ -589,6 +592,8 @@ fn read(e: &Entry, sender: &NSControl) -> Option<Value> {
             Value::from(items.get(usize::try_from(i).ok()?)?.0)
         }
         Widget::Text => Value::from(sender.stringValue().to_string()),
+        Widget::Custom if e.default.is_string() => Value::from(sender.stringValue().to_string()),
+        Widget::Custom => serde_json::from_str(&sender.stringValue().to_string()).ok()?,
         Widget::List => model::list_value(&sender.stringValue().to_string()),
         Widget::Json => serde_json::from_str(&sender.stringValue().to_string()).ok()?,
     })
@@ -599,7 +604,17 @@ fn control_changed(key: &str, sender: &NSControl) {
     let Some(e) = cx.settings.borrow().entries().into_iter().find(|e| e.key == key) else {
         return;
     };
-    let ok = read(&e, sender).is_some_and(|v| {
+    let value = read(&e, sender);
+    if let Some(Err(msg)) = value.as_ref().map(|v| model::validate(key, v)) {
+        let a = objc2_app_kit::NSAlert::new(cx.mtm);
+        a.setMessageText(&NSString::from_str(msg));
+        a.runModal();
+        if let Some(ui) = ui() {
+            show_tab(ui.tab.get(), None);
+        }
+        return;
+    }
+    let ok = value.is_some_and(|v| {
         let ok = model::apply_change(&mut cx.settings.borrow_mut(), key, v.clone()).is_ok();
         if ok && let Some(l) = ui().and_then(|u| u.values.borrow().get(key).cloned()) {
             l.setStringValue(&NSString::from_str(&model::value_text(key, &e.info.widget, &v)));

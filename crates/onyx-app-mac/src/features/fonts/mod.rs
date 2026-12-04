@@ -2,6 +2,7 @@
 //! website fonts in step with `ui.font` and `fonts.*`, and restyles live on a change.
 
 pub mod load;
+pub mod page;
 pub mod restyle;
 
 use onyx_core::fonts::{FontChoice, FontSettings};
@@ -67,10 +68,23 @@ pub fn apply(cx: &AppContext) {
 }
 
 impl Feature for Fonts {
-    fn install(&self, _cx: &AppContext) {
+    fn install(&self, cx: &AppContext) {
         let s = Typography.settings();
         load::register_in_use(&s);
         push_web_fonts(&s);
+        if !crate::features::settings_ui::is_main(cx) {
+            return;
+        }
+        // `ui.font` is registered by Typography (step 1); the Fonts page draws its picker.
+        let info = cx.settings.borrow().info("ui.font");
+        cx.settings.borrow_mut().describe(
+            "ui.font",
+            onyx_settings::Info {
+                widget: onyx_settings::Widget::Custom,
+                ..info
+            },
+        );
+        crate::features::settings_ui::contribute(onyx_settings::Tab::Fonts, Box::new(page::body));
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {

@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSString, NSURL};
-use onyx_core::fonts::{BundledFont, FontSettings};
+use onyx_core::fonts::FontSettings;
 
 /// kCTFontManagerScopeProcess.
 const SCOPE_PROCESS: u32 = 1;
@@ -68,11 +68,6 @@ fn register_file(path: &Path) -> bool {
 pub fn register_in_use(settings: &FontSettings) {
     let dir = fonts_dir();
     REGISTERED.with(|r| register_with(settings, &dir, &mut r.borrow_mut(), &mut register_file));
-}
-
-/// The bundled families, in catalogue order (for the pickers).
-pub fn bundled() -> &'static [BundledFont] {
-    onyx_core::fonts::BUNDLED
 }
 
 fn copy_installed() -> Vec<String> {

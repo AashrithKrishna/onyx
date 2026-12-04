@@ -14,7 +14,10 @@ use crate::context::AppContext;
 pub fn visible_entries(reg: &Registry, tab: Tab) -> Vec<Entry> {
     reg.entries()
         .into_iter()
-        .filter(|e| tab == Tab::Advanced || (e.info.tab == tab && e.info.applied))
+        .filter(|e| {
+            tab == Tab::Advanced
+                || (e.info.tab == tab && e.info.applied && e.info.widget != Widget::Custom)
+        })
         .collect()
 }
 
@@ -101,6 +104,32 @@ pub fn list_text(v: &Value) -> String {
                 .join(", ")
         })
         .unwrap_or_default()
+}
+
+pub const ALLOWLIST_HINT: &str = "Enter a site like example.com.";
+
+/// An ad blocker allowlist entry is a bare host: no scheme, no path.
+pub fn allowlist_entry_ok(s: &str) -> bool {
+    let s = s.trim();
+    !s.is_empty()
+        && !s.contains("://")
+        && !s.contains(['/', ' ', '?', '#', '@'])
+        && s.contains('.')
+        && url::Url::parse(&format!("http://{s}/"))
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.eq_ignore_ascii_case(s)))
+            .unwrap_or(false)
+}
+
+/// Checks a value before it is set; `Err` carries the message to show.
+pub fn validate(key: &str, v: &Value) -> Result<(), &'static str> {
+    if key == "adblock.allowlist"
+        && v.as_array()
+            .is_some_and(|a| a.iter().any(|x| !x.as_str().is_some_and(allowlist_entry_ok)))
+    {
+        return Err(ALLOWLIST_HINT);
+    }
+    Ok(())
 }
 
 /// How a value reads next to its stepper or slider.
@@ -245,6 +274,17 @@ mod tests {
         assert_eq!(contributions(Tab::Boosts).len(), 2);
         assert_eq!(contributions(Tab::Privacy).len(), 1);
         assert!(contributions(Tab::Links).is_empty());
+    }
+
+    #[test]
+    fn allowlist_rejects_scheme_path_and_empty() {
+        for bad in ["https://a.com", "a.com/x", "", "  ", "nodot"] {
+            assert!(!allowlist_entry_ok(bad), "{bad}");
+        }
+        assert!(allowlist_entry_ok("example.com"));
+        assert_eq!(validate("adblock.allowlist", &json!(["a.com", "b.com/x"])), Err(ALLOWLIST_HINT));
+        assert_eq!(validate("adblock.allowlist", &json!(["a.com"])), Ok(()));
+        assert_eq!(validate("other", &json!(["x"])), Ok(()));
     }
 
     #[test]
