@@ -5,10 +5,10 @@ pub mod commands;
 pub mod controller;
 pub mod favicons;
 pub mod import_nook;
-pub mod sleeper;
 pub mod memory;
 pub mod recorder;
 pub mod runtime;
+pub mod sleeper;
 pub mod switcher;
 pub mod tint;
 
