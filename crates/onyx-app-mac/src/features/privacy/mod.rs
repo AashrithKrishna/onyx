@@ -10,13 +10,16 @@
 pub mod auth_sheet;
 pub mod blocked_page;
 pub mod cache_view;
+pub mod capture;
 pub mod clear_ui;
 pub mod cookie_view;
 pub mod error_page;
 pub mod find_bar;
 pub mod keychain;
 pub mod menu;
+pub mod nav_menu;
 pub mod protections;
+pub mod share;
 pub mod zoom_popup;
 
 use std::cell::RefCell;
@@ -27,7 +30,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSEvent, NSEventModifierFlags, NSEventType, NSView};
 use objc2_foundation::NSString;
-use onyx_engine::caps::{PageFind, PageZoom};
+use onyx_engine::caps::{PageFind, PageHistory, PageZoom};
 use onyx_engine::{PageEvent, PageView};
 use onyx_privacy::zoom::ZoomStore;
 use zoom_popup::Change;
@@ -128,6 +131,8 @@ pub struct WindowUi {
     pub blocked: blocked_page::BlockedUi,
     pub find: find_bar::FindUi,
     pub zoom: zoom_popup::ZoomUi,
+    pub share: share::ShareUi,
+    pub nav: nav_menu::NavUi,
 }
 
 thread_local! {
@@ -137,6 +142,11 @@ thread_local! {
     static KEYCHAIN_WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static HTTPS: Shared = Rc::new(RefCell::new(HttpsFirst::new(true, false)));
     static CONTRIBUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Window `id`'s history menus.
+pub(crate) fn nav_ui(id: u64) -> Option<Rc<WindowUi>> {
+    UI.with(|u| u.borrow().get(&id).cloned())
 }
 
 /// Runs `f` with window `id`'s UI, if it has one.
@@ -360,7 +370,10 @@ impl Feature for Privacy {
                 error: error_page::ErrorUi::new(cx, b.id),
                 blocked: blocked_page::BlockedUi::new(cx, b.id),
                 find: find_bar::FindUi::new(cx, b.id), zoom: zoom_popup::ZoomUi::new(cx.mtm, b.id),
+                share: share::ShareUi::new(cx.mtm, b.id),
+                nav: nav_menu::NavUi::new(cx.mtm, b.id),
             };
+            ui.nav.attach(&b);
             UI.with(|u| u.borrow_mut().insert(b.id, Rc::new(ui)));
         }
         // The Settings window is one per app: contribute the tables once.
@@ -386,7 +399,12 @@ impl Feature for Privacy {
 
     fn toolbar_items(&self, cx: &AppContext) -> Vec<(&'static str, Retained<NSView>)> {
         ui_for(cx)
-            .map(|ui| vec![("onyx.zoom", Retained::into_super(Retained::into_super(ui.zoom.button.clone())))])
+            .map(|ui| {
+                vec![
+                    ("onyx.zoom", Retained::into_super(Retained::into_super(ui.zoom.button.clone()))),
+                    ("onyx.share", Retained::into_super(Retained::into_super(ui.share.button.clone()))),
+                ]
+            })
             .unwrap_or_default()
     }
 
@@ -402,6 +420,20 @@ impl Feature for Privacy {
                 action,
             })
             .collect();
+        items.extend(capture::MENU.iter().map(|&(action, title, key, _)| MenuItem {
+            menu: "File",
+            title: title.to_owned(),
+            key: key.to_owned(),
+            modifiers: if key.is_empty() { NSEventModifierFlags::empty() } else { cmd },
+            action,
+        }));
+        items.extend([(nav_menu::SHOW_BACK, "Show back history"), (nav_menu::SHOW_FORWARD, "Show forward history")].map(|(action, title)| MenuItem {
+            menu: "Navigate",
+            title: title.to_owned(),
+            key: String::new(),
+            modifiers: NSEventModifierFlags::empty(),
+            action,
+        }));
         items.extend(zoom_popup::SHORTCUTS.iter().map(|&(action, title, key)| MenuItem {
             menu: "View",
             title: title.to_owned(),
@@ -439,6 +471,7 @@ impl Feature for Privacy {
         }
         ui.error.refresh(*selected);
         ui.blocked.refresh(*selected);
+        ui.share.refresh(shown_page(cx).and_then(|p| p.current_url()).as_ref());
         if let Some(p) = shown_page(cx) {
             let default = with_zoom(|z| z.default_level()).unwrap_or(1.0);
             ui.zoom.refresh(p.zoom(), default);
@@ -450,6 +483,25 @@ impl Feature for Privacy {
             let d = cx.settings.borrow().get(&keys().zoom_default);
             with_zoom(|z| z.set_default(d));
             return false;
+        }
+        if let Some(which) = capture::capture_for(action) {
+            if let Some(b) = browser_for(cx) {
+                capture::run(&b, which);
+            }
+            return true;
+        }
+        if let Some(offset) = nav_menu::go_offset(action) {
+            if let Some(p) = shown_page(cx) {
+                p.go_to(offset);
+            }
+            return true;
+        }
+        if action == nav_menu::SHOW_BACK || action == nav_menu::SHOW_FORWARD {
+            if let Some(b) = browser_for(cx) {
+                let dir = if action == nav_menu::SHOW_BACK { onyx_privacy::nav_menu::Dir::Back } else { onyx_privacy::nav_menu::Dir::Forward };
+                nav_menu::popup(&b, dir);
+            }
+            return true;
         }
         if let Some(handled) = notice_action(cx, action) {
             return handled;
@@ -582,7 +634,12 @@ impl Feature for Privacy {
                 }
             }
             PageEvent::LoadStarted => clear_failure(cx, tab),
-            PageEvent::UrlChanged(_) => {
+            PageEvent::UrlChanged(url) => {
+                if cx.controller.borrow().selected() == Some(tab)
+                    && let Some(ui) = ui_for(cx)
+                {
+                    ui.share.refresh(Some(url));
+                }
                 if let Some(page) = page_of(cx, tab) {
                     apply_zoom(cx, tab, &page);
                 }
