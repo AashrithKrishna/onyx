@@ -326,8 +326,13 @@ $("#begin").addEventListener("click", () => {
 });
 $("#next").addEventListener("click", () => show(step(cur, 1)));
 $("#back").addEventListener("click", () => { const i = step(cur, -1); if (i >= 1) show(i, -1); });
-$("#skipAll").addEventListener("click", () => send({ type: "finish", skipped: true }));
-$("#startBrowsing").addEventListener("click", () => send({ type: "finish", skipped: false }));
+function finish(skipped) {
+  if (!$("#leave")) { const d = document.createElement("div"); d.id = "leave"; document.body.appendChild(d); void d.offsetWidth; }
+  document.body.classList.add("leaving");
+  send({ type: "finish", skipped });
+}
+$("#skipAll").addEventListener("click", () => finish(true));
+$("#startBrowsing").addEventListener("click", () => finish(false));
 $("#makeDefault").addEventListener("click", () => send({ type: "setDefaultBrowser" }));
 addEventListener("keydown", (e) => {
   const mid = cur > 0 && cur < SC.length - 1;
