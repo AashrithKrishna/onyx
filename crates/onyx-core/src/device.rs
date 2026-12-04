@@ -7,6 +7,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::model::{Date, Item, Parent, Scope};
+use crate::split::{SplitGroup, SplitNode};
 use crate::swift_codable::{
     flat_map, flat_map_opt, uuid_set, uuid_set_opt, uuid_upper, uuid_upper_opt,
 };
@@ -38,6 +39,9 @@ pub struct DeviceState {
     pub opened_at: Option<HashMap<Uuid, Date>>,
     #[serde(with = "uuid_set_opt", skip_serializing_if = "Option::is_none")]
     pub guarded: Option<HashSet<Uuid>>,
+    /// Split view groups (step 9), in Zen's session-store shape.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub splits: Option<Vec<SplitGroup>>,
 }
 
 impl DeviceState {
@@ -50,8 +54,52 @@ impl DeviceState {
         }
     }
 
+    pub fn group_of(&self, tab: Uuid) -> Option<&SplitGroup> {
+        self.splits.as_ref()?.iter().find(|g| g.contains(tab))
+    }
+
+    /// Turns each of Nook's two-pane `WindowRecord.split` into a vertical group, unless either
+    /// tab is already in a group, and clears the record.
+    pub fn adopt_nook_split(&mut self) {
+        for i in 0..self.windows.len() {
+            let Some(rec) = self.windows[i].split.take() else {
+                continue;
+            };
+            let (l, r) = (rec.left_item_id, rec.right_item_id);
+            if l == r || self.group_of(l).is_some() || self.group_of(r).is_some() {
+                continue;
+            }
+            let f = if rec.fraction.is_finite() {
+                rec.fraction.clamp(0.07, 0.93)
+            } else {
+                0.5
+            };
+            let Some(mut group) = SplitGroup::new(&[l, r], crate::split::GridType::Vertical) else {
+                continue;
+            };
+            if let SplitNode::Split { children, .. } = &mut group.layout {
+                children[0] = SplitNode::Leaf {
+                    tab: l,
+                    size: f * 100.0,
+                };
+                children[1] = SplitNode::Leaf {
+                    tab: r,
+                    size: (1.0 - f) * 100.0,
+                };
+            }
+            self.splits.get_or_insert_with(Vec::new).push(group);
+        }
+    }
+
     /// Drops references to items and spaces that no longer exist.
     pub fn prune(&mut self, tree: &TabTree) {
+        self.adopt_nook_split();
+        if let Some(groups) = &mut self.splits {
+            groups.retain_mut(|g| g.repair(&|id| tree.item(id).is_some()));
+            if groups.is_empty() {
+                self.splits = None;
+            }
+        }
         self.open_folders
             .retain(|&id| tree.item(id).is_some_and(Item::is_folder) || tree.has_children(id));
         self.open_pages
@@ -269,5 +317,108 @@ mod tests {
         // A file from before this field still loads.
         let old: DeviceState = serde_json::from_str("{}").unwrap();
         assert_eq!(old.opened_at, None);
+    }
+
+    fn window_with_split(left: Uuid, right: Uuid, fraction: f64) -> WindowRecord {
+        WindowRecord {
+            id: Uuid::new_v4(),
+            space_id: None,
+            selected_item_by_space: HashMap::new(),
+            split: Some(SplitRecord {
+                left_item_id: left,
+                right_item_id: right,
+                fraction,
+            }),
+            frame: None,
+        }
+    }
+
+    #[test]
+    fn nook_split_becomes_vertical_group() {
+        use crate::split::{GridType, SplitNode};
+        use crate::test_support::Fixture;
+        let mut f = Fixture::new();
+        let tabs = Parent::Tabs {
+            space_id: f.space_a,
+        };
+        let (a, b) = (f.tab("a", &tabs), f.tab("b", &tabs));
+        let mut device = DeviceState::default();
+        device.windows.push(window_with_split(a, b, 0.3));
+        device.prune(&f.tree);
+        assert_eq!(device.windows[0].split, None);
+        let g = device.group_of(b).expect("group");
+        assert_eq!(g.grid, GridType::Vertical);
+        let SplitNode::Split { children, .. } = &g.layout else {
+            panic!()
+        };
+        assert!((children[0].size() - 30.0).abs() < 1e-9);
+        assert!((children[1].size() - 70.0).abs() < 1e-9);
+        assert_eq!(g.tabs(), vec![a, b]);
+    }
+
+    #[test]
+    fn nook_split_to_deleted_tab_is_dropped() {
+        use crate::test_support::Fixture;
+        let mut f = Fixture::new();
+        let tabs = Parent::Tabs {
+            space_id: f.space_a,
+        };
+        let a = f.tab("a", &tabs);
+        let mut device = DeviceState::default();
+        device
+            .windows
+            .push(window_with_split(a, Uuid::new_v4(), 0.5));
+        device.prune(&f.tree);
+        assert_eq!(device.windows[0].split, None);
+        assert_eq!(device.splits, None);
+    }
+
+    #[test]
+    fn splits_round_trip_in_zen_shape() {
+        use crate::split::{GridType, SplitGroup};
+        let ids: Vec<Uuid> = (1..=3).map(Uuid::from_u128).collect();
+        let state = DeviceState {
+            splits: Some(vec![SplitGroup::new(&ids, GridType::Grid).unwrap()]),
+            ..DeviceState::default()
+        };
+        let json = serde_json::to_string(&state).unwrap();
+        for k in [
+            "\"splits\"",
+            "\"type\":\"splitter\"",
+            "\"sizeInParent\"",
+            "\"tabId\"",
+        ] {
+            assert!(json.contains(k), "{k} in {json}");
+        }
+        let back: DeviceState = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, state);
+        assert!(
+            !serde_json::to_string(&DeviceState::default())
+                .unwrap()
+                .contains("splits")
+        );
+    }
+
+    #[test]
+    fn prune_removes_dead_panes() {
+        use crate::split::{GridType, SplitGroup};
+        use crate::test_support::Fixture;
+        let mut f = Fixture::new();
+        let tabs = Parent::Tabs {
+            space_id: f.space_a,
+        };
+        let (a, b, c) = (f.tab("a", &tabs), f.tab("b", &tabs), f.tab("c", &tabs));
+        let gone = Uuid::new_v4();
+        let mut device = DeviceState {
+            splits: Some(vec![
+                SplitGroup::new(&[a, b, gone], GridType::Grid).unwrap(),
+                SplitGroup::new(&[c, gone], GridType::Vertical).unwrap(),
+            ]),
+            ..DeviceState::default()
+        };
+        device.prune(&f.tree);
+        let groups = device.splits.as_ref().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].tabs(), vec![a, b]);
     }
 }

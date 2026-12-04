@@ -27,6 +27,8 @@ pub struct Pages {
     cache: PageCache,
     sleeper: Sleeper,
     shown: Option<Uuid>,
+    /// Tabs in the split group on screen: never put to sleep.
+    visible_split: Vec<Uuid>,
     clock: Instant,
     /// History writes still running, joined on quit so a just-released tab isn't lost.
     writes: RefCell<Vec<JoinHandle<()>>>,
@@ -39,6 +41,7 @@ impl Pages {
             cache,
             sleeper: Sleeper::new(rules),
             shown: None,
+            visible_split: Vec::new(),
             clock: Instant::now(),
             writes: RefCell::default(),
         }
@@ -105,6 +108,11 @@ impl Pages {
         if let Some(id) = id.filter(|id| self.live.contains_key(id)) {
             self.sleeper.shown(id, now);
         }
+    }
+
+    /// The tabs of the split group on screen (empty when none).
+    pub fn set_visible_split(&mut self, ids: Vec<Uuid>) {
+        self.visible_split = ids;
     }
 
     /// Releases a page, saving its history state first. The shown page is never released.
@@ -213,8 +221,8 @@ impl Pages {
                     audio: media.audio,
                     capture: media.capture,
                     dirty_form: l.dirty,
-                    // Split panes come in step 9, extension pages in step 8.
-                    visible_split: false,
+                    // Extension pages come in step 8.
+                    visible_split: self.visible_split.contains(id),
                     extension_page: false,
                 },
             );

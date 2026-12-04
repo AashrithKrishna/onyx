@@ -60,6 +60,13 @@ pub fn label(a: Action) -> &'static str {
         NewSpace => "New space",
         NewPrivateWindow => "New private window",
         ToggleLibrary => "Show or hide the Library",
+        SplitGrid => "Split view: grid",
+        SplitVertical => "Split view: side by side",
+        SplitHorizontal => "Split view: stacked",
+        Unsplit => "Close split view",
+        NewEmptySplit => "New empty split",
+        ToggleCompact => "Compact mode",
+        ExpandPeek => "Open Peek in a tab",
     }
 }
 

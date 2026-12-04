@@ -11,13 +11,13 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions, NSBezierPath, NSButton, NSCellImagePosition,
-    NSColor, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSEvent, NSFont,
-    NSImage, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSMenu, NSOutlineView,
-    NSOutlineViewDataSource, NSOutlineViewDelegate, NSPasteboardItem, NSPasteboardWriting,
-    NSScrollView, NSStackView, NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableRowView,
-    NSTableViewDelegate, NSTableViewStyle, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
-    NSUserInterfaceLayoutOrientation, NSView,
+    NSAccessibility, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSButton,
+    NSCellImagePosition, NSColor, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo,
+    NSEvent, NSEventModifierFlags, NSFont, NSImage, NSImageView, NSLayoutAttribute,
+    NSLineBreakMode, NSMenu, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
+    NSPasteboardItem, NSPasteboardWriting, NSScrollView, NSStackView, NSStackViewGravity,
+    NSTableCellView, NSTableColumn, NSTableRowView, NSTableViewDelegate, NSTableViewStyle,
+    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{
     NSArray, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -28,6 +28,7 @@ use onyx_core::tree::TabTree;
 use uuid::Uuid;
 
 use crate::context::Typography;
+use crate::features::FEATURES;
 use crate::features::favicons::Favicons;
 use crate::features::window::colored;
 use crate::features::window::look::color;
@@ -524,6 +525,16 @@ define_class!(
             if let Some(b) = crate::features::window::browser() {
                 b.hover_end();
             }
+            if let Some(id) = id
+                && let Some(b) = self.browser()
+            {
+                let flags = NSApplication::sharedApplication(self.mtm())
+                    .currentEvent()
+                    .map_or(NSEventModifierFlags::empty(), |e| e.modifierFlags());
+                if FEATURES.iter().any(|f| f.on_sidebar_click(&b.cx, id, flags)) {
+                    return;
+                }
+            }
             if let Some(id) = id {
                 // Folders aren't selectable tabs; `select` refuses them.
                 let _ = self.ivars().controller.borrow_mut().select(id);
@@ -777,9 +788,34 @@ impl Source {
             ));
             cell.addSubview(&b);
             label = format!("{label}, {spoken}");
+        } else if let Some((name, extra)) = self
+            .browser()
+            .and_then(|b| FEATURES.iter().find_map(|f| f.sidebar_row_badge(&b.cx, id)))
+        {
+            let mark = NSImageView::imageViewWithImage(&symbol(name), mtm);
+            mark.setContentTintColor(Some(&color(Tone::Ink3)));
+            mark.setFrame(NSRect::new(
+                NSPoint::new(180.0, 8.0),
+                NSSize::new(14.0, 14.0),
+            ));
+            mark.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            mark.setAccessibilityElement(false);
+            text.setFrame(NSRect::new(
+                NSPoint::new(25.0, 7.0),
+                NSSize::new(150.0, 16.0),
+            ));
+            cell.addSubview(&mark);
+            label.push_str(&extra);
         }
         cell.setAccessibilityLabel(Some(&NSString::from_str(&label)));
         Some(Retained::into_super(cell))
+    }
+
+    /// The window this sidebar belongs to.
+    fn browser(&self) -> Option<std::rc::Rc<crate::features::window::Browser>> {
+        crate::features::window::windows()
+            .into_iter()
+            .find(|b| std::rc::Rc::ptr_eq(&b.controller, &self.ivars().controller))
     }
 
     /// Saves a user's expand or collapse in `device.open_folders`.

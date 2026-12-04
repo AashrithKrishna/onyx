@@ -17,9 +17,11 @@ use objc2_web_kit::{
     WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
+use onyx_engine::link::LinkRouter;
 use onyx_engine::{PageEvent, PageHost, PageView, WebFonts};
 
 use crate::blocking::RuleLists;
+use crate::menu::OnyxWebView;
 
 use crate::delegate::{NavigationDelegate, OBSERVED_KEYS, to_url};
 use crate::{image, private, script};
@@ -90,8 +92,7 @@ impl WebKitPage {
                 &NSString::from_str(script::HANDLER),
             );
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
-            let view =
-                WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config);
+            let view = Retained::into_super(OnyxWebView::new(mtm, frame, &config));
             (view, prefs)
         };
         #[cfg(debug_assertions)]
@@ -275,6 +276,12 @@ impl PageView for WebKitPage {
 
     fn set_web_fonts(&self, fonts: &WebFonts) {
         crate::fonts::apply(&self.prefs, fonts);
+    }
+
+    fn set_link_router(&self, router: Rc<dyn LinkRouter>) {
+        if let Some(v) = self.view.downcast_ref::<OnyxWebView>() {
+            v.set_router(router);
+        }
     }
 
     fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {

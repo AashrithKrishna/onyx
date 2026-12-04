@@ -16,25 +16,13 @@ block2 = "0.6"
 objc2 = "=0.6.5"
 objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["std", "CGImage"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSData", "NSDate", "NSEnumerator", "NSHTTPCookie", "NSObject", "NSRunLoop", "NSString", "NSError", "NSURL", "NSURLRequest", "NSURLError", "NSUUID", "NSKeyValueObserving", "NSDictionary", "NSGeometry", "NSValue", "NSURLAuthenticationChallenge", "NSURLProtectionSpace", "NSURLCredential", "NSURLResponse", "NSURLSession"] }
-objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "objc2-core-graphics", "NSBitmapImageRep", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSResponder", "NSView", "NSWindow", "NSEvent", "NSMenu", "NSMenuItem", "NSApplication", "NSUserInterfaceItemIdentification"] }
 objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigation", "WKNavigationAction", "WKPreferences", "WKWebsiteDataStore", "WKProcessPool", "WKHTTPCookieStore", "WKUIDelegate", "WKWindowFeatures", "WKBackForwardList", "WKBackForwardListItem", "WKSnapshotConfiguration", "WKUserScript", "WKUserContentController", "WKFrameInfo", "WKScriptMessage", "WKScriptMessageHandler", "WKContentRuleList", "WKContentRuleListStore", "WKWebpagePreferences", "WKNavigationResponse", "WKDownload", "WKDownloadDelegate", "WKSecurityOrigin", "WKURLSchemeHandler", "WKURLSchemeTask"] }
 [dev-dependencies]
 onyx-core = { path = "../onyx-core" }
 onyx-onboarding = { path = "../onyx-onboarding" }
 tempfile = "3"
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSRunningApplication", "NSWindow", "NSResponder", "NSView", "NSGraphics"] }
-
-[[test]]
-name = "page_state"
-harness = false
-
-[[test]]
-name = "stores"
-harness = false
-
-[[test]]
-name = "page_text"
-harness = false
 
 [[test]]
 name = "blocking"
@@ -49,7 +37,11 @@ name = "download"
 harness = false
 
 [[test]]
-name = "policy"
+name = "fonts"
+harness = false
+
+[[test]]
+name = "link"
 harness = false
 
 [[test]]
@@ -57,9 +49,21 @@ name = "local_page"
 harness = false
 
 [[test]]
-name = "welcome_page"
+name = "page_state"
 harness = false
 
 [[test]]
-name = "fonts"
+name = "page_text"
+harness = false
+
+[[test]]
+name = "policy"
+harness = false
+
+[[test]]
+name = "stores"
+harness = false
+
+[[test]]
+name = "welcome_page"
 harness = false

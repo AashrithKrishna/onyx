@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
+
+pub mod link;
+use link::LinkRouter;
 use url::Url;
 
 mod web_fonts;
@@ -155,6 +158,9 @@ pub trait PageView {
     fn set_event_sink(&self, sink: Box<dyn Fn(PageEvent)>);
     /// Gives the page its host. The default ignores it (an engine without the hooks yet).
     fn set_host(&self, _host: Rc<dyn PageHost>) {}
+    /// Gives the page its link router (modifier clicks, Onyx's context-menu items). The default
+    /// ignores it.
+    fn set_link_router(&self, _router: Rc<dyn LinkRouter>) {}
     /// The page's visible text for the history index, at most 50 KB, or `None` for a page with
     /// a password field, a document that is not HTML, or an empty body. The default has none.
     fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {

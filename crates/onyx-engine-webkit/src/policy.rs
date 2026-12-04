@@ -33,6 +33,9 @@ pub(crate) fn action(
     handler: &DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
 ) {
     let handler = handler.copy();
+    if crate::link_router::route(web_view, action) {
+        return handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(prefs)));
+    }
     // SAFETY: property getters on a live navigation action, on the main thread.
     let (main_frame, url) = unsafe {
         (

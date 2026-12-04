@@ -87,6 +87,43 @@ pub fn browser() -> Option<Rc<Browser>> {
         .cloned()
 }
 
+/// The window whose context `cx` is.
+pub fn for_context(cx: &AppContext) -> Option<Rc<Browser>> {
+    windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx))
+}
+
+/// How the sidebar sits in the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChromeMode {
+    Docked,
+    Hidden,
+    /// Shown over the page while compact mode reveals it.
+    Overlay,
+}
+
+/// Docks, hides or reveals the sidebar of `cx`'s window. Onyx has no separate toolbar: the
+/// sidebar holds navigation and the address field.
+// shortcut: `Overlay` un-collapses the sidebar, so the page narrows while it shows; a true
+// floating overlay needs the sidebar out of the split view controller.
+pub fn set_chrome(cx: &AppContext, sidebar: ChromeMode, animate: bool) {
+    let Some(b) = for_context(cx) else {
+        return;
+    };
+    let Some(item) = b.split.splitViewItems().firstObject() else {
+        return;
+    };
+    let collapse = sidebar == ChromeMode::Hidden;
+    if item.isCollapsed() != collapse {
+        if animate {
+            use objc2_app_kit::NSAnimatablePropertyContainer;
+            item.animator().setCollapsed(collapse);
+        } else {
+            item.setCollapsed(collapse);
+        }
+    }
+    b.sidebar.view().setAccessibilityHidden(collapse);
+}
+
 /// The normal window: URLs from the system, favicons and the save check go here.
 pub fn normal() -> Option<Rc<Browser>> {
     windows().into_iter().find(|b| b.kind == WindowKind::Normal)
@@ -147,6 +184,8 @@ pub struct Browser {
     pub(crate) new_tab: Cell<bool>,
     pub(crate) failed: RefCell<Option<Url>>,
     pub(crate) warmed: Cell<bool>,
+    /// A feature's view shown in place of a single web view (see `Feature::page_content`).
+    pub(crate) hosted: RefCell<Option<Retained<NSView>>>,
 }
 
 impl Browser {
@@ -412,6 +451,7 @@ impl Browser {
             new_tab: Cell::new(false),
             failed: RefCell::new(None),
             warmed: Cell::new(false),
+            hosted: RefCell::new(None),
         });
         BROWSERS.with(|b| b.borrow_mut().push(this.clone()));
         this.install_features();

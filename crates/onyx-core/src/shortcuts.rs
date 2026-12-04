@@ -22,6 +22,14 @@ pub enum Action {
     NewPrivateWindow,
     /// Opens or closes the Library overlay.
     ToggleLibrary,
+    SplitGrid,
+    SplitVertical,
+    SplitHorizontal,
+    Unsplit,
+    NewEmptySplit,
+    ToggleCompact,
+    /// Peek's "Open as tab"; enabled only while Peek is open.
+    ExpandPeek,
 }
 
 /// AppKit's key-equivalent characters for the arrow keys.
@@ -161,6 +169,20 @@ impl Registry {
                 ),
                 (NewPrivateWindow, Binding::cmd_shift('n')),
                 (ToggleLibrary, Binding::cmd_shift('l')),
+                (SplitGrid, Binding::cmd_opt('g')),
+                (SplitVertical, Binding::cmd_opt('v')),
+                // Cmd-Opt-H is macOS "Hide others".
+                (
+                    SplitHorizontal,
+                    Binding {
+                        shift: true,
+                        ..Binding::cmd_opt('h')
+                    },
+                ),
+                (Unsplit, Binding::cmd_opt('u')),
+                (NewEmptySplit, Binding::cmd_shift('8')),
+                (ToggleCompact, Binding::cmd('s')),
+                (ExpandPeek, Binding::cmd('o')),
             ],
         }
     }
@@ -219,10 +241,28 @@ mod tests {
             NewSpace,
             NewPrivateWindow,
             ToggleLibrary,
+            SplitGrid,
+            SplitVertical,
+            SplitHorizontal,
+            Unsplit,
+            NewEmptySplit,
+            ToggleCompact,
+            ExpandPeek,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
         assert!(r.conflicts().is_empty());
+    }
+
+    #[test]
+    fn split_horizontal_avoids_hide_others() {
+        let hide_others = Binding::cmd_opt('h');
+        assert!(
+            Registry::defaults()
+                .bindings()
+                .iter()
+                .all(|(_, b)| *b != hide_others)
+        );
     }
 
     #[test]

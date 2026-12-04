@@ -922,7 +922,11 @@ fn run_command(b: &Browser, id: &'static str) {
             NSApplication::sharedApplication(b.cx.mtm).setAppearance(appearance.as_deref());
         }
         // Handled while the bar is still open.
-        Some(UiCommand::MemoryHungry) | None => {}
+        Some(UiCommand::MemoryHungry) => {}
+        // Commands other features own (split view, compact mode, the tour).
+        None => {
+            crate::features::dispatch_action(&b.cx, id);
+        }
     }
 }
 
