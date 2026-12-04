@@ -147,6 +147,7 @@ pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &F
             row.widthAnchor().constraintEqualToAnchor(&grid.widthAnchor()).setActive(true);
         }
         let drop = DropView::new(mtm, "fav-add:", "");
+        drop.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(DRAG_TYPE), url_type()]));
         pin(&grid, &drop);
         parts.favorites.addArrangedSubview(&drop);
         drop.widthAnchor()
@@ -256,7 +257,7 @@ fn favorite_tile(mtm: MainThreadMarker, item: &Item, on: bool, favicons: &Favico
         .url()
         .and_then(|u| favicons.image(u))
         .unwrap_or_else(|| symbol("globe", &title));
-    let b = command_button(mtm, &image, &format!("select:{}", item.id), &title);
+    let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("select:{}", item.id), &title);
     b.setContentTintColor(Some(&color(Tone::Ink)));
     b.setToolTip(Some(&NSString::from_str(&title)));
     set_menu(&b, &row_menu(mtm, item.id));
@@ -363,6 +364,8 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     }
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
+    item(mtm, &sub, "Manage profiles…", "profiles");
+    item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
     // Items other features add (the theme editor's "Edit theme…").
     if let Some(cx) = crate::context::context() {
         for f in crate::features::FEATURES {
@@ -379,6 +382,7 @@ fn profile_menu(mtm: MainThreadMarker, store: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
     item(mtm, &m, "Rename profile…", &format!("rename-profile:{store}"));
     item(mtm, &m, "Change profile icon…", &format!("profile-icon:{store}"));
+    item(mtm, &m, "Manage profiles…", "profiles");
     m
 }
 
@@ -428,6 +432,17 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
 
 // MARK: - Commands
 
+/// "Unload space": every tab of `space` (pinned tabs, favourites and folders' tabs too), except
+/// `shown`, which stays so the page area never goes blank.
+fn tabs_to_unload(tree: &onyx_core::tree::TabTree, space: Uuid, shown: Option<Uuid>) -> Vec<Uuid> {
+    tree.items
+        .iter()
+        .filter(|i| i.deleted_at.is_none() && !i.is_folder() && Some(i.id) != shown)
+        .filter(|i| tree.space_id_of(i.id) == Some(space))
+        .map(|i| i.id)
+        .collect()
+}
+
 fn uuid(s: Option<&str>) -> Option<Uuid> {
     s.and_then(|s| Uuid::parse_str(s).ok())
 }
@@ -441,6 +456,17 @@ fn report<T>(what: &str, r: Result<T, onyx_core::model::TreeError>) {
 /// Runs a sidebar command in the front window.
 pub fn run(cmd: &str) {
     let Some(b) = browser() else { return };
+    // A web address dropped on the favourites grid (it holds colons, so before the split).
+    if let Some(dropped) = cmd.strip_prefix("fav-url:") {
+        let (url, title) = dropped.split_once('\n').unwrap_or((dropped, ""));
+        match url::Url::parse(url) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") => {
+                report("add a favourite", b.controller.borrow_mut().add_favorite(url, title));
+            }
+            _ => eprintln!("onyx: only web addresses can be favourites"),
+        }
+        return;
+    }
     let mtm = b.window.mtm();
     let mut parts = cmd.split(':');
     let verb = parts.next().unwrap_or_default();
@@ -453,6 +479,7 @@ pub fn run(cmd: &str) {
         ("prev", _) => report("switch space", ctl.borrow_mut().next_space(false)),
         ("next", _) => report("switch space", ctl.borrow_mut().next_space(true)),
         ("new-space", _) => new_space(&b),
+        ("profiles", _) => super::profiles::show(&b),
         ("downloads", _) => {
             if let Some(home) = std::env::home_dir() {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&home.join("Downloads").to_string_lossy()));
@@ -498,6 +525,13 @@ pub fn run(cmd: &str) {
                 report("make a profile", c.borrow_mut().set_profile(space, None, Some(&n)));
             }));
         }
+        ("unload-space", Some(id)) => {
+            let ids = {
+                let c = ctl.borrow();
+                tabs_to_unload(c.tree(), id, c.selected())
+            };
+            b.sleep(ids);
+        }
         ("delete-space", Some(id)) => report("delete the space", ctl.borrow_mut().delete_space(id)),
         ("rename-profile", Some(store)) => {
             let name = ctl.borrow().tree().profiles().into_iter().find(|p| p.id == store).map(|p| p.name).unwrap_or_default();
@@ -518,6 +552,20 @@ pub fn run(cmd: &str) {
             let (item, space) = if verb == "move" { (Some(item), second) } else { (second, Some(item)) };
             if let (Some(item), Some(space)) = (item, space) {
                 report("move it to that space", ctl.borrow_mut().move_to_space(item, space));
+            }
+        }
+        ("fav-drop", Some(id)) => {
+            let (home, order) = {
+                let c = ctl.borrow();
+                let home = c.tree().favorites_home(c.current_space(), c.prefs().favorites_shared);
+                let order: Vec<Uuid> = home.map(|h| c.tree().favorites(h).iter().map(|f| f.id).collect()).unwrap_or_default();
+                (home, order)
+            };
+            if !order.contains(&id) {
+                // A sidebar row dropped on the grid becomes a favourite.
+                report("add a favourite", ctl.borrow_mut().make_favorite(id));
+            } else if let (Some(home), Some(after)) = (home, second.and_then(|on| super::tiles::reorder_after(&order, id, on))) {
+                report("reorder the favourites", ctl.borrow_mut().move_item(id, Parent::Favorites { space_id: home }, after));
             }
         }
         ("fav-add", Some(id)) => report("add a favourite", ctl.borrow_mut().make_favorite(id)),
@@ -776,7 +824,7 @@ define_class!(
 
     impl DropView {
         #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
             let generation = HOVER.with(|h| {
                 h.set(h.get() + 1);
                 h.get()
@@ -791,7 +839,7 @@ define_class!(
                     }
                 });
             }
-            NSDragOperation::Move
+            if dragged_item(info).is_none() { NSDragOperation::Copy } else { NSDragOperation::Move }
         }
 
         #[unsafe(method(draggingExited:))]
@@ -802,17 +850,44 @@ define_class!(
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
             HOVER.with(|h| h.set(h.get() + 1));
-            let id = info
-                .draggingPasteboard()
-                .stringForType(&NSString::from_str(DRAG_TYPE))
-                .and_then(|s| Uuid::parse_str(&s.to_string()).ok());
-            let Some(id) = id else { return Bool::NO };
-            let cmd = format!("{}{id}", self.ivars().on_drop);
+            let grid = self.ivars().on_drop == "fav-add:";
+            let cmd = match dragged_item(info) {
+                // Onto another favourite: take its place.
+                Some(id) if grid => {
+                    let on = super::tiles::tile_at(self, info.draggingLocation()).map(|t| t.to_string());
+                    format!("fav-drop:{id}:{}", on.unwrap_or_default())
+                }
+                Some(id) => format!("{}{id}", self.ivars().on_drop),
+                None if grid => {
+                    let pb = info.draggingPasteboard();
+                    let Some(url) = pb.stringForType(&url_type()) else { return Bool::NO };
+                    let title = pb.stringForType(ns_string!("public.url-name")).map(|t| t.to_string()).unwrap_or_default();
+                    let mut url = url.to_string();
+                    // The title rides after a newline: URLs can't hold one.
+                    if !title.is_empty() {
+                        url = format!("{url}\n{title}");
+                    }
+                    format!("fav-url:{url}")
+                }
+                None => return Bool::NO,
+            };
             DispatchQueue::main().exec_async(move || run(&cmd));
             Bool::YES
         }
     }
 );
+
+/// The sidebar row or favourite being dragged, if it is one of ours.
+fn dragged_item(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Uuid> {
+    info.draggingPasteboard()
+        .stringForType(&NSString::from_str(DRAG_TYPE))
+        .and_then(|s| Uuid::parse_str(&s.to_string()).ok())
+}
+
+/// `NSPasteboardTypeURL`: a web address dragged from another app or a page.
+fn url_type() -> Retained<NSString> {
+    NSString::from_str("public.url")
+}
 
 impl DropView {
     fn new(mtm: MainThreadMarker, on_drop: &str, on_hover: &str) -> Retained<Self> {
@@ -829,7 +904,35 @@ impl DropView {
 
 #[cfg(test)]
 mod tests {
-    use super::space_label;
+    use super::{space_label, tabs_to_unload};
+    use onyx_browser::Controller;
+    use onyx_core::model::{Parent, SidebarSection};
+    use onyx_core::swift_codable::now;
+    use url::Url;
+
+    #[test]
+    fn unload_space_takes_every_tab_of_that_space_but_the_shown_one() {
+        let mut c = Controller::new_private(now());
+        let a = c.current_space();
+        let tab = |c: &mut Controller, n: u8| {
+            let url = Url::parse(&format!("https://example.com/{n}")).unwrap();
+            c.new_tab(url, "", SidebarSection::Tabs).unwrap();
+            c.selected().unwrap()
+        };
+        let folder = c.create_folder("F", Parent::Tabs { space_id: a }).unwrap();
+        let in_folder = tab(&mut c, 1);
+        c.move_item(in_folder, Parent::Folder { item_id: folder }, None).unwrap();
+        let pinned = tab(&mut c, 2);
+        c.move_item(pinned, Parent::Pinned { space_id: a }, None).unwrap();
+        let shown = tab(&mut c, 3);
+        let b = c.new_space("B", "", "#112233", false).unwrap();
+        let mut got = tabs_to_unload(c.tree(), a, Some(shown));
+        got.sort();
+        let mut want = vec![in_folder, pinned];
+        want.sort();
+        assert_eq!(got, want);
+        assert!(tabs_to_unload(c.tree(), b, None).is_empty());
+    }
 
     #[test]
     fn space_label_reads_position() {

@@ -6,8 +6,13 @@
 //! own website data store ([`store_for`]); private windows get a throwaway one each.
 
 pub mod bar;
+pub(crate) mod edge;
 mod icons;
 mod picker;
+pub mod profiles;
+mod rows;
+pub(crate) mod search;
+mod tiles;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -135,6 +140,17 @@ impl Feature for Spaces {
         .collect()
     }
 
+    fn on_event(&self, _cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        search::on_event(event);
+        rows::on_event(event)
+    }
+
+    fn on_controller_event(&self, _cx: &AppContext, event: &onyx_browser::Event) {
+        if matches!(event, onyx_browser::Event::SpaceChanged(_)) {
+            dispatch2::DispatchQueue::main().exec_async(search::close);
+        }
+    }
+
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
         let cmd = match action {
             "window.new_private" => {
@@ -142,6 +158,8 @@ impl Feature for Spaces {
                 return true;
             }
             "spaces.new" => "new-space",
+            // Step 10's Settings window opens the profiles sheet with this action.
+            "spaces.profiles" => "profiles",
             "spaces.next" => "next",
             "spaces.previous" => "prev",
             _ => return false,
