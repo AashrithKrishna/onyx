@@ -363,6 +363,7 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     }
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
+    item(mtm, &sub, "Manage profiles…", "profiles");
     item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
     // Items other features add (the theme editor's "Edit theme…").
     if let Some(cx) = crate::context::context() {
@@ -380,6 +381,7 @@ fn profile_menu(mtm: MainThreadMarker, store: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
     item(mtm, &m, "Rename profile…", &format!("rename-profile:{store}"));
     item(mtm, &m, "Change profile icon…", &format!("profile-icon:{store}"));
+    item(mtm, &m, "Manage profiles…", "profiles");
     m
 }
 
@@ -465,6 +467,7 @@ pub fn run(cmd: &str) {
         ("prev", _) => report("switch space", ctl.borrow_mut().next_space(false)),
         ("next", _) => report("switch space", ctl.borrow_mut().next_space(true)),
         ("new-space", _) => new_space(&b),
+        ("profiles", _) => super::profiles::show(&b),
         ("downloads", _) => {
             if let Some(home) = std::env::home_dir() {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&home.join("Downloads").to_string_lossy()));

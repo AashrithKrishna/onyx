@@ -165,6 +165,33 @@ impl Controller {
         self.edit(|tree, now| tree.update_profile(store, name, icon, now))
     }
 
+    /// Deletes the profile whose store is `store`: each of its spaces joins the profile whose
+    /// store is `into`, and their tabs move to that store (`StoreChanged`). One undo step. The
+    /// deleted profile's website data store is left alone; removing it is a separate, explicit
+    /// user action in the app.
+    pub fn delete_profile(&mut self, store: Uuid, into: Uuid) -> Result<(), TreeError> {
+        let profiles = self.tree.profiles();
+        let spaces = profiles
+            .iter()
+            .find(|p| p.id == store)
+            .map(|p| p.space_ids.clone())
+            .ok_or(TreeError::MissingSpace)?;
+        if store == into || !profiles.iter().any(|p| p.id == into) {
+            return Err(TreeError::MissingSpace);
+        }
+        self.edit_moving_stores(
+            |c| spaces.iter().flat_map(|&s| c.tabs_of_space(s)).collect(),
+            |c, tab| c.store_of_item(tab),
+            |tree, now| {
+                let mut change = Change::default();
+                for &space in &spaces {
+                    change.merge(tree.set_profile(space, Some(into), None, now)?);
+                }
+                Ok(change)
+            },
+        )
+    }
+
     /// Moves an item and its subtree to another space. Tabs whose profile changes are reported
     /// with `StoreChanged`, so the app rebuilds their pages in the new store.
     pub fn move_to_space(&mut self, item: Uuid, space: Uuid) -> Result<(), TreeError> {
@@ -320,6 +347,30 @@ mod tests {
             })
             .collect();
         assert_eq!(changes, vec![(store_a, store_b)]);
+    }
+
+    #[test]
+    fn delete_profile_moves_its_spaces_and_is_one_undo_step() {
+        let (_d, mut c) = controller();
+        let (a, b) = two_profiles(&mut c);
+        let (store_a, store_b) = (c.tree().store_of(a).unwrap(), c.tree().store_of(b).unwrap());
+        c.switch_space(b).unwrap();
+        c.new_tab(url(1), "Tab", SidebarSection::Tabs).unwrap();
+        let seen = events(&mut c);
+        assert!(c.delete_profile(store_b, store_b).is_err());
+        assert!(c.delete_profile(store_b, Uuid::new_v4()).is_err());
+        c.delete_profile(store_b, store_a).unwrap();
+        assert_eq!(c.tree().store_of(b), Some(store_a));
+        assert_eq!(c.tree().profiles().len(), 1);
+        let moved = seen
+            .borrow()
+            .iter()
+            .filter(|e| matches!(e, Event::StoreChanged { from, to, .. } if (*from, *to) == (store_b, store_a)))
+            .count();
+        assert_eq!(moved, 1);
+        c.undo().unwrap();
+        assert_eq!(c.tree().store_of(b), Some(store_b));
+        assert_eq!(c.tree().profiles().len(), 2);
     }
 
     #[test]

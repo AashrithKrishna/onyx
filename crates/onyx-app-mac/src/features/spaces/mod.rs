@@ -9,6 +9,7 @@ pub mod bar;
 pub(crate) mod edge;
 mod icons;
 mod picker;
+pub mod profiles;
 mod rows;
 pub(crate) mod search;
 
@@ -156,6 +157,8 @@ impl Feature for Spaces {
                 return true;
             }
             "spaces.new" => "new-space",
+            // Step 10's Settings window opens the profiles sheet with this action.
+            "spaces.profiles" => "profiles",
             "spaces.next" => "next",
             "spaces.previous" => "prev",
             _ => return false,
