@@ -85,6 +85,16 @@ pub trait Feature: Sync {
         false
     }
 
+    /// Before tab `tab`'s web view is made in window `b`: adjust its configuration, whose data
+    /// store is already set.
+    fn configure_page(
+        &self,
+        _b: &window::Browser,
+        _tab: Uuid,
+        _config: &objc2_web_kit::WKWebViewConfiguration,
+    ) {
+    }
+
     /// An event from tab `tab`'s page, before the window handles it.
     fn on_page_event(&self, _cx: &AppContext, _tab: Uuid, _event: &PageEvent) {}
 

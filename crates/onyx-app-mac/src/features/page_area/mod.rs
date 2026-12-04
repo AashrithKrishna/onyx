@@ -90,7 +90,11 @@ impl Browser {
         }
         let mtm = self.window.mtm();
         let store = crate::features::spaces::store_for(self, id);
-        let page = Rc::new(WebKitPage::with_store(mtm, &store));
+        let page = Rc::new(WebKitPage::with_store_configured(mtm, &store, |config| {
+            for f in FEATURES {
+                f.configure_page(self, id, config);
+            }
+        }));
         // A weak link back: the page owns the sink, so holding an Rc would leak.
         let me = self.id;
         page.set_event_sink(Box::new(move |event| {
