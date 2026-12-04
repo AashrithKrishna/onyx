@@ -16,6 +16,7 @@ mod menu;
 mod policy;
 pub mod private;
 mod script;
+mod site_name;
 mod stores;
 mod ui_delegate;
 mod view;

@@ -25,6 +25,9 @@ pub struct Prefs {
     pub pinned_close: PinnedClose,
     pub pinned_restore_home_on_launch: bool,
     pub pinned_middle_click_closes_unloaded: bool,
+    /// Show a short name (the site's, else the cleaned title) on pinned tabs and favourites
+    /// the user hasn't renamed.
+    pub pinned_auto_name: bool,
     pub select_recent_on_close: bool,
     pub new_tab_when_last_closed: bool,
     pub drag_switch_padding: f64,
@@ -45,6 +48,7 @@ impl Default for Prefs {
             pinned_close: PinnedClose::ResetUnloadSwitch,
             pinned_restore_home_on_launch: false,
             pinned_middle_click_closes_unloaded: true,
+            pinned_auto_name: true,
             select_recent_on_close: true,
             new_tab_when_last_closed: false,
             drag_switch_padding: 20.0,
@@ -65,6 +69,7 @@ pub struct PrefKeys {
     pub pinned_close: Key<PinnedClose>,
     pub pinned_restore_home_on_launch: Key<bool>,
     pub pinned_middle_click_closes_unloaded: Key<bool>,
+    pub pinned_auto_name: Key<bool>,
     pub select_recent_on_close: Key<bool>,
     pub new_tab_when_last_closed: Key<bool>,
     pub drag_switch_padding: Key<f64>,
@@ -114,6 +119,12 @@ pub fn register(reg: &mut Registry) -> PrefKeys {
             d.pinned_middle_click_closes_unloaded,
             "Middle-click closes an unloaded pinned tab",
             &["mouse"],
+        ),
+        pinned_auto_name: reg.register(
+            "pinned.auto_name",
+            d.pinned_auto_name,
+            "Show short names on pinned tabs and favourites",
+            &["rename", "title", "site name", "label"],
         ),
         select_recent_on_close: reg.register(
             "tabs.select_recent_on_close",
@@ -181,6 +192,7 @@ impl PrefKeys {
             pinned_close: reg.get(&self.pinned_close),
             pinned_restore_home_on_launch: reg.get(&self.pinned_restore_home_on_launch),
             pinned_middle_click_closes_unloaded: reg.get(&self.pinned_middle_click_closes_unloaded),
+            pinned_auto_name: reg.get(&self.pinned_auto_name),
             select_recent_on_close: reg.get(&self.select_recent_on_close),
             new_tab_when_last_closed: reg.get(&self.new_tab_when_last_closed),
             drag_switch_padding: reg.get(&self.drag_switch_padding),
@@ -207,6 +219,7 @@ mod tests {
         assert_eq!(p.pinned_close, PinnedClose::ResetUnloadSwitch);
         assert!(!p.pinned_restore_home_on_launch);
         assert!(p.pinned_middle_click_closes_unloaded);
+        assert!(p.pinned_auto_name);
         assert!(p.select_recent_on_close);
         assert!(!p.new_tab_when_last_closed);
         assert_eq!(p.drag_switch_padding, 20.0);

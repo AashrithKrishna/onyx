@@ -126,7 +126,7 @@ pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &F
         grid.setAccessibilityLabel(Some(ns_string!("Favourites")));
         let mut tiles: Vec<Retained<NSView>> = favorites
             .iter()
-            .map(|item| favorite_tile(mtm, item, c.selected() == Some(item.id), favicons))
+            .map(|item| favorite_tile(mtm, c, item, c.selected() == Some(item.id), favicons))
             .collect();
         if more > 0 {
             tiles.push(more_tile(mtm, more));
@@ -248,10 +248,11 @@ pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &F
     }
 }
 
-fn favorite_tile(mtm: MainThreadMarker, item: &Item, on: bool, favicons: &Favicons) -> Retained<NSView> {
-    let title = match item.display_title() {
-        "" => item.url().map_or("Untitled".to_string(), |u| u.to_string()),
-        t => t.to_string(),
+fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, favicons: &Favicons) -> Retained<NSView> {
+    let title = match (super::super::pinned_names::display_name(c, item), item.display_title()) {
+        (Some(name), _) => name,
+        (None, "") => item.url().map_or("Untitled".to_string(), |u| u.to_string()),
+        (None, t) => t.to_string(),
     };
     let image = item
         .url()

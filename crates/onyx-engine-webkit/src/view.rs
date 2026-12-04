@@ -303,6 +303,10 @@ impl PageView for WebKitPage {
             )
         };
     }
+
+    fn site_name(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        crate::site_name::read(&self.view, done);
+    }
 }
 
 impl Drop for WebKitPage {

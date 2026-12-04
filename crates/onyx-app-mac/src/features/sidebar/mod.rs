@@ -328,8 +328,11 @@ fn symbol(name: &str) -> Retained<NSImage> {
         .expect("SF Symbol exists")
 }
 
-/// The title a row shows: the display title, else the URL.
-fn row_title(item: &Item) -> String {
+/// The title a row shows: a pinned tab's short name, else the display title, else the URL.
+fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
+    if let Some(name) = crate::features::pinned_names::display_name(c, item) {
+        return name;
+    }
     match (item.display_title(), item.url()) {
         ("", Some(url)) => url.to_string(),
         ("", None) => "Untitled".to_string(),
@@ -338,8 +341,7 @@ fn row_title(item: &Item) -> String {
 }
 
 /// VoiceOver label for a row.
-fn row_label(item: &Item, tree: &TabTree) -> String {
-    let title = row_title(item);
+fn row_label(item: &Item, tree: &TabTree, title: &str) -> String {
     if item.is_folder() {
         let n = tree.children(&Parent::Folder { item_id: item.id }).len();
         format!("{title}, folder, {n} items")
@@ -740,7 +742,8 @@ impl Source {
         image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
         image.setContentTintColor(Some(&color(Tone::Ink2)));
         image.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(16.0, 16.0)));
-        let text = NSTextField::labelWithString(&NSString::from_str(&row_title(item)), mtm);
+        let title = row_title(&c, item);
+        let text = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
         crate::context::Typography.set_role_font(
             &text,
             onyx_core::fonts::Role::TabTitle,
@@ -766,7 +769,7 @@ impl Source {
             cell.setImageView(Some(&image));
             cell.setTextField(Some(&text));
         }
-        let mut label = row_label(item, c.tree());
+        let mut label = row_label(item, c.tree(), &title);
         let badge = crate::context::context().and_then(|cx| {
             crate::features::FEATURES
                 .iter()
