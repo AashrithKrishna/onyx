@@ -98,6 +98,9 @@ impl Browser {
                 b.handle(id, event);
             }
         }));
+        for f in FEATURES {
+            f.page_created(&self.cx, id, &page);
+        }
         let state = self.pages.borrow().cache().state(id);
         self.pages
             .borrow_mut()

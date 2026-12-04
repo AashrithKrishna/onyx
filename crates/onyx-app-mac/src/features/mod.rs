@@ -15,6 +15,7 @@ use objc2::rc::Retained;
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSMenu, NSView};
 use onyx_browser::Event;
 use onyx_engine::PageEvent;
+use onyx_engine_webkit::WebKitPage;
 use onyx_settings::Registry as Settings;
 use uuid::Uuid;
 
@@ -84,6 +85,13 @@ pub trait Feature: Sync {
     fn on_event(&self, _cx: &AppContext, _event: &NSEvent) -> bool {
         false
     }
+
+    /// Tab `tab`'s page was just made, before its first load or restore: give it a host,
+    /// rule lists and the like here.
+    fn page_created(&self, _cx: &AppContext, _tab: Uuid, _page: &WebKitPage) {}
+
+    /// The system says memory is short: drop caches that can be rebuilt.
+    fn on_memory_pressure(&self, _cx: &AppContext) {}
 
     /// An event from tab `tab`'s page, before the window handles it.
     fn on_page_event(&self, _cx: &AppContext, _tab: Uuid, _event: &PageEvent) {}
