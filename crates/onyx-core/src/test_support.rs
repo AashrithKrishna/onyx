@@ -303,7 +303,7 @@ pub fn random_edits(seed: u64, steps: usize) -> (TabTree, EditStats) {
                 {
                     stats.trails_seen += 1;
                 }
-                let deepest = live.map(|i| f.tree.folder_depth(i.id)).max().unwrap_or(0);
+                let deepest = live.map(|i| f.tree.depth_of(i.id)).max().unwrap_or(0);
                 stats.deepest = stats.deepest.max(deepest);
             }
             Err(e) => assert!(

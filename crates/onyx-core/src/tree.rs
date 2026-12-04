@@ -187,7 +187,7 @@ impl TabTree {
 
     /// Number of folders and parent tabs an item sits inside.
     #[cfg(test)]
-    pub(crate) fn folder_depth(&self, id: Uuid) -> usize {
+    pub(crate) fn depth_of(&self, id: Uuid) -> usize {
         self.folder_chain(id).map_or(0, |(f, _)| f.len())
     }
 

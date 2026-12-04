@@ -1,8 +1,11 @@
 //! onyx-core
 pub mod changes;
 pub mod device;
+pub mod icon;
+pub mod migrate;
 pub mod model;
 pub mod order_key;
+pub mod profiles;
 mod repair;
 pub mod shortcuts;
 pub mod swift_codable;

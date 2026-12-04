@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use onyx_core::device::{DeviceFile, DeviceState};
+use onyx_core::migrate::{migrate_device, migrate_structure};
 use onyx_core::model::{FORMAT_VERSION, Item, Parent, SCHEMA_VERSION, StructureFile};
 use onyx_core::swift_codable::{Date, now};
 use onyx_core::tree::TabTree;
@@ -108,9 +109,9 @@ impl TabStore {
         if let Some(pair) = decode_pair(&dir.join("structure.json"), &dir.join("device.json")) {
             let mut loaded = finish(pair, LoadOutcome::Loaded, now);
             if let Some(schema) = loaded.migrated_from {
-                // Keep the Nook-shaped files apart from the daily backups, which would be
+                // Keep the old-schema files apart from the daily backups, which would be
                 // overwritten with migrated data.
-                if let Err(e) = backups::copy_into(dir, "pre-migrate-v0") {
+                if let Err(e) = backups::copy_into(dir, &format!("pre-migrate-v{schema}")) {
                     eprintln!("onyx-store: pre-migrate backup failed: {e}");
                 }
                 loaded.out.outcome = LoadOutcome::Migrated {
@@ -342,14 +343,15 @@ struct Pair {
 /// Both files must parse and structure must hold a live space. A missing `device.json` is a
 /// fresh device state; an unreadable one fails the pair.
 fn decode_pair(structure: &Path, device: &Path) -> Option<Pair> {
-    let file: StructureFile = serde_json::from_slice(&fs::read(structure).ok()?).ok()?;
+    let (file, structure_schema): (StructureFile, _) =
+        decode(&fs::read(structure).ok()?, migrate_structure)?;
     if !file.spaces.iter().any(|s| s.deleted_at.is_none()) {
         return None;
     }
     let (items, state, device_schema) = match fs::read(device) {
         Ok(bytes) => {
-            let f: DeviceFile = serde_json::from_slice(&bytes).ok()?;
-            (f.items, f.state, f.schema_version)
+            let (f, schema): (DeviceFile, _) = decode(&bytes, migrate_device)?;
+            (f.items, f.state, schema)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             (vec![], DeviceState::default(), None)
@@ -365,14 +367,29 @@ fn decode_pair(structure: &Path, device: &Path) -> Option<Pair> {
             items: all,
         },
         device: state,
-        structure_schema: file.schema_version,
+        structure_schema,
         device_schema,
     })
 }
 
+/// Parses a file, migrating an older schema first. Returns the schema the file was written
+/// with (`None` for Nook's files, which have none).
+fn decode<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    migrate: fn(serde_json::Value, u32) -> serde_json::Value,
+) -> Option<(T, Option<u32>)> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let schema = value
+        .get("schemaVersion")
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|v| u32::try_from(v).ok());
+    let value = migrate(value, schema.unwrap_or(0));
+    Some((serde_json::from_value(value).ok()?, schema))
+}
+
 struct Finished {
     out: Loaded,
-    /// `Some(0)` when the structure file had no `schemaVersion`.
+    /// The older schema the structure file was written with (0 for Nook's files).
     migrated_from: Option<u32>,
 }
 
@@ -390,7 +407,8 @@ fn finish(pair: Pair, outcome: LoadOutcome, now: Date) -> Finished {
         tree.repair(now);
     }
     Finished {
-        migrated_from: (pair.structure_schema.is_none()).then_some(0),
+        migrated_from: Some(pair.structure_schema.unwrap_or(0))
+            .filter(|&v| !read_only && v < SCHEMA_VERSION),
         out: Loaded {
             tree,
             device,
@@ -430,6 +448,7 @@ mod tests {
                 modified_at: 0.0,
                 deleted_at: None,
                 live: None,
+                origin_space: None,
             });
         }
         tree
@@ -516,9 +535,29 @@ mod tests {
     }
 
     #[test]
+    fn v1_file_is_migrated_with_pre_migrate_v1_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(1));
+        let s = store(&dir);
+        let loaded = s.load(0.0);
+        assert_eq!(loaded.outcome, LoadOutcome::Migrated { from_schema: 1 });
+        assert!(!loaded.read_only);
+        let backup = backups::backups_dir(dir.path()).join("pre-migrate-v1");
+        let saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(backup.join("structure.json")).unwrap()).unwrap();
+        assert_eq!(saved["schemaVersion"], 1);
+        assert!(backup.join("device.json").exists());
+        save_now(&s, &loaded.tree);
+        let written: serde_json::Value =
+            serde_json::from_slice(&fs::read(dir.path().join("structure.json")).unwrap()).unwrap();
+        assert_eq!(written["schemaVersion"], 2);
+        assert_eq!(store(&dir).load(0.0).outcome, LoadOutcome::Loaded);
+    }
+
+    #[test]
     fn newer_schema_is_read_only_and_refuses_save() {
         let dir = tempfile::tempdir().unwrap();
-        write_nook_files(dir.path(), Some(2));
+        write_nook_files(dir.path(), Some(3));
         let before = fs::read(dir.path().join("structure.json")).unwrap();
         let s = store(&dir);
         let loaded = s.load(0.0);

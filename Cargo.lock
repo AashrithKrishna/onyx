@@ -1165,6 +1165,7 @@ name = "onyx-store"
 version = "0.0.1"
 dependencies = [
  "onyx-core",
+ "serde",
  "serde_json",
  "tempfile",
  "url",

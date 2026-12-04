@@ -173,6 +173,7 @@ mod tests {
                     modified_at: 0.0,
                     deleted_at: None,
                     live: None,
+                    origin_space: None,
                 }],
                 section: Parent::Tabs { space_id },
                 closed_at: f64::from(i),

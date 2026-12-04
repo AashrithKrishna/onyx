@@ -138,3 +138,21 @@ fn writes_uppercase_uuids_and_schema_version() {
     assert!(encoded.contains("AAAAAAAA-0000-4000-8000-000000000003"));
     assert!(!encoded.contains("aaaaaaaa-"));
 }
+
+#[test]
+fn nook_fixture_decodes_without_profile_icon() {
+    let file: StructureFile = serde_json::from_str(STRUCTURE).unwrap();
+    assert!(file.spaces.iter().all(|s| s.profile_icon.is_none()));
+    let encoded = serde_json::to_string(&file).unwrap();
+    assert!(!encoded.contains("profileIcon"));
+}
+
+#[test]
+fn profile_icon_round_trips() {
+    let mut file: StructureFile = serde_json::from_str(STRUCTURE).unwrap();
+    file.spaces[0].profile_icon = Some("image:0F0F0F0F-0000-4000-8000-000000000001".into());
+    let encoded = serde_json::to_string(&file).unwrap();
+    assert!(encoded.contains("\"profileIcon\":\"image:0F0F0F0F-0000-4000-8000-000000000001\""));
+    let back: StructureFile = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(back, file);
+}

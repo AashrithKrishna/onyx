@@ -1,0 +1,33 @@
+{
+  "formatVersion" : 2,
+  "schemaVersion" : 1,
+  "spaces" : [
+    {
+      "accentHex" : "#5B8DEF",
+      "icon" : "star",
+      "id" : "33333333-3333-4333-8333-333333333333",
+      "modifiedAt" : 817204415.5,
+      "name" : "Synthetic",
+      "order" : "V"
+    },
+    {
+      "accentHex" : "#E0A030",
+      "dataStoreID" : "33333333-3333-4333-8333-333333333333",
+      "icon" : "",
+      "id" : "44444444-4444-4444-8444-444444444444",
+      "modifiedAt" : 817204415.5,
+      "name" : "Shared",
+      "order" : "k",
+      "profileName" : "Example profile"
+    }
+  ],
+  "items" : [
+    {
+      "id" : "BBBBBBBB-0000-4000-8000-000000000001",
+      "kind" : { "tab" : { "pageTitle" : "Example Domain", "url" : "https:\/\/example.com\/" } },
+      "modifiedAt" : 817204000.25,
+      "order" : "V",
+      "parent" : { "pinned" : { "spaceID" : "33333333-3333-4333-8333-333333333333" } }
+    }
+  ]
+}
