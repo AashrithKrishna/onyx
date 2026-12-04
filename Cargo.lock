@@ -280,6 +280,7 @@ dependencies = [
  "bitflags",
  "block2",
  "objc2",
+ "objc2-core-foundation",
  "objc2-foundation",
 ]
 
@@ -375,6 +376,20 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "onyx-app-mac"
 version = "0.0.1"
+dependencies = [
+ "dispatch2",
+ "libc",
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "onyx-core",
+ "onyx-engine",
+ "onyx-engine-webkit",
+ "onyx-settings",
+ "serde_json",
+ "tempfile",
+ "url",
+]
 
 [[package]]
 name = "onyx-core"

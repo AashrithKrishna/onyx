@@ -10,6 +10,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
     NSError, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey,
+    ns_string,
 };
 use objc2_web_kit::{WKNavigation, WKNavigationDelegate, WKWebView};
 use onyx_engine::PageEvent;
@@ -121,6 +122,10 @@ impl NavigationDelegate {
         // A navigation superseded by another one is not a failure the user should see.
         // SAFETY: NSURLErrorDomain is an immutable extern static.
         if error.code() == NSURLErrorCancelled && &*error.domain() == unsafe { NSURLErrorDomain } {
+            return;
+        }
+        // "Frame load interrupted" (102): the response became a download or another policy took over.
+        if error.code() == 102 && &*error.domain() == ns_string!("WebKitErrorDomain") {
             return;
         }
         // SAFETY: reading an immutable extern static and the userInfo dictionary.
