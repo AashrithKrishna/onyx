@@ -363,6 +363,7 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     }
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
+    item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
     // Items other features add (the theme editor's "Edit theme…").
     if let Some(cx) = crate::context::context() {
         for f in crate::features::FEATURES {
@@ -427,6 +428,17 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
 }
 
 // MARK: - Commands
+
+/// "Unload space": every tab of `space` (pinned tabs, favourites and folders' tabs too), except
+/// `shown`, which stays so the page area never goes blank.
+fn tabs_to_unload(tree: &onyx_core::tree::TabTree, space: Uuid, shown: Option<Uuid>) -> Vec<Uuid> {
+    tree.items
+        .iter()
+        .filter(|i| i.deleted_at.is_none() && !i.is_folder() && Some(i.id) != shown)
+        .filter(|i| tree.space_id_of(i.id) == Some(space))
+        .map(|i| i.id)
+        .collect()
+}
 
 fn uuid(s: Option<&str>) -> Option<Uuid> {
     s.and_then(|s| Uuid::parse_str(s).ok())
@@ -497,6 +509,13 @@ pub fn run(cmd: &str) {
             ask_text(&b, "New profile with separate logins", "", "Create", Box::new(move |n| {
                 report("make a profile", c.borrow_mut().set_profile(space, None, Some(&n)));
             }));
+        }
+        ("unload-space", Some(id)) => {
+            let ids = {
+                let c = ctl.borrow();
+                tabs_to_unload(c.tree(), id, c.selected())
+            };
+            b.sleep(ids);
         }
         ("delete-space", Some(id)) => report("delete the space", ctl.borrow_mut().delete_space(id)),
         ("rename-profile", Some(store)) => {
@@ -829,7 +848,35 @@ impl DropView {
 
 #[cfg(test)]
 mod tests {
-    use super::space_label;
+    use super::{space_label, tabs_to_unload};
+    use onyx_browser::Controller;
+    use onyx_core::model::{Parent, SidebarSection};
+    use onyx_core::swift_codable::now;
+    use url::Url;
+
+    #[test]
+    fn unload_space_takes_every_tab_of_that_space_but_the_shown_one() {
+        let mut c = Controller::new_private(now());
+        let a = c.current_space();
+        let tab = |c: &mut Controller, n: u8| {
+            let url = Url::parse(&format!("https://example.com/{n}")).unwrap();
+            c.new_tab(url, "", SidebarSection::Tabs).unwrap();
+            c.selected().unwrap()
+        };
+        let folder = c.create_folder("F", Parent::Tabs { space_id: a }).unwrap();
+        let in_folder = tab(&mut c, 1);
+        c.move_item(in_folder, Parent::Folder { item_id: folder }, None).unwrap();
+        let pinned = tab(&mut c, 2);
+        c.move_item(pinned, Parent::Pinned { space_id: a }, None).unwrap();
+        let shown = tab(&mut c, 3);
+        let b = c.new_space("B", "", "#112233", false).unwrap();
+        let mut got = tabs_to_unload(c.tree(), a, Some(shown));
+        got.sort();
+        let mut want = vec![in_folder, pinned];
+        want.sort();
+        assert_eq!(got, want);
+        assert!(tabs_to_unload(c.tree(), b, None).is_empty());
+    }
 
     #[test]
     fn space_label_reads_position() {
