@@ -53,6 +53,7 @@ pub fn summarize(samples: &[Vec<Proc>]) -> Summary {
     }
 }
 
+// `visible` is recorded as scenario metadata only: `open` cannot control how many tabs are on screen.
 struct Opts {
     app: PathBuf,
     urls: Option<PathBuf>,
@@ -131,16 +132,17 @@ fn has_window(pid: i32) -> bool {
     })
 }
 
-fn quit(bundle_id: &str, exe: &str) {
+fn quit(bundle_id: &str, exe: &str) -> Result<()> {
     let _ = Command::new("osascript")
         .args(["-e", &format!("quit app id \"{bundle_id}\"")])
         .status();
     for _ in 0..100 {
         if pid_of(exe).is_none() {
-            return;
+            return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    bail!("{exe} did not quit within 10 s")
 }
 
 fn purge() -> bool {
@@ -194,7 +196,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut runs = vec![];
     for n in 0..o.runs {
         eprintln!("run {}/{}", n + 1, o.runs);
-        quit(&bundle_id, &exe);
+        quit(&bundle_id, &exe)?;
         if o.cold && !purge() {
             eprintln!("warning: sudo purge unavailable; recording cold=false");
             cold = false;
@@ -258,7 +260,7 @@ pub fn run(args: &[String]) -> Result<()> {
             summary,
         });
     }
-    quit(&bundle_id, &exe);
+    quit(&bundle_id, &exe)?;
 
     let per_run: Vec<Vec<Proc>> = runs
         .iter()
@@ -282,7 +284,12 @@ pub fn run(args: &[String]) -> Result<()> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let scenario = format!("visible{}-idle{}s", o.visible, o.idle_secs);
+    let scenario = format!(
+        "visible{}-idle{}s{}",
+        o.visible,
+        o.idle_secs,
+        if cold { "-cold" } else { "" }
+    );
     let dir = crate::bundle::root().join("bench/results");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join(format!("{}-{name}-{scenario}.json", today()));

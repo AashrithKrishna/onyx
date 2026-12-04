@@ -37,13 +37,13 @@ fn name_of(pid: i32) -> String {
 }
 
 fn all_pids() -> Vec<i32> {
-    // SAFETY: a null buffer with size 0 asks for the byte count needed.
-    let bytes = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if bytes <= 0 {
+    // SAFETY: a null buffer with size 0 asks for the number of pids (the call returns a count, not bytes).
+    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    if count <= 0 {
         return vec![];
     }
     // Headroom: processes can spawn between the two calls.
-    let mut pids = vec![0 as c_int; bytes as usize / size_of::<c_int>() + 64];
+    let mut pids = vec![0 as c_int; count as usize + 64];
     // SAFETY: the buffer is writable for the byte size we pass.
     let got = unsafe {
         libc::proc_listallpids(
@@ -51,7 +51,7 @@ fn all_pids() -> Vec<i32> {
             (pids.len() * size_of::<c_int>()) as c_int,
         )
     };
-    pids.truncate(got.max(0) as usize / size_of::<c_int>());
+    pids.truncate(got.max(0) as usize);
     pids.retain(|&p| p > 0);
     pids
 }
