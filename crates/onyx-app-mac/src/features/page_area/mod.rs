@@ -309,6 +309,14 @@ impl Browser {
                     private::warm_initial_process(page.web_view());
                 }
             }
+            // Until the security feature draws its interstitial (step 7, Task 13).
+            PageEvent::CertificateError { url, .. } => self.handle(
+                id,
+                PageEvent::LoadFailed {
+                    url: Some(url),
+                    reason: "This site's certificate isn't trusted.".to_owned(),
+                },
+            ),
             PageEvent::LoadFailed { url, reason } => {
                 let failure = Some((url, reason));
                 self.pages.borrow_mut().set_failure(id, failure.clone());

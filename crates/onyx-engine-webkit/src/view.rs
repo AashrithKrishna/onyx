@@ -17,7 +17,9 @@ use objc2_web_kit::{
     WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
-use onyx_engine::{PageEvent, PageView};
+use onyx_engine::{PageEvent, PageHost, PageView};
+
+use crate::blocking::RuleLists;
 
 use crate::delegate::{NavigationDelegate, OBSERVED_KEYS, to_url};
 use crate::{image, private, script};
@@ -194,6 +196,11 @@ impl WebKitPage {
         }
     }
 
+    /// Puts this page under `lists`: they apply to every navigation it makes.
+    pub fn use_rule_lists(&self, lists: Rc<RuleLists>) {
+        self.delegate.set_rule_lists(lists);
+    }
+
     pub fn web_process_id(&self) -> Option<i32> {
         private::web_process_identifier(&self.view)
     }
@@ -235,6 +242,10 @@ impl PageView for WebKitPage {
 
     fn set_event_sink(&self, sink: Box<dyn Fn(PageEvent)>) {
         self.delegate.set_sink(Rc::from(sink));
+    }
+
+    fn set_host(&self, host: Rc<dyn PageHost>) {
+        self.delegate.set_host(host);
     }
 
     fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {
