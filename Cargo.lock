@@ -1187,6 +1187,8 @@ dependencies = [
 name = "onyx-settings"
 version = "0.0.1"
 dependencies = [
+ "onyx-browser",
+ "onyx-security",
  "serde",
  "serde_json",
 ]
