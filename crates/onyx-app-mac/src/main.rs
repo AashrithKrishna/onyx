@@ -1,6 +1,7 @@
 //! Onyx for macOS.
 
 mod app;
+mod pages;
 mod sidebar;
 mod single_instance;
 mod window;
