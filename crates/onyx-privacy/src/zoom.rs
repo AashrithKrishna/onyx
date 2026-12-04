@@ -86,6 +86,11 @@ impl ZoomStore {
         self.default = clamp(level);
     }
 
+    /// The level a reset goes back to (the `zoom.default` setting).
+    pub fn default_level(&self) -> f64 {
+        self.default
+    }
+
     /// The saved level for `host`, else the default.
     pub fn level(&self, host: &str) -> f64 {
         self.levels.get(&key(host)).copied().unwrap_or(self.default)

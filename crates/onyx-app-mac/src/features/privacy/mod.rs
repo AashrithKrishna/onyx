@@ -10,17 +10,23 @@
 pub mod cache_view;
 pub mod clear_ui;
 pub mod cookie_view;
+pub mod find_bar;
 pub mod menu;
 pub mod protections;
+pub mod zoom_popup;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use block2::RcBlock;
-use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSEventModifierFlags};
+use objc2::rc::Retained;
+use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSEvent, NSEventModifierFlags, NSEventType, NSView};
 use objc2_foundation::NSString;
+use onyx_engine::caps::{PageFind, PageZoom};
 use onyx_engine::{PageEvent, PageView};
+use onyx_privacy::zoom::ZoomStore;
+use zoom_popup::Change;
 use onyx_engine_webkit::WebKitPage;
 use onyx_privacy::clear::{ClearScope, StoreChoice};
 use onyx_privacy::https::HttpsFirst;
@@ -38,7 +44,7 @@ pub struct Privacy;
 pub static FEATURE: Privacy = Privacy;
 
 /// The settings keys this feature owns.
-#[allow(dead_code, reason = "read by find, zoom and the sign-in sheet (Tasks 6 and 7)")]
+#[allow(dead_code, reason = "read by the sign-in sheet (Task 7)")]
 pub struct Keys {
     pub https_first: Key<bool>,
     pub warn_http: Key<bool>,
@@ -110,9 +116,83 @@ fn keys() -> &'static Keys {
     KEYS.get().expect("privacy settings are registered before install")
 }
 
+/// One window's find bar and zoom button.
+pub struct WindowUi {
+    pub find: find_bar::FindUi,
+    pub zoom: zoom_popup::ZoomUi,
+}
+
 thread_local! {
+    static UI: RefCell<std::collections::HashMap<u64, Rc<WindowUi>>> = RefCell::default();
+    static ZOOM: RefCell<Option<ZoomStore>> = const { RefCell::new(None) };
     static HTTPS: Shared = Rc::new(RefCell::new(HttpsFirst::new(true, false)));
     static CONTRIBUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` with window `id`'s UI, if it has one.
+pub(crate) fn with_ui(id: u64, f: impl FnOnce(&Rc<WindowUi>)) {
+    let ui = UI.with(|u| u.borrow().get(&id).cloned());
+    if let Some(ui) = ui {
+        f(&ui);
+    }
+}
+
+fn ui_for(cx: &AppContext) -> Option<Rc<WindowUi>> {
+    let id = browser_for(cx)?.id;
+    UI.with(|u| u.borrow().get(&id).cloned())
+}
+
+/// Window `id`'s shown page as a find target.
+pub(crate) fn shown_page_of(id: u64) -> Option<Rc<dyn PageFind>> {
+    let page = crate::features::window::find(id)?.shown_page()?;
+    Some(page)
+}
+
+/// Runs `f` on the zoom store (opened at install).
+fn with_zoom<T>(f: impl FnOnce(&mut ZoomStore) -> T) -> Option<T> {
+    ZOOM.with(|z| z.borrow_mut().as_mut().map(f))
+}
+
+fn is_private(cx: &AppContext) -> bool {
+    cx.controller.borrow().is_private()
+}
+
+/// Puts the saved zoom level on `page` for its current address and refreshes the button.
+fn apply_zoom(cx: &AppContext, tab: Uuid, page: &WebKitPage) {
+    let Some(host) = page.current_url().and_then(|u| u.host_str().map(str::to_owned)) else { return };
+    let private = is_private(cx);
+    let Some((level, default)) = with_zoom(|z| (zoom_popup::apply_saved(z, page, &host, private), z.default_level())) else {
+        return;
+    };
+    if cx.controller.borrow().selected() == Some(tab) {
+        with_ui(browser_for(cx).map_or(0, |b| b.id), |ui| ui.zoom.refresh(level, default));
+    }
+}
+
+fn zoom_action(cx: &AppContext, change: Change) {
+    let (Some(page), Some(ui)) = (shown_page(cx), ui_for(cx)) else { return };
+    let Some(host) = page.current_url().and_then(|u| u.host_str().map(str::to_owned)) else { return };
+    let private = is_private(cx);
+    let done = with_zoom(|z| (zoom_popup::change_zoom(z, &*page, &host, change, private), z.default_level()));
+    if let Some((level, default)) = done {
+        ui.zoom.refresh(level, default);
+    }
+}
+
+fn find_action(cx: &AppContext, action: &str) {
+    let Some(ui) = ui_for(cx) else { return };
+    let page = shown_page(cx);
+    if action == find_bar::FIND_CLOSE {
+        ui.find.close(page.as_deref().map(|p| p as &dyn PageFind));
+        return;
+    }
+    let (Some(page), Some(tab)) = (page, cx.controller.borrow().selected()) else { return };
+    if ui.find.is_open() && action != find_bar::FIND {
+        let target: Rc<dyn PageFind> = page;
+        ui.find.step(action == find_bar::FIND_PREVIOUS, target, ui.clone());
+    } else {
+        ui.find.open(tab);
+    }
 }
 
 fn https() -> Shared {
@@ -185,6 +265,15 @@ impl Feature for Privacy {
 
     fn install(&self, cx: &AppContext) {
         refresh_options(cx);
+        ZOOM.with(|z| {
+            let mut z = z.borrow_mut();
+            let store = z.get_or_insert_with(|| ZoomStore::open(&cx.data_dir.join("zoom.json")));
+            store.set_default(cx.settings.borrow().get(&keys().zoom_default));
+        });
+        if let Some(b) = browser_for(cx) {
+            let ui = WindowUi { find: find_bar::FindUi::new(cx, b.id), zoom: zoom_popup::ZoomUi::new(cx.mtm, b.id) };
+            UI.with(|u| u.borrow_mut().insert(b.id, Rc::new(ui)));
+        }
         // The Settings window is one per app: contribute the tables once.
         if !CONTRIBUTED.with(|c| c.replace(true)) {
             use crate::features::settings_ui::contribute;
@@ -193,20 +282,99 @@ impl Feature for Privacy {
         }
     }
 
+    fn overlays(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
+        ui_for(cx).map(|ui| vec![Retained::into_super(ui.find.container.clone())]).unwrap_or_default()
+    }
+
+    fn toolbar_items(&self, cx: &AppContext) -> Vec<(&'static str, Retained<NSView>)> {
+        ui_for(cx)
+            .map(|ui| vec![("onyx.zoom", Retained::into_super(Retained::into_super(ui.zoom.button.clone())))])
+            .unwrap_or_default()
+    }
+
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
-        menu::menu_spec()
-            .into_iter()
-            .map(|s| MenuItem {
-                menu: menu::MENU,
-                title: s.title.to_owned(),
-                key: String::new(),
-                modifiers: NSEventModifierFlags::empty(),
-                action: s.action,
+        let cmd = NSEventModifierFlags::Command;
+        let mut items: Vec<MenuItem> = find_bar::SHORTCUTS
+            .iter()
+            .map(|&(action, title, key, shift)| MenuItem {
+                menu: "Edit",
+                title: title.to_owned(),
+                key: key.to_owned(),
+                modifiers: if shift { cmd | NSEventModifierFlags::Shift } else { cmd },
+                action,
             })
-            .collect()
+            .collect();
+        items.extend(zoom_popup::SHORTCUTS.iter().map(|&(action, title, key)| MenuItem {
+            menu: "View",
+            title: title.to_owned(),
+            key: key.to_owned(),
+            modifiers: cmd,
+            action,
+        }));
+        items.extend(menu::menu_spec().into_iter().map(|s| MenuItem {
+            menu: menu::MENU,
+            title: s.title.to_owned(),
+            key: String::new(),
+            modifiers: NSEventModifierFlags::empty(),
+            action: s.action,
+        }));
+        items
+    }
+
+    fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
+        // Esc closes the find bar even when the page, not the bar's field, has focus.
+        const ESC: u16 = 53;
+        let is_esc = event.r#type() == NSEventType::KeyDown && event.keyCode() == ESC;
+        let open = is_esc && ui_for(cx).is_some_and(|ui| ui.find.is_open());
+        let ours = open && event.window(cx.mtm).is_some_and(|w| std::ptr::eq(&*w, &*cx.window));
+        if ours {
+            crate::features::dispatch_action(cx, find_bar::FIND_CLOSE);
+        }
+        ours
+    }
+
+    fn on_controller_event(&self, cx: &AppContext, event: &onyx_browser::Event) {
+        let onyx_browser::Event::SelectionChanged(selected) = event else { return };
+        let Some(ui) = ui_for(cx) else { return };
+        if ui.find.session.borrow_mut().on_tab_changed(*selected) {
+            ui.find.hide();
+        }
+        if let Some(p) = shown_page(cx) {
+            let default = with_zoom(|z| z.default_level()).unwrap_or(1.0);
+            ui.zoom.refresh(p.zoom(), default);
+        }
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action == "settings.changed:zoom.default" {
+            let d = cx.settings.borrow().get(&keys().zoom_default);
+            with_zoom(|z| z.set_default(d));
+            return false;
+        }
+        match action {
+            find_bar::FIND | find_bar::FIND_NEXT | find_bar::FIND_PREVIOUS | find_bar::FIND_CLOSE => {
+                find_action(cx, action);
+                return true;
+            }
+            zoom_popup::ZOOM_IN | zoom_popup::ZOOM_OUT | zoom_popup::ZOOM_RESET => {
+                zoom_action(
+                    cx,
+                    match action {
+                        zoom_popup::ZOOM_IN => Change::In,
+                        zoom_popup::ZOOM_OUT => Change::Out,
+                        _ => Change::Reset,
+                    },
+                );
+                return true;
+            }
+            zoom_popup::ZOOM_POPOVER => {
+                if let Some(ui) = ui_for(cx) {
+                    ui.zoom.toggle_popover();
+                }
+                return true;
+            }
+            _ => {}
+        }
         if action.starts_with("settings.changed:privacy.") {
             refresh_options(cx);
             apply_fingerprint_everywhere(cx);
@@ -274,6 +442,16 @@ impl Feature for Privacy {
             PageEvent::LoadFailed { url: Some(failed), .. } => {
                 if let Some(page) = page_of(cx, tab) {
                     protections::fallback_on_failure(&https(), failed, &mut |u| page.load(u));
+                }
+            }
+            PageEvent::UrlChanged(_) => {
+                if let Some(page) = page_of(cx, tab) {
+                    apply_zoom(cx, tab, &page);
+                }
+                if let Some(ui) = ui_for(cx)
+                    && ui.find.session.borrow_mut().on_navigation(tab)
+                {
+                    ui.find.hide();
                 }
             }
             PageEvent::LoadFinished => {
