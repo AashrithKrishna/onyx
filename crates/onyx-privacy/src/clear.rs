@@ -218,7 +218,14 @@ pub struct Confirm {
     pub button: String,
 }
 
-pub fn confirmation(req: &ClearRequest, site: Option<&str>, profile: &str) -> Confirm {
+/// The confirmation for a clear. A site scope clears the whole registrable domain, so the text
+/// says so: "google.com, including mail.google.com" when the page is on a subdomain (`host`).
+pub fn confirmation(
+    req: &ClearRequest,
+    site: Option<&str>,
+    host: Option<&str>,
+    profile: &str,
+) -> Confirm {
     let site = req.scope.site().or(site);
     let what = match &req.scope {
         ClearScope::Cookies(CookieScope::ThisSite(_)) => "cookies".to_owned(),
@@ -245,10 +252,13 @@ pub fn confirmation(req: &ClearRequest, site: Option<&str>, profile: &str) -> Co
         ClearScope::PrivacyCleanup => "expired and high-risk cookies and cached files".into(),
     };
     let (what, title_what) = match site {
-        Some(s) if req.scope.site().is_some() => (
-            format!("{what} for {s} and its subdomains"),
-            format!("{what} for {s}"),
-        ),
+        Some(s) if req.scope.site().is_some() => {
+            let covers = match host {
+                Some(h) if !h.eq_ignore_ascii_case(s) => format!("{s}, including {h}"),
+                _ => format!("{s}, including all its subdomains"),
+            };
+            (format!("{what} for {covers}"), format!("{what} for {s}"))
+        }
         _ => (what.clone(), what),
     };
     let where_ = match (&req.scope, req.store) {
@@ -380,9 +390,15 @@ mod tests {
             scope: ClearScope::Cookies(CookieScope::ThisSite("example.com".into())),
             store: StoreChoice::CurrentProfile,
         };
-        let c = confirmation(&r, None, "Personal");
+        let c = confirmation(&r, None, None, "Personal");
         assert_eq!(c.title, "Clear cookies for example.com?");
         assert!(c.detail.contains("example.com") && c.detail.contains("Personal"));
+        assert!(
+            c.detail
+                .contains("example.com, including all its subdomains")
+        );
+        let c = confirmation(&r, None, Some("mail.example.com"), "Personal");
+        assert!(c.detail.contains("example.com, including mail.example.com"));
         assert!(c.detail.contains("can't undo"));
         assert_eq!(c.button, "Clear");
     }
@@ -394,7 +410,7 @@ mod tests {
                 scope,
                 store: StoreChoice::EveryProfile,
             };
-            let c = confirmation(&r, None, "Personal");
+            let c = confirmation(&r, None, None, "Personal");
             assert!(c.detail.contains("sign you out") && c.detail.contains("every profile"));
         }
     }
