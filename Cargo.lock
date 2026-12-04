@@ -1057,6 +1057,8 @@ dependencies = [
  "onyx-engine",
  "onyx-engine-webkit",
  "onyx-history",
+ "onyx-importers",
+ "onyx-onboarding",
  "onyx-settings",
  "onyx-store",
  "serde",
