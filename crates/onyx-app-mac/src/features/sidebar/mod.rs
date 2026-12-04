@@ -726,7 +726,12 @@ impl Source {
         image.setContentTintColor(Some(&color(Tone::Ink2)));
         image.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(16.0, 16.0)));
         let text = NSTextField::labelWithString(&NSString::from_str(&row_title(item)), mtm);
-        text.setFont(Some(&self.ivars().font));
+        crate::context::Typography.set_role_font(
+            &text,
+            onyx_core::fonts::Role::TabTitle,
+            ROW_SIZE,
+            false,
+        );
         text.setTextColor(Some(&color(Tone::Ink)));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         // Long titles truncate instead of widening the sidebar.
