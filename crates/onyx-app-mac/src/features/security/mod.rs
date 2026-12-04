@@ -1,7 +1,11 @@
 //! Step 7: ad blocker wiring and the security surface.
 //! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-7.md`.
-//!
-//! Stub: build this step here, inside `features/security/` only (see `features/mod.rs`).
+
+#![allow(dead_code, reason = "the views are wired up in the next commit")]
+
+pub mod interstitial;
+pub mod prompts;
+pub mod site_settings;
 
 use crate::context::AppContext;
 use crate::features::Feature;
