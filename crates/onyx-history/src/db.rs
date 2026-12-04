@@ -19,6 +19,15 @@ pub struct Visit<'a> {
     pub at: i64,
 }
 
+/// A history entry read from another browser.
+pub struct ImportedVisit<'a> {
+    pub url: &'a str,
+    pub title: &'a str,
+    pub visit_count: u32,
+    /// Unix seconds.
+    pub last_visit: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryRow {
     pub id: i64,
@@ -107,6 +116,57 @@ impl HistoryDb {
                     v.title
                 };
                 up.execute(params![self.profile, v.url, title, v.at, v.title])?;
+                stored += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(stored)
+    }
+
+    /// Merges another browser's history: one row per URL, keeping the higher visit count, the
+    /// earlier first visit and the later last visit, so importing twice changes nothing. Skips
+    /// non-web URLs and rows older than `retention_days` before `now`. One transaction; never
+    /// touches page text or the learner. Returns how many rows it stored.
+    pub fn import_history(
+        &mut self,
+        rows: &[ImportedVisit],
+        now: i64,
+        retention_days: i64,
+    ) -> Result<usize> {
+        let cutoff = now - retention_days * DAY;
+        let tx = self.conn.transaction()?;
+        let mut stored = 0;
+        {
+            let mut up = tx.prepare_cached(
+                "INSERT INTO history(profile,url,title,visit_count,first_visit,last_visit) VALUES(?1,?2,?3,?4,?5,?5)
+                 ON CONFLICT(profile,url) DO UPDATE SET
+                   visit_count = MAX(visit_count, excluded.visit_count),
+                   first_visit = MIN(first_visit, excluded.first_visit),
+                   title = CASE WHEN title = '' THEN excluded.title ELSE title END,
+                   last_visit = MAX(last_visit, excluded.last_visit)",
+            )?;
+            for v in rows {
+                if v.last_visit < cutoff {
+                    continue;
+                }
+                let Ok(u) = url::Url::parse(v.url) else {
+                    continue;
+                };
+                if !matches!(u.scheme(), "http" | "https") {
+                    continue;
+                }
+                let title = if v.title.is_empty() {
+                    u.host_str().unwrap_or("Unknown")
+                } else {
+                    v.title
+                };
+                up.execute(params![
+                    self.profile,
+                    v.url,
+                    title,
+                    v.visit_count.max(1),
+                    v.last_visit
+                ])?;
                 stored += 1;
             }
         }
@@ -537,5 +597,109 @@ pub(crate) mod tests {
         ));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    fn iv(url: &str, visit_count: u32, last_visit: i64) -> ImportedVisit<'_> {
+        ImportedVisit {
+            url,
+            title: "",
+            visit_count,
+            last_visit,
+        }
+    }
+
+    fn visits(d: &HistoryDb, url: &str) -> (u32, i64, i64) {
+        d.conn
+            .query_row(
+                "SELECT visit_count, first_visit, last_visit FROM history WHERE url=?1",
+                [url],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    #[test]
+    fn import_history_is_idempotent() {
+        let mut d = db();
+        let rows = [
+            iv("https://example.com/a", 5, NOW - 10),
+            iv("https://example.com/b", 0, NOW - 20),
+        ];
+        assert_eq!(d.import_history(&rows, NOW, 100).unwrap(), 2);
+        d.import_history(&rows, NOW, 100).unwrap();
+        assert_eq!(d.count("history"), 2);
+        assert_eq!(visits(&d, "https://example.com/a"), (5, NOW - 10, NOW - 10));
+        assert_eq!(visits(&d, "https://example.com/b").0, 1);
+    }
+
+    #[test]
+    fn import_history_does_not_lower_real_visits() {
+        let mut d = db();
+        for k in 0..9 {
+            d.record_visit(&v("https://example.com/", "Ex", NOW - 100 + k), false)
+                .unwrap();
+        }
+        d.import_history(&[iv("https://example.com/", 4, NOW - 1000)], NOW, 100)
+            .unwrap();
+        assert_eq!(
+            visits(&d, "https://example.com/"),
+            (9, NOW - 1000, NOW - 92)
+        );
+    }
+
+    #[test]
+    fn import_history_takes_imported_count_when_higher() {
+        let mut d = db();
+        d.record_visit(&v("https://example.com/", "Ex", NOW - 5), false)
+            .unwrap();
+        d.import_history(&[iv("https://example.com/", 40, NOW - 1)], NOW, 100)
+            .unwrap();
+        assert_eq!(visits(&d, "https://example.com/"), (40, NOW - 5, NOW - 1));
+    }
+
+    #[test]
+    fn import_history_respects_retention_and_scheme() {
+        let mut d = db();
+        let rows = [
+            iv("https://example.com/old", 3, NOW - 101 * DAY),
+            iv("file:///etc/passwd", 3, NOW),
+            iv("javascript:alert(1)", 3, NOW),
+            iv("not a url", 3, NOW),
+            iv("http://example.com/ok", 3, NOW - 99 * DAY),
+        ];
+        assert_eq!(d.import_history(&rows, NOW, 100).unwrap(), 1);
+        assert_eq!(d.count("history"), 1);
+    }
+
+    #[test]
+    fn import_history_keeps_page_text() {
+        let mut d = db();
+        d.record_visit(&v("https://example.com/", "Ex", NOW - 5), false)
+            .unwrap();
+        assert!(
+            d.record_page_text("https://example.com/", "Ex", "body words", NOW - 5, false)
+                .unwrap()
+        );
+        d.import_history(&[iv("https://example.com/", 7, NOW - 1)], NOW, 100)
+            .unwrap();
+        assert_eq!(d.count("pages"), 1);
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore)]
+    fn import_history_200k_rows_in_batches() {
+        let mut d = db();
+        let urls: Vec<String> = (0..200_000)
+            .map(|i| format!("https://example.com/{i}"))
+            .collect();
+        let rows: Vec<ImportedVisit> = urls.iter().map(|u| iv(u, 2, NOW - 10)).collect();
+        let t = std::time::Instant::now();
+        for chunk in rows.chunks(5_000) {
+            d.import_history(chunk, NOW, 100).unwrap();
+        }
+        assert!(t.elapsed().as_secs() < 10);
+        assert_eq!(d.count("history"), 200_000);
     }
 }

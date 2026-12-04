@@ -16,6 +16,8 @@ onyx-engine-webkit = { path = "../onyx-engine-webkit" }
 onyx-adblock = { path = "../onyx-adblock" }
 onyx-history = { path = "../onyx-history" }
 onyx-security = { path = "../onyx-security" }
+onyx-importers = { path = "../onyx-importers" }
+onyx-onboarding = { path = "../onyx-onboarding" }
 onyx-settings = { path = "../onyx-settings" }
 onyx-store = { path = "../onyx-store" }
 onyx-extensions-mac = { path = "../onyx-extensions-mac" }

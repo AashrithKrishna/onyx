@@ -48,20 +48,15 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         contents.join("Info.plist"),
     )
     .context("copying Info.plist")?;
-    std::fs::copy(
-        root.join("crates/onyx-app-mac/resources/Onyx.icns"),
-        contents.join("Resources/Onyx.icns"),
-    )
-    .context("copying app icon")?;
-    // The in-app icon styles (step 10), one PNG per finish.
-    let icons = contents.join("Resources/icons");
-    std::fs::create_dir_all(&icons)?;
-    for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources/icons"))? {
+    // Every other resource (the app icon, icon styles, the welcome tour), directories whole,
+    // so later steps add resources without editing this file.
+    for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources"))? {
         let path = entry?.path();
-        if path.extension().is_some_and(|e| e == "png") {
-            std::fs::copy(&path, icons.join(path.file_name().expect("a file")))
-                .context("copying icon styles")?;
+        let name = path.file_name().expect("an entry has a name");
+        if name == "Info.plist" || name.to_string_lossy().starts_with('.') {
+            continue;
         }
+        copy_tree(&path, &contents.join("Resources").join(name)).context("copying resources")?;
     }
 
     // Ad-hoc signature with hardened runtime; a stable self-signed identity replaces this in step 14.
@@ -84,6 +79,22 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     Ok(app)
 }
 
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let path = entry?.path();
+            let name = path.file_name().expect("an entry has a name");
+            if !name.to_string_lossy().starts_with('.') {
+                copy_tree(&path, &to.join(name))?;
+            }
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,6 +110,12 @@ mod tests {
         assert!(app.join("Contents/Resources").is_dir());
         assert!(app.join("Contents/Resources/Onyx.icns").is_file());
         assert!(app.join("Contents/Resources/icons/gold-onyx.png").is_file());
+        // bundle_copies_every_resource_directory
+        assert!(app.join("Contents/Resources/welcome/index.html").is_file());
+        assert!(
+            app.join("Contents/Resources/welcome/browsers/chrome.png")
+                .is_file()
+        );
         let plist: plist::Dictionary = plist::from_file(app.join("Contents/Info.plist")).unwrap();
         assert_eq!(
             plist.get("CFBundleIdentifier").and_then(|v| v.as_string()),

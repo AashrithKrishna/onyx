@@ -6,6 +6,7 @@ mod challenge;
 mod delegate;
 mod download;
 pub mod image;
+pub mod local_page;
 pub mod memory;
 mod policy;
 pub mod private;

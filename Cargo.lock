@@ -1098,6 +1098,8 @@ dependencies = [
  "onyx-engine-webkit",
  "onyx-extensions-mac",
  "onyx-history",
+ "onyx-importers",
+ "onyx-onboarding",
  "onyx-security",
  "onyx-settings",
  "onyx-store",
@@ -1159,7 +1161,10 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-web-kit",
+ "onyx-core",
  "onyx-engine",
+ "onyx-onboarding",
+ "percent-encoding",
  "serde_json",
  "tempfile",
  "url",
@@ -1228,6 +1233,25 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "onyx-onboarding"
+version = "0.0.1"
+dependencies = [
+ "onyx-browser",
+ "onyx-core",
+ "onyx-history",
+ "onyx-importers",
+ "onyx-settings",
+ "onyx-store",
+ "plist",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
  "url",
  "uuid",
 ]

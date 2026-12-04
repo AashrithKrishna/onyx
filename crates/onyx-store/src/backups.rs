@@ -7,6 +7,38 @@ use std::path::{Path, PathBuf};
 use onyx_core::swift_codable::{Date, to_unix};
 
 pub const BACKUP_DAYS: usize = 7;
+/// `pre-import-<unix seconds>` folders kept beyond the week-old ones.
+pub const PRE_IMPORT_KEEP: usize = 3;
+pub const PRE_IMPORT_PREFIX: &str = "pre-import-";
+const WEEK: i64 = 7 * 86_400;
+
+/// The folder an import backs up into before it writes.
+pub fn pre_import_name(unix_seconds: i64) -> String {
+    format!("{PRE_IMPORT_PREFIX}{unix_seconds}")
+}
+
+/// Removes `<prefix><unix seconds>` folders beyond the newest `keep`, except any made in the
+/// last seven days before `now_unix`. Folders whose suffix is not a number are left alone.
+pub fn prune_named(dir: &Path, prefix: &str, keep: usize, now_unix: i64) {
+    let Ok(read) = fs::read_dir(backups_dir(dir)) else {
+        return;
+    };
+    let mut stamped: Vec<(i64, PathBuf)> = read
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let t = name.strip_prefix(prefix)?.parse::<i64>().ok()?;
+            Some((t, e.path()))
+        })
+        .collect();
+    stamped.sort_by_key(|s| std::cmp::Reverse(s.0));
+    for (t, path) in stamped.into_iter().skip(keep) {
+        if now_unix - t >= WEEK {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
 pub const FILES: [&str; 2] = ["structure.json", "device.json"];
 
 pub fn backups_dir(dir: &Path) -> PathBuf {
@@ -106,6 +138,10 @@ fn prune(dir: &Path) {
     for old in dated.into_iter().skip(BACKUP_DAYS) {
         let _ = fs::remove_dir_all(old);
     }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    prune_named(dir, PRE_IMPORT_PREFIX, PRE_IMPORT_KEEP, now);
 }
 
 #[cfg(test)]
@@ -146,5 +182,69 @@ mod tests {
                 "pre-migrate-v0"
             ]
         );
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = folders(dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn pre_import_backup_survives_daily_prune() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("structure.json"), b"{}").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        copy_into(dir.path(), &pre_import_name(now)).unwrap();
+        for d in 1..=9 {
+            fs::create_dir_all(backups_dir(dir.path()).join(format!("2026-11-{d:02}"))).unwrap();
+        }
+        make(dir.path(), "2026-11-10").unwrap();
+        let n = names(dir.path());
+        assert!(n.contains(&pre_import_name(now)), "{n:?}");
+        assert!(
+            backups_dir(dir.path())
+                .join(pre_import_name(now))
+                .join("structure.json")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn pre_import_backups_keep_newest_three() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = 2_000_000_000;
+        let day = 86_400;
+        // Five old ones, plus one from yesterday.
+        for t in [
+            now - 50 * day,
+            now - 40 * day,
+            now - 30 * day,
+            now - 20 * day,
+            now - 10 * day,
+            now - day,
+        ] {
+            fs::create_dir_all(backups_dir(dir.path()).join(pre_import_name(t))).unwrap();
+        }
+        fs::create_dir_all(backups_dir(dir.path()).join("pre-import-notes")).unwrap();
+        prune_named(dir.path(), PRE_IMPORT_PREFIX, PRE_IMPORT_KEEP, now);
+        let mut want: Vec<String> = [now - day, now - 10 * day, now - 20 * day]
+            .iter()
+            .map(|t| pre_import_name(*t))
+            .collect();
+        want.push("pre-import-notes".into());
+        want.sort();
+        assert_eq!(names(dir.path()), want);
+        // A fourth one younger than a week is never deleted.
+        fs::create_dir_all(backups_dir(dir.path()).join(pre_import_name(now - 2 * day))).unwrap();
+        prune_named(dir.path(), PRE_IMPORT_PREFIX, PRE_IMPORT_KEEP, now);
+        assert!(names(dir.path()).contains(&pre_import_name(now - 2 * day)));
+        assert!(!names(dir.path()).contains(&pre_import_name(now - 20 * day)));
     }
 }
