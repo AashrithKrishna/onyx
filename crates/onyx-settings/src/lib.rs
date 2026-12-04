@@ -62,6 +62,27 @@ impl Registry {
         }
     }
 
+    /// The persisted form: an object of the values that have been set.
+    pub fn to_json(&self) -> Value {
+        Value::Object(
+            self.values
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), v.clone()))
+                .collect(),
+        )
+    }
+
+    /// Loads values saved by `to_json`. Unregistered keys are ignored; a value of the wrong type
+    /// is kept but `get` falls back to the default for it.
+    pub fn load_json(&mut self, json: &Value) {
+        let Some(map) = json.as_object() else { return };
+        for (name, value) in map {
+            if let Some((key, _)) = self.defaults.get_key_value(name.as_str()) {
+                self.values.insert(key, value.clone());
+            }
+        }
+    }
+
     /// Keys whose label or keywords contain `q` (case-insensitive), in registration order.
     pub fn search(&self, q: &str) -> Vec<&'static str> {
         let q = q.to_lowercase();
@@ -115,5 +136,22 @@ mod tests {
         r.register("a.b", 1u8, "Other", &[]);
         assert_eq!(r.search("type"), vec!["ui.font"]);
         assert_eq!(r.search("OTHER"), vec!["a.b"]);
+    }
+
+    #[test]
+    fn json_round_trip_and_unknown_keys() {
+        let mut r = Registry::default();
+        let k = r.register("ui.font", "Inter".to_string(), "Interface font", &[]);
+        r.set(&k, "Menlo".to_string());
+        let json = r.to_json();
+
+        let mut fresh = Registry::default();
+        let k2 = fresh.register("ui.font", "Inter".to_string(), "Interface font", &[]);
+        fresh.load_json(&json);
+        assert_eq!(fresh.get(&k2), "Menlo");
+
+        fresh.load_json(&serde_json::json!({"gone.key": 1, "ui.font": 7}));
+        assert_eq!(fresh.get(&k2), "Inter"); // wrong type falls back to the default
+        assert!(fresh.to_json().get("gone.key").is_none());
     }
 }
