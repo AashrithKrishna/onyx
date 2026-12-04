@@ -35,6 +35,7 @@ pub enum Event {
     LastTabClosed(Uuid),
 }
 
+pub mod live;
 pub mod sections;
 pub mod spaces;
 
@@ -314,6 +315,7 @@ impl Controller {
 
     /// Closes an item with everything under it.
     pub fn close(&mut self, item: Uuid) -> Result<(), TreeError> {
+        self.note_live_dismissal(item);
         let before = self.snapshot();
         let tabs_space = match self.tree.section_of(item) {
             Some(Parent::Tabs { space_id }) => Some(space_id),
