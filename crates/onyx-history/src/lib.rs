@@ -1,0 +1,36 @@
+//! Command-bar data for Onyx: history and page text in SQLite, ranking, the results
+//! learner, site search and the search-engine list. Pure Rust, no UI.
+
+pub mod autofill;
+pub mod db;
+pub mod engines;
+pub mod learner;
+pub mod page_text;
+pub mod ranker;
+pub mod site_search;
+pub mod suggest;
+pub mod url_utils;
+
+pub use autofill::HostStat;
+pub use db::{HistoryDb, HistoryRow, RETENTION_DAYS, Visit};
+pub use engines::{CustomEngine, EngineList, SearchEngine, fill_template};
+pub use learner::LearnerScores;
+pub use page_text::{PAGE_TEXT_CAP, PageMatch};
+pub use ranker::{
+    Candidate, Group, GroupKind, Limits, RankInput, Ranked, Ranker, Ranking, SiteSearchState,
+    Source, TopRow,
+};
+pub use site_search::{SiteSearchEntry, SiteSearchRegistry};
+pub use suggest::{Fetch, FetchError, UreqFetch};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("history database schema {found} is newer than this build understands ({supported})")]
+    SchemaTooNew { found: i32, supported: i32 },
+    #[error("io: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
