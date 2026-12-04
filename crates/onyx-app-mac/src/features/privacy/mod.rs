@@ -7,10 +7,14 @@
 //! Website data is cleared only when the user picks a menu item and confirms the alert; no
 //! code here lists, deletes or migrates data on its own.
 
+pub mod auth_sheet;
+pub mod blocked_page;
 pub mod cache_view;
 pub mod clear_ui;
 pub mod cookie_view;
+pub mod error_page;
 pub mod find_bar;
+pub mod keychain;
 pub mod menu;
 pub mod protections;
 pub mod zoom_popup;
@@ -44,12 +48,14 @@ pub struct Privacy;
 pub static FEATURE: Privacy = Privacy;
 
 /// The settings keys this feature owns.
-#[allow(dead_code, reason = "read by the sign-in sheet (Task 7)")]
 pub struct Keys {
     pub https_first: Key<bool>,
     pub warn_http: Key<bool>,
     pub fingerprint: Key<bool>,
     pub remember_basic_auth: Key<bool>,
+    // shortcut: WebKit's find API has no highlight-all switch, so nothing reads this yet; it
+    // is registered (Advanced page only) so a saved choice survives until it can apply.
+    #[allow(dead_code, reason = "WebKit has no highlight-all switch")]
     pub find_highlight_all: Key<bool>,
     pub zoom_default: Key<f64>,
 }
@@ -107,7 +113,7 @@ pub fn register(r: &mut Settings) -> Keys {
         },
     );
     r.describe("privacy.remember_basic_auth", switch(Tab::Privacy, "Sign-in sheets for sites that ask for a user name and password start with Remember ticked."));
-    r.describe("find.highlight_all", switch(Tab::Privacy, ""));
+    r.describe("find.highlight_all", Info { applied: false, ..switch(Tab::Privacy, "") });
     r.describe("zoom.default", Info { tab: Tab::Privacy, widget: Widget::Stepper { min: 0.5, max: 2.0, step: 0.1 }, help: "", applied: true });
     keys
 }
@@ -118,6 +124,8 @@ fn keys() -> &'static Keys {
 
 /// One window's find bar and zoom button.
 pub struct WindowUi {
+    pub error: error_page::ErrorUi,
+    pub blocked: blocked_page::BlockedUi,
     pub find: find_bar::FindUi,
     pub zoom: zoom_popup::ZoomUi,
 }
@@ -125,6 +133,8 @@ pub struct WindowUi {
 thread_local! {
     static UI: RefCell<std::collections::HashMap<u64, Rc<WindowUi>>> = RefCell::default();
     static ZOOM: RefCell<Option<ZoomStore>> = const { RefCell::new(None) };
+    static KEYCHAIN: Rc<keychain::KeychainStore> = Rc::new(keychain::KeychainStore::new());
+    static KEYCHAIN_WARNED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static HTTPS: Shared = Rc::new(RefCell::new(HttpsFirst::new(true, false)));
     static CONTRIBUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -176,6 +186,81 @@ fn zoom_action(cx: &AppContext, change: Change) {
     let done = with_zoom(|z| (zoom_popup::change_zoom(z, &*page, &host, change, private), z.default_level()));
     if let Some((level, default)) = done {
         ui.zoom.refresh(level, default);
+    }
+}
+
+/// The error and blocked pages' buttons.
+fn notice_action(cx: &AppContext, action: &str) -> Option<bool> {
+    let ui = ui_for(cx)?;
+    let selected = cx.controller.borrow().selected();
+    let page = shown_page(cx);
+    match action {
+        error_page::RETRY => {
+            let url = ui.error.failed_url(selected)?;
+            if let Some(t) = selected {
+                ui.error.store.borrow_mut().clear(t);
+            }
+            ui.error.refresh(selected);
+            page?.load(&url);
+        }
+        blocked_page::GO_BACK => {
+            if let Some(t) = selected {
+                ui.blocked.store.borrow_mut().remove(&t);
+            }
+            ui.blocked.refresh(selected);
+            let page = page?;
+            // SAFETY: property getter on the main thread.
+            if unsafe { page.web_view().canGoBack() } {
+                page.go_back();
+            } else if let Ok(blank) = Url::parse("about:blank") {
+                page.load(&blank);
+            }
+        }
+        blocked_page::ALLOW => {
+            let url = ui.blocked.blocked_url(selected)?;
+            if let Some(host) = url.host_str() {
+                crate::features::security::allow_site(cx, host);
+            }
+            if let Some(t) = selected {
+                ui.blocked.store.borrow_mut().remove(&t);
+            }
+            ui.blocked.refresh(selected);
+            page?.load(&url);
+        }
+        _ => return None,
+    }
+    Some(true)
+}
+
+/// A failed load: the blocked page for the ad blocker's stop, else the error page.
+fn show_failure(cx: &AppContext, tab: Uuid, url: Option<Url>, reason: &str) {
+    let (Some(ui), Some(page)) = (ui_for(cx), page_of(cx, tab)) else { return };
+    let Some((domain, code)) = page.last_load_error() else { return };
+    let attempted = url.clone().or_else(|| page.current_url());
+    let selected = cx.controller.borrow().selected();
+    if blocked_page::is_blocked(&domain, code) {
+        if let Some(u) = attempted {
+            ui.blocked.store.borrow_mut().insert(tab, u);
+            ui.blocked.refresh(selected);
+        }
+        return;
+    }
+    let attempted = attempted.or_else(|| Url::parse("about:blank").ok());
+    if let Some(a) = attempted
+        && ui.error.store.borrow_mut().record(tab, &domain, code, url, a, reason)
+    {
+        ui.error.refresh(selected);
+    }
+}
+
+/// A tab started or committed a load: its failure page goes away.
+fn clear_failure(cx: &AppContext, tab: Uuid) {
+    let Some(ui) = ui_for(cx) else { return };
+    let (a, b) = (ui.error.store.borrow_mut().clear(tab), ui.blocked.store.borrow_mut().remove(&tab).is_some());
+    if a || b {
+        let selected = cx.controller.borrow().selected();
+        ui.error.refresh(selected);
+        ui.blocked.refresh(selected);
     }
 }
 
@@ -271,7 +356,11 @@ impl Feature for Privacy {
             store.set_default(cx.settings.borrow().get(&keys().zoom_default));
         });
         if let Some(b) = browser_for(cx) {
-            let ui = WindowUi { find: find_bar::FindUi::new(cx, b.id), zoom: zoom_popup::ZoomUi::new(cx.mtm, b.id) };
+            let ui = WindowUi {
+                error: error_page::ErrorUi::new(cx, b.id),
+                blocked: blocked_page::BlockedUi::new(cx, b.id),
+                find: find_bar::FindUi::new(cx, b.id), zoom: zoom_popup::ZoomUi::new(cx.mtm, b.id),
+            };
             UI.with(|u| u.borrow_mut().insert(b.id, Rc::new(ui)));
         }
         // The Settings window is one per app: contribute the tables once.
@@ -283,7 +372,16 @@ impl Feature for Privacy {
     }
 
     fn overlays(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
-        ui_for(cx).map(|ui| vec![Retained::into_super(ui.find.container.clone())]).unwrap_or_default()
+        // Back to front: the error and blocked pages cover the page, the find bar floats over both.
+        ui_for(cx)
+            .map(|ui| {
+                vec![
+                    ui.error.notice.view.clone(),
+                    ui.blocked.notice.view.clone(),
+                    Retained::into_super(ui.find.container.clone()),
+                ]
+            })
+            .unwrap_or_default()
     }
 
     fn toolbar_items(&self, cx: &AppContext) -> Vec<(&'static str, Retained<NSView>)> {
@@ -339,6 +437,8 @@ impl Feature for Privacy {
         if ui.find.session.borrow_mut().on_tab_changed(*selected) {
             ui.find.hide();
         }
+        ui.error.refresh(*selected);
+        ui.blocked.refresh(*selected);
         if let Some(p) = shown_page(cx) {
             let default = with_zoom(|z| z.default_level()).unwrap_or(1.0);
             ui.zoom.refresh(p.zoom(), default);
@@ -350,6 +450,9 @@ impl Feature for Privacy {
             let d = cx.settings.borrow().get(&keys().zoom_default);
             with_zoom(|z| z.set_default(d));
             return false;
+        }
+        if let Some(handled) = notice_action(cx, action) {
+            return handled;
         }
         match action {
             find_bar::FIND | find_bar::FIND_NEXT | find_bar::FIND_PREVIOUS | find_bar::FIND_CLOSE => {
@@ -435,15 +538,50 @@ impl Feature for Privacy {
         };
         page.set_host(Rc::new(host));
         page.set_fingerprint_protection(cx.settings.borrow().get(&keys().fingerprint));
+        let private = is_private(cx);
+        page.set_auth_host(Rc::new(auth_sheet::SheetAuth {
+            window: window_id,
+            private,
+            // A profile's logins stay in that profile; a private window saves none at all.
+            profile: Box::new(move || {
+                crate::features::window::find(window_id)
+                    .filter(|_| !private)
+                    .map(|b| {
+                        let c = b.controller.borrow();
+                        let tree = c.tree();
+                        let space = tree.space_id_of(tab).unwrap_or_else(|| c.current_space());
+                        tree.store_of(space).unwrap_or(space)
+                    })
+                    .unwrap_or_default()
+            }),
+            remember_default: Box::new(|| {
+                crate::context::context().is_some_and(|cx| cx.settings.borrow().get(&keys().remember_basic_auth))
+            }),
+            store: KEYCHAIN.with(|k| k.clone()),
+            warn: Rc::new(move || {
+                // Once per run: a missing or locked Keychain would otherwise nag.
+                if !KEYCHAIN_WARNED.with(|w| w.replace(true))
+                    && let Some(b) = crate::features::window::find(window_id)
+                {
+                    b.toast("Couldn't save to Keychain.");
+                }
+            }),
+        }));
     }
 
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
         match event {
-            PageEvent::LoadFailed { url: Some(failed), .. } => {
-                if let Some(page) = page_of(cx, tab) {
-                    protections::fallback_on_failure(&https(), failed, &mut |u| page.load(u));
+            PageEvent::LoadFailed { url, reason } => {
+                let page = page_of(cx, tab);
+                let retried = match (&page, url) {
+                    (Some(page), Some(failed)) => protections::fallback_on_failure(&https(), failed, &mut |u| page.load(u)),
+                    _ => false,
+                };
+                if !retried {
+                    show_failure(cx, tab, url.clone(), reason);
                 }
             }
+            PageEvent::LoadStarted => clear_failure(cx, tab),
             PageEvent::UrlChanged(_) => {
                 if let Some(page) = page_of(cx, tab) {
                     apply_zoom(cx, tab, &page);
@@ -455,6 +593,7 @@ impl Feature for Privacy {
                 }
             }
             PageEvent::LoadFinished => {
+                clear_failure(cx, tab);
                 let host = page_of(cx, tab)
                     .and_then(|p| p.current_url())
                     .and_then(|u| u.host_str().map(str::to_owned));

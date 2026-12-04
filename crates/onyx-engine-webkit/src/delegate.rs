@@ -45,6 +45,8 @@ pub(crate) struct Ivars {
     fingerprint: Cell<bool>,
     /// The next main-frame navigation runs without it (the menu's one-shot reload).
     fingerprint_skip_once: Cell<bool>,
+    /// The error domain and code of the last failed load, for `WebKitPage::last_load_error`.
+    last_error: RefCell<Option<(String, i64)>>,
 }
 
 define_class!(
@@ -256,6 +258,10 @@ impl NavigationDelegate {
         &self.ivars().fingerprint_skip_once
     }
 
+    pub(crate) fn last_error(&self) -> Option<(String, i64)> {
+        self.ivars().last_error.borrow().clone()
+    }
+
     pub(crate) fn take_cert_failed(&self) -> Option<url::Url> {
         self.ivars().cert_failed.borrow_mut().take()
     }
@@ -278,6 +284,8 @@ impl NavigationDelegate {
         if error.code() == 102 && &*error.domain() == ns_string!("WebKitErrorDomain") {
             return;
         }
+        *self.ivars().last_error.borrow_mut() =
+            Some((error.domain().to_string(), error.code() as i64));
         // SAFETY: reading an immutable extern static and the userInfo dictionary.
         let failing = unsafe { error.userInfo().objectForKey(NSURLErrorFailingURLErrorKey) };
         let url = failing

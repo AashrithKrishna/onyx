@@ -220,6 +220,12 @@ impl WebKitPage {
         }
     }
 
+    /// The error domain and code behind the last `PageEvent::LoadFailed` (cancelled loads and
+    /// interrupted frames never set it). The event itself carries only a description.
+    pub fn last_load_error(&self) -> Option<(String, i64)> {
+        self.delegate.last_error()
+    }
+
     /// The host the page currently has, so a feature can wrap it and delegate to it.
     pub fn host(&self) -> Option<Rc<dyn PageHost>> {
         self.delegate.host()

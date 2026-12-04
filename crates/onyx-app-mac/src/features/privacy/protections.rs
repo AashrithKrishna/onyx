@@ -93,12 +93,11 @@ impl PageHost for HttpsHost {
     }
 }
 
-/// An upgraded load failed: retries the original http URL once, through `load`.
-pub fn fallback_on_failure(state: &Shared, failed: &Url, load: &mut dyn FnMut(&Url)) {
+/// An upgraded load failed: retries the original http URL once, through `load`. True when it
+/// did (the failure is not the user's to see yet).
+pub fn fallback_on_failure(state: &Shared, failed: &Url, load: &mut dyn FnMut(&Url)) -> bool {
     let retry = state.borrow_mut().take_fallback(failed);
-    if let Some(url) = retry {
-        load(&url);
-    }
+    retry.map(|url| load(&url)).is_some()
 }
 
 #[cfg(test)]
