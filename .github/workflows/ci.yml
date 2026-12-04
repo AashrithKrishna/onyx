@@ -14,4 +14,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --exclude onyx-app-mac
       - name: Shared crates build for Windows
-        run: cargo check -p onyx-core -p onyx-engine -p onyx-settings --target x86_64-pc-windows-msvc
+        run: cargo check -p onyx-core -p onyx-engine -p onyx-settings -p onyx-security -p onyx-adblock --target x86_64-pc-windows-msvc

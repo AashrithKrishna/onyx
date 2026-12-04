@@ -1,6 +1,14 @@
 //! Engine-neutral page interface. No platform code lives here.
 
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+
 /// Something a page reports to its host.
+// TODO(step 7, Task 9/13): add `CertificateError { url, kind: CertErrorKind }` together with the
+// onyx-app-mac arm that handles it (the window code is off limits until step 3 merges).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageEvent {
     UrlChanged(url::Url),
@@ -21,6 +29,112 @@ pub enum PageEvent {
     IconLinks(String),
 }
 
+/// How a navigation started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavKind {
+    LinkClicked,
+    Reload,
+    BackForward,
+    FormSubmit,
+    Other,
+}
+
+/// A navigation the engine is about to make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NavRequest {
+    pub url: Url,
+    pub source: Option<Url>,
+    pub main_frame: bool,
+    pub kind: NavKind,
+}
+
+/// The host's answer to a navigation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NavDecision {
+    Allow,
+    Cancel,
+    /// Cancel this request and load the URL instead.
+    Load(Url),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MediaKind {
+    Camera,
+    Microphone,
+    CameraAndMicrophone,
+}
+
+/// A page asking for the camera or microphone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaRequest {
+    pub origin_host: String,
+    pub top: Option<Url>,
+    pub kind: MediaKind,
+}
+
+/// A site's autoplay policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Autoplay {
+    #[default]
+    AllowAll,
+    StopMediaWithSound,
+    Never,
+}
+
+/// A response the engine wants to save to disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadRequest {
+    pub url: Url,
+    pub suggested_filename: String,
+    pub mime: Option<String>,
+    pub expected_len: Option<u64>,
+    pub clicked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadAnswer {
+    Save(PathBuf),
+    Cancel,
+}
+
+/// Why a server certificate was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertErrorKind {
+    Untrusted,
+    UnknownRoot,
+    Expired,
+    NotYetValid,
+}
+
+/// The app side of a page: the engine asks, the host decides. Every default is the safe answer.
+pub trait PageHost {
+    fn decide_navigation(&self, _req: &NavRequest) -> NavDecision {
+        NavDecision::Allow
+    }
+    fn exempt_from_blocking(&self, _url: &Url) -> bool {
+        false
+    }
+    fn cosmetic_script(&self, _url: &Url, reply: Box<dyn FnOnce(Option<String>)>) {
+        reply(None)
+    }
+    fn media_capture(&self, _req: MediaRequest, reply: Box<dyn FnOnce(bool)>) {
+        reply(false)
+    }
+    fn autoplay(&self, _url: &Url) -> Autoplay {
+        Autoplay::AllowAll
+    }
+    fn cert_exception(&self, _host: &str, _port: u16) -> bool {
+        false
+    }
+    fn note_hsts(&self, _host: &str, _header: &str) {}
+    fn download(&self, _req: DownloadRequest, reply: Box<dyn FnOnce(DownloadAnswer)>) {
+        reply(DownloadAnswer::Cancel)
+    }
+    fn download_finished(&self, _path: &Path, _result: Result<(), String>) {}
+}
+
 /// One web page view, backed by some engine.
 pub trait PageView {
     fn load(&self, url: &url::Url);
@@ -29,4 +143,70 @@ pub trait PageView {
     fn reload(&self);
     fn current_url(&self) -> Option<url::Url>;
     fn set_event_sink(&self, sink: Box<dyn Fn(PageEvent)>);
+    /// Gives the page its host. The default ignores it (an engine without the hooks yet).
+    fn set_host(&self, _host: Rc<dyn PageHost>) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Plain;
+    impl PageHost for Plain {}
+
+    #[test]
+    fn host_defaults_are_safe() {
+        let h = Plain;
+        let url = Url::parse("https://example.com/").unwrap();
+        let req = NavRequest {
+            url: url.clone(),
+            source: None,
+            main_frame: true,
+            kind: NavKind::LinkClicked,
+        };
+        assert_eq!(h.decide_navigation(&req), NavDecision::Allow);
+        assert!(!h.exempt_from_blocking(&url));
+        assert!(!h.cert_exception("example.com", 443));
+        assert_eq!(h.autoplay(&url), Autoplay::AllowAll);
+
+        let media = Rc::new(Cell::new(None));
+        let m = media.clone();
+        h.media_capture(
+            MediaRequest {
+                origin_host: "example.com".into(),
+                top: None,
+                kind: MediaKind::Camera,
+            },
+            Box::new(move |b| m.set(Some(b))),
+        );
+        assert_eq!(media.get(), Some(false));
+
+        let dl = Rc::new(Cell::new(None));
+        let d = dl.clone();
+        h.download(
+            DownloadRequest {
+                url: url.clone(),
+                suggested_filename: "a.txt".into(),
+                mime: None,
+                expected_len: None,
+                clicked: true,
+            },
+            Box::new(move |a| d.set(Some(a == DownloadAnswer::Cancel))),
+        );
+        assert_eq!(dl.get(), Some(true));
+
+        let script = Rc::new(Cell::new(Some(true)));
+        let s = script.clone();
+        h.cosmetic_script(&url, Box::new(move |o| s.set(Some(o.is_some()))));
+        assert_eq!(script.get(), Some(false));
+    }
+
+    #[test]
+    fn autoplay_serialises_camel_case() {
+        assert_eq!(
+            serde_json::to_string(&Autoplay::StopMediaWithSound).unwrap(),
+            "\"stopMediaWithSound\""
+        );
+    }
 }

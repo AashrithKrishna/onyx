@@ -9,6 +9,7 @@ mod manager;
 mod oauth;
 mod params;
 mod preprocess;
+mod script;
 mod urlskip;
 
 pub use compile::{CHUNK_SIZE, Compiled, compile_rule_lists, rules_sha};
@@ -20,6 +21,7 @@ pub use manager::{
 pub use oauth::{allowlist_covering, is_oauth_flow, is_oauth_popup};
 pub use params::{TrackingParamStripper, strip_tracking_params};
 pub use preprocess::{apply_removals, preprocess, removal_lines};
+pub use script::{CONFIG_MARKER, SCRIPTLET_RESOURCES, page_script};
 pub use urlskip::{UrlSkipper, skip_redirect};
 
 /// Errors from this crate.
