@@ -71,6 +71,9 @@ const UI_COMMANDS: [(&str, UiCommand); 10] = [
     ),
 ];
 
+/// Commands another feature runs: the bar sends the id on as an action (`dispatch_action`).
+pub const FEATURE_COMMANDS: [&str; 2] = ["translate-page", "show-developer-tools"];
+
 pub fn ui_command(id: &str) -> Option<UiCommand> {
     UI_COMMANDS.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
 }
@@ -81,6 +84,7 @@ pub fn supported() -> HashSet<&'static str> {
         .iter()
         .copied()
         .chain(UI_COMMANDS.iter().map(|(id, _)| *id))
+        .chain(FEATURE_COMMANDS)
         .collect()
 }
 
@@ -270,8 +274,14 @@ mod tests {
         let registry = CommandRegistry::defaults();
         for id in supported() {
             assert!(registry.get(id).is_some(), "{id} is not a registered command");
-            assert!(
-                MODEL_COMMANDS.contains(&id) != ui_command(id).is_some(),
+            let handlers = [
+                MODEL_COMMANDS.contains(&id),
+                ui_command(id).is_some(),
+                FEATURE_COMMANDS.contains(&id),
+            ];
+            assert_eq!(
+                handlers.iter().filter(|h| **h).count(),
+                1,
                 "{id} must have exactly one handler"
             );
         }
