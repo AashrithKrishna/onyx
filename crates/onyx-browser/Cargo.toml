@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 onyx-core = { path = "../onyx-core" }
+onyx-history = { path = "../onyx-history" }
+onyx-settings = { path = "../onyx-settings" }
 onyx-store = { path = "../onyx-store" }
 serde_json = "1"
 tempfile = "3"
