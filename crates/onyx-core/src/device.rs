@@ -6,10 +6,11 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
-use crate::model::{Date, Item, Parent};
+use crate::model::{Date, Item, Parent, Scope};
 use crate::swift_codable::{
     flat_map, flat_map_opt, uuid_set, uuid_set_opt, uuid_upper, uuid_upper_opt,
 };
+use crate::tree::TabTree;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -43,6 +44,44 @@ impl DeviceState {
         self.closed.push(entry);
         if self.closed.len() > Self::CLOSED_LIMIT {
             self.closed.drain(..self.closed.len() - Self::CLOSED_LIMIT);
+        }
+    }
+
+    /// Drops references to items and spaces that no longer exist.
+    pub fn prune(&mut self, tree: &TabTree) {
+        self.open_folders
+            .retain(|&id| tree.item(id).is_some_and(Item::is_folder) || tree.has_children(id));
+        self.open_pages
+            .retain(|&id, _| tree.item(id).is_some() && tree.scope(id) == Scope::Synced);
+        if let Some(map) = &mut self.live_dismissed {
+            map.retain(|&id, _| tree.item(id).is_some_and(|i| i.live.is_some()));
+        }
+        if let Some(set) = &mut self.collapsed_pinned {
+            set.retain(|&id| tree.space(id).is_some());
+        }
+        if let Some(map) = &mut self.last_active {
+            map.retain(|&id, _| tree.item(id).is_some());
+        }
+        // A closed tab's mark travels with its closed entry (`ClosedEntry::guarded`).
+        if let Some(set) = &mut self.guarded {
+            set.retain(|&id| tree.item(id).is_some());
+            if set.is_empty() {
+                self.guarded = None;
+            }
+        }
+        for window in &mut self.windows {
+            if window.space_id.is_some_and(|s| tree.space(s).is_none()) {
+                window.space_id = None;
+            }
+            window.selected_item_by_space.retain(|&space, &mut item| {
+                tree.space(space).is_some() && tree.item(item).is_some()
+            });
+            if let Some(split) = &window.split
+                && (tree.item(split.left_item_id).is_none()
+                    || tree.item(split.right_item_id).is_none())
+            {
+                window.split = None;
+            }
         }
     }
 }
@@ -143,5 +182,70 @@ mod tests {
         }
         assert_eq!(state.closed.len(), DeviceState::CLOSED_LIMIT);
         assert_eq!(state.closed[0].closed_at, 10.0);
+    }
+
+    #[test]
+    fn prune_keeps_open_trails() {
+        use crate::test_support::{FIXED_NOW, Fixture};
+        let mut f = Fixture::new();
+        let tabs = Parent::Tabs {
+            space_id: f.space_a,
+        };
+        let parent = f.tab("parent", &tabs);
+        let leaf = f.tab("leaf", &tabs);
+        f.tab("child", &Parent::Folder { item_id: parent });
+        let mut device = DeviceState {
+            open_folders: HashSet::from([parent, leaf]),
+            ..DeviceState::default()
+        };
+        device.prune(&f.tree);
+        assert_eq!(device.open_folders, HashSet::from([parent]));
+
+        // References to a deleted space and closed items go.
+        let pinned = f.tab(
+            "pinned",
+            &Parent::Pinned {
+                space_id: f.space_b,
+            },
+        );
+        device.open_pages.insert(
+            pinned,
+            OpenPage {
+                url: crate::test_support::url("p"),
+                title: "p".into(),
+            },
+        );
+        device.open_pages.insert(
+            leaf,
+            OpenPage {
+                url: crate::test_support::url("l"),
+                title: "l".into(),
+            },
+        );
+        device.collapsed_pinned = Some(HashSet::from([f.space_a, f.space_b]));
+        device.guarded = Some(HashSet::from([pinned]));
+        device.windows.push(WindowRecord {
+            id: Uuid::new_v4(),
+            space_id: Some(f.space_b),
+            selected_item_by_space: HashMap::from([(f.space_a, leaf), (f.space_b, pinned)]),
+            split: Some(SplitRecord {
+                left_item_id: leaf,
+                right_item_id: pinned,
+                fraction: 0.5,
+            }),
+            frame: None,
+        });
+        f.tree.delete_space(f.space_b, FIXED_NOW).unwrap();
+        device.prune(&f.tree);
+        assert!(
+            device.open_pages.is_empty(),
+            "device tabs and closed pins have no open page"
+        );
+        assert_eq!(device.collapsed_pinned, Some(HashSet::from([f.space_a])));
+        assert_eq!(device.guarded, None);
+        let w = &device.windows[0];
+        assert_eq!(w.space_id, None);
+        assert_eq!(w.selected_item_by_space, HashMap::from([(f.space_a, leaf)]));
+        assert_eq!(w.split, None);
     }
 }
