@@ -130,6 +130,26 @@ impl Registry {
         self.values.insert(name, Value::Bool(!now));
         true
     }
+
+    /// Sets a registered key to a raw JSON value. `false` (and nothing changes) when the key is
+    /// not registered.
+    pub fn set_json(&mut self, key: &str, v: Value) -> bool {
+        let Some((name, _)) = self.defaults.get_key_value(key) else {
+            return false;
+        };
+        self.values.insert(name, v);
+        true
+    }
+
+    /// Drops the value of `key`, so `get` returns the default again.
+    pub fn clear(&mut self, key: &str) {
+        self.values.remove(key);
+    }
+
+    /// True when `key` holds a value that was set or loaded, not the default.
+    pub fn is_set(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
 }
 
 #[cfg(test)]
@@ -201,6 +221,39 @@ mod tests {
         assert!(r.get(&b));
         assert!(!r.toggle_bool("a.n"));
         assert!(!r.toggle_bool("missing"));
+    }
+
+    #[test]
+    fn set_json_rejects_unregistered_and_sets_registered() {
+        let mut r = Registry::default();
+        let k = r.register("tabs.sleep.mode", "standard".to_string(), "Sleep", &[]);
+        assert!(!r.set_json("layout.missing", serde_json::json!(true)));
+        assert!(r.to_json().get("layout.missing").is_none());
+        assert!(r.set_json("tabs.sleep.mode", serde_json::json!("power_saving")));
+        assert_eq!(r.get(&k), "power_saving");
+    }
+
+    #[test]
+    fn clear_returns_to_default() {
+        let mut r = Registry::default();
+        let k = r.register("a.n", 1u8, "N", &[]);
+        r.set(&k, 5);
+        r.clear("a.n");
+        assert_eq!(r.get(&k), 1);
+        r.clear("never.registered");
+    }
+
+    #[test]
+    fn is_set_tracks_explicit_values() {
+        let mut r = Registry::default();
+        let k = r.register("a.n", 1u8, "N", &[]);
+        assert!(!r.is_set("a.n"));
+        r.set(&k, 1);
+        assert!(r.is_set("a.n"));
+        r.clear("a.n");
+        assert!(!r.is_set("a.n"));
+        r.load_json(&serde_json::json!({"a.n": 3}));
+        assert!(r.is_set("a.n"));
     }
 
     #[test]

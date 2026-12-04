@@ -1168,6 +1168,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-onboarding"
+version = "0.0.1"
+dependencies = [
+ "onyx-browser",
+ "onyx-core",
+ "onyx-history",
+ "onyx-importers",
+ "onyx-settings",
+ "onyx-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "onyx-security"
 version = "0.0.1"
 dependencies = [
