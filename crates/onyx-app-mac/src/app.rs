@@ -29,6 +29,7 @@ use onyx_core::swift_codable::now;
 use onyx_settings::Registry as Settings;
 use onyx_store::tabs::TabStore;
 
+use crate::favicons::Favicons;
 use crate::single_instance::{Forwarder, Listener};
 use crate::window::{Actions, Browser, Typography, browser};
 
@@ -156,6 +157,8 @@ impl AppDelegate {
                     Rc::new(RefCell::new(controller)),
                     cache.clone(),
                     sleep_keys.rules(&settings),
+                    Favicons::new(data.join("Favicons")),
+                    settings.get(&sleep_keys.preview_delay_ms),
                 );
                 // After the first frame: drop snapshots and history of tabs that are gone.
                 std::thread::spawn(move || cache.prune(&keep));

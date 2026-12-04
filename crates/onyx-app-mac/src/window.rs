@@ -33,7 +33,9 @@ use onyx_store::pages::PageCache;
 use url::Url;
 use uuid::Uuid;
 
+use crate::favicons::Favicons;
 use crate::pages::Pages;
+use crate::preview::{Memory, Preview};
 use crate::sidebar::Sidebar;
 
 /// Snapshot width in pixels (spec §3: about 700 px).
@@ -108,6 +110,8 @@ pub struct Browser {
     toast: Retained<NSTextField>,
     split: Retained<NSSplitViewController>,
     sidebar: Sidebar,
+    favicons: Rc<Favicons>,
+    preview: Preview,
     controller: Rc<RefCell<Controller>>,
     typography: Typography,
     /// The shown tab's URL, for the address field.
@@ -125,6 +129,8 @@ impl Browser {
         controller: Rc<RefCell<Controller>>,
         cache: PageCache,
         rules: Rules,
+        favicons: Favicons,
+        preview_delay_ms: u64,
     ) -> Rc<Browser> {
         let actions = Actions::new(mtm);
         let target: &AnyObject = &actions;
@@ -267,7 +273,9 @@ impl Browser {
         toast.setHidden(true);
         content.addSubview(&toast);
 
-        let sidebar = Sidebar::new(mtm, controller.clone(), &typography);
+        let favicons = Rc::new(favicons);
+        let sidebar = Sidebar::new(mtm, controller.clone(), &typography, favicons.clone());
+        let preview = Preview::new(mtm, &typography, preview_delay_ms);
         let pane = |view: &NSView| {
             let vc = NSViewController::new(mtm);
             vc.setView(view);
@@ -325,6 +333,8 @@ impl Browser {
             toast,
             split,
             sidebar,
+            favicons,
+            preview,
             controller,
             typography,
             current: RefCell::new(None),
@@ -428,6 +438,89 @@ impl Browser {
                 eprintln!("onyx: saving tabs failed: {e}");
                 self.banner.setHidden(false);
             }
+        }
+    }
+
+    pub fn favicons(&self) -> &Favicons {
+        &self.favicons
+    }
+
+    /// The mouse moved onto sidebar row `id` (or off the tabs), at `rect` in `view`.
+    pub fn hover_row(&self, id: Option<Uuid>, view: &NSView, rect: NSRect) {
+        self.preview.hover(id, view, rect);
+    }
+
+    pub fn hover_end(&self) {
+        self.preview.end();
+    }
+
+    /// The hover delay ran out: fill and show the card for `id`.
+    pub fn open_preview(&self, id: Uuid, generation: u64) {
+        if !self.preview.is_current(id, generation) {
+            return;
+        }
+        let (title, url) = {
+            let c = self.controller.borrow();
+            let Some(item) = c.tree().item(id).filter(|i| !i.is_folder()) else {
+                return;
+            };
+            (item.display_title().to_string(), item.url().cloned())
+        };
+        let live = self.pages.borrow().page_info(id);
+        let url = live.as_ref().and_then(|(u, _)| u.clone()).or(url);
+        let title = match live.map(|(_, t)| t).filter(|t| !t.is_empty()) {
+            Some(t) => t,
+            None if title.is_empty() => url.as_ref().map_or("Untitled".into(), |u| u.to_string()),
+            None => title,
+        };
+        let host = url
+            .as_ref()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        let shown_page = self.shown_page().filter(|_| self.shown() == Some(id));
+        let snapshot = match shown_page {
+            Some(_) => None,
+            None => self.pages.borrow().cache().snapshot(id),
+        };
+        self.preview
+            .show(&title, &host, snapshot, &self.memory_of(id));
+        // The shown tab's stored snapshot is stale: take a fresh one for the card.
+        if let Some(page) = shown_page {
+            page.snapshot_jpeg(
+                SNAPSHOT_PIXELS / 2.0,
+                Box::new(move |jpeg| {
+                    if let Some(b) = browser().filter(|b| b.preview.is_current(id, generation)) {
+                        b.preview.set_snapshot(jpeg);
+                    }
+                }),
+            );
+        }
+        self.preview.schedule_refresh(id);
+    }
+
+    pub fn refresh_preview(&self, id: Uuid, generation: u64) {
+        if self.preview.is_current(id, generation) {
+            self.preview.set_memory(&self.memory_of(id));
+            self.preview.schedule_refresh(id);
+        }
+    }
+
+    /// The tab's WebContent footprint, and how many other awake tabs share that process.
+    fn memory_of(&self, id: Uuid) -> Memory {
+        let pages = self.pages.borrow();
+        if pages.get(id).is_none() {
+            return Memory::Asleep;
+        }
+        let pids = pages.pids();
+        let Some(pid) = pids.iter().find(|(t, _)| *t == id).map(|(_, p)| *p) else {
+            return Memory::Measuring;
+        };
+        match onyx_engine_webkit::memory::footprint(pid) {
+            Some(bytes) => Memory::Live {
+                bytes,
+                shared_with: pids.iter().filter(|(t, p)| *t != id && *p == pid).count(),
+            },
+            None => Memory::Measuring,
         }
     }
 
@@ -787,7 +880,16 @@ impl Browser {
             PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
             PageEvent::FirstPaint => self.cover_off(Some(id)),
             PageEvent::FormDirty(dirty) => self.pages.borrow_mut().set_dirty(id, dirty),
-            PageEvent::IconLinks(_) => {}
+            PageEvent::IconLinks(json) => {
+                let url = self.pages.borrow().page_info(id).and_then(|(u, _)| u);
+                if let Some(url) = url {
+                    self.favicons.refresh(&url, &json, || {
+                        if let Some(b) = browser() {
+                            b.sidebar.reload();
+                        }
+                    });
+                }
+            }
             PageEvent::LoadStarted
             | PageEvent::LoadFailed { .. }
             | PageEvent::CanGoBackChanged(_)

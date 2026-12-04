@@ -130,8 +130,12 @@ pub fn fetch(url: &Url) -> Result<Vec<u8>, String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!("not fetching a {} icon", url.scheme()));
     }
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
+        .tls_config(tls)
         .build()
         .into();
     let response = agent.get(url.as_str()).call().map_err(|e| e.to_string())?;
@@ -239,5 +243,11 @@ mod tests {
     #[test]
     fn fetch_refuses_non_http() {
         assert!(fetch(&url("file:///etc/passwd")).is_err());
+    }
+
+    #[test]
+    fn fetch_https_uses_native_tls_and_errors_cleanly() {
+        // Port 1 refuses; the point is that https reaches a connector instead of panicking.
+        assert!(fetch(&url("https://127.0.0.1:1/favicon.ico")).is_err());
     }
 }

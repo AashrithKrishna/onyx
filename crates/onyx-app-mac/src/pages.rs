@@ -205,4 +205,12 @@ impl Pages {
         let now = self.now();
         self.sleeper.next_deadline(now).map(|t| (t - now).max(1.0))
     }
+
+    /// The WebContent PID of each awake tab.
+    pub fn pids(&self) -> Vec<(Uuid, i32)> {
+        self.live
+            .iter()
+            .filter_map(|(id, l)| Some((*id, l.page.web_process_id()?)))
+            .collect()
+    }
 }

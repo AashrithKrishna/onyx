@@ -6,14 +6,16 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{
+    AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
+};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSButton, NSControlTextEditingDelegate,
-    NSDragOperation, NSDraggingInfo, NSFont, NSImage, NSImageView, NSLayoutAttribute,
+    NSDragOperation, NSDraggingInfo, NSEvent, NSFont, NSImage, NSImageView, NSLayoutAttribute,
     NSLineBreakMode, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
     NSPasteboardItem, NSPasteboardWriting, NSPopUpButton, NSScrollView, NSStackView,
     NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableViewDelegate, NSTableViewStyle,
-    NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{
     NSArray, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -23,6 +25,7 @@ use onyx_core::model::{Item, Parent};
 use onyx_core::tree::TabTree;
 use uuid::Uuid;
 
+use crate::favicons::Favicons;
 use crate::window::Typography;
 
 const PINNED: &str = "pinned";
@@ -44,8 +47,9 @@ impl Sidebar {
         mtm: MainThreadMarker,
         controller: Rc<RefCell<Controller>>,
         typography: &Typography,
+        favicons: Rc<Favicons>,
     ) -> Sidebar {
-        let source = Source::new(mtm, controller, typography.font(ROW_SIZE, false));
+        let source = Source::new(mtm, controller, typography.font(ROW_SIZE, false), favicons);
         let target: &AnyObject = &source;
 
         let name = NSTextField::labelWithString(ns_string!(""), mtm);
@@ -86,6 +90,23 @@ impl Sidebar {
         let drag_type = NSString::from_str(DRAG_TYPE);
         outline.registerForDraggedTypes(&NSArray::from_retained_slice(&[drag_type]));
         outline.setDraggingSourceOperationMask_forLocal(NSDragOperation::Move, true);
+        // Hover cards: the source hears mouse moves over the rows.
+        // SAFETY: tracking areas hold their owner weakly; the sidebar keeps `source` alive as
+        // long as the outline view.
+        let tracking = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseMoved
+                    | NSTrackingAreaOptions::MouseEnteredAndExited
+                    | NSTrackingAreaOptions::ActiveInKeyWindow
+                    | NSTrackingAreaOptions::InVisibleRect,
+                Some(&*source as &AnyObject),
+                None,
+            )
+        };
+        outline.addTrackingArea(&tracking);
+        *source.ivars().outline.borrow_mut() = Some(outline.clone());
         // SAFETY: data source and delegate are weak; `Source` lives as long as the sidebar.
         unsafe {
             outline.setDataSource(Some(ProtocolObject::from_ref(&*source)));
@@ -198,7 +219,10 @@ impl Sidebar {
         let favorites = tree.favorites(space);
         for (i, item) in favorites.iter().enumerate() {
             let title = row_title(item);
-            let globe = symbol("globe");
+            let globe = item
+                .url()
+                .and_then(|u| ivars.favicons.image(u))
+                .unwrap_or_else(|| symbol("globe"));
             // SAFETY: `Source` implements `favoriteClicked:` and outlives the button.
             let b = unsafe {
                 NSButton::buttonWithTitle_image_target_action(
@@ -284,6 +308,8 @@ fn row_label(item: &Item, tree: &TabTree) -> String {
 
 pub struct SourceIvars {
     controller: Rc<RefCell<Controller>>,
+    favicons: Rc<Favicons>,
+    outline: RefCell<Option<Retained<NSOutlineView>>>,
     font: Retained<NSFont>,
     /// One NSString per key, so items keep their identity across reloads.
     // shortcut: never shrinks (one short string per item ever shown); prune on reload if it matters.
@@ -440,6 +466,9 @@ define_class!(
                 return;
             };
             let id = outline.itemAtRow(outline.selectedRow()).and_then(|i| uuid_of(&i));
+            if let Some(b) = crate::window::browser() {
+                b.hover_end();
+            }
             if let Some(id) = id {
                 // Folders aren't selectable tabs; `select` refuses them.
                 let _ = self.ivars().controller.borrow_mut().select(id);
@@ -470,6 +499,23 @@ define_class!(
             }
         }
 
+        #[unsafe(method(mouseMoved:))]
+        fn mouse_moved(&self, event: &NSEvent) {
+            self.hover(event);
+        }
+
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, event: &NSEvent) {
+            self.hover(event);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            if let Some(b) = crate::window::browser() {
+                b.hover_end();
+            }
+        }
+
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
             if let Some(b) = crate::window::browser() {
@@ -484,9 +530,12 @@ impl Source {
         mtm: MainThreadMarker,
         controller: Rc<RefCell<Controller>>,
         font: Retained<NSFont>,
+        favicons: Rc<Favicons>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(SourceIvars {
             controller,
+            favicons,
+            outline: RefCell::default(),
             font,
             keys: RefCell::default(),
             reloading: Cell::new(false),
@@ -495,6 +544,26 @@ impl Source {
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
+    }
+
+    /// Tells the browser which tab row the mouse is over.
+    fn hover(&self, event: &NSEvent) {
+        let Some(outline) = self.ivars().outline.borrow().clone() else {
+            return;
+        };
+        let point = outline.convertPoint_fromView(event.locationInWindow(), None);
+        let row = outline.rowAtPoint(point);
+        let id = (row >= 0)
+            .then(|| outline.itemAtRow(row))
+            .flatten()
+            .and_then(|i| uuid_of(&i))
+            .filter(|id| {
+                let c = self.ivars().controller.borrow();
+                c.tree().item(*id).is_some_and(|i| !i.is_folder())
+            });
+        if let Some(b) = crate::window::browser() {
+            b.hover_row(id, &outline, outline.rectOfRow(row.max(0)));
+        }
     }
 
     fn key(&self, key: &str) -> Retained<NSString> {
@@ -570,10 +639,14 @@ impl Source {
         let item = c.tree().item(id)?;
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 24.0));
         let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
-        let image = NSImageView::imageViewWithImage(
-            &symbol(if item.is_folder() { "folder" } else { "globe" }),
-            mtm,
-        );
+        let icon = match item.url() {
+            Some(url) if !item.is_folder() => self.ivars().favicons.image(url),
+            _ => None,
+        };
+        let icon =
+            icon.unwrap_or_else(|| symbol(if item.is_folder() { "folder" } else { "globe" }));
+        let image = NSImageView::imageViewWithImage(&icon, mtm);
+        image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
         image.setFrame(NSRect::new(NSPoint::new(2.0, 4.0), NSSize::new(16.0, 16.0)));
         let text = NSTextField::labelWithString(&NSString::from_str(&row_title(item)), mtm);
         text.setFont(Some(&self.ivars().font));
