@@ -5,6 +5,7 @@ pub mod commands;
 pub mod controller;
 pub mod favicons;
 pub mod import_nook;
+pub mod little;
 pub mod memory;
 pub mod prefs;
 pub mod recorder;
