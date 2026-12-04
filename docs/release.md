@@ -22,7 +22,7 @@ Releases go to GitHub Releases (`AashrithKrishna/onyx`); the update feed is `app
 2. Commit, then tag the commit: `git tag v<version>`.
 3. `cargo xtask gate` (the 5b hitch test and bench regression; a stale or skipped record blocks `--publish`).
 4. `cargo xtask release` and read the warnings.
-5. `cargo xtask release --publish`, then `git push origin v<version>`.
+5. Push the commit and the tag first (`git push origin main && git push origin v<version>`), so the release is cut from the tagged commit; then `cargo xtask release --publish`.
 
 ## Secrets
 
