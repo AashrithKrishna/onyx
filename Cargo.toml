@@ -13,3 +13,11 @@ codegen-units = 1
 panic = "abort"
 strip = "symbols"
 debug = "line-tables-only"
+
+# Debug builds keep only line tables for our crates and no debug info for dependencies:
+# the build folder stays a fraction of the size, and backtraces still show file:line.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
