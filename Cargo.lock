@@ -1059,6 +1059,7 @@ dependencies = [
  "onyx-history",
  "onyx-settings",
  "onyx-store",
+ "serde",
  "serde_json",
  "tempfile",
  "url",

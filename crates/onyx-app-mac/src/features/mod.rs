@@ -12,7 +12,7 @@
 //! `sleeper`, `toasts`) are the step 0–3 app; they own the window and call the hooks.
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSView};
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSMenu, NSView};
 use onyx_browser::Event;
 use onyx_engine::PageEvent;
 use onyx_settings::Registry as Settings;
@@ -70,6 +70,9 @@ pub trait Feature: Sync {
     fn overlays(&self, _cx: &AppContext) -> Vec<Retained<NSView>> {
         Vec::new()
     }
+
+    /// Items for space `space`'s context menu (right-click on its button). Add them to `menu`.
+    fn space_menu(&self, _cx: &AppContext, _space: Uuid, _menu: &NSMenu) {}
 
     /// A menu item or another feature fired `action`. Return true if handled.
     fn on_action(&self, _cx: &AppContext, _action: &str) -> bool {

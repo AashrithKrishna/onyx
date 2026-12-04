@@ -363,6 +363,12 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     }
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
+    // Items other features add (the theme editor's "Edit theme…").
+    if let Some(cx) = crate::context::context() {
+        for f in crate::features::FEATURES {
+            f.space_menu(&cx, space, &m);
+        }
+    }
     m.addItem(&NSMenuItem::separatorItem(mtm));
     let delete = item(mtm, &m, "Delete space", &format!("delete-space:{space}"));
     delete.setEnabled(c.tree().ordered_spaces().len() > 1);
