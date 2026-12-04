@@ -867,6 +867,9 @@ fn finish(b: &Browser, after: After) {
             },
             BarOutcome::RunCommand(id) => run_command(b, id),
             BarOutcome::ToggleSetting(key) => toggle_setting(b, key),
+            BarOutcome::LookUp(query) => {
+                crate::features::dispatch_action(&b.cx, &format!("lookup.query:{query}"));
+            }
             BarOutcome::Refused(RefusalReason::Empty) | BarOutcome::Nothing => {}
             BarOutcome::Refused(_) => b.notice.setHidden(false),
         },

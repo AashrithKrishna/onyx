@@ -163,7 +163,7 @@ pub static REQUIRED: &[Required] = &[
     r("SponsorBlock", "tweaks.youtube.sponsorblock", STEP13, "13", true),
     r("Boosts", "boosts.enabled", STEP13, "13", true),
     // Developer
-    r("Web Inspector", "developer.web_inspector", UNOWNED, "10", false),
+    r("Web Inspector", "developer.web_inspector", UNOWNED, "10", true),
 ];
 
 /// The row for `key`, if the catalogue lists it.

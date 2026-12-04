@@ -92,6 +92,14 @@ pub fn browser() -> Option<Rc<Browser>> {
         .cloned()
 }
 
+/// The window and tab whose live page draws in `view` (a page's context menu names its view).
+pub(crate) fn owner_of_view(view: &objc2_web_kit::WKWebView) -> Option<(Rc<Browser>, Uuid)> {
+    windows().into_iter().find_map(|b| {
+        let tab = b.pages.borrow().tab_of_view(view)?;
+        Some((b, tab))
+    })
+}
+
 /// The window whose context `cx` is.
 pub fn for_context(cx: &AppContext) -> Option<Rc<Browser>> {
     windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx))

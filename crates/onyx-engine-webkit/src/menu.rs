@@ -96,6 +96,9 @@ define_class!(
             if tag == TAG_SEARCH {
                 return self.search_selection();
             }
+            if crate::extra_menu::handle(self, tag) {
+                return;
+            }
             let Some((item, action, target)) = self.ivars().original.borrow().clone() else {
                 return;
             };
@@ -161,6 +164,7 @@ impl OnyxWebView {
     fn add_items(&self, menu: &NSMenu) {
         self.ivars().pending.set(None);
         *self.ivars().original.borrow_mut() = None;
+        crate::extra_menu::add_items(self, menu);
         let Some(router) = self.router() else {
             return;
         };

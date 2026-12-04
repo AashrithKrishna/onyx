@@ -378,6 +378,20 @@ const COMMANDS: &[Command] = &[
         Some(Action::FocusAddress),
         Nothing,
     ),
+    cmd(
+        "translate-page",
+        "Translate page",
+        &["language", "translation"],
+        None,
+        Tab,
+    ),
+    cmd(
+        "show-developer-tools",
+        "Show developer tools",
+        &["inspector", "devtools", "web inspector"],
+        None,
+        Tab,
+    ),
 ];
 
 pub struct CommandRegistry;

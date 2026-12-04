@@ -185,11 +185,29 @@ pub enum Target {
 #[derive(Debug, PartialEq, Eq)]
 pub enum BarOutcome {
     SwitchTab(Uuid),
-    Open { url: Url, target: Target },
+    Open {
+        url: Url,
+        target: Target,
+    },
     RunCommand(&'static str),
     ToggleSetting(&'static str),
+    /// "Look it up: <query>": the app opens a written answer page for the query.
+    LookUp(String),
     Refused(RefusalReason),
     Nothing,
+}
+
+/// The query after a "Look it up:" prefix (any case, spaces around it ignored); `None` for any
+/// other text or an empty query.
+pub fn lookup_query(typed: &str) -> Option<String> {
+    const PREFIX: &str = "look it up:";
+    let t = typed.trim_start();
+    let head = t.get(..PREFIX.len())?;
+    if !head.eq_ignore_ascii_case(PREFIX) {
+        return None;
+    }
+    let q = t[PREFIX.len()..].trim();
+    (!q.is_empty()).then(|| q.to_owned())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -531,7 +549,10 @@ impl<'a> BarSession<'a> {
                 None => BarOutcome::Nothing,
                 Some(TopRow::Tab(c)) => self.for_candidate(c, target),
                 Some(TopRow::Autofill(host)) => self.go(host, target),
-                Some(TopRow::Url(_) | TopRow::Search(_)) => self.go(typed, target),
+                Some(TopRow::Url(_) | TopRow::Search(_)) => match lookup_query(typed) {
+                    Some(q) => BarOutcome::LookUp(q),
+                    None => self.go(typed, target),
+                },
                 Some(TopRow::SiteSearch { url, .. }) => {
                     if typed.trim().is_empty() {
                         BarOutcome::Nothing
@@ -1578,5 +1599,19 @@ mod tests {
         );
         assert_eq!(r, ActionResult::Done);
         assert!(rt.is_asleep(id));
+    }
+
+    #[test]
+    fn lookup_prefix_gives_the_query() {
+        assert_eq!(
+            lookup_query("Look it up: how tides work").as_deref(),
+            Some("how tides work")
+        );
+        assert_eq!(lookup_query("  LOOK IT UP:x ").as_deref(), Some("x"));
+        assert_eq!(lookup_query("look it up:   "), None);
+        assert_eq!(lookup_query("look it up how"), None);
+        assert_eq!(lookup_query("look"), None);
+        // A multi-byte character at the prefix length must not panic.
+        assert_eq!(lookup_query("look it u\u{e9}:x"), None);
     }
 }
