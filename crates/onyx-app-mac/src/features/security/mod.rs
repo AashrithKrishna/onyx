@@ -1,19 +1,438 @@
 //! Step 7: ad blocker wiring and the security surface.
 //! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-7.md`.
+//!
+//! Every page, in every profile, space and private window, gets the shared rule lists and a
+//! [`host::TabHost`]. Certificate errors show [`interstitial::Interstitial`] over the page;
+//! camera, microphone and risky downloads ask through [`prompts`]; "Site settings…" opens
+//! [`site_settings`].
 
-#![allow(dead_code, reason = "the views are wired up in the next commit")]
-
+pub mod host;
 pub mod interstitial;
 pub mod prompts;
+pub mod protection;
 pub mod site_settings;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use objc2_app_kit::{NSBeep, NSEventModifierFlags};
+use onyx_browser::Event;
+use onyx_engine::{CertErrorKind, PageEvent, PageView};
+use onyx_engine_webkit::WebKitPage;
+use onyx_security::certs::interstitial_copy;
+use onyx_security::keys::{Keys, register};
+use onyx_security::nav::NavSettings;
+use onyx_security::permissions::{SitePermission, site_key};
+use onyx_settings::Registry as Settings;
+use url::Url;
+use uuid::Uuid;
+
 use crate::context::AppContext;
-use crate::features::Feature;
+use crate::features::window::{Browser, find, windows};
+use crate::features::{Feature, MenuItem};
+use host::{Env, Scope, Shield, TabHost};
+use interstitial::Interstitial;
+use prompts::CaptureAnswer;
+use protection::protection;
+use site_settings::SiteState;
 
 pub struct Security;
 
 pub static FEATURE: Security = Security;
 
+static KEYS: OnceLock<Keys> = OnceLock::new();
+
+const SITE_SETTINGS: &str = "security.site_settings";
+
+/// One window's part: its interstitial and the certificate errors of its tabs.
+struct WindowState {
+    id: u64,
+    scope: Scope,
+    persist: bool,
+    env: Rc<dyn Env>,
+    interstitial: Interstitial,
+    cert_errors: RefCell<HashMap<Uuid, (Url, CertErrorKind)>>,
+}
+
+thread_local! {
+    static SHIELD: RefCell<Option<Rc<Shield>>> = const { RefCell::new(None) };
+    static WINDOWS: RefCell<HashMap<u64, Rc<WindowState>>> = RefCell::default();
+}
+
+fn shield() -> Option<Rc<Shield>> {
+    SHIELD.with(|s| s.borrow().clone())
+}
+
+fn browser_for(cx: &AppContext) -> Option<Rc<Browser>> {
+    windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx))
+}
+
+fn state_for(cx: &AppContext) -> Option<Rc<WindowState>> {
+    let id = browser_for(cx)?.id;
+    WINDOWS.with(|w| w.borrow().get(&id).cloned())
+}
+
+fn nav_settings(s: &Settings) -> NavSettings {
+    let k = KEYS.get().expect("security settings are registered before install");
+    NavSettings {
+        strip_params: s.get(&k.strip_tracking_params),
+        skip_redirects: s.get(&k.skip_redirects),
+        blocking: s.get(&k.adblock_enabled),
+        allowlist: s.get(&k.adblock_allowlist),
+    }
+}
+
+/// Saves this window's settings over the file (keys other windows wrote are kept).
+fn save_settings(cx: &AppContext) {
+    let path = onyx_store::settings_file(&cx.data_dir);
+    let mut saved: serde_json::Map<String, serde_json::Value> = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if let serde_json::Value::Object(now) = cx.settings.borrow().to_json() {
+        saved.extend(now);
+    }
+    let bytes = serde_json::to_vec_pretty(&saved).unwrap_or_default();
+    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
+        eprintln!("onyx: couldn't save settings: {e}");
+    }
+}
+
+/// The window side of every tab's host.
+struct WindowEnv {
+    id: u64,
+    data_dir: PathBuf,
+    started: Instant,
+}
+
+impl Env for WindowEnv {
+    fn selected_tab(&self) -> Option<Uuid> {
+        find(self.id).and_then(|b| b.controller.borrow().selected())
+    }
+    fn ask_capture(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(CaptureAnswer)>) {
+        match find(self.id) {
+            Some(b) => prompts::ask_capture(&b.window, title, detail, reply),
+            None => reply(CaptureAnswer {
+                allow: false,
+                remember: false,
+            }),
+        }
+    }
+    fn confirm_download(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(bool)>) {
+        match find(self.id) {
+            Some(b) => prompts::confirm_download(&b.window, title, detail, reply),
+            None => reply(false),
+        }
+    }
+    fn allow_more_downloads(&self, host: &str, reply: Box<dyn FnOnce(bool)>) {
+        match find(self.id) {
+            Some(b) => prompts::allow_more_downloads(&b.window, host, reply),
+            None => reply(false),
+        }
+    }
+    fn downloads_dir(&self) -> PathBuf {
+        std::env::home_dir()
+            .map(|h| h.join("Downloads"))
+            .unwrap_or_else(|| self.data_dir.clone())
+    }
+    fn notify(&self, text: &str) {
+        if let Some(b) = find(self.id) {
+            b.toast(text);
+        }
+    }
+    fn cosmetic(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>) {
+        match find(self.id) {
+            Some(b) => protection(b.cx.mtm, &self.data_dir).cosmetic_script(url, reply),
+            None => reply(None),
+        }
+    }
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+}
+
+fn technical_line(kind: CertErrorKind, url: &Url) -> String {
+    let what = match kind {
+        CertErrorKind::Untrusted => "not trusted",
+        CertErrorKind::UnknownRoot => "issued by an unknown authority",
+        CertErrorKind::Expired => "expired",
+        CertErrorKind::NotYetValid => "not valid yet",
+    };
+    let host = url.host_str().unwrap_or_default();
+    let port = url.port_or_known_default().unwrap_or(443);
+    format!("The certificate for {host}:{port} is {what}.")
+}
+
+impl WindowState {
+    /// Shows the interstitial if `tab` is selected and has a certificate error, else hides it.
+    fn refresh(self: &Rc<Self>, tab: Option<Uuid>) {
+        let error = tab.and_then(|t| Some((t, self.cert_errors.borrow().get(&t)?.clone())));
+        let (Some((tab, (url, kind))), Some(shield)) = (error, shield()) else {
+            return self.interstitial.hide();
+        };
+        let host = url.host_str().unwrap_or_default().to_string();
+        let port = url.port_or_known_default().unwrap_or(443);
+        let copy = interstitial_copy(kind, &host, shield.can_bypass(&host));
+        let (me, me2) = (self.clone(), self.clone());
+        self.interstitial.show(
+            copy,
+            &technical_line(kind, &url),
+            Box::new(move || {
+                me.cert_errors.borrow_mut().remove(&tab);
+                me.interstitial.hide();
+                let page = find(me.id).and_then(|b| b.pages.borrow().get(tab));
+                if let Some(page) = page {
+                    // SAFETY: property getter on the main thread.
+                    if unsafe { page.web_view().canGoBack() } {
+                        page.go_back();
+                    } else if let Ok(blank) = Url::parse("about:blank") {
+                        page.load(&blank);
+                    }
+                }
+            }),
+            Box::new(move || {
+                shield.allow_cert(me2.scope, &host, port);
+                me2.cert_errors.borrow_mut().remove(&tab);
+                me2.interstitial.hide();
+                let page = find(me2.id).and_then(|b| b.pages.borrow().get(tab));
+                if let Some(page) = page {
+                    page.reload_after_exception();
+                }
+            }),
+        );
+    }
+}
+
+fn open_site_settings(cx: &AppContext) {
+    let (Some(b), Some(state), Some(shield)) = (browser_for(cx), state_for(cx), shield()) else {
+        return;
+    };
+    let url = b.current.borrow().clone();
+    let Some(host) = url.as_ref().and_then(|u| u.host_str()).map(site_key) else {
+        return NSBeep();
+    };
+    let allowlist = nav_settings(&cx.settings.borrow()).allowlist;
+    let current = {
+        let perms = shield.perms.borrow();
+        SiteState {
+            camera: perms.policy(&host, SitePermission::Camera),
+            microphone: perms.policy(&host, SitePermission::Microphone),
+            autoplay: perms.autoplay(&host),
+            ad_blocking: !allowlist.contains(&host),
+        }
+    };
+    let id = b.id;
+    let title = host.clone();
+    site_settings::present(
+        &b.window,
+        &title,
+        current,
+        Box::new(move |s| {
+            let Some(b) = find(id) else { return };
+            let persist = state.persist;
+            {
+                let mut perms = shield.perms.borrow_mut();
+                // A private window never touches the saved record.
+                if persist {
+                    perms.reset(&host);
+                }
+                perms.set_policy(&host, SitePermission::Camera, s.camera, persist);
+                perms.set_policy(&host, SitePermission::Microphone, s.microphone, persist);
+                perms.set_autoplay(&host, s.autoplay, persist);
+            }
+            if persist {
+                shield.flush_perms();
+            }
+            let k = KEYS.get().expect("registered");
+            let cx = &b.cx;
+            {
+                let mut settings = cx.settings.borrow_mut();
+                let mut list: Vec<String> = settings.get(&k.adblock_allowlist);
+                list.retain(|h| *h != host);
+                if !s.ad_blocking {
+                    list.push(host.clone());
+                }
+                settings.set(&k.adblock_allowlist, list);
+            }
+            // A private window's choice lasts for the session only.
+            if persist {
+                save_settings(cx);
+            }
+            shield.set_nav(nav_settings(&cx.settings.borrow()));
+            if let Some(page) = b.shown_page() {
+                page.reload();
+            }
+        }),
+    );
+}
+
 impl Feature for Security {
-    fn install(&self, _cx: &AppContext) {}
+    fn register_settings(&self, settings: &mut Settings) {
+        let keys = register(settings);
+        let _ = KEYS.set(keys);
+    }
+
+    fn install(&self, cx: &AppContext) {
+        let Some(b) = browser_for(cx) else { return };
+        let nav = nav_settings(&cx.settings.borrow());
+        let lists = protection(cx.mtm, &cx.data_dir).lists.clone();
+        lists.set_enabled(nav.blocking);
+        SHIELD.with(|s| {
+            let mut s = s.borrow_mut();
+            match &*s {
+                Some(shield) => shield.set_nav(nav),
+                None => {
+                    *s = Some(Rc::new(Shield::new(
+                        cx.data_dir.join("site-permissions.json"),
+                        nav,
+                    )))
+                }
+            }
+        });
+        let private = cx.controller.borrow().is_private();
+        let state = Rc::new(WindowState {
+            id: b.id,
+            scope: private.then_some(b.id),
+            persist: !private,
+            env: Rc::new(WindowEnv {
+                id: b.id,
+                data_dir: cx.data_dir.clone(),
+                started: Instant::now(),
+            }),
+            interstitial: Interstitial::new(cx.mtm, &cx.typography),
+            cert_errors: RefCell::default(),
+        });
+        WINDOWS.with(|w| w.borrow_mut().insert(b.id, state));
+    }
+
+    fn overlays(&self, cx: &AppContext) -> Vec<objc2::rc::Retained<objc2_app_kit::NSView>> {
+        state_for(cx)
+            .map(|s| vec![s.interstitial.view()])
+            .unwrap_or_default()
+    }
+
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        vec![MenuItem {
+            menu: "Onyx",
+            title: "Site settings…".into(),
+            key: String::new(),
+            modifiers: NSEventModifierFlags::empty(),
+            action: SITE_SETTINGS,
+        }]
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action != SITE_SETTINGS {
+            return false;
+        }
+        open_site_settings(cx);
+        true
+    }
+
+    fn page_created(&self, cx: &AppContext, tab: Uuid, page: &WebKitPage) {
+        let (Some(state), Some(shield)) = (state_for(cx), shield()) else {
+            return;
+        };
+        page.set_host(Rc::new(TabHost {
+            tab,
+            scope: state.scope,
+            persist: state.persist,
+            shield,
+            env: state.env.clone(),
+        }));
+        page.use_rule_lists(protection(cx.mtm, &cx.data_dir).lists.clone());
+    }
+
+    fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
+        let Some(state) = state_for(cx) else { return };
+        let selected = cx.controller.borrow().selected();
+        match event {
+            PageEvent::CertificateError { url, kind } => {
+                state
+                    .cert_errors
+                    .borrow_mut()
+                    .insert(tab, (url.clone(), *kind));
+                if selected == Some(tab) {
+                    state.refresh(selected);
+                }
+            }
+            PageEvent::LoadStarted => {
+                let had = state.cert_errors.borrow_mut().remove(&tab).is_some();
+                if had && selected == Some(tab) {
+                    state.refresh(selected);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+        if let Event::SelectionChanged(selected) = event
+            && let Some(state) = state_for(cx)
+        {
+            state.refresh(*selected);
+            if let Some(shield) = shield() {
+                shield.pump(&state.env);
+            }
+        }
+    }
+
+    fn on_memory_pressure(&self, cx: &AppContext) {
+        protection(cx.mtm, &cx.data_dir).drop_cosmetic();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resource(name: &str) -> String {
+        std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources").join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn bundle_has_camera_and_microphone_strings() {
+        let plist = resource("Info.plist");
+        assert!(plist.contains("<key>NSCameraUsageDescription</key>"));
+        assert!(plist.contains("<key>NSMicrophoneUsageDescription</key>"));
+    }
+
+    #[test]
+    fn entitlements_file_lists_both_devices() {
+        let e = resource("Onyx.entitlements");
+        assert!(e.contains("com.apple.security.device.camera"));
+        assert!(e.contains("com.apple.security.device.audio-input"));
+    }
+
+    #[test]
+    fn cosmetic_marker_matches_the_engine() {
+        assert_eq!(
+            onyx_engine_webkit::blocking::COSMETIC_MARKER,
+            onyx_adblock::CONFIG_MARKER
+        );
+    }
+
+    #[test]
+    fn security_keys_register_with_defaults() {
+        let mut s = Settings::default();
+        let k = register(&mut s);
+        assert!(s.get(&k.adblock_enabled));
+        assert!(s.get(&k.adblock_allowlist).is_empty());
+    }
+
+    #[test]
+    fn technical_line_names_host_port_and_kind() {
+        let u = Url::parse("https://a.test:8443/x").unwrap();
+        assert_eq!(
+            technical_line(CertErrorKind::Expired, &u),
+            "The certificate for a.test:8443 is expired."
+        );
+    }
 }

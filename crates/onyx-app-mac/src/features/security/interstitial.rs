@@ -182,8 +182,4 @@ impl Interstitial {
         self.root.setHidden(true);
         self.target.ivars().borrow_mut().clear();
     }
-
-    pub fn is_shown(&self) -> bool {
-        !self.root.isHidden()
-    }
 }
