@@ -21,5 +21,6 @@ pub(crate) const SOURCE: &str = r#"(() => {
   const icons = () => post({ t: "icons", v: [...document.querySelectorAll("link[rel*='icon' i]")].map((l) => ({
     href: l.href, rel: l.rel || "", sizes: l.getAttribute("sizes"), type: l.getAttribute("type"),
   })) });
-  addEventListener("load", () => { requestAnimationFrame(paint); icons(); });
+  // A hidden page gets no animation frames, so it counts as painted at load.
+  addEventListener("load", () => { if (document.hidden) paint(); else requestAnimationFrame(paint); icons(); });
 })();"#;

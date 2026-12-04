@@ -364,6 +364,13 @@ impl Browser {
         this.window.setToolbar(Some(&toolbar));
         this.window.makeKeyAndOrderFront(None);
         this.focus_address();
+        // Commit the first frame now, so the window is on screen before the web view is built.
+        this.window.displayIfNeeded();
+        if let Some(transaction) = objc2::runtime::AnyClass::get(c"CATransaction") {
+            // SAFETY: +[CATransaction flush] is public QuartzCore API with no arguments.
+            let () = unsafe { msg_send![transaction, flush] };
+        }
+        crate::report_first_frame();
         this
     }
 
