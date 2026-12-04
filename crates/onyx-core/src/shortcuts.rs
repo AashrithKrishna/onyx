@@ -18,6 +18,8 @@ pub enum Action {
     NextSpace,
     PreviousSpace,
     ShowMemoryHungry,
+    /// Opens or closes the Library overlay.
+    ToggleLibrary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +144,7 @@ impl Registry {
                 (CloseWindow, Binding::cmd_shift('w')),
                 (SwitcherNext, Binding::ctrl('\t')),
                 (SwitcherPrevious, Binding::ctrl_shift('\t')),
+                (ToggleLibrary, Binding::cmd_shift('l')),
             ],
         }
     }
@@ -195,6 +198,7 @@ mod tests {
             ToggleSidebar,
             SwitcherNext,
             SwitcherPrevious,
+            ToggleLibrary,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
