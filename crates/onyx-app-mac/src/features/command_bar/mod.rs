@@ -9,7 +9,7 @@ mod card;
 mod glue;
 mod panel;
 
-use std::cell::{OnceCell, Ref, RefCell};
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -107,10 +107,12 @@ fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
     let _ = DispatchQueue::main().after(when, f);
 }
 
-/// Cmd-L: focuses the toolbar's address field (the user's decision: Cmd-L does not open the
-/// bar). The orchestrator binds Cmd-L here once the restyled toolbar merges; the bar's
-/// "Edit address" command already calls it.
+/// Cmd-L (the "Open location" menu item) and the bar's "Edit address" command: closes the bar
+/// if open and focuses the toolbar's address field. Cmd-L never opens the bar.
 pub fn focus_toolbar_field() {
+    if bar_open() {
+        with_bar(|bar, b| bar.close(b));
+    }
     if let Some(b) = browser() {
         b.focus_address();
     }
@@ -248,11 +250,9 @@ fn tab_info(c: &Controller, id: Uuid) -> (String, Option<Url>) {
 
 // MARK: - The bar
 
-/// A bar session and the settings borrow it reads from. `session` is declared first so it is
-/// dropped before the borrow it points into.
+/// A bar session. It reads settings through `&cx.settings`, borrowing per query.
 struct Live {
     session: BarSession<'static>,
-    _settings: Ref<'static, Settings>,
 }
 
 enum List {
@@ -293,19 +293,15 @@ impl Bar {
         let Some(history) = history() else { return };
         let now = unix_now();
         self.live = None;
-        let guard = cx.settings.borrow();
         let (suggestions_on, engine, wait) = keys(|k| {
+            let s = cx.settings.borrow();
             (
-                guard.get(&k.search_suggestions),
-                guard.get(&k.search_engine),
-                guard.get(&k.wait_to_clear_secs),
+                s.get(&k.search_suggestions),
+                s.get(&k.search_engine),
+                s.get(&k.wait_to_clear_secs),
             )
         })
         .unwrap_or((true, "google".into(), 45));
-        // SAFETY: the registry lives in the app context, which is never dropped; `guard` keeps
-        // it borrowed (so nothing can mutate it) for as long as the session that holds this
-        // reference, and `Live` drops the session first.
-        let settings: &'static Settings = unsafe { &*std::ptr::from_ref::<Settings>(&*guard) };
         let (index, command_ctx, tint, space) = {
             let c = b.controller.borrow();
             let rt = AppRuntime::new(b);
@@ -329,7 +325,7 @@ impl Bar {
                 commands: &COMMANDS,
                 supported: &SUPPORTED,
                 command_ctx,
-                settings,
+                settings: &cx.settings,
                 suggestions_on,
                 private: is_private(b.controller.borrow().selected()),
                 now,
@@ -337,10 +333,7 @@ impl Bar {
         );
         let text = BarSession::reopen_text(&self.last.0, self.last.1, now, wait)
             .unwrap_or_else(|| session.initial().text);
-        self.live = Some(Live {
-            session,
-            _settings: guard,
-        });
+        self.live = Some(Live { session });
         if let Some(tint) = tint {
             self.panel.set_tint(tint, &space);
         }

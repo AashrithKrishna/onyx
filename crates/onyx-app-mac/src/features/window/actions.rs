@@ -57,18 +57,16 @@ define_class!(
             }
         }
 
+        /// Cmd-L: the toolbar's address field (the user's decision; the field stays typeable).
         #[unsafe(method(focusAddress:))]
         fn focus_address(&self, _sender: Option<&AnyObject>) {
-            if let Some(b) = browser() {
-                b.focus_address();
-            }
+            crate::features::command_bar::focus_toolbar_field();
         }
 
+        /// Cmd-T: the command bar for a new tab.
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
-            if let Some(b) = browser() {
-                b.begin_new_tab();
-            }
+            crate::features::command_bar::open_bar();
         }
 
         #[unsafe(method(closeTab:))]
