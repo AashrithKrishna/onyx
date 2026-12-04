@@ -1,4 +1,5 @@
 //! onyx-core
+pub mod app_icon;
 pub mod archive;
 pub mod changes;
 pub mod device;
