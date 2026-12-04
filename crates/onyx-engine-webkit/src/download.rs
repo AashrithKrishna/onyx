@@ -15,6 +15,7 @@ use onyx_engine::{DownloadAnswer, DownloadRequest, PageHost};
 use uuid::Uuid;
 
 use crate::delegate::{NavigationDelegate, to_url};
+use crate::reply::Reply;
 
 pub(crate) struct Ivars {
     host: Rc<dyn PageHost>,
@@ -105,27 +106,28 @@ impl DownloadDelegate {
         };
         let me = self.retain();
         let (dl, watch_url, expected) = (download.retain(), req.url.clone(), req.expected_len);
-        self.ivars().host.download(
-            req,
-            Box::new(move |answer| match answer {
-                DownloadAnswer::Save(path) => {
-                    let file = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
-                    *me.ivars().tracker.borrow_mut() = crate::caps::download_progress::begin(
-                        &dl,
-                        &watch_url,
-                        &name.unwrap_or_default(),
-                        expected,
-                    );
-                    *me.ivars().path.borrow_mut() = Some(path);
-                    handler.call((Retained::as_ptr(&file).cast_mut(),));
-                }
-                DownloadAnswer::Cancel => {
-                    me.forget();
-                    handler.call((std::ptr::null_mut(),));
-                }
-            }),
-        );
+        // Dropped unanswered means cancel, never an abort.
+        let reply = Reply::new(DownloadAnswer::Cancel, move |answer| match answer {
+            DownloadAnswer::Save(path) => {
+                let file = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                *me.ivars().tracker.borrow_mut() = crate::caps::download_progress::begin(
+                    &dl,
+                    &watch_url,
+                    &name.unwrap_or_default(),
+                    expected,
+                );
+                *me.ivars().path.borrow_mut() = Some(path);
+                handler.call((Retained::as_ptr(&file).cast_mut(),));
+            }
+            DownloadAnswer::Cancel => {
+                me.forget();
+                handler.call((std::ptr::null_mut(),));
+            }
+        });
+        self.ivars()
+            .host
+            .download(req, Box::new(move |answer| reply.answer(answer)));
     }
 
     /// Reports the end of a download the host chose a file for, then lets the delegate go.

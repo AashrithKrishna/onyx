@@ -174,6 +174,24 @@ fn no_host_uses_default_handling() {
     assert_eq!(body(&page).trim(), "denied");
 }
 
+struct Drops;
+impl AuthHost for Drops {
+    fn challenge(&self, _c: AuthChallenge, _reply: Box<dyn FnOnce(AuthAnswer)>) {}
+}
+
+fn dropped_auth_reply_still_answers_webkit() {
+    let port = server();
+    // SAFETY: class getter on the main thread.
+    let store = unsafe { objc2_web_kit::WKWebsiteDataStore::nonPersistentDataStore(main_thread()) };
+    let page = WebKitPage::with_store(main_thread(), &store);
+    page.set_auth_host(Rc::new(Drops));
+    let events = record(&page);
+    let url = url::Url::parse(&format!("http://127.0.0.1:{port}/")).unwrap();
+    // Before the guard WebKit aborted here ("completion handler was not called").
+    assert!(load_and_wait(&page, &events, &url));
+    assert_eq!(body(&page).trim(), "denied");
+}
+
 fn fingerprint_setter_reports_availability() {
     let (p, _s, _e, _u) = setup(vec![]);
     assert_eq!(
@@ -216,6 +234,10 @@ fn main() {
                 cancel_reply_shows_failure_not_loop,
             ),
             ("previous_failures_counts_up", previous_failures_counts_up),
+            (
+                "dropped_auth_reply_still_answers_webkit",
+                dropped_auth_reply_still_answers_webkit,
+            ),
             (
                 "no_host_uses_default_handling",
                 no_host_uses_default_handling,

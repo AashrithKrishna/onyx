@@ -100,6 +100,27 @@ fn failed_download_reports_error() {
     assert!(host.finished.borrow()[0].1.is_err());
 }
 
+struct DropsReply;
+impl onyx_engine::PageHost for DropsReply {
+    fn download(
+        &self,
+        _req: onyx_engine::DownloadRequest,
+        _reply: Box<dyn FnOnce(onyx_engine::DownloadAnswer)>,
+    ) {
+    }
+}
+
+fn dropped_download_reply_cancels_instead_of_aborting() {
+    let s = LocalServer::new(attachment);
+    let page = WebKitPage::new(main_thread());
+    page.set_host(Rc::new(DropsReply));
+    let events = record(&page);
+    page.load(&s.url("/a"));
+    assert!(pump_until(15, || s.requested("/a")));
+    pump_for(500);
+    drop(events);
+}
+
 fn main() {
     run(
         "download",
@@ -116,6 +137,10 @@ fn main() {
             (
                 "unshowable_mime_becomes_a_download",
                 unshowable_mime_becomes_a_download,
+            ),
+            (
+                "dropped_download_reply_cancels_instead_of_aborting",
+                dropped_download_reply_cancels_instead_of_aborting,
             ),
             (
                 "failed_download_reports_error",

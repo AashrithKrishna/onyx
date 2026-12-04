@@ -22,6 +22,7 @@ use crate::WebKitPage;
 use crate::challenge::protection_space;
 use crate::delegate::NavigationDelegate;
 use crate::private;
+use crate::reply::Reply;
 
 type Handler = DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>;
 
@@ -102,29 +103,28 @@ pub(crate) fn handle(
         previous_failure_count(challenge),
     );
     let handler = handler.copy();
-    host.challenge(
-        c,
-        Box::new(move |answer| match answer {
-            AuthAnswer::Credentials { user, pass, .. } => {
-                // The credential lives for this session only; keeping it longer is the app's
-                // (Keychain) business.
-                let cred = NSURLCredential::credentialWithUser_password_persistence(
-                    &NSString::from_str(&user),
-                    &NSString::from_str(&pass),
-                    NSURLCredentialPersistence::ForSession,
-                );
-                handler.call((
-                    NSURLSessionAuthChallengeDisposition::UseCredential,
-                    Retained::as_ptr(&cred).cast_mut(),
-                ));
-            }
-            AuthAnswer::Cancel => handler.call((
-                NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge,
-                std::ptr::null_mut(),
-            )),
-            AuthAnswer::Default => default(&handler),
-        }),
-    );
+    // Dropped unanswered means WebKit's default handling.
+    let reply = Reply::new(AuthAnswer::Default, move |answer| match answer {
+        AuthAnswer::Credentials { user, pass, .. } => {
+            // The credential lives for this session only; keeping it longer is the app's
+            // (Keychain) business.
+            let cred = NSURLCredential::credentialWithUser_password_persistence(
+                &NSString::from_str(&user),
+                &NSString::from_str(&pass),
+                NSURLCredentialPersistence::ForSession,
+            );
+            handler.call((
+                NSURLSessionAuthChallengeDisposition::UseCredential,
+                Retained::as_ptr(&cred).cast_mut(),
+            ));
+        }
+        AuthAnswer::Cancel => handler.call((
+            NSURLSessionAuthChallengeDisposition::CancelAuthenticationChallenge,
+            std::ptr::null_mut(),
+        )),
+        AuthAnswer::Default => default(&handler),
+    });
+    host.challenge(c, Box::new(move |answer| reply.answer(answer)));
     true
 }
 

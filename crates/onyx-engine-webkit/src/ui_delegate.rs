@@ -8,6 +8,7 @@ use objc2_web_kit::{
 use onyx_engine::{MediaKind, MediaRequest};
 
 use crate::delegate::{NavigationDelegate, to_url};
+use crate::reply::Reply;
 
 pub(crate) fn media_capture(
     delegate: &NavigationDelegate,
@@ -33,17 +34,15 @@ pub(crate) fn media_capture(
         top,
         kind: media_kind(kind),
     };
-    // A FnOnce reply: the handler runs exactly once.
-    host.media_capture(
-        req,
-        Box::new(move |grant| {
-            handler.call((if grant {
-                WKPermissionDecision::Grant
-            } else {
-                WKPermissionDecision::Deny
-            },))
-        }),
-    );
+    // Dropped unanswered (a closed tab, a host that forgot) means deny, never an abort.
+    let reply = Reply::new(false, move |grant| {
+        handler.call((if grant {
+            WKPermissionDecision::Grant
+        } else {
+            WKPermissionDecision::Deny
+        },))
+    });
+    host.media_capture(req, Box::new(move |grant| reply.answer(grant)));
 }
 
 /// An unknown capture type is treated as the strictest: both devices.

@@ -405,6 +405,12 @@ impl Feature for Security {
         }
     }
 
+    fn on_tab_closed(&self, _cx: &AppContext, tab: Uuid) {
+        if let Some(shield) = shield() {
+            shield.tab_closed(tab);
+        }
+    }
+
     fn on_memory_pressure(&self, cx: &AppContext) {
         protection(cx.mtm, &cx.data_dir).drop_cosmetic();
     }
