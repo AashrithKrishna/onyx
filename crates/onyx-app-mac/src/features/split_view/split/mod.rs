@@ -58,7 +58,6 @@ fn current_group(cx: &AppContext) -> Option<SplitGroup> {
 }
 
 /// Whether the page area shows a split.
-#[allow(dead_code, reason = "compact mode's flash uses it (Task 9)")]
 pub fn is_split(cx: &AppContext) -> bool {
     current_group(cx).is_some()
 }

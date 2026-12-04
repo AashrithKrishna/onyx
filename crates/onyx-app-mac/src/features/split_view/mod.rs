@@ -3,6 +3,7 @@
 //!
 //! One sub-folder per part; this file holds the one `FEATURE` and forwards each hook.
 
+pub mod compact;
 pub mod link_router;
 pub mod peek;
 pub mod split;
@@ -54,10 +55,12 @@ impl Feature for SplitView {
     fn register_settings(&self, settings: &mut Settings) {
         split::register_settings(settings);
         link_router::register_settings(settings);
+        compact::register_settings(settings);
     }
 
-    fn install(&self, _cx: &AppContext) {
+    fn install(&self, cx: &AppContext) {
         link_router::install();
+        compact::install(cx);
     }
 
     fn overlays(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
@@ -69,15 +72,22 @@ impl Feature for SplitView {
     }
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
-        split::menu_items()
+        let mut items = split::menu_items();
+        items.extend(compact::menu_items());
+        items
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
-        split::on_action(cx, action)
+        split::on_action(cx, action) || compact::on_action(cx, action)
     }
 
     fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
-        peek::on_event(cx, event) || split::on_event(cx, event)
+        if peek::on_event(cx, event) {
+            return true;
+        }
+        split::on_event(cx, event);
+        compact::on_event(cx, event);
+        false
     }
 
     fn page_content(&self, cx: &AppContext, tab: Uuid) -> Option<Retained<NSView>> {
@@ -94,5 +104,6 @@ impl Feature for SplitView {
 
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {
         split::on_controller_event(cx, event);
+        compact::on_controller_event(cx, event);
     }
 }

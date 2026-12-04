@@ -94,7 +94,6 @@ pub fn for_context(cx: &AppContext) -> Option<Rc<Browser>> {
 
 /// How the sidebar sits in the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code, reason = "used by split view (step 9)")]
 pub enum ChromeMode {
     Docked,
     Hidden,
@@ -106,7 +105,6 @@ pub enum ChromeMode {
 /// sidebar holds navigation and the address field.
 // shortcut: `Overlay` un-collapses the sidebar, so the page narrows while it shows; a true
 // floating overlay needs the sidebar out of the split view controller.
-#[allow(dead_code, reason = "used by split view (step 9)")]
 pub fn set_chrome(cx: &AppContext, sidebar: ChromeMode, animate: bool) {
     let Some(b) = for_context(cx) else {
         return;
