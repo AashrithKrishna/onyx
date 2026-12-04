@@ -348,6 +348,8 @@ pub fn key_window() -> Option<Rc<Little>> {
 /// back if there is no regular window to borrow a profile from.
 pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
     let mtm = cx.mtm;
+    // Before anything is shown: who was in front.
+    let previous = super::focus::capture();
     let host = host_browser()?;
     let (space, store) = {
         let c = host.controller.borrow();
@@ -458,7 +460,7 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
         page: RefCell::new(Some(page.clone())),
         host: host.id,
         source_space: space,
-        previous: RefCell::new(None),
+        previous: RefCell::new(previous),
         promoted: Cell::new(false),
         was_key: Cell::new(false),
     });
@@ -493,6 +495,7 @@ pub fn windows(_cx: &AppContext) -> Vec<Uuid> {
 /// The window is closing: it leaves the list, its page goes (unless it was promoted), and the
 /// previous app gets focus back when the rules say so.
 fn finish(id: Uuid) {
+    let key_at_close = get(id).is_some_and(|l| l.panel.isKeyWindow());
     let Some(l) = PANELS.with(|p| {
         let mut p = p.borrow_mut();
         let at = p.iter().position(|l| l.id == id)?;
@@ -503,7 +506,7 @@ fn finish(id: Uuid) {
     if let Some(page) = l.take_page() {
         page.ns_view().removeFromSuperview();
     }
-    super::on_closed(&l);
+    super::on_closed(&l, key_at_close);
 }
 
 /// Whether any Onyx browser window (not a Little window) is key.
