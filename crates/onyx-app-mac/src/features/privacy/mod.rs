@@ -1,15 +1,318 @@
-//! Step 13a–c: privacy menu, boosts, media controls and downloads.
-//! Plan: `docs/superpowers/plans/ (step 13 plan, not written yet)`.
+//! Step 13a: the Privacy menu and clear-data UI, protections (HTTPS first, fingerprinting),
+//! find in page, per-site zoom, error and blocked pages, the basic-auth sheet, screenshots,
+//! share, print and the back/forward history menu.
 //!
-//! Stub: build this step here, inside `features/privacy/` only (see `features/mod.rs`).
+//! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-13.md` (Tasks 5 to 8).
+//!
+//! Website data is cleared only when the user picks a menu item and confirms the alert; no
+//! code here lists, deletes or migrates data on its own.
+
+pub mod cache_view;
+pub mod clear_ui;
+pub mod cookie_view;
+pub mod menu;
+pub mod protections;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::OnceLock;
+
+use block2::RcBlock;
+use objc2_app_kit::{NSAlert, NSAlertSecondButtonReturn, NSEventModifierFlags};
+use objc2_foundation::NSString;
+use onyx_engine::{PageEvent, PageView};
+use onyx_engine_webkit::WebKitPage;
+use onyx_privacy::clear::{ClearScope, StoreChoice};
+use onyx_privacy::https::HttpsFirst;
+use onyx_settings::{Info, Key, Registry as Settings, Tab, Widget};
+use url::Url;
+use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::features::Feature;
+use crate::features::window::{Browser, windows};
+use crate::features::{Feature, MenuItem};
+use protections::{HttpsHost, Shared};
 
 pub struct Privacy;
 
 pub static FEATURE: Privacy = Privacy;
 
+/// The settings keys this feature owns.
+#[allow(dead_code, reason = "read by find, zoom and the sign-in sheet (Tasks 6 and 7)")]
+pub struct Keys {
+    pub https_first: Key<bool>,
+    pub warn_http: Key<bool>,
+    pub fingerprint: Key<bool>,
+    pub remember_basic_auth: Key<bool>,
+    pub find_highlight_all: Key<bool>,
+    pub zoom_default: Key<f64>,
+}
+
+static KEYS: OnceLock<Keys> = OnceLock::new();
+
+pub fn register(r: &mut Settings) -> Keys {
+    let keys = Keys {
+        https_first: r.register(
+            "privacy.https_first",
+            true,
+            "Open sites over HTTPS first",
+            &["https", "secure", "encrypted", "upgrade"],
+        ),
+        warn_http: r.register(
+            "privacy.warn_http",
+            false,
+            "Warn before opening a site without HTTPS",
+            &["http", "insecure", "warning"],
+        ),
+        fingerprint: r.register(
+            "privacy.fingerprint_protection",
+            true,
+            "Fingerprinting protection",
+            &["fingerprint", "tracking", "privacy"],
+        ),
+        remember_basic_auth: r.register(
+            "privacy.remember_basic_auth",
+            false,
+            "Tick \"Remember in Keychain\" by default",
+            &["password", "keychain", "basic auth", "sign in"],
+        ),
+        find_highlight_all: r.register(
+            "find.highlight_all",
+            true,
+            "Highlight every match when finding in a page",
+            &["find", "search page", "highlight"],
+        ),
+        zoom_default: r.register(
+            "zoom.default",
+            1.0,
+            "Default page zoom",
+            &["zoom", "text size", "page size"],
+        ),
+    };
+    let switch = |tab, help| Info { tab, widget: Widget::Switch, help, applied: true };
+    r.describe("privacy.https_first", switch(Tab::Privacy, "Tries the secure address first and falls back once if the site does not answer."));
+    r.describe("privacy.warn_http", switch(Tab::Privacy, "Asks before opening a page that is not encrypted."));
+    // Hidden (shown only on Advanced) where this macOS cannot do it.
+    r.describe(
+        "privacy.fingerprint_protection",
+        Info {
+            applied: onyx_engine_webkit::caps::auth::fingerprint_protection_available(),
+            ..switch(Tab::Privacy, "Uses WebKit's tracking and fingerprinting protection for pages you open.")
+        },
+    );
+    r.describe("privacy.remember_basic_auth", switch(Tab::Privacy, "Sign-in sheets for sites that ask for a user name and password start with Remember ticked."));
+    r.describe("find.highlight_all", switch(Tab::Privacy, ""));
+    r.describe("zoom.default", Info { tab: Tab::Privacy, widget: Widget::Stepper { min: 0.5, max: 2.0, step: 0.1 }, help: "", applied: true });
+    keys
+}
+
+fn keys() -> &'static Keys {
+    KEYS.get().expect("privacy settings are registered before install")
+}
+
+thread_local! {
+    static HTTPS: Shared = Rc::new(RefCell::new(HttpsFirst::new(true, false)));
+    static CONTRIBUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn https() -> Shared {
+    HTTPS.with(|h| h.clone())
+}
+
+fn browser_for(cx: &AppContext) -> Option<Rc<Browser>> {
+    windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx))
+}
+
+/// The page of tab `tab` in `cx`'s window.
+fn page_of(cx: &AppContext, tab: Uuid) -> Option<Rc<WebKitPage>> {
+    browser_for(cx)?.pages.borrow().get(tab)
+}
+
+fn shown_page(cx: &AppContext) -> Option<Rc<WebKitPage>> {
+    browser_for(cx)?.shown_page()
+}
+
+/// Reads the protection settings into the shared HTTPS-first state.
+fn refresh_options(cx: &AppContext) {
+    let (k, s) = (keys(), cx.settings.borrow());
+    https().borrow_mut().set_options(s.get(&k.https_first), s.get(&k.warn_http));
+}
+
+/// Applies the fingerprinting setting to every page of every window.
+fn apply_fingerprint_everywhere(cx: &AppContext) {
+    let on = cx.settings.borrow().get(&keys().fingerprint);
+    for b in windows() {
+        let pages = b.pages.borrow();
+        for id in pages.ids() {
+            if let Some(p) = pages.get(id) {
+                p.set_fingerprint_protection(on);
+            }
+        }
+    }
+}
+
+/// "This page isn't encrypted. Continue?" as a sheet; Continue loads the page and stops the
+/// warnings for that host this session.
+fn warn_sheet(window_id: u64, tab: Uuid, url: &Url) {
+    let Some(b) = crate::features::window::find(window_id) else { return };
+    let alert = NSAlert::new(b.cx.mtm);
+    alert.setMessageText(&NSString::from_str(protections::WARN_TITLE));
+    alert.setInformativeText(&NSString::from_str(protections::WARN_DETAIL));
+    // The first button is the default: the safe one.
+    for t in protections::WARN_BUTTONS {
+        alert.addButtonWithTitle(&NSString::from_str(t));
+    }
+    let url = url.clone();
+    let handler = RcBlock::new(move |response: isize| {
+        if response != NSAlertSecondButtonReturn {
+            return;
+        }
+        let Some(b) = crate::features::window::find(window_id) else { return };
+        if let Some(host) = url.host_str() {
+            https().borrow_mut().trust_http(host);
+        }
+        if let Some(page) = b.pages.borrow().get(tab) {
+            page.load(&url);
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+}
+
 impl Feature for Privacy {
-    fn install(&self, _cx: &AppContext) {}
+    fn register_settings(&self, settings: &mut Settings) {
+        let _ = KEYS.set(register(settings));
+    }
+
+    fn install(&self, cx: &AppContext) {
+        refresh_options(cx);
+        // The Settings window is one per app: contribute the tables once.
+        if !CONTRIBUTED.with(|c| c.replace(true)) {
+            use crate::features::settings_ui::contribute;
+            contribute(Tab::Privacy, Box::new(|cx| cookie_view::body(cx.mtm, cookie_view::Mode::Cookies)));
+            contribute(Tab::Privacy, Box::new(|cx| cache_view::view(cx.mtm)));
+        }
+    }
+
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        menu::menu_spec()
+            .into_iter()
+            .map(|s| MenuItem {
+                menu: menu::MENU,
+                title: s.title.to_owned(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: s.action,
+            })
+            .collect()
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action.starts_with("settings.changed:privacy.") {
+            refresh_options(cx);
+            apply_fingerprint_everywhere(cx);
+            return false;
+        }
+        // The menu seam has no validation hook, so a disabled item says why when chosen.
+        if let Some(spec) = menu::menu_spec().into_iter().find(|s| s.action == action) {
+            let site = browser_for(cx).and_then(|b| clear_ui::current_site(&b));
+            let fingerprint = onyx_engine_webkit::caps::auth::fingerprint_protection_available()
+                && cx.settings.borrow().get(&keys().fingerprint);
+            if !menu::enabled(&spec, site.as_deref(), fingerprint) {
+                if let Some(b) = browser_for(cx) {
+                    b.toast(match spec.needs {
+                        menu::Needs::Fingerprint => "Fingerprinting protection isn't on for this page.",
+                        _ => "Open a website first.",
+                    });
+                }
+                return true;
+            }
+        }
+        if action == menu::RELOAD_STANDARD {
+            if let Some(p) = shown_page(cx) {
+                p.reload_without_fingerprint_protection();
+            }
+            return true;
+        }
+        let Some((id, every)) = menu::parse_clear(action) else { return false };
+        let Some(b) = browser_for(cx) else { return true };
+        let site = clear_ui::current_site(&b);
+        let Some(scope) = ClearScope::parse(id, site.as_deref()) else {
+            b.toast("Open a website first.");
+            return true;
+        };
+        let choice = if every { StoreChoice::EveryProfile } else { StoreChoice::CurrentProfile };
+        let reload = scope == ClearScope::CookiesAndRefresh;
+        let page = shown_page(cx);
+        clear_ui::run(
+            &b,
+            scope,
+            choice,
+            Box::new(move |_| {
+                if let (true, Some(p)) = (reload, page) {
+                    p.reload();
+                }
+            }),
+        );
+        true
+    }
+
+    fn page_created(&self, cx: &AppContext, tab: Uuid, page: &WebKitPage) {
+        let Some(b) = browser_for(cx) else { return };
+        let window_id = b.id;
+        // Wrap the host the security feature set (features run in order, security first).
+        let host = HttpsHost {
+            inner: page.host(),
+            state: https(),
+            warn: Rc::new(move |url| warn_sheet(window_id, tab, url)),
+        };
+        page.set_host(Rc::new(host));
+        page.set_fingerprint_protection(cx.settings.borrow().get(&keys().fingerprint));
+    }
+
+    fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
+        match event {
+            PageEvent::LoadFailed { url: Some(failed), .. } => {
+                if let Some(page) = page_of(cx, tab) {
+                    protections::fallback_on_failure(&https(), failed, &mut |u| page.load(u));
+                }
+            }
+            PageEvent::LoadFinished => {
+                let host = page_of(cx, tab)
+                    .and_then(|p| p.current_url())
+                    .and_then(|u| u.host_str().map(str::to_owned));
+                if let Some(h) = host {
+                    https().borrow_mut().upgrade_ok(&h);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_keys_registered_with_defaults() {
+        let mut r = Settings::default();
+        // The keys the security feature registers must not clash with ours.
+        onyx_security::keys::register(&mut r);
+        let k = register(&mut r);
+        assert!(r.get(&k.https_first) && !r.get(&k.warn_http) && r.get(&k.fingerprint));
+        assert!(!r.get(&k.remember_basic_auth) && r.get(&k.find_highlight_all));
+        assert_eq!(r.get(&k.zoom_default), 1.0);
+        assert_eq!(r.entries().len(), 4 + 6);
+        for key in ["privacy.https_first", "privacy.warn_http", "privacy.remember_basic_auth", "find.highlight_all", "zoom.default"] {
+            assert_eq!(r.info(key).tab, Tab::Privacy, "{key}");
+        }
+    }
+
+    #[test]
+    fn keys_are_searchable() {
+        let mut r = Settings::default();
+        register(&mut r);
+        assert!(r.search("https").contains(&"privacy.https_first"));
+        assert!(r.search("zoom").contains(&"zoom.default"));
+    }
 }

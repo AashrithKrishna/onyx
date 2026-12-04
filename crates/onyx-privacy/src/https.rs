@@ -17,6 +17,8 @@ pub struct HttpsFirst {
     warn_http: bool,
     /// Hosts whose upgrade failed this session: they load over http.
     failed: HashSet<String>,
+    /// Hosts the user agreed to open over plain http this session.
+    trusted: HashSet<String>,
     /// Upgrades in flight: host to the http URL it came from.
     pending: HashMap<String, Url>,
 }
@@ -42,6 +44,7 @@ impl HttpsFirst {
             enabled,
             warn_http,
             failed: HashSet::new(),
+            trusted: HashSet::new(),
             pending: HashMap::new(),
         }
     }
@@ -70,11 +73,16 @@ impl HttpsFirst {
                 return Decision::Upgrade(https);
             }
         }
-        if self.warn_http {
+        if self.warn_http && !self.trusted.contains(&host) {
             Decision::WarnHttp
         } else {
             Decision::Keep
         }
+    }
+
+    /// The user chose to continue to `host` over plain http: no more warnings this session.
+    pub fn trust_http(&mut self, host: &str) {
+        self.trusted.insert(host.to_ascii_lowercase());
     }
 
     /// Records that upgrading `host` failed, so the retry goes straight to http.
@@ -82,6 +90,11 @@ impl HttpsFirst {
         let host = host.to_ascii_lowercase();
         self.pending.remove(&host);
         self.failed.insert(host);
+    }
+
+    /// The upgrade of `host` loaded: a later failure is the site's, not a reason to drop to http.
+    pub fn upgrade_ok(&mut self, host: &str) {
+        self.pending.remove(&host.to_ascii_lowercase());
     }
 
     /// `failed` (an https URL) did not load: the http URL to retry once, if we upgraded it.
@@ -97,6 +110,7 @@ impl HttpsFirst {
 
     pub fn reset_session(&mut self) {
         self.failed.clear();
+        self.trusted.clear();
         self.pending.clear();
     }
 }
@@ -165,6 +179,16 @@ mod tests {
     }
 
     #[test]
+    fn successful_upgrade_never_falls_back_later() {
+        let mut h = HttpsFirst::new(true, false);
+        let Decision::Upgrade(https) = h.decide(&u("http://example.com/"), false, 0.0) else {
+            panic!()
+        };
+        h.upgrade_ok("example.com");
+        assert_eq!(h.take_fallback(&https), None);
+    }
+
+    #[test]
     fn custom_port_is_not_upgraded() {
         let mut h = HttpsFirst::new(true, false);
         assert_eq!(
@@ -184,6 +208,15 @@ mod tests {
             h.decide(&u("http://example.com/"), false, 0.0),
             Decision::Upgrade(_)
         ));
+    }
+
+    #[test]
+    fn trusted_host_is_not_warned_again() {
+        let mut h = HttpsFirst::new(true, true);
+        let url = u("http://example.com/");
+        assert_eq!(h.decide(&url, true, 0.0), Decision::WarnHttp);
+        h.trust_http("Example.com");
+        assert_eq!(h.decide(&url, true, 0.0), Decision::Keep);
     }
 
     #[test]

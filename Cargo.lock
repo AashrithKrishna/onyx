@@ -1102,6 +1102,7 @@ dependencies = [
  "onyx-importers",
  "onyx-live",
  "onyx-onboarding",
+ "onyx-privacy",
  "onyx-security",
  "onyx-settings",
  "onyx-store",

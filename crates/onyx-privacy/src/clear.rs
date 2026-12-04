@@ -229,7 +229,10 @@ pub fn confirmation(req: &ClearRequest, site: Option<&str>, profile: &str) -> Co
         ClearScope::Cookies(CookieScope::ThirdParty) => "third-party cookies".into(),
         ClearScope::Cookies(CookieScope::HighRisk) => "high-risk cookies".into(),
         ClearScope::Cache(CacheScope::ThisSite(_)) => "the cache".into(),
-        ClearScope::Cache(CacheScope::Stale) => "stale cache".into(),
+        ClearScope::Cache(CacheScope::Stale) => {
+            "cached files. WebKit can't pick out only the old ones, so this clears the whole cache"
+                .into()
+        }
         ClearScope::Cache(CacheScope::Disk) => "the disk cache".into(),
         ClearScope::Cache(CacheScope::Memory) => "the memory cache".into(),
         ClearScope::Cache(CacheScope::All) => "all cached files".into(),

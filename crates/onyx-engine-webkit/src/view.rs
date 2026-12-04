@@ -220,6 +220,11 @@ impl WebKitPage {
         }
     }
 
+    /// The host the page currently has, so a feature can wrap it and delegate to it.
+    pub fn host(&self) -> Option<Rc<dyn PageHost>> {
+        self.delegate.host()
+    }
+
     /// Whether WebKit's fraudulent-site warning (Safe Browsing) is on. It always is.
     pub fn safe_browsing_enabled(&self) -> bool {
         // SAFETY: getter on the page's own preferences, on the main thread.
