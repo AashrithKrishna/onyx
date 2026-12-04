@@ -16,6 +16,7 @@ mod boosts;
 mod downloads;
 mod history;
 mod media;
+mod site_rules;
 mod spaces;
 mod style;
 mod target;
@@ -403,7 +404,7 @@ impl Panel {
                 LibraryTab::Media => media::view(cx),
                 LibraryTab::Boosts => boosts::body(cx),
                 LibraryTab::Downloads => downloads::body(cx, &target),
-                _ => archive::placeholder(cx, &target, tab),
+                LibraryTab::SiteRules => site_rules::body(cx),
             };
             body.addSubview(&view);
             style::pin(&view, &body, 0.0);
@@ -542,7 +543,7 @@ impl Panel {
             LibraryTab::Media => media::reload(&cx),
             LibraryTab::Boosts => boosts::reload(&cx),
             LibraryTab::Downloads => downloads::reload(),
-            _ => {}
+            LibraryTab::SiteRules => site_rules::reload(&cx),
         }
     }
 
