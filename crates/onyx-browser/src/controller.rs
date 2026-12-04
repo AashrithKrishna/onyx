@@ -141,6 +141,17 @@ impl Controller {
     }
 
     /// Closed tabs kept for the Library, newest last.
+    /// Edits this Mac's device state, then saves (a store-less controller writes nothing) and,
+    /// when `notify`, emits `TreeChanged`. Split view keeps its groups here.
+    pub fn edit_device<R>(&mut self, notify: bool, f: impl FnOnce(&mut DeviceState) -> R) -> R {
+        let out = f(&mut self.device);
+        self.save();
+        if notify {
+            self.emit(&Event::TreeChanged);
+        }
+        out
+    }
+
     pub fn archive(&self) -> &Archive {
         &self.archive
     }

@@ -10,6 +10,7 @@ pub mod prefs;
 pub mod recorder;
 pub mod runtime;
 pub mod sleeper;
+pub mod split;
 pub mod switcher;
 pub mod tint;
 
