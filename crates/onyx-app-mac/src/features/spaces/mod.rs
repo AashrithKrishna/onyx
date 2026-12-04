@@ -15,7 +15,6 @@ use std::rc::Rc;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::NSEventModifierFlags;
-use onyx_browser::controller::spaces::stores_to_remove;
 use onyx_browser::prefs::{self, PrefKeys};
 use onyx_core::shortcuts::{Action, Binding, Registry};
 use onyx_engine_webkit::{DataStores, StoreChoice};
@@ -85,31 +84,15 @@ fn menu_key(action: Action) -> (String, NSEventModifierFlags) {
     (key.to_string(), mask)
 }
 
-/// After the first frame: delete the website data stores and icon pictures no space names.
-/// Never in a redirected data dir: WebKit's store list is shared by every Onyx data dir, so
-/// a sandbox would delete the real profiles' logins.
+/// After the first frame: delete icon pictures no space or profile names.
 fn clean_up(cx: &AppContext) {
     let tree = cx.controller.borrow().tree().clone();
     for path in icons::unused_pictures(&icons::icons_dir(&cx.data_dir), &icons::pictures_in_use(&tree)) {
         let _ = std::fs::remove_file(path);
     }
-    if crate::data_dir_overridden() {
-        return;
-    }
-    let stores = data_stores();
-    let keep = stores.clone();
-    stores.fetch_all(Box::new(move |existing| {
-        for id in stores_to_remove(&tree, &existing) {
-            keep.remove(
-                id,
-                Box::new(move |ok| {
-                    if !ok {
-                        eprintln!("onyx: couldn't delete an unused website data store");
-                    }
-                }),
-            );
-        }
-    }));
+    // shortcut: unused website data stores (old profiles' logins) are never deleted on their
+    // own. Listing them at launch crashed WebKit (fetchAllDataStoreIdentifiers, 2026-12-05),
+    // and deleting logins silently is risky; add an explicit "Remove profile data" action later.
 }
 
 impl Feature for Spaces {
