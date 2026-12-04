@@ -19,16 +19,18 @@ pub enum LibraryTab {
     Archive,
     Spaces,
     Downloads,
+    Media,
     Boosts,
     SiteRules,
 }
 
 impl LibraryTab {
-    pub const ALL: [LibraryTab; 6] = [
+    pub const ALL: [LibraryTab; 7] = [
         LibraryTab::History,
         LibraryTab::Archive,
         LibraryTab::Spaces,
         LibraryTab::Downloads,
+        LibraryTab::Media,
         LibraryTab::Boosts,
         LibraryTab::SiteRules,
     ];
@@ -46,6 +48,7 @@ impl LibraryTab {
             LibraryTab::Archive => "Archive",
             LibraryTab::Spaces => "Spaces",
             LibraryTab::Downloads => "Downloads",
+            LibraryTab::Media => "Media",
             LibraryTab::Boosts => "Boosts",
             LibraryTab::SiteRules => "Site rules",
         }
@@ -147,6 +150,21 @@ mod tests {
         assert_eq!(push(0.0, W, 260.0), 0.0);
         assert_eq!(push(W, W, 260.0), W - 260.0);
         assert_eq!(push(W / 2.0, W, 260.0), W / 2.0 - 130.0);
+    }
+
+    #[test]
+    fn media_sits_after_downloads_and_is_hidden_in_private_windows() {
+        let i = LibraryTab::ALL
+            .iter()
+            .position(|t| *t == LibraryTab::Media)
+            .unwrap();
+        assert_eq!(LibraryTab::ALL[i - 1], LibraryTab::Downloads);
+        assert!(!LibraryTab::Media.shown_in_private());
+        assert_eq!(LibraryTab::Media.title(), "Media");
+        assert_eq!(
+            serde_json::to_string(&LibraryTab::Media).unwrap(),
+            "\"media\""
+        );
     }
 
     #[test]

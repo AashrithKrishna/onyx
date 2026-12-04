@@ -6,6 +6,7 @@ pub mod db;
 pub mod engines;
 pub mod learner;
 pub mod library;
+pub mod media;
 pub mod page_text;
 pub mod ranker;
 pub mod site_search;
@@ -19,6 +20,7 @@ pub use learner::LearnerScores;
 pub use library::{
     ClearRange, HistoryQuery, HistorySort, When, group_by_day, group_by_site, local_midnight,
 };
+pub use media::{MediaItem, MediaKind};
 pub use page_text::{PAGE_TEXT_CAP, PageMatch};
 pub use ranker::{
     Candidate, Group, GroupKind, Limits, RankInput, Ranked, Ranker, Ranking, SiteSearchState,
