@@ -602,11 +602,19 @@ impl TabTree {
     }
 
     fn can_place(&self, root: &Item, entry_items: &[Item], height: usize, parent: &Parent) -> bool {
+        // A closed trail never goes back into favourites or pinned: trails live in Tabs only.
+        let holds_trail = entry_items.iter().any(|r| {
+            !r.is_folder()
+                && entry_items
+                    .iter()
+                    .any(|c| c.parent == Parent::Folder { item_id: r.id })
+        });
         match parent {
-            Parent::Favorites { space_id } => !root.is_folder() && self.space(*space_id).is_some(),
-            Parent::Pinned { space_id } | Parent::Tabs { space_id } => {
-                self.space(*space_id).is_some()
+            Parent::Favorites { space_id } => {
+                !root.is_folder() && !holds_trail && self.space(*space_id).is_some()
             }
+            Parent::Pinned { space_id } => !holds_trail && self.space(*space_id).is_some(),
+            Parent::Tabs { space_id } => self.space(*space_id).is_some(),
             Parent::Folder { item_id } => {
                 if !self.accepts(root.is_folder(), *item_id) {
                     return false;
@@ -614,13 +622,6 @@ impl TabTree {
                 let Some((folders, section)) = self.folder_chain(*item_id) else {
                     return false;
                 };
-                // A closed trail never goes back into pinned (its folder may have moved there).
-                let holds_trail = entry_items.iter().any(|r| {
-                    !r.is_folder()
-                        && entry_items
-                            .iter()
-                            .any(|c| c.parent == Parent::Folder { item_id: r.id })
-                });
                 if holds_trail && is_synced(&section) {
                     return false;
                 }
@@ -1370,6 +1371,43 @@ mod tests {
             }
             check_invariants(&f.tree);
         }
+    }
+
+    #[test]
+    fn closed_trail_never_reopens_into_pinned() {
+        let mut f = Fixture::new();
+        let parent = f.tab(
+            "parent",
+            &Parent::Tabs {
+                space_id: f.space_b,
+            },
+        );
+        f.tab("child", &folder(parent));
+        let (_, entry) = f.tree.close(parent, false, FIXED_NOW).unwrap();
+        f.tree.delete_space(f.space_b, FIXED_NOW).unwrap();
+        let pinned = Parent::Pinned {
+            space_id: f.space_a,
+        };
+        assert_eq!(f.tree.reopen(&entry, pinned, FIXED_NOW), Err(MissingParent));
+    }
+
+    #[test]
+    fn reopening_a_cyclic_entry_fails_without_hanging() {
+        let mut f = Fixture::new();
+        let tabs = Parent::Tabs {
+            space_id: f.space_a,
+        };
+        let a = f.folder("a", &tabs);
+        let b = f.folder("b", &folder(a));
+        let (_, mut entry) = f.tree.close(a, false, FIXED_NOW).unwrap();
+        // A corrupt file: a's parent is b, b's parent is a.
+        entry.items[0].parent = folder(b);
+        entry.section = folder(b);
+        let other = f.folder("other", &tabs);
+        assert_eq!(
+            f.tree.reopen(&entry, folder(other), FIXED_NOW),
+            Err(MissingParent)
+        );
     }
 
     #[test]

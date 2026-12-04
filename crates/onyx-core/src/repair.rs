@@ -31,16 +31,21 @@ impl TabTree {
         let cutoff = now - Self::TOMBSTONE_LIFETIME;
         self.spaces
             .retain(|s| s.deleted_at.is_none_or(|d| d >= cutoff));
-        self.items
-            .retain(|i| i.deleted_at.is_none_or(|d| d >= cutoff));
-        let mut changed = spaces != self.spaces.len() || items != self.items.len();
+        // Item tombstones are purged after the parent pass, which follows them to find the
+        // section a live child started in.
+        let purge = |tree: &mut TabTree| {
+            tree.items
+                .retain(|i| i.deleted_at.is_none_or(|d| d >= cutoff));
+            spaces != tree.spaces.len() || items != tree.items.len()
+        };
 
         let Some(first) = self.ordered_spaces().first().map(|s| s.id) else {
-            return changed;
+            return purge(self);
         };
         let fallback = Parent::Tabs { space_id: first };
 
         // Parents and cycles. Repeat until stable: lifting one item can expose a child's problem.
+        let mut changed = false;
         let mut pass = true;
         while pass {
             pass = false;
@@ -55,6 +60,8 @@ impl TabTree {
                 }
             }
         }
+
+        changed |= purge(self);
 
         // Depth. Lift the item to the ancestor that keeps it within the limit.
         for id in self.live_ids() {
@@ -394,6 +401,21 @@ mod tests {
         tree.repair(FIXED_NOW);
         check_invariants(&tree);
         assert!(!tree.repair(FIXED_NOW));
+    }
+
+    #[test]
+    fn child_of_an_expired_folder_keeps_its_section() {
+        let mut f = Fixture::new();
+        let pinned_b = Parent::Pinned {
+            space_id: f.space_b,
+        };
+        let fo = f.folder("old", &pinned_b);
+        let child = f.tab("child", &Parent::Folder { item_id: fo });
+        f.tree.raw_item_mut(fo).unwrap().deleted_at =
+            Some(FIXED_NOW - TabTree::TOMBSTONE_LIFETIME - 1.0);
+        assert!(f.tree.repair(FIXED_NOW));
+        assert!(f.tree.raw_item(fo).is_none());
+        assert_eq!(f.tree.item(child).unwrap().parent, pinned_b);
     }
 
     #[test]

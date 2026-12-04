@@ -26,10 +26,13 @@ pub struct TabTree {
 
 impl PartialEq for TabTree {
     fn eq(&self, other: &Self) -> bool {
-        self.spaces.len() == other.spaces.len()
-            && self.items.len() == other.items.len()
-            && self.spaces.iter().all(|s| other.raw_space(s.id) == Some(s))
-            && self.items.iter().all(|i| other.raw_item(i.id) == Some(i))
+        fn by_id<T>(records: &[T], id: impl Fn(&T) -> Uuid) -> Vec<&T> {
+            let mut out: Vec<&T> = records.iter().collect();
+            out.sort_by_key(|r| id(r));
+            out
+        }
+        by_id(&self.spaces, |s| s.id) == by_id(&other.spaces, |s| s.id)
+            && by_id(&self.items, |i| i.id) == by_id(&other.items, |i| i.id)
     }
 }
 
@@ -366,23 +369,35 @@ impl TabTree {
 }
 
 /// Nesting levels at and below `id`: 1 for a folder or a tab with children, plus the deepest
-/// child's height.
+/// child's height. Stops counting past `MAX_FOLDER_DEPTH + 1`, so a cycle in unrepaired records
+/// (a corrupt closed entry) reads as too deep instead of recursing forever.
 pub(crate) fn nesting_height(
     id: Uuid,
     is_folder: &dyn Fn(Uuid) -> bool,
     children: &HashMap<Parent, Vec<&Item>>,
 ) -> usize {
-    let kids = children
-        .get(&Parent::Folder { item_id: id })
-        .map_or(&[][..], Vec::as_slice);
-    if !is_folder(id) && kids.is_empty() {
-        return 0;
+    fn level(
+        id: Uuid,
+        is_folder: &dyn Fn(Uuid) -> bool,
+        children: &HashMap<Parent, Vec<&Item>>,
+        budget: usize,
+    ) -> usize {
+        let kids = children
+            .get(&Parent::Folder { item_id: id })
+            .map_or(&[][..], Vec::as_slice);
+        if !is_folder(id) && kids.is_empty() {
+            return 0;
+        }
+        if budget == 0 {
+            return 1;
+        }
+        1 + kids
+            .iter()
+            .map(|k| level(k.id, is_folder, children, budget - 1))
+            .max()
+            .unwrap_or(0)
     }
-    1 + kids
-        .iter()
-        .map(|k| nesting_height(k.id, is_folder, children))
-        .max()
-        .unwrap_or(0)
+    level(id, is_folder, children, TabTree::MAX_FOLDER_DEPTH + 1)
 }
 
 #[cfg(test)]
