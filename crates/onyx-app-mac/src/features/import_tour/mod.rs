@@ -3,15 +3,19 @@
 //! `onyx-onboarding`; the page in `resources/welcome`, shown by `onyx-engine-webkit`'s `LocalPage`.
 
 pub mod import;
+pub mod welcome;
 
 use std::rc::Rc;
 
-use objc2_app_kit::NSEventModifierFlags;
+use dispatch2::DispatchQueue;
+use objc2_app_kit::{NSEvent, NSEventModifierFlags};
 
 use crate::context::AppContext;
 use crate::features::{Feature, MenuItem};
 
 const IMPORT_SHEET: &str = "import.sheet";
+/// The command bar's "Show the tour" command.
+const SHOW_TOUR: &str = "show-tour";
 
 pub struct ImportTour;
 
@@ -23,6 +27,21 @@ fn normal_cx() -> Option<Rc<AppContext>> {
 }
 
 impl Feature for ImportTour {
+    /// First launch: the tour, once the window is up and any Nook toast is showing.
+    fn install(&self, cx: &AppContext) {
+        if cx.controller.borrow().is_private() {
+            return;
+        }
+        let st = onyx_onboarding::state::load(&cx.data_dir);
+        if welcome::should_show_on_launch(&st, welcome::forced()) {
+            DispatchQueue::main().exec_async(|| {
+                if let Some(cx) = normal_cx() {
+                    welcome::show(cx, false);
+                }
+            });
+        }
+    }
+
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
         vec![MenuItem {
             menu: "File",
@@ -41,8 +60,18 @@ impl Feature for ImportTour {
                 }
                 true
             }
+            SHOW_TOUR => {
+                if let Some(cx) = normal_cx() {
+                    welcome::show(cx, true);
+                }
+                true
+            }
             _ => false,
         }
+    }
+
+    fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
+        welcome::current().is_some_and(|w| w.on_event(event))
     }
 }
 
