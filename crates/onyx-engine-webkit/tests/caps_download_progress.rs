@@ -24,10 +24,11 @@ enum Ev {
 }
 
 #[derive(Default)]
-struct Recorder(RefCell<Vec<Ev>>);
+struct Recorder(RefCell<Vec<Ev>>, RefCell<Option<Uuid>>);
 
 impl DownloadObserver for Recorder {
-    fn started(&self, _: Uuid, _: &Url, name: &str, private: bool) {
+    fn started(&self, id: Uuid, _: &Url, name: &str, private: bool) {
+        *self.1.borrow_mut() = Some(id);
         self.0.borrow_mut().push(Ev::Started(name.into(), private));
     }
     fn progress(&self, _: Uuid, received: u64, _: Option<u64>) {
@@ -143,12 +144,36 @@ fn download_failure_reports_error_string(rec: &Rc<Recorder>) {
     assert_eq!(rec.0.borrow().last(), Some(&Ev::Finished(Err(()))));
 }
 
+fn cancel_download_ends_with_an_error(rec: &Rc<Recorder>) {
+    // A slow, long download, cancelled once it has started.
+    let size = 1 << 20;
+    let port = slow_server(size, 64, 100, size);
+    rec.0.borrow_mut().clear();
+    let dir = tempfile::tempdir().unwrap();
+    let page = WebKitPage::new(main_thread());
+    page.set_host(Rc::new(TestHost {
+        save_to: Some(dir.path().join("c.bin")),
+        ..TestHost::default()
+    }));
+    page.load(&Url::parse(&format!("http://127.0.0.1:{port}/file.bin")).unwrap());
+    assert!(pump_until(30, || matches!(
+        rec.0.borrow().first(),
+        Some(Ev::Started(..))
+    )));
+    onyx_engine_webkit::cancel_download(rec.1.borrow().expect("an id"));
+    assert!(pump_until(30, || matches!(
+        rec.0.borrow().last(),
+        Some(Ev::Finished(_))
+    )));
+    assert_eq!(rec.0.borrow().last(), Some(&Ev::Finished(Err(()))));
+}
+
 fn main() {
     let rec = Rc::new(Recorder::default());
     set_download_observer(rec.clone());
     let mut failed = 0;
     type Case = fn(&Rc<Recorder>);
-    let cases: [(&str, Case); 3] = [
+    let cases: [(&str, Case); 4] = [
         (
             "download_observer_gets_started_progress_finished_in_order",
             download_observer_gets_started_progress_finished_in_order,
@@ -160,6 +185,10 @@ fn main() {
         (
             "download_failure_reports_error_string",
             download_failure_reports_error_string,
+        ),
+        (
+            "cancel_download_ends_with_an_error",
+            cancel_download_ends_with_an_error,
         ),
     ];
     for (name, f) in cases {

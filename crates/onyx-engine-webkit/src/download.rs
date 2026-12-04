@@ -12,13 +12,14 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_clas
 use objc2_foundation::{NSData, NSError, NSString, NSURL, NSURLResponse};
 use objc2_web_kit::{WKDownload, WKDownloadDelegate};
 use onyx_engine::{DownloadAnswer, DownloadRequest, PageHost};
+use uuid::Uuid;
 
 use crate::delegate::{NavigationDelegate, to_url};
 
 pub(crate) struct Ivars {
     host: Rc<dyn PageHost>,
     path: RefCell<Option<PathBuf>>,
-    tracker: RefCell<Option<crate::caps::download_progress::Tracker>>,
+    tracker: RefCell<Option<Uuid>>,
 }
 
 thread_local! {
@@ -130,13 +131,13 @@ impl DownloadDelegate {
     /// Reports the end of a download the host chose a file for, then lets the delegate go.
     fn end(&self, result: Result<(), String>) {
         let path = self.ivars().path.borrow_mut().take();
-        if let Some(t) = self.ivars().tracker.borrow_mut().take() {
+        if let Some(id) = self.ivars().tracker.borrow_mut().take() {
             let result = match (&result, &path) {
                 (Ok(()), Some(p)) => Ok(p.clone()),
                 (Ok(()), None) => Err("The file went missing.".to_string()),
                 (Err(e), _) => Err(e.clone()),
             };
-            crate::caps::download_progress::end(t, result);
+            crate::caps::download_progress::end(id, result);
         }
         if let Some(path) = path {
             self.ivars().host.download_finished(&path, result);

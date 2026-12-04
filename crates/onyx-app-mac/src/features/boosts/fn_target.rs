@@ -47,6 +47,12 @@ impl FnTarget {
         unsafe { msg_send![super(this), init] }
     }
 
+    /// Forgets every binding. For a target that serves rows which are rebuilt: call it before
+    /// the rebuild, once the old controls are gone.
+    pub fn reset(&self) {
+        self.ivars().borrow_mut().clear();
+    }
+
     fn add(&self, f: Action) -> isize {
         let mut v = self.ivars().borrow_mut();
         v.push(f);

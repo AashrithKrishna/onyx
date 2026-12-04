@@ -80,6 +80,12 @@ impl DownloadList {
 
     pub fn start(&mut self, url: Url, name: &str, private: bool, now: Date) -> Uuid {
         let id = Uuid::new_v4();
+        self.start_as(id, url, name, private, now);
+        id
+    }
+
+    /// Like `start`, with an id the caller already knows the download by.
+    pub fn start_as(&mut self, id: Uuid, url: Url, name: &str, private: bool, now: Date) {
         self.items.push(Item {
             id,
             url,
@@ -94,7 +100,6 @@ impl DownloadList {
             quarantined: None,
         });
         self.trim();
-        id
     }
 
     fn get_mut(&mut self, id: Uuid) -> Option<&mut Item> {

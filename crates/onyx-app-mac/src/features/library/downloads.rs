@@ -1,0 +1,118 @@
+//! The Library's Downloads section: the list from `features/downloads`, grouped by day, with a
+//! search, "Clear all" and the empty state.
+
+use std::cell::RefCell;
+
+use objc2::rc::Retained;
+use objc2::sel;
+use objc2_app_kit::{NSAccessibility, NSButton, NSScrollView, NSSearchField, NSStackView, NSView};
+use objc2_foundation::NSString;
+
+use super::history::{now, utc_offset};
+use super::style::{self};
+use super::target::Target;
+use super::text::day_title;
+use crate::context::AppContext;
+use crate::features::boosts::fn_target::FnTarget;
+use crate::features::downloads::library_body;
+
+struct Body {
+    list: Retained<NSStackView>,
+    empty: Retained<NSView>,
+    search: Retained<NSSearchField>,
+    /// Serves the rows (rebuilt on every change).
+    rows: Retained<FnTarget>,
+    /// Serves the search field and "Clear all", built once.
+    _controls: Retained<FnTarget>,
+}
+
+thread_local! {
+    static BODY: RefCell<Option<Body>> = const { RefCell::new(None) };
+}
+
+pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
+    let mtm = cx.mtm;
+    let target = FnTarget::new(mtm);
+    let search = NSSearchField::new(mtm);
+    search.setPlaceholderString(Some(&NSString::from_str("Search downloads")));
+    search.setAccessibilityLabel(Some(&NSString::from_str("Search downloads")));
+    target.bind(&search, |_| reload());
+    // SAFETY: a plain push button; the target is bound below.
+    let clear = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Clear all"), None, None, mtm) };
+    clear.setAccessibilityLabel(Some(&NSString::from_str("Clear all downloads")));
+    target.bind(&clear, |_| {
+        if let Some(cx) = crate::context::context() {
+            library_body::confirm_clear_all(&cx);
+        }
+    });
+    let bar = style::hstack(mtm, 8.0);
+    bar.addArrangedSubview(&search);
+    bar.addArrangedSubview(&clear);
+    let list = style::vstack(mtm, 8.0);
+    let scroll = NSScrollView::new(mtm);
+    scroll.setDrawsBackground(false);
+    scroll.setHasVerticalScroller(true);
+    scroll.setDocumentView(Some(&list));
+    let column = style::vstack(mtm, 12.0);
+    column.addArrangedSubview(&bar);
+    column.addArrangedSubview(&scroll);
+    let view = NSView::new(mtm);
+    view.addSubview(&column);
+    style::pin(&column, &view, 16.0);
+    // The empty state keeps its text and its button.
+    let folder = {
+        let t: &objc2::runtime::AnyObject = library;
+        // SAFETY: `Target` implements `showDownloads:` and lives as long as the Library.
+        unsafe {
+            NSButton::buttonWithTitle_target_action(
+                &NSString::from_str("Show downloads folder"),
+                Some(t),
+                Some(sel!(showDownloads:)),
+                mtm,
+            )
+        }
+    };
+    let empty = style::empty_state(
+        mtm,
+        "arrow.down.circle",
+        "No downloads yet",
+        "Downloads show up here.",
+        (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+        Some(&folder),
+    );
+    empty.setHidden(true);
+    view.addSubview(&empty);
+    style::pin(&empty, &view, 0.0);
+    BODY.with(|b| {
+        *b.borrow_mut() = Some(Body {
+            list,
+            empty,
+            search,
+            rows: FnTarget::new(mtm),
+            _controls: target,
+        });
+    });
+    reload();
+    view
+}
+
+pub fn reload() {
+    BODY.with(|b| {
+        let (b, Some(cx)) = (b.borrow(), crate::context::context()) else {
+            return;
+        };
+        let Some(body) = b.as_ref() else { return };
+        body.rows.reset();
+        let off = utc_offset();
+        let today = now();
+        let any = library_body::fill(
+            &cx,
+            &body.list,
+            &body.rows,
+            &body.search.stringValue().to_string(),
+            &|day| day_title(day, today, off),
+            off,
+        );
+        body.empty.setHidden(any);
+    });
+}
