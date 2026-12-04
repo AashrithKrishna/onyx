@@ -104,7 +104,9 @@ pub fn display(url: &Url) -> Display {
     } else {
         None
     };
-    let mut rest = url.path().to_string();
+    // Non-default port goes first in `rest` so it renders right after the host (Display has no port field).
+    let mut rest = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    rest.push_str(url.path());
     if let Some(q) = url.query() {
         rest.push('?');
         rest.push_str(q);

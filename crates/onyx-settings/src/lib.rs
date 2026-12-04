@@ -29,6 +29,10 @@ impl Registry {
         label: &'static str,
         keywords: &'static [&'static str],
     ) -> Key<T> {
+        assert!(
+            !self.defaults.contains_key(key),
+            "settings key {key} registered twice"
+        );
         let v = serde_json::to_value(&default).expect("settings default must serialise");
         self.defaults.insert(key, v);
         self.meta.push(Meta {
@@ -89,6 +93,14 @@ mod tests {
         let k = r.register("ui.font", "Inter".to_string(), "Interface font", &[]);
         r.set(&k, "Menlo".to_string());
         assert_eq!(r.get(&k), "Menlo");
+    }
+
+    #[test]
+    #[should_panic(expected = "registered twice")]
+    fn duplicate_key_panics() {
+        let mut r = Registry::default();
+        r.register("a", 1u8, "A", &[]);
+        r.register("a", "x".to_string(), "A", &[]);
     }
 
     #[test]
