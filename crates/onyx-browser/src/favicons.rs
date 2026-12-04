@@ -125,20 +125,84 @@ impl<V: Clone> Lru<V> {
     }
 }
 
-/// Downloads an icon: http(s) only, 10 s, at most 512 KB.
-pub fn fetch(url: &Url) -> Result<Vec<u8>, String> {
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(format!("not fetching a {} icon", url.scheme()));
+/// True for a host that is this Mac or the local network: loopback, link-local, private-LAN
+/// and unique-local addresses, `localhost` and `.local` names. A page must not make Onyx
+/// request those. shortcut: names are not resolved, so a public name that points at a private
+/// address passes; resolve and check the address if that matters.
+pub fn is_local_host(url: &Url) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let private4 = |a: Ipv4Addr| {
+        a.is_loopback()
+            || a.is_private()
+            || a.is_link_local()
+            || a.is_unspecified()
+            || a.octets()[0] == 100 && a.octets()[1] & 0xc0 == 64 // 100.64.0.0/10, carrier-grade NAT
+    };
+    match url.host() {
+        None => true,
+        Some(url::Host::Ipv4(a)) => private4(a),
+        Some(url::Host::Ipv6(a)) => {
+            let seg = a.segments();
+            a.is_loopback()
+                || a.is_unspecified()
+                || seg[0] & 0xfe00 == 0xfc00 // unique local
+                || seg[0] & 0xffc0 == 0xfe80 // link-local
+                || a.to_ipv4_mapped().is_some_and(private4)
+                || a == Ipv6Addr::LOCALHOST
+        }
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost"
+                || d.ends_with(".localhost")
+                || d.ends_with(".local")
+                || !d.contains('.')
+        }
     }
+}
+
+/// Downloads an icon: public http(s) hosts only (redirects included), 10 s, at most 512 KB.
+pub fn fetch(url: &Url) -> Result<Vec<u8>, String> {
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::NativeTls)
         .build();
+    // Redirects are followed here, so each hop is checked too.
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
         .tls_config(tls)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
         .build()
         .into();
-    let response = agent.get(url.as_str()).call().map_err(|e| e.to_string())?;
+    let mut url = url.clone();
+    let mut hops = 0;
+    let response = loop {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(format!("not fetching a {} icon", url.scheme()));
+        }
+        if is_local_host(&url) {
+            return Err("not fetching an icon from this Mac or the local network".into());
+        }
+        let response = agent.get(url.as_str()).call().map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        if (300..400).contains(&status) {
+            hops += 1;
+            let next = response
+                .headers()
+                .get("location")
+                .and_then(|l| l.to_str().ok())
+                .and_then(|l| url.join(l).ok());
+            match next {
+                Some(next) if hops <= 5 => url = next,
+                _ => return Err("too many redirects".into()),
+            }
+            continue;
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("icon request failed with status {status}"));
+        }
+        break response;
+    };
     let mut bytes = Vec::new();
     response
         .into_body()
@@ -246,8 +310,32 @@ mod tests {
     }
 
     #[test]
-    fn fetch_https_uses_native_tls_and_errors_cleanly() {
-        // Port 1 refuses; the point is that https reaches a connector instead of panicking.
-        assert!(fetch(&url("https://127.0.0.1:1/favicon.ico")).is_err());
+    fn local_and_private_hosts_are_never_fetched() {
+        for u in [
+            "http://127.0.0.1/favicon.ico",
+            "https://localhost/a.png",
+            "http://10.0.0.5/a.png",
+            "http://192.168.1.1/a.png",
+            "http://172.16.0.1/a.png",
+            "http://169.254.169.254/latest",
+            "http://100.64.0.1/a.png",
+            "http://[::1]/a.png",
+            "http://[fe80::1]/a.png",
+            "http://[fd00::1]/a.png",
+            "http://[::ffff:10.0.0.1]/a.png",
+            "http://printer.local/a.png",
+            "http://nas/a.png",
+            "http://foo.localhost/a.png",
+        ] {
+            assert!(is_local_host(&url(u)), "{u}");
+            assert!(fetch(&url(u)).is_err(), "{u}");
+        }
+        for u in [
+            "https://example.com/a.png",
+            "http://8.8.8.8/a.png",
+            "http://172.32.0.1/a.png",
+        ] {
+            assert!(!is_local_host(&url(u)), "{u}");
+        }
     }
 }
