@@ -205,10 +205,32 @@ fn autoplay_policy_reaches_the_page() {
     assert_eq!(title(), "NotAllowedError");
 }
 
+/// A host that throws its cosmetic-script reply away (a tab slept while the engine built).
+struct DropsReply;
+impl PageHost for DropsReply {
+    fn cosmetic_script(&self, _url: &url::Url, reply: Box<dyn FnOnce(Option<String>)>) {
+        drop(reply);
+    }
+}
+
+fn dropped_cosmetic_reply_still_answers_webkit() {
+    let s = LocalServer::new(|_| html("<title>ok</title>"));
+    let page = WebKitPage::new(main_thread());
+    page.set_host(Rc::new(DropsReply));
+    let events = record(&page);
+    // Before the fix WebKit aborted the process here ("completion handler was not called").
+    assert!(load_and_wait(&page, &events, &s.url("/")));
+    assert!(s.requested("/"));
+}
+
 fn main() {
     run(
         "policy",
         &[
+            (
+                "dropped_cosmetic_reply_still_answers_webkit",
+                dropped_cosmetic_reply_still_answers_webkit,
+            ),
             (
                 "plain_page_still_loads_with_scaffold",
                 plain_page_still_loads_with_scaffold,

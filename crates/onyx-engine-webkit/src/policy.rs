@@ -21,6 +21,30 @@ use crate::private;
 
 type ActionHandler = RcBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>;
 
+/// WebKit aborts the app if a navigation's decision handler is dropped without being called.
+/// This answers "allow" exactly once: when asked, or when dropped unanswered (for example, a
+/// host that discards its cosmetic-script callback because the tab went to sleep).
+struct AllowOnce {
+    handler: Option<ActionHandler>,
+    prefs: Retained<WKWebpagePreferences>,
+}
+
+impl AllowOnce {
+    fn allow(mut self) {
+        if let Some(h) = self.handler.take() {
+            allow(&h, &self.prefs);
+        }
+    }
+}
+
+impl Drop for AllowOnce {
+    fn drop(&mut self) {
+        if let Some(h) = self.handler.take() {
+            allow(&h, &self.prefs);
+        }
+    }
+}
+
 fn allow(handler: &ActionHandler, prefs: &WKWebpagePreferences) {
     handler.call((WKNavigationActionPolicy::Allow, NonNull::from(prefs)));
 }
@@ -118,12 +142,15 @@ impl Job {
             replace_config_script(&controller, None);
             return allow(&self.handler, &self.prefs);
         }
-        let (handler, prefs) = (self.handler, self.prefs);
+        let once = AllowOnce {
+            handler: Some(self.handler),
+            prefs: self.prefs,
+        };
         self.host.cosmetic_script(
             &self.url,
             Box::new(move |script| {
                 replace_config_script(&controller, script.as_deref());
-                allow(&handler, &prefs);
+                once.allow();
             }),
         );
     }
