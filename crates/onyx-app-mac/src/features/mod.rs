@@ -100,6 +100,28 @@ pub trait Feature: Sync {
     /// rule lists and the like here.
     fn page_created(&self, _cx: &AppContext, _tab: Uuid, _page: &WebKitPage) {}
 
+    /// The page area is about to show tab `tab`. The first `Some` is shown instead of the tab's
+    /// own web view, filling the page area (split view's container). The feature then places
+    /// the pages itself, getting them with `Browser::page_for`.
+    fn page_content(&self, _cx: &AppContext, _tab: Uuid) -> Option<Retained<NSView>> {
+        None
+    }
+
+    /// A symbol for tab `tab`'s sidebar row, and the text appended to the row's VoiceOver label.
+    fn sidebar_row_badge(&self, _cx: &AppContext, _tab: Uuid) -> Option<(&'static str, String)> {
+        None
+    }
+
+    /// A click on tab `tab`'s sidebar row, before the sidebar selects it. True swallows it.
+    fn on_sidebar_click(
+        &self,
+        _cx: &AppContext,
+        _tab: Uuid,
+        _modifiers: NSEventModifierFlags,
+    ) -> bool {
+        false
+    }
+
     /// The system says memory is short: drop caches that can be rebuilt.
     fn on_memory_pressure(&self, _cx: &AppContext) {}
 

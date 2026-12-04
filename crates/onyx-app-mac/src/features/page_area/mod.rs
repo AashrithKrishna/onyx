@@ -7,8 +7,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime};
-use objc2::{AnyThread, MainThreadOnly};
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSImage, NSWindowOrderingMode};
+use objc2::{AnyThread, MainThreadOnly, Message};
+use objc2_app_kit::{NSAutoresizingMaskOptions, NSImage, NSView, NSWindowOrderingMode};
 use objc2_foundation::{NSData, NSString, ns_string};
 use onyx_engine::{PageEvent, PageView};
 use onyx_engine_webkit::{WebKitPage, private};
@@ -17,6 +17,12 @@ use uuid::Uuid;
 
 use crate::features::FEATURES;
 use crate::features::window::Browser;
+
+/// Whether `view` sits directly in the page area.
+fn in_content(view: &NSView, content: &NSView) -> bool {
+    // SAFETY: a getter on the main thread; the superview is retained for the comparison.
+    unsafe { view.superview() }.is_some_and(|s| std::ptr::eq(&*s, content))
+}
 
 /// Snapshot width in pixels (spec §3: about 700 px).
 pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
@@ -55,6 +61,19 @@ impl Browser {
             self.forward.setEnabled(false);
             return;
         };
+        let hosted = FEATURES.iter().find_map(|f| f.page_content(&self.cx, id));
+        if let Some(view) = hosted {
+            self.host(Some(&view));
+            let page = self.pages.borrow().get(id);
+            match page {
+                Some(page) => self.sync_chrome(id, &page),
+                None => *self.current.borrow_mut() = Some(self.tab_url(id)),
+            }
+            self.show_display();
+            self.run_sleeper();
+            return;
+        }
+        self.host(None);
         let existing = self.pages.borrow().get(id);
         match existing {
             Some(page) => {
@@ -88,6 +107,44 @@ impl Browser {
         if self.shown() != Some(id) || self.pages.borrow().get(id).is_some() {
             return;
         }
+        let page = self.make_page(id, url);
+        self.attach(&page);
+    }
+
+    /// Tab `id`'s live page, made through the same path as any tab's (profile store, rule
+    /// lists, host, extensions) if it has none. Not attached: the caller places its view.
+    #[allow(dead_code, reason = "used by split view (step 9)")]
+    pub(crate) fn page_for(&self, id: Uuid) -> Rc<WebKitPage> {
+        let existing = self.pages.borrow().get(id);
+        existing.unwrap_or_else(|| self.make_page(id, self.tab_url(id)))
+    }
+
+    /// Shows `view` in the page area in place of a single web view (a feature's
+    /// `page_content`), or, for `None`, takes the one shown before away.
+    fn host(&self, view: Option<&NSView>) {
+        let old = self.hosted.borrow_mut().take();
+        if let Some(old) = old.filter(|o| view.is_none_or(|v| !std::ptr::eq(&**o, v))) {
+            old.removeFromSuperview();
+        }
+        let Some(view) = view else {
+            return;
+        };
+        if !in_content(view, &self.content) {
+            view.setFrame(self.content.bounds());
+            view.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewWidthSizable
+                    | NSAutoresizingMaskOptions::ViewHeightSizable,
+            );
+            self.content.addSubview_positioned_relativeTo(
+                view,
+                NSWindowOrderingMode::Below,
+                Some(&self.cover),
+            );
+        }
+        *self.hosted.borrow_mut() = Some(view.retain());
+    }
+
+    fn make_page(&self, id: Uuid, url: Url) -> Rc<WebKitPage> {
         let mtm = self.window.mtm();
         let store = crate::features::spaces::store_for(self, id);
         let page = Rc::new(WebKitPage::with_store_configured(mtm, &store, |config| {
@@ -109,11 +166,11 @@ impl Browser {
         self.pages
             .borrow_mut()
             .insert(id, page.clone(), url.clone());
-        self.attach(&page);
         let restored = state.is_some_and(|s| page.restore_state(&s));
         if !restored {
             page.load(&url);
         }
+        page
     }
 
     fn attach(&self, page: &WebKitPage) {
@@ -176,7 +233,11 @@ impl Browser {
             return;
         }
         if let Some(page) = self.pages.borrow().get(id) {
-            page.ns_view().removeFromSuperview();
+            let view = page.ns_view();
+            // A page inside a feature's hosted view (a split pane) stays where it is.
+            if in_content(&view, &self.content) {
+                view.removeFromSuperview();
+            }
         }
     }
 
