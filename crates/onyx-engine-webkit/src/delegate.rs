@@ -1,7 +1,7 @@
 //! Navigation delegate and KVO observer that turn WebKit callbacks into
 //! `PageEvent`s.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -39,6 +39,14 @@ pub(crate) struct Ivars {
     rule_lists: RefCell<Option<Rc<RuleLists>>>,
     /// The URL whose certificate was last refused, for `reload_after_exception`.
     cert_failed: RefCell<Option<url::Url>>,
+    /// Who answers basic-auth challenges (none: WebKit's default handling).
+    auth_host: RefCell<Option<Rc<dyn onyx_engine::caps::AuthHost>>>,
+    /// Network-integrity ("fingerprinting") protection for navigations of this page.
+    fingerprint: Cell<bool>,
+    /// The next main-frame navigation runs without it (the menu's one-shot reload).
+    fingerprint_skip_once: Cell<bool>,
+    /// The error domain and code of the last failed load, for `WebKitPage::last_load_error`.
+    last_error: RefCell<Option<(String, i64)>>,
 }
 
 define_class!(
@@ -237,6 +245,26 @@ impl NavigationDelegate {
         self.ivars().rule_lists.borrow().clone()
     }
 
+    pub(crate) fn set_auth_host(&self, host: Rc<dyn onyx_engine::caps::AuthHost>) {
+        *self.ivars().auth_host.borrow_mut() = Some(host);
+    }
+
+    pub(crate) fn auth_host(&self) -> Option<Rc<dyn onyx_engine::caps::AuthHost>> {
+        self.ivars().auth_host.borrow().clone()
+    }
+
+    pub(crate) fn fingerprint(&self) -> &Cell<bool> {
+        &self.ivars().fingerprint
+    }
+
+    pub(crate) fn fingerprint_skip_once(&self) -> &Cell<bool> {
+        &self.ivars().fingerprint_skip_once
+    }
+
+    pub(crate) fn last_error(&self) -> Option<(String, i64)> {
+        self.ivars().last_error.borrow().clone()
+    }
+
     pub(crate) fn take_cert_failed(&self) -> Option<url::Url> {
         self.ivars().cert_failed.borrow_mut().take()
     }
@@ -259,6 +287,8 @@ impl NavigationDelegate {
         if error.code() == 102 && &*error.domain() == ns_string!("WebKitErrorDomain") {
             return;
         }
+        *self.ivars().last_error.borrow_mut() =
+            Some((error.domain().to_string(), error.code() as i64));
         // SAFETY: reading an immutable extern static and the userInfo dictionary.
         let failing = unsafe { error.userInfo().objectForKey(NSURLErrorFailingURLErrorKey) };
         let url = failing

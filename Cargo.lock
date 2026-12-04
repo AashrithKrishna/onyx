@@ -1102,6 +1102,7 @@ dependencies = [
  "onyx-importers",
  "onyx-live",
  "onyx-onboarding",
+ "onyx-privacy",
  "onyx-security",
  "onyx-settings",
  "onyx-store",
@@ -1179,6 +1180,7 @@ dependencies = [
  "onyx-core",
  "onyx-engine",
  "onyx-onboarding",
+ "onyx-privacy",
  "percent-encoding",
  "serde_json",
  "tempfile",
@@ -1264,6 +1266,18 @@ dependencies = [
  "onyx-store",
  "plist",
  "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "onyx-privacy"
+version = "0.0.1"
+dependencies = [
+ "onyx-store",
  "serde",
  "serde_json",
  "tempfile",

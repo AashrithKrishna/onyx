@@ -9,6 +9,7 @@ pub mod link;
 use link::LinkRouter;
 use url::Url;
 
+pub mod caps;
 mod web_fonts;
 pub use web_fonts::WebFonts;
 

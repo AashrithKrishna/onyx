@@ -138,6 +138,7 @@ impl Job {
             lists.apply(&controller, exempt);
         }
         private::set_autoplay_policy(&self.prefs, self.host.autoplay(&self.url));
+        crate::caps::auth::apply_fingerprint(&self.delegate, &self.prefs);
         if exempt || !matches!(self.url.scheme(), "http" | "https") {
             replace_config_script(&controller, None);
             return allow(&self.handler, &self.prefs);

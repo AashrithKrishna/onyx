@@ -26,6 +26,20 @@ pub fn jpeg(image: &NSImage, quality: f64) -> Option<Vec<u8>> {
     Some(data.to_vec())
 }
 
+/// The image as PNG.
+pub fn png(image: &NSImage) -> Option<Vec<u8>> {
+    // SAFETY: a null proposed rect asks for the image's own size; no context or hints.
+    let cg =
+        unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
+    let none: &[&NSBitmapImageRepPropertyKey] = &[];
+    let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
+    // SAFETY: an empty property dictionary is valid for PNG.
+    let data =
+        unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
+    Some(data.to_vec())
+}
+
 /// Largest source bitmap an icon may declare; a small file can claim a huge canvas.
 const MAX_ICON_PIXELS: isize = 1024 * 1024;
 

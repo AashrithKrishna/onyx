@@ -207,6 +207,30 @@ impl WindowState {
     }
 }
 
+/// `list` with `host` (normalised like every site key) added once.
+pub(crate) fn allowlist_with(mut list: Vec<String>, host: &str) -> Vec<String> {
+    let host = site_key(host);
+    if !list.contains(&host) {
+        list.push(host);
+    }
+    list
+}
+
+/// Turns the ad blocker off for `host` and saves it (the blocked page's "Allow this site").
+pub(crate) fn allow_site(cx: &AppContext, host: &str) {
+    let (Some(k), Some(shield)) = (KEYS.get(), shield()) else { return };
+    {
+        let mut settings = cx.settings.borrow_mut();
+        let list = allowlist_with(settings.get(&k.adblock_allowlist), host);
+        settings.set(&k.adblock_allowlist, list);
+    }
+    // A private window's choice lasts for the session only.
+    if !cx.controller.borrow().is_private() {
+        save_settings(cx);
+    }
+    shield.set_nav(nav_settings(&cx.settings.borrow()));
+}
+
 fn open_site_settings(cx: &AppContext) {
     let (Some(b), Some(state), Some(shield)) = (browser_for(cx), state_for(cx), shield()) else {
         return;

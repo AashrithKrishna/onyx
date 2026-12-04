@@ -2,6 +2,7 @@
 #![cfg(target_os = "macos")]
 
 pub mod blocking;
+pub mod caps;
 mod challenge;
 mod delegate;
 mod download;
