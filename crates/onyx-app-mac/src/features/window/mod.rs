@@ -1,9 +1,12 @@
-//! The browser window: toolbar, split view, the page area's views, and the controller wiring.
+//! The browser window: no toolbar (the sidebar holds the traffic lights, navigation and
+//! address), the space backdrop, the split view, the page area's views, and the controller wiring.
 //! Page lifecycle lives in `page_area`, hover cards in `hover_preview`, sleeping in `sleeper`,
 //! banners in `toasts`; each adds its own `impl Browser` block.
 
 mod actions;
 mod address;
+pub(crate) mod look;
+pub(crate) mod theme_look;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -12,14 +15,15 @@ use std::rc::Rc;
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton,
-    NSImage, NSImageScaling, NSImageView, NSLayoutAttribute, NSLayoutConstraintOrientation,
-    NSSplitViewController, NSSplitViewItem, NSStackView, NSStackViewGravity, NSTextField,
-    NSToolbar, NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow,
-    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
+    NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor,
+    NSFocusRingType, NSImage, NSImageScaling, NSImageView, NSLayoutAttribute,
+    NSLayoutConstraintOrientation, NSSplitViewController, NSSplitViewItem, NSStackView,
+    NSStackViewGravity, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
+    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
+    NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use onyx_browser::sleeper::Rules;
@@ -32,6 +36,7 @@ use url::Url;
 use uuid::Uuid;
 
 pub use actions::Actions;
+pub(crate) use address::colored;
 use address::{AddressField, FIELD_SIZE};
 
 use crate::context::{AppContext, Typography, set_context};
@@ -40,6 +45,7 @@ use crate::features::hover_preview::Preview;
 use crate::features::page_area::pages::Pages;
 use crate::features::sidebar::Sidebar;
 use crate::features::{FEATURES, toasts};
+use theme_look::Tone;
 
 pub(crate) const SEARCH_TEMPLATE: &str = "https://www.google.com/search?q={q}";
 
@@ -81,9 +87,9 @@ pub struct Browser {
     pub(crate) field: Retained<AddressField>,
     pub(crate) back: Retained<NSButton>,
     pub(crate) forward: Retained<NSButton>,
-    pub(crate) reload: Retained<NSButton>,
-    /// Toolbar items from features, after the built-in ones.
-    pub(crate) extra_toolbar: RefCell<Vec<(&'static str, Retained<NSView>)>>,
+    /// The address field's rounded background; brighter while editing.
+    pub(crate) pill: Retained<objc2_app_kit::NSBox>,
+    pub(crate) backdrop: Retained<look::Backdrop>,
     pub(crate) notice: Retained<NSTextField>,
     pub(crate) error: Retained<NSStackView>,
     pub(crate) error_reason: Retained<NSTextField>,
@@ -124,8 +130,12 @@ impl Browser {
             let b = unsafe {
                 NSButton::buttonWithImage_target_action(&image, Some(target), Some(action), mtm)
             };
-            b.setBezelStyle(NSBezelStyle::Toolbar);
+            b.setBordered(false);
+            b.setContentTintColor(Some(&look::color(Tone::Ink2)));
             b.setAccessibilityLabel(Some(label));
+            for (anchor, size) in [(b.widthAnchor(), 26.0), (b.heightAnchor(), 26.0)] {
+                anchor.constraintEqualToConstant(size).setActive(true);
+            }
             b
         };
         let back = button(
@@ -148,28 +158,51 @@ impl Browser {
 
         let field = AddressField::new(mtm);
         field.setFont(Some(&typography.font(FIELD_SIZE, false)));
-        field.setPlaceholderString(Some(ns_string!("Search or enter address")));
+        field.setBordered(false);
+        field.setDrawsBackground(false);
+        field.setTextColor(Some(&look::color(Tone::Ink)));
+        // The pill brightens while editing instead of a square focus ring.
+        field.setFocusRingType(NSFocusRingType::None);
+        field.setPlaceholderAttributedString(Some(&address::colored(
+            "Search or enter address",
+            &typography.font(FIELD_SIZE, false),
+            &look::color(Tone::Ink3),
+        )));
         field.setAccessibilityLabel(Some(ns_string!("Address")));
         // SAFETY: as for the buttons.
         unsafe {
             field.setTarget(Some(target));
             field.setAction(Some(sel!(addressEntered:)));
         }
-        let width = field.widthAnchor();
-        width
-            .constraintGreaterThanOrEqualToConstant(240.0)
+        let pill = look::rounded_box(mtm, &look::color(Tone::Glass), 10.0, NSSize::new(10.0, 8.0));
+        pill.setContentView(Some(&field));
+        // One line, and the pill keeps its height; the tab list takes the sidebar's slack.
+        field.setUsesSingleLineMode(true);
+        field.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+        pill.heightAnchor()
+            .constraintEqualToConstant(34.0)
             .setActive(true);
-        width
-            .constraintLessThanOrEqualToConstant(900.0)
-            .setActive(true);
-        let preferred = width.constraintEqualToConstant(900.0);
-        preferred.setPriority(250.0);
-        preferred.setActive(true);
 
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(1280.0, 800.0));
-        let content = NSView::initWithFrame(NSView::alloc(mtm), frame);
         let fill = NSAutoresizingMaskOptions::ViewWidthSizable
             | NSAutoresizingMaskOptions::ViewHeightSizable;
+        // The page sits on the gradient, inset by the gap (the split's divider is the left one).
+        let holder = NSView::initWithFrame(NSView::alloc(mtm), frame);
+        let gap = look::GAP;
+        let content = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(
+                NSPoint::new(0.0, gap),
+                NSSize::new(frame.size.width - gap, frame.size.height - 2.0 * gap),
+            ),
+        );
+        content.setAutoresizingMask(fill);
+        look::round_corners(&content, look::PAGE_RADIUS);
+        holder.addSubview(&content);
+        let paper = look::rounded_box(mtm, &NSColor::textBackgroundColor(), 0.0, NSSize::ZERO);
+        paper.setFrame(content.bounds());
+        paper.setAutoresizingMask(fill);
+        content.addSubview(&paper);
         // Web views go below the cover; the overlays added after it sit above both.
         let cover = NSImageView::new(mtm);
         cover.setImageScaling(NSImageScaling::ScaleAxesIndependently);
@@ -214,22 +247,45 @@ impl Browser {
         } = toasts::add_banners(mtm, &typography, &content);
 
         let favicons = Rc::new(favicons);
-        let sidebar = Sidebar::new(mtm, controller.clone(), &typography, favicons.clone());
+        let sidebar = Sidebar::new(
+            mtm,
+            controller.clone(),
+            &typography,
+            favicons.clone(),
+            &[&*back as &NSView, &forward, &reload],
+            &pill,
+        );
         let preview = Preview::new(mtm, &typography, preview_delay_ms);
         let pane = |view: &NSView| {
             let vc = NSViewController::new(mtm);
             vc.setView(view);
             vc
         };
-        let side = NSSplitViewItem::sidebarWithViewController(&pane(&sidebar.view()));
+        // A plain item, not `sidebarWithViewController`: that one paints its own material
+        // over the space gradient.
+        let side = NSSplitViewItem::splitViewItemWithViewController(&pane(&sidebar.view()));
         side.setMinimumThickness(200.0);
         side.setMaximumThickness(420.0);
         side.setCanCollapse(true);
         let split = NSSplitViewController::new(mtm);
+        split.setSplitView(&look::GapSplitView::new(mtm));
         split.addSplitViewItem(&side);
-        split.addSplitViewItem(&NSSplitViewItem::splitViewItemWithViewController(&pane(
-            &content,
-        )));
+        let page_item = NSSplitViewItem::splitViewItemWithViewController(&pane(&holder));
+        page_item.setHoldingPriority(1.0);
+        split.addSplitViewItem(&page_item);
+
+        // Window blur, then the space gradient, then the sidebar and page.
+        let root = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
+        root.setMaterial(NSVisualEffectMaterial::UnderWindowBackground);
+        root.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+        root.setState(NSVisualEffectState::Active);
+        let backdrop = look::Backdrop::new(mtm, frame);
+        backdrop.setAutoresizingMask(fill);
+        root.addSubview(&backdrop);
+        let split_view = split.view();
+        split_view.setFrame(frame);
+        split_view.setAutoresizingMask(fill);
+        root.addSubview(&split_view);
 
         // SAFETY: standard NSWindow initialiser on the main thread.
         let window = unsafe {
@@ -239,7 +295,8 @@ impl Browser {
                 NSWindowStyleMask::Titled
                     | NSWindowStyleMask::Closable
                     | NSWindowStyleMask::Miniaturizable
-                    | NSWindowStyleMask::Resizable,
+                    | NSWindowStyleMask::Resizable
+                    | NSWindowStyleMask::FullSizeContentView,
                 NSBackingStoreType::Buffered,
                 false,
             )
@@ -248,10 +305,11 @@ impl Browser {
         unsafe { window.setReleasedWhenClosed(false) };
         window.setTitle(ns_string!("Onyx"));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
-        window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        window.setContentViewController(Some(&split));
+        window.setTitlebarAppearsTransparent(true);
+        window.setMovableByWindowBackground(true);
+        window.setContentView(Some(&root));
         window.setContentSize(frame.size);
-        split.splitView().setPosition_ofDividerAtIndex(260.0, 0);
+        split.splitView().setPosition_ofDividerAtIndex(268.0, 0);
         window.center();
 
         let cx = Rc::new(AppContext {
@@ -278,8 +336,8 @@ impl Browser {
             field,
             back,
             forward,
-            reload,
-            extra_toolbar: RefCell::default(),
+            pill,
+            backdrop,
             notice,
             error,
             error_reason,
@@ -307,15 +365,11 @@ impl Browser {
                 }
             });
         }));
-        this.sidebar.reload();
+        this.reload_sidebar();
         // First frame: the snapshot only; the web view comes on the next runloop turn.
         this.show_selected(true);
         toasts::schedule_save_check();
 
-        // The toolbar asks `Actions` for its items, which reads BROWSER, so it is attached last.
-        let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("onyx.main"));
-        toolbar.setDelegate(Some(ProtocolObject::from_ref(&*this.actions)));
-        this.window.setToolbar(Some(&toolbar));
         this.window.makeKeyAndOrderFront(None);
         this.focus_address();
         // Commit the first frame now, so the window is on screen before the web view is built.
@@ -340,7 +394,9 @@ impl Browser {
             for view in f.sidebar_sections(cx) {
                 self.sidebar.add_section(&view);
             }
-            self.extra_toolbar.borrow_mut().extend(f.toolbar_items(cx));
+            for (_, view) in f.toolbar_items(cx) {
+                self.sidebar.add_nav_item(&view);
+            }
         }
     }
 
@@ -393,11 +449,11 @@ impl Browser {
         }
         match event {
             Event::TreeChanged | Event::SpaceChanged(_) => {
-                self.sidebar.reload();
+                self.reload_sidebar();
                 self.drop_closed_pages();
             }
             Event::SelectionChanged(_) => {
-                self.sidebar.reload();
+                self.reload_sidebar();
                 self.show_selected(false);
             }
             // The save check hides the banner again once a write succeeds.
@@ -406,6 +462,19 @@ impl Browser {
                 self.banner.setHidden(false);
             }
         }
+    }
+
+    /// Redraws the sidebar and repaints the backdrop in the current space's accent.
+    fn reload_sidebar(&self) {
+        self.sidebar.reload();
+        let accent = {
+            let c = self.controller.borrow();
+            c.tree()
+                .space(c.current_space())
+                .map(|s| s.accent_hex.clone())
+                .unwrap_or_default()
+        };
+        self.backdrop.set_accent(&accent);
     }
 
     pub fn favicons(&self) -> &Favicons {

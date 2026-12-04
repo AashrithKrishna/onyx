@@ -1,4 +1,5 @@
-//! The sidebar: space header, favourites, the Pinned and Tabs outline, and a "New tab" row.
+//! The sidebar: the top row (traffic lights' room, back, forward, reload), the address pill,
+//! favourites, the space's name, the Pinned and Tabs outline, "New tab", and the space buttons.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -10,12 +11,13 @@ use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions, NSButton, NSControlTextEditingDelegate,
-    NSDragOperation, NSDraggingInfo, NSEvent, NSFont, NSImage, NSImageView, NSLayoutAttribute,
-    NSLineBreakMode, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
-    NSPasteboardItem, NSPasteboardWriting, NSPopUpButton, NSScrollView, NSStackView,
-    NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableViewDelegate, NSTableViewStyle,
-    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
+    NSAccessibility, NSAutoresizingMaskOptions, NSBezierPath, NSButton, NSCellImagePosition,
+    NSColor, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSEvent, NSFont,
+    NSImage, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSOutlineView,
+    NSOutlineViewDataSource, NSOutlineViewDelegate, NSPasteboardItem, NSPasteboardWriting,
+    NSScrollView, NSStackView, NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableRowView,
+    NSTableViewDelegate, NSTableViewStyle, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{
     NSArray, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -27,64 +29,82 @@ use uuid::Uuid;
 
 use crate::context::Typography;
 use crate::features::favicons::Favicons;
+use crate::features::window::colored;
+use crate::features::window::look::{color, rounded_box};
+use crate::features::window::theme_look::Tone;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
 const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
+const LABEL_SIZE: f64 = 12.0;
+/// 13 pt text plus 7 pt above and below, as in the mockup.
+const ROW_HEIGHT: f64 = 30.0;
+const GROUP_HEIGHT: f64 = 26.0;
+/// The titlebar's height: the top row's buttons line up with the traffic lights.
+const TOP_ROW: f64 = 30.0;
 
 pub struct Sidebar {
     view: Retained<NSStackView>,
+    top: Retained<NSStackView>,
     name: Retained<NSTextField>,
-    spaces: Retained<NSPopUpButton>,
+    spaces: Retained<NSStackView>,
     favorites: Retained<NSStackView>,
-    outline: Retained<NSOutlineView>,
+    outline: Retained<Outline>,
     source: Retained<Source>,
 }
 
 impl Sidebar {
+    /// `nav` goes in the top row, right of the traffic lights; `pill` (the address) below it.
     pub fn new(
         mtm: MainThreadMarker,
         controller: Rc<RefCell<Controller>>,
         typography: &Typography,
         favicons: Rc<Favicons>,
+        nav: &[&NSView],
+        pill: &NSView,
     ) -> Sidebar {
-        let source = Source::new(mtm, controller, typography.font(ROW_SIZE, false), favicons);
+        let source = Source::new(
+            mtm,
+            controller,
+            typography.font(ROW_SIZE, false),
+            typography.font(LABEL_SIZE, false),
+            favicons,
+        );
         let target: &AnyObject = &source;
 
+        let top = NSStackView::new(mtm);
+        top.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        top.setSpacing(2.0);
+        for v in nav {
+            top.addView_inGravity(v, NSStackViewGravity::Trailing);
+        }
+        top.heightAnchor()
+            .constraintEqualToConstant(TOP_ROW)
+            .setActive(true);
+
         let name = NSTextField::labelWithString(ns_string!(""), mtm);
-        name.setFont(Some(&typography.font(15.0, true)));
+        name.setFont(Some(&typography.medium(14.0)));
+        name.setTextColor(Some(&color(Tone::Ink)));
         name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        // SAFETY: `Source` implements the action selectors and lives as long as the sidebar.
-        let spaces = unsafe {
-            let p = NSPopUpButton::initWithFrame_pullsDown(
-                NSPopUpButton::alloc(mtm),
-                NSRect::ZERO,
-                false,
-            );
-            p.setTarget(Some(target));
-            p.setAction(Some(sel!(spaceChosen:)));
-            p
-        };
-        spaces.setAccessibilityLabel(Some(ns_string!("Space")));
-        let header = NSStackView::new(mtm);
-        header.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        header.addView_inGravity(&name, NSStackViewGravity::Leading);
-        header.addView_inGravity(&spaces, NSStackViewGravity::Trailing);
 
         let favorites = NSStackView::new(mtm);
         favorites.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         favorites.setAlignment(NSLayoutAttribute::Leading);
-        favorites.setSpacing(2.0);
+        favorites.setSpacing(0.0);
 
-        let outline = NSOutlineView::new(mtm);
+        let outline = Outline::new(mtm);
         let column =
             NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), ns_string!("main"));
         outline.addTableColumn(&column);
         // SAFETY: the column was just added to this outline view.
         unsafe { outline.setOutlineTableColumn(Some(&column)) };
         outline.setHeaderView(None);
-        outline.setStyle(NSTableViewStyle::SourceList);
+        // Plain, on a clear background: the row views draw the mockup's hover and selection.
+        outline.setStyle(NSTableViewStyle::Plain);
+        outline.setBackgroundColor(&NSColor::clearColor());
+        outline.setIntercellSpacing(NSSize::new(0.0, 0.0));
+        outline.setIndentationPerLevel(12.0);
         outline.setFloatsGroupRows(false);
         outline.setAccessibilityLabel(Some(ns_string!("Tabs")));
         let drag_type = NSString::from_str(DRAG_TYPE);
@@ -106,7 +126,7 @@ impl Sidebar {
             )
         };
         outline.addTrackingArea(&tracking);
-        *source.ivars().outline.borrow_mut() = Some(outline.clone());
+        *source.ivars().outline.borrow_mut() = Some(Retained::into_super(outline.clone()));
         // SAFETY: data source and delegate are weak; `Source` lives as long as the sidebar.
         unsafe {
             outline.setDataSource(Some(ProtocolObject::from_ref(&*source)));
@@ -115,50 +135,71 @@ impl Sidebar {
         let scroll = NSScrollView::new(mtm);
         scroll.setDocumentView(Some(&outline));
         scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
         scroll.setDrawsBackground(false);
         scroll.setContentHuggingPriority_forOrientation(
             1.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
         );
 
-        let plus =
-            NSImage::imageWithSystemSymbolName_accessibilityDescription(ns_string!("plus"), None)
-                .expect("SF Symbol exists");
-        // SAFETY: as for the popup button.
+        // SAFETY: `Source` implements `newTab:` and lives as long as the sidebar.
         let new_tab = unsafe {
             NSButton::buttonWithTitle_image_target_action(
                 ns_string!("New tab"),
-                &plus,
+                &symbol("plus"),
                 Some(target),
                 Some(sel!(newTab:)),
                 mtm,
             )
         };
-        new_tab.setBordered(false);
-        new_tab.setFont(Some(&typography.font(ROW_SIZE, false)));
+        style_row_button(&new_tab, "New tab", &source.ivars().font, Tone::Ink2);
         new_tab.setAccessibilityLabel(Some(ns_string!("New tab")));
+
+        let spaces = NSStackView::new(mtm);
+        spaces.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        spaces.setSpacing(4.0);
 
         let view = NSStackView::new(mtm);
         view.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         view.setAlignment(NSLayoutAttribute::Leading);
-        view.setSpacing(8.0);
+        view.setSpacing(0.0);
+        // Rows sit 12 pt from the window's edge, as in the mockup; the right gap is the divider.
         view.setEdgeInsets(objc2_foundation::NSEdgeInsets {
-            top: 8.0,
-            left: 8.0,
-            bottom: 8.0,
-            right: 8.0,
+            top: 0.0,
+            left: 12.0,
+            bottom: 10.0,
+            right: 4.0,
         });
-        for v in [&*header as &NSView, &favorites, &scroll, &new_tab] {
+        // Inset so the name lines up with the rows' icons.
+        let header = NSStackView::new(mtm);
+        header.setEdgeInsets(objc2_foundation::NSEdgeInsets {
+            top: 0.0,
+            left: 6.0,
+            bottom: 0.0,
+            right: 6.0,
+        });
+        header.addView_inGravity(&name, NSStackViewGravity::Leading);
+        let order: [(&NSView, f64); 7] = [
+            (&top, 8.0),
+            (pill, 14.0),
+            (&favorites, 12.0),
+            (&header, 6.0),
+            (&scroll, 2.0),
+            (&new_tab, 10.0),
+            (&spaces, 0.0),
+        ];
+        for (v, after) in order {
             view.addView_inGravity(v, NSStackViewGravity::Top);
-        }
-        for v in [&*header as &NSView, &favorites, &scroll] {
-            v.widthAnchor()
-                .constraintEqualToAnchor_constant(&view.widthAnchor(), -16.0)
-                .setActive(true);
+            view.setCustomSpacing_afterView(after, v);
+            if !std::ptr::eq(v, &*new_tab as &NSView) {
+                v.widthAnchor()
+                    .constraintEqualToAnchor_constant(&view.widthAnchor(), -16.0)
+                    .setActive(true);
+            }
         }
         view.setFrame(NSRect::new(
             NSPoint::new(0.0, 0.0),
-            NSSize::new(260.0, 800.0),
+            NSSize::new(268.0, 800.0),
         ));
         view.setAutoresizingMask(
             NSAutoresizingMaskOptions::ViewWidthSizable
@@ -167,6 +208,7 @@ impl Sidebar {
 
         Sidebar {
             view,
+            top,
             name,
             spaces,
             favorites,
@@ -179,9 +221,16 @@ impl Sidebar {
         Retained::into_super(self.view.clone())
     }
 
+    /// A feature's toolbar item, in the top row after reload.
+    pub fn add_nav_item(&self, item: &NSView) {
+        self.top
+            .addView_inGravity(item, NSStackViewGravity::Trailing);
+    }
+
     /// A feature's section, below the tabs and above the "New tab" row.
     pub fn add_section(&self, section: &NSView) {
-        let before_new_tab = self.view.views().count() - 1;
+        // The last two views are "New tab" and the space buttons.
+        let before_new_tab = self.view.views().count() - 2;
         self.view
             .insertView_atIndex_inGravity(section, before_new_tab, NSStackViewGravity::Top);
     }
@@ -196,28 +245,54 @@ impl Sidebar {
         let space = controller.current_space();
         ivars.reloading.set(true);
 
-        // Header and space picker.
+        // Header, and one button per space along the bottom (step 4 brings real icons).
         let spaces = tree.ordered_spaces();
         let current = tree.space(space).map_or("", |s| s.name.as_str());
         self.name.setStringValue(&NSString::from_str(current));
-        self.spaces.removeAllItems();
-        for s in &spaces {
-            // Through the menu: the popup's own `addItemWithTitle` drops duplicate titles.
-            if let Some(menu) = self.spaces.menu() {
-                // SAFETY: no action; the popup's own target and action handle the choice.
-                unsafe {
-                    menu.addItemWithTitle_action_keyEquivalent(
-                        &NSString::from_str(&s.name),
-                        None,
-                        ns_string!(""),
-                    )
-                };
-            }
+        for v in self.spaces.arrangedSubviews().iter() {
+            v.removeFromSuperview();
         }
-        if let Some(i) = spaces.iter().position(|s| s.id == space) {
-            self.spaces.selectItemAtIndex(i as NSInteger);
+        for (i, s) in spaces.iter().enumerate() {
+            let on = s.id == space;
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(&s.icon),
+                None,
+            )
+            .unwrap_or_else(|| symbol(if on { "circle.fill" } else { "circle" }));
+            // SAFETY: `Source` implements `spaceClicked:` and outlives the button.
+            let b = unsafe {
+                NSButton::buttonWithImage_target_action(
+                    &image,
+                    Some(&*self.source as &AnyObject),
+                    Some(sel!(spaceClicked:)),
+                    mtm,
+                )
+            };
+            b.setBordered(false);
+            b.setTag(i as NSInteger);
+            b.setContentTintColor(Some(&color(if on { Tone::Ink } else { Tone::Ink2 })));
+            let label = if on {
+                format!("{}, current space", s.name)
+            } else {
+                s.name.clone()
+            };
+            b.setAccessibilityLabel(Some(&NSString::from_str(&label)));
+            b.setToolTip(Some(&NSString::from_str(&s.name)));
+            let fill = if on {
+                color(Tone::Glass2)
+            } else {
+                NSColor::clearColor()
+            };
+            let chip = rounded_box(mtm, &fill, 8.0, NSSize::ZERO);
+            chip.setContentView(Some(&b));
+            for anchor in [chip.widthAnchor(), chip.heightAnchor()] {
+                anchor.constraintEqualToConstant(28.0).setActive(true);
+            }
+            self.spaces
+                .addView_inGravity(&chip, NSStackViewGravity::Leading);
         }
         *ivars.spaces.borrow_mut() = spaces.iter().map(|s| s.id).collect();
+        ivars.hovered.set(-1);
 
         // Favourites: a vertical list until step 4's grid.
         for v in self.favorites.arrangedSubviews().iter() {
@@ -240,8 +315,7 @@ impl Sidebar {
                     mtm,
                 )
             };
-            b.setBordered(false);
-            b.setFont(Some(&ivars.font));
+            style_row_button(&b, &title, &ivars.font, Tone::Ink);
             b.setTag(i as NSInteger);
             b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{title}, tab"))));
             self.favorites
@@ -288,6 +362,18 @@ impl Sidebar {
     }
 }
 
+/// A borderless, left-aligned row button: title in `tone`, template icons in the secondary ink.
+fn style_row_button(b: &NSButton, title: &str, font: &NSFont, tone: Tone) {
+    b.setBordered(false);
+    b.setImagePosition(NSCellImagePosition::ImageLeading);
+    b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+    b.setContentTintColor(Some(&color(Tone::Ink2)));
+    b.setAttributedTitle(&colored(&format!("  {title}"), font, &color(tone)));
+    b.heightAnchor()
+        .constraintEqualToConstant(ROW_HEIGHT)
+        .setActive(true);
+}
+
 fn symbol(name: &str) -> Retained<NSImage> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
         .expect("SF Symbol exists")
@@ -318,6 +404,10 @@ pub struct SourceIvars {
     favicons: Rc<Favicons>,
     outline: RefCell<Option<Retained<NSOutlineView>>>,
     font: Retained<NSFont>,
+    /// Section labels.
+    small: Retained<NSFont>,
+    /// The row under the mouse, -1 for none.
+    hovered: Cell<NSInteger>,
     /// One NSString per key, so items keep their identity across reloads.
     // shortcut: never shrinks (one short string per item ever shown); prune on reload if it matters.
     keys: RefCell<HashMap<String, Retained<NSString>>>,
@@ -431,6 +521,16 @@ define_class!(
             self.cell(item)
         }
 
+        #[unsafe(method_id(outlineView:rowViewForItem:))]
+        fn row_view_for(&self, _o: &NSOutlineView, _item: &AnyObject) -> Retained<RowView> {
+            RowView::new(self.mtm())
+        }
+
+        #[unsafe(method(outlineView:heightOfRowByItem:))]
+        fn row_height(&self, _o: &NSOutlineView, item: &AnyObject) -> f64 {
+            if uuid_of(item).is_some() { ROW_HEIGHT } else { GROUP_HEIGHT }
+        }
+
         #[unsafe(method(outlineView:isGroupItem:))]
         fn is_group(&self, _o: &NSOutlineView, item: &AnyObject) -> bool {
             uuid_of(item).is_none()
@@ -484,12 +584,12 @@ define_class!(
     }
 
     impl Source {
-        #[unsafe(method(spaceChosen:))]
-        fn space_chosen(&self, sender: Option<&AnyObject>) {
-            let Some(popup) = sender.and_then(|s| s.downcast_ref::<NSPopUpButton>()) else {
+        #[unsafe(method(spaceClicked:))]
+        fn space_clicked(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else {
                 return;
             };
-            let space = self.ivars().spaces.borrow().get(popup.indexOfSelectedItem() as usize).copied();
+            let space = self.ivars().spaces.borrow().get(button.tag() as usize).copied();
             if let Some(space) = space {
                 let _ = self.ivars().controller.borrow_mut().switch_space(space);
             }
@@ -518,6 +618,9 @@ define_class!(
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
+            if let Some(outline) = self.ivars().outline.borrow().clone() {
+                self.highlight(&outline, -1);
+            }
             if let Some(b) = crate::features::window::browser() {
                 b.hover_end();
             }
@@ -537,6 +640,7 @@ impl Source {
         mtm: MainThreadMarker,
         controller: Rc<RefCell<Controller>>,
         font: Retained<NSFont>,
+        small: Retained<NSFont>,
         favicons: Rc<Favicons>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(SourceIvars {
@@ -544,6 +648,8 @@ impl Source {
             favicons,
             outline: RefCell::default(),
             font,
+            small,
+            hovered: Cell::new(-1),
             keys: RefCell::default(),
             reloading: Cell::new(false),
             favorites: RefCell::default(),
@@ -560,6 +666,11 @@ impl Source {
         };
         let point = outline.convertPoint_fromView(event.locationInWindow(), None);
         let row = outline.rowAtPoint(point);
+        let is_item = row >= 0
+            && outline
+                .itemAtRow(row)
+                .is_some_and(|i| uuid_of(&i).is_some());
+        self.highlight(&outline, if is_item { row } else { -1 });
         let id = (row >= 0)
             .then(|| outline.itemAtRow(row))
             .flatten()
@@ -570,6 +681,24 @@ impl Source {
             });
         if let Some(b) = crate::features::window::browser() {
             b.hover_row(id, &outline, outline.rectOfRow(row.max(0)));
+        }
+    }
+
+    /// Moves the hover background to `row` (-1: none).
+    fn highlight(&self, outline: &NSOutlineView, row: NSInteger) {
+        let old = self.ivars().hovered.replace(row);
+        if old == row {
+            return;
+        }
+        for (r, on) in [(old, false), (row, true)] {
+            let view = (r >= 0 && r < outline.numberOfRows())
+                .then(|| outline.rowViewAtRow_makeIfNecessary(r, false))
+                .flatten()
+                .and_then(|v| v.downcast::<RowView>().ok());
+            if let Some(v) = view {
+                v.ivars().hovered.set(on);
+                v.setNeedsDisplay(true);
+            }
         }
     }
 
@@ -640,11 +769,23 @@ impl Source {
                 "Tabs"
             };
             let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-            return Some(Retained::into_super(Retained::into_super(label)));
+            label.setFont(Some(&self.ivars().small));
+            label.setTextColor(Some(&color(Tone::Ink3)));
+            label.setFrame(NSRect::new(
+                NSPoint::new(5.0, 4.0),
+                NSSize::new(200.0, 16.0),
+            ));
+            let cell = NSView::initWithFrame(
+                NSView::alloc(mtm),
+                NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, GROUP_HEIGHT)),
+            );
+            cell.addSubview(&label);
+            cell.setAccessibilityElement(false);
+            return Some(cell);
         };
         let c = self.ivars().controller.borrow();
         let item = c.tree().item(id)?;
-        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, 24.0));
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, ROW_HEIGHT));
         let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
         let icon = match item.url() {
             Some(url) if !item.is_folder() => self.ivars().favicons.image(url),
@@ -654,13 +795,15 @@ impl Source {
             icon.unwrap_or_else(|| symbol(if item.is_folder() { "folder" } else { "globe" }));
         let image = NSImageView::imageViewWithImage(&icon, mtm);
         image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
-        image.setFrame(NSRect::new(NSPoint::new(2.0, 4.0), NSSize::new(16.0, 16.0)));
+        image.setContentTintColor(Some(&color(Tone::Ink2)));
+        image.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(16.0, 16.0)));
         let text = NSTextField::labelWithString(&NSString::from_str(&row_title(item)), mtm);
         text.setFont(Some(&self.ivars().font));
-        text.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
+        text.setTextColor(Some(&color(Tone::Ink)));
+        text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         text.setFrame(NSRect::new(
-            NSPoint::new(22.0, 4.0),
-            NSSize::new(176.0, 16.0),
+            NSPoint::new(25.0, 7.0),
+            NSSize::new(170.0, 16.0),
         ));
         text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         cell.addSubview(&image);
@@ -724,4 +867,88 @@ fn key_of(item: &AnyObject) -> String {
 
 fn uuid_of(item: &AnyObject) -> Option<Uuid> {
     Uuid::parse_str(&key_of(item)).ok()
+}
+
+pub struct RowIvars {
+    hovered: Cell<bool>,
+}
+
+define_class!(
+    /// A sidebar row: rounded hover and selection fills from the space's look.
+    // SAFETY: NSTableRowView may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSTableRowView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxSidebarRow"]
+    #[ivars = RowIvars]
+    pub struct RowView;
+
+    impl RowView {
+        #[unsafe(method(drawBackgroundInRect:))]
+        fn draw_background(&self, _dirty: NSRect) {
+            if self.ivars().hovered.get() && !self.isSelected() && !self.isGroupRowStyle() {
+                self.fill(Tone::Hover);
+            }
+        }
+
+        #[unsafe(method(drawSelectionInRect:))]
+        fn draw_selection(&self, _dirty: NSRect) {
+            self.fill(Tone::Selected);
+        }
+    }
+);
+
+impl RowView {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(RowIvars {
+            hovered: Cell::new(false),
+        });
+        // SAFETY: NSTableRowView's designated initialiser.
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn fill(&self, tone: Tone) {
+        color(tone).setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), 9.0, 9.0).fill();
+    }
+}
+
+define_class!(
+    /// The tab outline, laid out like the mockup: rows flush with the sidebar (only folders'
+    /// children indent) and the folder disclosure arrow at the row's trailing end.
+    // SAFETY: NSOutlineView may be subclassed; this class adds no ivars and no Drop.
+    #[unsafe(super(NSOutlineView))]
+    #[name = "OnyxSidebarOutline"]
+    pub struct Outline;
+
+    impl Outline {
+        #[unsafe(method(frameOfCellAtColumn:row:))]
+        fn cell_frame(&self, column: NSInteger, row: NSInteger) -> NSRect {
+            // SAFETY: forwards to NSOutlineView's implementation.
+            let mut frame: NSRect =
+                unsafe { msg_send![super(self), frameOfCellAtColumn: column, row: row] };
+            // Level 0 is the Pinned and Tabs sections, level 1 their rows.
+            let x = (self.levelForRow(row) - 1).max(0) as f64 * self.indentationPerLevel();
+            frame.size.width = self.bounds().size.width - x - TRAILING;
+            frame.origin.x = x;
+            frame
+        }
+
+        #[unsafe(method(frameOfOutlineCellAtRow:))]
+        fn disclosure_frame(&self, row: NSInteger) -> NSRect {
+            // SAFETY: forwards to NSOutlineView's implementation.
+            let mut frame: NSRect = unsafe { msg_send![super(self), frameOfOutlineCellAtRow: row] };
+            frame.origin.x = self.bounds().size.width - TRAILING;
+            frame
+        }
+    }
+);
+
+/// Room at the row's end for a folder's disclosure arrow.
+const TRAILING: f64 = 22.0;
+
+impl Outline {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSOutlineView's `init`.
+        unsafe { msg_send![Self::alloc(mtm), init] }
+    }
 }
