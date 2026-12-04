@@ -2,6 +2,7 @@
 
 pub mod model;
 pub mod pages;
+pub mod shortcuts;
 pub mod window;
 
 use std::path::PathBuf;
@@ -67,6 +68,12 @@ impl Feature for SettingsUi {
         if is_main(cx) {
             pages::contribute_all();
             pages::apply_appearance(cx);
+            // The main menu is set right after the window opens.
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                if let Some(cx) = crate::context::context() {
+                    shortcuts::after_menu(&cx);
+                }
+            });
         }
         // Debug builds: `ONYX_DEBUG_SETTINGS=<key>` opens Settings on that key after launch
         // (`settings.open` for the first tab), for checking the window without input.
@@ -115,6 +122,10 @@ impl Feature for SettingsUi {
             window::refresh();
         }
         false
+    }
+
+    fn on_event(&self, cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        shortcuts::on_event(cx, event)
     }
 
     fn on_quit(&self, _cx: &AppContext) {

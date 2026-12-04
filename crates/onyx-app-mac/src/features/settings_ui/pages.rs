@@ -251,6 +251,30 @@ define_class!(
             }
         }
 
+        #[unsafe(method(resetAllChanged:))]
+        fn reset_all_changed(&self, _sender: Option<&AnyObject>) {
+            let Some(cx) = crate::context::context() else { return };
+            let changed = changed_keys(&cx.settings.borrow());
+            if changed.is_empty() {
+                return;
+            }
+            let a = NSAlert::new(cx.mtm);
+            a.setMessageText(&NSString::from_str(&format!(
+                "Reset {} changed settings to their defaults?",
+                changed.len()
+            )));
+            a.addButtonWithTitle(&NSString::from_str("Reset"));
+            a.addButtonWithTitle(&NSString::from_str("Cancel"));
+            if a.runModal() != NSAlertFirstButtonReturn {
+                return;
+            }
+            for key in changed {
+                cx.settings.borrow_mut().reset(key);
+                super::window::changed(&cx, key);
+            }
+            super::window::refresh();
+        }
+
         #[unsafe(method(makeDefault:))]
         fn make_default(&self, _sender: Option<&AnyObject>) {
             make_default_browser();
@@ -305,6 +329,15 @@ fn section(mtm: MainThreadMarker, title: &str, note: &str, views: &[&NSView]) ->
     Retained::into_super(stack)
 }
 
+/// Keys with a saved value that differs from the default.
+pub fn changed_keys(reg: &Registry) -> Vec<&'static str> {
+    reg.entries()
+        .into_iter()
+        .filter(|e| e.modified)
+        .map(|e| e.key)
+        .collect()
+}
+
 /// Adds the bodies to their tabs. Call once, for the main window.
 pub fn contribute_all() {
     super::contribute(
@@ -317,6 +350,14 @@ pub fn contribute_all() {
                 "macOS asks you to confirm.",
                 &[&b],
             )
+        }),
+    );
+    super::contribute(Tab::Shortcuts, Box::new(super::shortcuts::body));
+    super::contribute(
+        Tab::Advanced,
+        Box::new(|cx| {
+            let b = button(cx.mtm, "Reset all changed settings…", sel!(resetAllChanged:));
+            section(cx.mtm, "Reset", "", &[&b])
         }),
     );
     super::contribute(
@@ -343,6 +384,20 @@ mod tests {
         onyx_settings::unowned::register_unowned(&mut r);
         r.register("ui.font", "system".to_string(), "Interface font", &[]);
         r
+    }
+
+    #[test]
+    fn reset_all_modified_clears_every_saved_value() {
+        let mut r = reg();
+        r.set_json("fonts.scale", Value::from(1.2)).unwrap();
+        r.set_json("layout.mode", Value::from("only_sidebar")).unwrap();
+        let keys = changed_keys(&r);
+        assert_eq!(keys.len(), 2);
+        for k in keys {
+            r.reset(k);
+        }
+        assert!(changed_keys(&r).is_empty());
+        assert_eq!(r.to_json(), serde_json::json!({}));
     }
 
     #[test]
