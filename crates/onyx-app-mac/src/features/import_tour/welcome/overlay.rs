@@ -12,7 +12,15 @@ pub fn welcome_dir() -> PathBuf {
         .ok()
         .and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/welcome")))
         .filter(|p| p.join("index.html").is_file())
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/welcome"))
+        .unwrap_or_else(|| {
+            // Release binaries carry no build-machine path, so the fallback is relative there.
+            let manifest = if cfg!(debug_assertions) {
+                env!("CARGO_MANIFEST_DIR")
+            } else {
+                "crates/onyx-app-mac"
+            };
+            Path::new(manifest).join("resources/welcome")
+        })
 }
 
 /// Puts the page over `window`'s content and gives it the keyboard.

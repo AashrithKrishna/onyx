@@ -1,5 +1,4 @@
 //! The Sparkle appcast: plain string building, no XML crate. Newest first, one item per version.
-#![allow(dead_code)] // wired up by the release command (task 4)
 
 use crate::version::Version;
 use anyhow::{Result, bail};

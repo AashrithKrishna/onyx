@@ -21,6 +21,8 @@ pub fn root() -> PathBuf {
 pub struct Opts {
     /// Overrides `SUFeedURL` (a local test feed) and allows local-network HTTP, nothing more.
     pub test_feed: Option<String>,
+    /// Builds as this version instead of the workspace's (a newer test build for the updater).
+    pub version: Option<version::Version>,
 }
 
 /// Builds the app binary and writes `<out>/Onyx.app`. Returns the bundle path.
@@ -92,7 +94,10 @@ pub fn bundle_with(release: bool, out: &Path, opts: &Opts) -> Result<PathBuf> {
     std::fs::copy(&bin, contents.join("MacOS/onyx")).context("copying binary")?;
     let template = std::fs::read_to_string(root.join("crates/onyx-app-mac/resources/Info.plist"))
         .context("reading Info.plist")?;
-    let v = version::workspace_version(&root)?;
+    let v = match opts.version {
+        Some(v) => v,
+        None => version::workspace_version(&root)?,
+    };
     // Sparkle: release bundles only (dev bundles never update), and only with a real key.
     let key = keys::public_key(&root);
     let mut extra = Vec::new();
