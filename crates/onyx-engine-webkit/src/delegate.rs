@@ -37,6 +37,8 @@ pub(crate) struct Ivars {
     sink: RefCell<Option<Sink>>,
     host: RefCell<Option<Rc<dyn PageHost>>>,
     rule_lists: RefCell<Option<Rc<RuleLists>>>,
+    /// The URL whose certificate was last refused, for `reload_after_exception`.
+    cert_failed: RefCell<Option<url::Url>>,
 }
 
 define_class!(
@@ -234,6 +236,10 @@ impl NavigationDelegate {
         self.ivars().rule_lists.borrow().clone()
     }
 
+    pub(crate) fn take_cert_failed(&self) -> Option<url::Url> {
+        self.ivars().cert_failed.borrow_mut().take()
+    }
+
     pub(crate) fn emit(&self, event: PageEvent) {
         // Clone out first so the sink may call back into the page.
         let sink = self.ivars().sink.borrow().clone();
@@ -260,6 +266,7 @@ impl NavigationDelegate {
             // SAFETY: property getter on a live WKWebView on the main thread.
             .or_else(|| unsafe { web_view.URL() }.and_then(|u| to_url(&u)));
         if let (Some(kind), Some(url)) = (challenge::classify(error), url.clone()) {
+            *self.ivars().cert_failed.borrow_mut() = Some(url.clone());
             self.emit(PageEvent::CertificateError { url, kind });
             return;
         }

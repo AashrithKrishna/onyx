@@ -201,6 +201,19 @@ impl WebKitPage {
         self.delegate.set_rule_lists(lists);
     }
 
+    /// Loads the address whose certificate was refused again, after the host allowed it.
+    pub fn reload_after_exception(&self) {
+        if let Some(url) = self.delegate.take_cert_failed() {
+            self.load(&url);
+        }
+    }
+
+    /// Whether WebKit's fraudulent-site warning (Safe Browsing) is on. It always is.
+    pub fn safe_browsing_enabled(&self) -> bool {
+        // SAFETY: getter on the page's own preferences, on the main thread.
+        unsafe { self.prefs.isFraudulentWebsiteWarningEnabled() }
+    }
+
     pub fn web_process_id(&self) -> Option<i32> {
         private::web_process_identifier(&self.view)
     }
