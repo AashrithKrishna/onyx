@@ -32,7 +32,8 @@ pub fn nook_tabs_dir() -> PathBuf {
 }
 
 pub fn import_if_first_launch(store_dir: &Path, nook_dir: &Path) -> ImportResult {
-    if store_dir.join("structure.json").exists() {
+    // Onyx always writes both files; a lone `structure.json` is an import cut short.
+    if store_dir.join("structure.json").exists() && store_dir.join("device.json").exists() {
         return ImportResult::AlreadyHaveData;
     }
     // `fs::read` opens read-only; nothing here ever opens `nook_dir` for writing.
@@ -189,6 +190,7 @@ mod tests {
         let nook = fake_nook();
         let store = tempfile::tempdir().unwrap();
         fs::write(store.path().join("structure.json"), b"{}").unwrap();
+        fs::write(store.path().join("device.json"), b"{}").unwrap();
         assert_eq!(
             import_if_first_launch(store.path(), nook.path()),
             ImportResult::AlreadyHaveData
@@ -197,6 +199,17 @@ mod tests {
             fs::read(store.path().join("structure.json")).unwrap(),
             b"{}"
         );
+    }
+
+    #[test]
+    fn import_retries_after_a_half_written_store() {
+        let nook = fake_nook();
+        let store = tempfile::tempdir().unwrap();
+        fs::write(store.path().join("structure.json"), b"{}").unwrap();
+        assert!(matches!(
+            import_if_first_launch(store.path(), nook.path()),
+            ImportResult::Imported { items: 6, .. }
+        ));
     }
 
     #[test]

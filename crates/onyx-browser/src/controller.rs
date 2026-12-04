@@ -357,6 +357,12 @@ impl Controller {
 
     fn save(&mut self) {
         self.store.save(&self.tree, &self.device);
+        self.check_save();
+    }
+
+    /// Emits `SaveFailed` when the store's latest write failed. Saves are written 0.5 s after
+    /// the last edit on the store's thread, so the app calls this on a timer as well.
+    pub fn check_save(&mut self) {
         let error = self.store.last_error();
         if error != self.reported_error {
             self.reported_error = error.clone();
@@ -500,6 +506,31 @@ mod tests {
         let seen = seen.borrow();
         assert!(seen.contains(&Event::TreeChanged));
         assert!(seen.contains(&Event::SelectionChanged(id)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn deferred_save_failure_is_reported() {
+        use std::cell::RefCell;
+        use std::os::unix::fs::PermissionsExt;
+        use std::rc::Rc;
+        let (dir, mut c) = controller();
+        let failed = Rc::new(RefCell::new(false));
+        let sink = Rc::clone(&failed);
+        c.subscribe(Box::new(move |e| {
+            if matches!(e, Event::SaveFailed(_)) {
+                *sink.borrow_mut() = true;
+            }
+        }));
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        c.store.flush();
+        c.check_save();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Root ignores permissions, so only check when the write really failed.
+        if c.store.last_error().is_some() {
+            assert!(*failed.borrow());
+        }
     }
 
     #[test]
