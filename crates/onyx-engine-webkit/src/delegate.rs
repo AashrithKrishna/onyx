@@ -119,6 +119,7 @@ impl NavigationDelegate {
 
     fn fail(&self, web_view: &WKWebView, error: &NSError) {
         // A navigation superseded by another one is not a failure the user should see.
+        // SAFETY: NSURLErrorDomain is an immutable extern static.
         if error.code() == NSURLErrorCancelled && &*error.domain() == unsafe { NSURLErrorDomain } {
             return;
         }
