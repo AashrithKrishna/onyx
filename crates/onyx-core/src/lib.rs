@@ -2,6 +2,7 @@
 pub mod archive;
 pub mod changes;
 pub mod device;
+pub mod fonts;
 pub mod icon;
 pub mod library;
 pub mod migrate;
