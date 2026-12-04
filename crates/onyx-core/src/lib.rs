@@ -7,6 +7,7 @@ pub mod model;
 pub mod order_key;
 pub mod profiles;
 mod repair;
+pub mod sections;
 pub mod shortcuts;
 pub mod swift_codable;
 pub mod tree;

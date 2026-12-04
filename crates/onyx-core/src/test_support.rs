@@ -204,7 +204,7 @@ pub fn random_edits(seed: u64, steps: usize) -> (TabTree, EditStats) {
             };
 
         let before = f.tree.clone();
-        let op = rng.below(13);
+        let op = rng.below(19);
         let result: Result<Change, crate::model::TreeError> = match op {
             0 | 1 => {
                 let p = random_parent(&mut rng);
@@ -277,6 +277,53 @@ pub fn random_edits(seed: u64, steps: usize) -> (TabTree, EditStats) {
                 let id = rng.pick(&spaces).unwrap();
                 let after = if rng.coin() { None } else { rng.pick(&spaces) };
                 f.tree.move_space(id, after, now)
+            }
+            13 => {
+                let id = rng.pick(&spaces).unwrap();
+                let name = format!("fav{step}");
+                let shared = rng.coin();
+                let home = f.tree.favorites_home(id, shared).unwrap();
+                f.tree.add_favorite(
+                    stable_id(step + 2),
+                    url(&name),
+                    &name,
+                    home,
+                    None,
+                    1 + rng.below(4),
+                    now,
+                )
+            }
+            14 => {
+                if rng.coin() {
+                    Ok(f.tree.share_favorites(now))
+                } else {
+                    Ok(f.tree.unshare_favorites(now))
+                }
+            }
+            15 => {
+                let Some(id) = rng.pick(&live) else { continue };
+                let space = rng.pick(&spaces).unwrap();
+                let current = Some(url(&format!("cur{step}")));
+                f.tree
+                    .move_to_space(id, space, rng.coin(), 1 + rng.below(4), current, now)
+            }
+            16 => {
+                let Some(id) = rng.pick(&live) else { continue };
+                f.tree.unpack_folder(id, now).map(|(change, entry)| {
+                    closed.push(entry);
+                    change
+                })
+            }
+            17 => {
+                let Some(id) = rng.pick(&folders) else {
+                    continue;
+                };
+                f.tree.folder_to_space(id, stable_id(step + 2), now)
+            }
+            18 => {
+                let Some(id) = rng.pick(&live) else { continue };
+                let home = rng.pick(&spaces).unwrap();
+                f.tree.make_favorite(id, home, 1 + rng.below(4), None, now)
             }
             _ => {
                 let Some(last) = history.pop() else { continue };
