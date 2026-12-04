@@ -112,15 +112,13 @@ define_class!(
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
-        fn action_download(&self, _web_view: &WKWebView, action: &WKNavigationAction, d: &WKDownload) {
-            // SAFETY: property getter on a live navigation action, on the main thread.
-            let clicked = unsafe { action.navigationType() } == objc2_web_kit::WKNavigationType::LinkActivated;
-            download::attach(self, d, clicked);
+        fn action_download(&self, _web_view: &WKWebView, _action: &WKNavigationAction, d: &WKDownload) {
+            download::attach(self, d);
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_download(&self, _web_view: &WKWebView, _r: &WKNavigationResponse, d: &WKDownload) {
-            download::attach(self, d, false);
+            download::attach(self, d);
         }
     }
 
