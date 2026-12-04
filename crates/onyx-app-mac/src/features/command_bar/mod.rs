@@ -912,7 +912,9 @@ fn run_command(b: &Browser, id: &'static str) {
                 None => NSBeep(),
             }
         }
-        Some(UiCommand::Settings) => b.toast("Settings come in a later step"),
+        Some(UiCommand::Settings) => {
+            crate::features::dispatch_action(&b.cx, "settings.open");
+        }
         Some(UiCommand::NewTab) => DispatchQueue::main().exec_async(open_bar),
         Some(UiCommand::EditAddress) => focus_toolbar_field(),
         Some(UiCommand::Appearance(name)) => {
