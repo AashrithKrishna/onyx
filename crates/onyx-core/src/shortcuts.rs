@@ -22,6 +22,14 @@ pub enum Action {
     NewPrivateWindow,
     /// Opens or closes the Library overlay.
     ToggleLibrary,
+    /// Cmd-N: a new window, synced or not by `sync.prefer_unsynced`.
+    NewWindow,
+    /// Cmd-Opt-N: the other kind of new window.
+    NewUnsyncedWindow,
+    /// No key here: the global hotkey (`little.hotkey`) opens it.
+    NewLittleWindow,
+    /// Enabled only while a Little window is key.
+    PromoteLittleWindow,
 }
 
 /// AppKit's key-equivalent characters for the arrow keys.
@@ -161,6 +169,9 @@ impl Registry {
                 ),
                 (NewPrivateWindow, Binding::cmd_shift('n')),
                 (ToggleLibrary, Binding::cmd_shift('l')),
+                (NewWindow, Binding::cmd('n')),
+                (NewUnsyncedWindow, Binding::cmd_opt('n')),
+                (PromoteLittleWindow, Binding::cmd_shift('p')),
             ],
         }
     }
@@ -219,10 +230,23 @@ mod tests {
             NewSpace,
             NewPrivateWindow,
             ToggleLibrary,
+            NewWindow,
+            NewUnsyncedWindow,
+            PromoteLittleWindow,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
         assert!(r.conflicts().is_empty());
+    }
+
+    #[test]
+    fn little_window_has_no_default_key() {
+        let r = Registry::defaults();
+        assert!(
+            !r.bindings()
+                .iter()
+                .any(|(a, _)| *a == Action::NewLittleWindow)
+        );
     }
 
     #[test]

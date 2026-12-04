@@ -124,6 +124,8 @@ impl Controller {
                 selected_item_by_space: Default::default(),
                 split: None,
                 frame: None,
+                synced: None,
+                unsynced_tabs: None,
             });
         }
         if c.window().space_id.is_none() {

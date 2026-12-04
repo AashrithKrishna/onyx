@@ -42,6 +42,8 @@ pub struct DeviceState {
 
 impl DeviceState {
     pub const CLOSED_LIMIT: usize = 50;
+    /// Most tabs kept for one unsynced window.
+    pub const UNSYNCED_TAB_LIMIT: usize = 200;
 
     pub fn push_closed(&mut self, entry: ClosedEntry) {
         self.closed.push(entry);
@@ -76,6 +78,12 @@ impl DeviceState {
             }
         }
         for window in &mut self.windows {
+            if window.synced != Some(false) {
+                window.unsynced_tabs = None;
+            }
+            if let Some(tabs) = &mut window.unsynced_tabs {
+                tabs.truncate(Self::UNSYNCED_TAB_LIMIT);
+            }
             if window.space_id.is_some_and(|s| tree.space(s).is_none()) {
                 window.space_id = None;
             }
@@ -117,6 +125,21 @@ pub struct WindowRecord {
     /// `NSStringFromRect` of the window frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<String>,
+    /// `Some(false)` for an unsynced window; `None` (absent in old files) means synced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synced: Option<bool>,
+    /// An unsynced window's own tabs, saved as address and title only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsynced_tabs: Option<Vec<UnsyncedTab>>,
+}
+
+/// A tab of an unsynced window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsyncedTab {
+    pub url: Url,
+    pub title: String,
+    pub selected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -241,6 +264,8 @@ mod tests {
                 fraction: 0.5,
             }),
             frame: None,
+            synced: None,
+            unsynced_tabs: None,
         });
         f.tree.delete_space(f.space_b, FIXED_NOW).unwrap();
         device.prune(&f.tree);
@@ -269,5 +294,77 @@ mod tests {
         // A file from before this field still loads.
         let old: DeviceState = serde_json::from_str("{}").unwrap();
         assert_eq!(old.opened_at, None);
+    }
+
+    fn record() -> WindowRecord {
+        WindowRecord {
+            id: Uuid::new_v4(),
+            space_id: None,
+            selected_item_by_space: HashMap::new(),
+            split: None,
+            frame: None,
+            synced: None,
+            unsynced_tabs: None,
+        }
+    }
+
+    fn tab(n: usize) -> UnsyncedTab {
+        UnsyncedTab {
+            url: crate::test_support::url(&format!("t{n}")),
+            title: format!("t{n}"),
+            selected: n == 0,
+        }
+    }
+
+    #[test]
+    fn window_record_without_new_fields_loads_as_synced() {
+        let json = r#"{"id":"0F0F0F0F-0F0F-0F0F-0F0F-0F0F0F0F0F0F","selectedItemBySpace":[]}"#;
+        let w: WindowRecord = serde_json::from_str(json).unwrap();
+        assert_eq!((w.synced, w.unsynced_tabs.clone()), (None, None));
+        let out = serde_json::to_string(&w).unwrap();
+        assert!(!out.contains("synced") && !out.contains("unsyncedTabs"));
+    }
+
+    #[test]
+    fn unsynced_tabs_round_trip() {
+        let mut w = record();
+        w.synced = Some(false);
+        w.unsynced_tabs = Some(vec![tab(0), tab(1)]);
+        let back: WindowRecord = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
+        assert_eq!(back, w);
+    }
+
+    #[test]
+    fn prune_drops_unsynced_tabs_of_synced_window() {
+        let f = crate::test_support::Fixture::new();
+        let mut synced = record();
+        synced.unsynced_tabs = Some(vec![tab(0)]);
+        let mut unsynced = record();
+        unsynced.synced = Some(false);
+        unsynced.unsynced_tabs = Some(vec![tab(0)]);
+        let mut d = DeviceState {
+            windows: vec![synced, unsynced],
+            ..DeviceState::default()
+        };
+        d.prune(&f.tree);
+        assert_eq!(d.windows[0].unsynced_tabs, None);
+        assert_eq!(d.windows[1].unsynced_tabs.as_ref().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn prune_clamps_unsynced_tabs() {
+        let f = crate::test_support::Fixture::new();
+        let mut w = record();
+        w.synced = Some(false);
+        w.unsynced_tabs = Some((0..250).map(tab).collect());
+        let mut d = DeviceState {
+            windows: vec![w],
+            ..DeviceState::default()
+        };
+        d.prune(&f.tree);
+        assert_eq!(
+            d.windows[0].unsynced_tabs.as_ref().map(Vec::len),
+            Some(DeviceState::UNSYNCED_TAB_LIMIT)
+        );
     }
 }
