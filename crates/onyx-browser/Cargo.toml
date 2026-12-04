@@ -9,6 +9,7 @@ onyx-core = { path = "../onyx-core" }
 onyx-store = { path = "../onyx-store" }
 onyx-settings = { path = "../onyx-settings" }
 serde = { version = "1", features = ["derive"] }
+ureq = { version = "3", default-features = false, features = ["native-tls", "gzip"] }
 serde_json = "1"
 tempfile = "3"
 url = "2"

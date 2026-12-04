@@ -1,0 +1,243 @@
+//! Favicons: the per-site cache key, which `<link rel=icon>` to fetch, a bounded LRU of decoded
+//! icons and the download. Ported from Nook's `FaviconCache` (key, max age).
+
+use std::collections::HashMap;
+use std::io::Read;
+use std::time::Duration;
+
+use serde::Deserialize;
+use url::Url;
+
+/// How long a stored favicon is trusted before a visit fetches it again (Nook's `maxAge`).
+pub const MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+/// Decoded icons kept in memory.
+pub const LRU_CAP: usize = 256;
+/// Stored size: 32 pt at 2x.
+pub const PIXELS: u32 = 64;
+const MAX_BYTES: u64 = 512 * 1024;
+
+/// The host, plus `_port` when the port is not the scheme's default (Nook's `key(for:)`).
+pub fn key(url: &Url) -> Option<String> {
+    let host = url
+        .host_str()
+        .filter(|h| !h.is_empty())?
+        .to_ascii_lowercase();
+    match url.port() {
+        Some(p) => Some(format!("{host}_{p}")),
+        None => Some(host),
+    }
+}
+
+/// One `<link rel="…icon…">` from a page, as the page script reports it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct IconLink {
+    pub href: String,
+    #[serde(default)]
+    pub rel: String,
+    #[serde(default)]
+    pub sizes: Option<String>,
+    #[serde(default, rename = "type")]
+    pub kind: Option<String>,
+}
+
+impl IconLink {
+    fn is_svg(&self) -> bool {
+        self.kind.as_deref().is_some_and(|t| t.contains("svg"))
+            || self
+                .href
+                .to_ascii_lowercase()
+                .split(['?', '#'])
+                .next()
+                .is_some_and(|p| p.ends_with(".svg"))
+    }
+
+    /// The largest declared edge, if any ("any" counts as unknown).
+    fn size(&self) -> Option<u32> {
+        self.sizes
+            .as_deref()?
+            .split_whitespace()
+            .filter_map(|s| s.split_once(['x', 'X'])?.0.parse().ok())
+            .max()
+    }
+}
+
+/// The icon to fetch: the non-SVG link whose size is closest to `PIXELS` (unsized links count
+/// as 32), else `/favicon.ico` on the page's origin.
+pub fn pick(links: &[IconLink], page: &Url) -> Option<Url> {
+    let best = links
+        .iter()
+        .filter(|l| l.rel.to_ascii_lowercase().contains("icon") && !l.is_svg())
+        .filter_map(|l| Some((page.join(&l.href).ok()?, l.size().unwrap_or(32))))
+        .filter(|(u, _)| matches!(u.scheme(), "http" | "https"))
+        .min_by_key(|(_, size)| size.abs_diff(PIXELS));
+    best.map(|(u, _)| u)
+        .or_else(|| page.join("/favicon.ico").ok())
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+}
+
+/// A small least-recently-used map.
+pub struct Lru<V> {
+    cap: usize,
+    tick: u64,
+    map: HashMap<String, (u64, V)>,
+}
+
+impl<V: Clone> Lru<V> {
+    pub fn new(cap: usize) -> Self {
+        Lru {
+            cap,
+            tick: 0,
+            map: HashMap::new(),
+        }
+    }
+
+    pub fn get(&mut self, key: &str) -> Option<V> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.map.get_mut(key).map(|e| {
+            e.0 = tick;
+            e.1.clone()
+        })
+    }
+
+    pub fn put(&mut self, key: String, value: V) {
+        self.tick += 1;
+        self.map.insert(key, (self.tick, value));
+        if self.map.len() > self.cap {
+            // shortcut: O(n) eviction; fine at 256 entries.
+            if let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, e)| e.0)
+                .map(|(k, _)| k.clone())
+            {
+                self.map.remove(&oldest);
+            }
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+/// Downloads an icon: http(s) only, 10 s, at most 512 KB.
+pub fn fetch(url: &Url) -> Result<Vec<u8>, String> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!("not fetching a {} icon", url.scheme()));
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let response = agent.get(url.as_str()).call().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    response
+        .into_body()
+        .into_reader()
+        .take(MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("icon too large".into());
+    }
+    if bytes.is_empty() {
+        return Err("empty icon".into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn link(href: &str, sizes: Option<&str>, kind: Option<&str>) -> IconLink {
+        IconLink {
+            href: href.into(),
+            rel: "icon".into(),
+            sizes: sizes.map(Into::into),
+            kind: kind.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn key_adds_non_default_port() {
+        assert_eq!(
+            key(&url("https://Example.com/a")).as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            key(&url("https://example.com:443/")).as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            key(&url("http://example.com:8080/")).as_deref(),
+            Some("example.com_8080")
+        );
+        assert_eq!(key(&url("about:blank")), None);
+    }
+
+    #[test]
+    fn pick_prefers_closest_to_64_and_skips_svg() {
+        let page = url("https://example.com/a/b");
+        let links = [
+            link("/16.png", Some("16x16"), None),
+            link("icon.svg", None, Some("image/svg+xml")),
+            link("/logo.svg?v=2", Some("any"), None),
+            link("/180.png", Some("180x180"), None),
+            link("/57.png", Some("57x57 32x32"), None),
+        ];
+        assert_eq!(pick(&links, &page), Some(url("https://example.com/57.png")));
+    }
+
+    #[test]
+    fn pick_falls_back_to_favicon_ico() {
+        let page = url("https://example.com/a/b?q=1");
+        assert_eq!(
+            pick(&[], &page),
+            Some(url("https://example.com/favicon.ico"))
+        );
+        let only_svg = [link("/i.svg", None, None)];
+        assert_eq!(
+            pick(&only_svg, &page),
+            Some(url("https://example.com/favicon.ico"))
+        );
+        assert_eq!(pick(&[], &url("about:blank")), None);
+    }
+
+    #[test]
+    fn pick_ignores_non_http_hrefs() {
+        let page = url("https://example.com/");
+        let links = [link("data:image/png;base64,AAAA", Some("64x64"), None)];
+        assert_eq!(
+            pick(&links, &page),
+            Some(url("https://example.com/favicon.ico"))
+        );
+    }
+
+    #[test]
+    fn lru_evicts_least_recent_at_cap() {
+        let mut lru = Lru::new(2);
+        lru.put("a".into(), 1);
+        lru.put("b".into(), 2);
+        assert_eq!(lru.get("a"), Some(1));
+        lru.put("c".into(), 3);
+        assert_eq!(lru.len(), 2);
+        assert_eq!(lru.get("b"), None);
+        assert_eq!(lru.get("a"), Some(1));
+        assert_eq!(lru.get("c"), Some(3));
+    }
+
+    #[test]
+    fn fetch_refuses_non_http() {
+        assert!(fetch(&url("file:///etc/passwd")).is_err());
+    }
+}
