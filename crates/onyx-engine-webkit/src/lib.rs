@@ -2,6 +2,7 @@
 #![cfg(target_os = "macos")]
 
 pub mod blocking;
+pub mod caps;
 mod challenge;
 mod delegate;
 mod download;
@@ -19,5 +20,6 @@ mod ui_delegate;
 mod view;
 
 pub use blocking::RuleLists;
+pub use caps::scripts::{ScriptWorld, TweakScripts, UserScriptSpec};
 pub use stores::{DataStores, StoreChoice};
 pub use view::{InactivePolicy, Media, WebKitPage};

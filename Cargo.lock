@@ -1105,6 +1105,7 @@ dependencies = [
  "onyx-security",
  "onyx-settings",
  "onyx-store",
+ "onyx-tweaks",
  "security-framework",
  "serde",
  "serde_json",

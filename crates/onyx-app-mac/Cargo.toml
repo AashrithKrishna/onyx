@@ -22,6 +22,7 @@ onyx-importers = { path = "../onyx-importers" }
 onyx-onboarding = { path = "../onyx-onboarding" }
 onyx-settings = { path = "../onyx-settings" }
 onyx-store = { path = "../onyx-store" }
+onyx-tweaks = { path = "../onyx-tweaks" }
 onyx-extensions-mac = { path = "../onyx-extensions-mac" }
 security-framework = "3"
 uuid = "1"

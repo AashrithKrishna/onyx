@@ -227,6 +227,11 @@ impl WebKitPage {
         unsafe { self.prefs.isFraudulentWebsiteWarningEnabled() }
     }
 
+    /// The host last given to `set_host`, so a feature can wrap it.
+    pub fn current_host(&self) -> Option<Rc<dyn onyx_engine::PageHost>> {
+        self.delegate.host()
+    }
+
     pub fn web_process_id(&self) -> Option<i32> {
         private::web_process_identifier(&self.view)
     }
