@@ -42,6 +42,11 @@ impl Change {
     }
 }
 
+/// The first space's accent: the tour's `--g2`.
+pub const ONYX_ACCENT: &str = "#1d5a52";
+/// The grey accent the first space used to get.
+const OLD_DEFAULT_ACCENT: &str = "#7C7C7C";
+
 fn is_synced(section: &Parent) -> bool {
     matches!(section, Parent::Favorites { .. } | Parent::Pinned { .. })
 }
@@ -52,10 +57,32 @@ impl TabTree {
         let mut tree = TabTree::default();
         let space_id = Uuid::new_v4();
         let tabs = Parent::Tabs { space_id };
-        tree.create_space(space_id, space_name, "house", "#7C7C7C", None, now)
+        tree.create_space(space_id, space_name, "house", ONYX_ACCENT, None, now)
             .and_then(|_| tree.create_tab(Uuid::new_v4(), home, "New Tab", tabs, None, now))
-            .expect("a fresh space takes a tab");
+            .and_then(|_| {
+                tree.set_space_theme(space_id, Some(crate::theme::presets::onyx_theme()), now)
+            })
+            .expect("a fresh space takes a tab and a theme");
         tree
+    }
+
+    /// Gives an install whose only space still has the old untouched default (grey accent, no
+    /// theme) the Onyx theme. Changes the accent too, so it never matches again and a theme the
+    /// user later clears stays cleared. Returns whether it changed anything.
+    pub fn adopt_onyx_theme(&mut self, now: Date) -> bool {
+        let spaces = self.ordered_spaces();
+        let [only] = spaces.as_slice() else {
+            return false;
+        };
+        if only.theme.is_some() || !only.accent_hex.eq_ignore_ascii_case(OLD_DEFAULT_ACCENT) {
+            return false;
+        }
+        let id = only.id;
+        let theme = crate::theme::presets::onyx_theme();
+        self.set_space_theme(id, Some(theme), now).is_ok()
+            && self
+                .update_space(id, None, None, Some(ONYX_ACCENT), now)
+                .is_ok()
     }
 
     // MARK: - Undo
@@ -1127,6 +1154,59 @@ mod tests {
             .len(),
             1
         );
+    }
+
+    #[test]
+    fn first_launch_space_wears_the_onyx_theme() {
+        let tree = TabTree::first_launch("Personal", url("home"), FIXED_NOW);
+        let space = tree.ordered_spaces()[0];
+        assert_eq!(space.accent_hex, ONYX_ACCENT);
+        assert_eq!(space.theme, Some(crate::theme::presets::onyx_theme()));
+    }
+
+    #[test]
+    fn adopt_onyx_theme_only_touches_an_untouched_lone_default() {
+        let old = |tree: &mut TabTree| {
+            let id = tree.ordered_spaces()[0].id;
+            tree.set_space_theme(id, None, FIXED_NOW).unwrap();
+            tree.update_space(id, None, None, Some("#7c7c7c"), FIXED_NOW)
+                .unwrap();
+            id
+        };
+        let mut tree = TabTree::first_launch("Personal", url("home"), FIXED_NOW);
+        let id = old(&mut tree);
+        assert!(tree.adopt_onyx_theme(FIXED_NOW));
+        assert_eq!(
+            tree.space(id).unwrap().theme,
+            Some(crate::theme::presets::onyx_theme())
+        );
+        assert_eq!(tree.space(id).unwrap().accent_hex, ONYX_ACCENT);
+        // Idempotent, and a theme cleared afterwards stays cleared.
+        assert!(!tree.adopt_onyx_theme(FIXED_NOW));
+        tree.set_space_theme(id, None, FIXED_NOW).unwrap();
+        assert!(!tree.adopt_onyx_theme(FIXED_NOW));
+        assert_eq!(tree.space(id).unwrap().theme, None);
+
+        // A user's own theme is never overwritten.
+        let mut tree = TabTree::first_launch("Personal", url("home"), FIXED_NOW);
+        let id = old(&mut tree);
+        let mine = crate::theme::SpaceTheme::default();
+        tree.set_space_theme(id, Some(mine.clone()), FIXED_NOW)
+            .unwrap();
+        assert!(!tree.adopt_onyx_theme(FIXED_NOW));
+        assert_eq!(tree.space(id).unwrap().theme, Some(mine));
+
+        // A chosen accent, or a second space, leaves it alone.
+        let mut tree = TabTree::first_launch("Personal", url("home"), FIXED_NOW);
+        let id = old(&mut tree);
+        tree.update_space(id, None, None, Some("#123456"), FIXED_NOW)
+            .unwrap();
+        assert!(!tree.adopt_onyx_theme(FIXED_NOW));
+        tree.update_space(id, None, None, Some("#7C7C7C"), FIXED_NOW)
+            .unwrap();
+        tree.create_space(Uuid::new_v4(), "Work", "house", "#7C7C7C", None, FIXED_NOW)
+            .unwrap();
+        assert!(!tree.adopt_onyx_theme(FIXED_NOW));
     }
 
     // MARK: - Trails

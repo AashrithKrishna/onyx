@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use onyx_core::theme::SpaceTheme;
+use onyx_core::theme::presets;
 use onyx_core::theme::file::{FORMAT, MAX_THEME_FILE, ThemeFile, ThemeFileError};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,9 @@ pub struct Saved {
     pub dark_style: Option<String>,
     #[serde(default)]
     pub presets: Vec<Named>,
+    /// The built-in "Onyx" preset has been added once; deleting it sticks.
+    #[serde(default)]
+    pub onyx_seeded: bool,
 }
 
 impl Saved {
@@ -33,6 +37,16 @@ impl Saved {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if !s.onyx_seeded {
+            s.onyx_seeded = true;
+            s.presets.insert(
+                0,
+                Named {
+                    name: presets::ONYX_NAME.to_owned(),
+                    theme: presets::onyx_theme(),
+                },
+            );
+        }
         s.presets.truncate(MAX_PRESETS);
         s
     }
@@ -110,21 +124,33 @@ mod tests {
     fn presets_round_trip_and_number_themselves() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Saved::load(dir.path());
-        assert_eq!(s, Saved::default());
+        assert_eq!(s.presets.len(), 1);
         s.add(PRESETS[0].theme());
         s.add(model::blank());
         s.dark_style = Some("night".into());
         s.save(dir.path()).unwrap();
         let back = Saved::load(dir.path());
         assert_eq!(back, s);
-        assert_eq!(back.presets[1].name, "Custom 2");
+        assert_eq!(back.presets[2].name, "Custom 2");
+    }
+
+    #[test]
+    fn onyx_preset_is_seeded_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = Saved::load(dir.path());
+        assert_eq!(s.presets[0].name, "Onyx");
+        s.presets.clear();
+        s.save(dir.path()).unwrap();
+        assert!(Saved::load(dir.path()).presets.is_empty());
     }
 
     #[test]
     fn a_broken_presets_file_loads_empty() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), b"{nope").unwrap();
-        assert_eq!(Saved::load(dir.path()), Saved::default());
+        let s = Saved::load(dir.path());
+        assert_eq!(s.presets.len(), 1);
+        assert_eq!(s.presets[0].name, "Onyx");
     }
 
     #[test]

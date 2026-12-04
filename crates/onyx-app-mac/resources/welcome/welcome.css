@@ -191,3 +191,7 @@ kbd{font-family:inherit;font-size:12px;background:var(--glass2);border-radius:6p
 .scene :focus-visible,.top :focus-visible,.foot :focus-visible{outline:2px solid var(--hi);outline-offset:3px}
 .sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .skiprow{margin-top:10px}
+
+/* The hand-off: the last fade lands on the teal the first space wears, not black. */
+#leave{position:fixed;inset:0;z-index:99;pointer-events:none;opacity:0;background:linear-gradient(145deg,var(--g1),var(--g2) 60%,var(--g3));transition:opacity .6s ease}
+body.leaving #leave{opacity:1}

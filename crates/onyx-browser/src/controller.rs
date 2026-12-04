@@ -1025,7 +1025,10 @@ mod tests {
         assert!(c.save_error().is_none());
         assert_eq!(c.tree().space(space).unwrap().theme, Some(theme));
         c.undo().unwrap();
-        assert_eq!(c.tree().space(space).unwrap().theme, None);
+        assert_eq!(
+            c.tree().space(space).unwrap().theme,
+            Some(onyx_core::theme::presets::onyx_theme())
+        );
         assert!(c.set_space_theme(Uuid::new_v4(), None).is_err());
     }
 
