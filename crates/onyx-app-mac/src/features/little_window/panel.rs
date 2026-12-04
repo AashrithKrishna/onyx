@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSEvent, NSEventModifierFlags,
     NSFloatingWindowLevel, NSPanel, NSScreen, NSView, NSWindow, NSWindowAnimationBehavior,
@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::bar::{self, Bar};
 use super::promote::PromoteTarget;
 use crate::context::AppContext;
-use crate::features::window::{Browser, SyncKind, find, windows as browser_windows};
+use crate::features::window::{Browser, SyncKind, windows as browser_windows};
 use crate::features::{FEATURES, spaces};
 
 /// Titled, closable, resizable, with the content under the title bar, and non-activating: it
@@ -430,14 +430,15 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
     panel.setDelegate(Some(ProtocolObject::from_ref(&*target)));
 
     let bar = Bar::new(mtm, as_any);
-    let spaces_list: Vec<(Uuid, String)> = {
+    let spaces_list = {
         let c = host.controller.borrow();
-        c.tree()
+        let all: Vec<(Uuid, String)> = c
+            .tree()
             .ordered_spaces()
             .iter()
-            .filter(|s| s.id != space)
             .map(|s| (s.id, s.name.clone()))
-            .collect()
+            .collect();
+        super::promote::other_spaces(&all, space)
     };
     bar.set_open_in(&spaces_list);
 
@@ -519,12 +520,14 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
 }
 
 /// Closes a Little window and destroys its page.
+#[allow(dead_code, reason = "the plan's public interface; the panel closes itself today")]
 pub fn close(_cx: &AppContext, id: Uuid) {
     if let Some(l) = get(id) {
         l.panel.close();
     }
 }
 
+#[allow(dead_code, reason = "the plan's public interface")]
 pub fn windows(_cx: &AppContext) -> Vec<Uuid> {
     windows_open()
 }
@@ -549,11 +552,6 @@ fn finish(id: Uuid) {
 /// Whether any Onyx browser window (not a Little window) is key.
 pub fn another_onyx_window_key() -> bool {
     browser_windows().iter().any(|b| b.window.isKeyWindow())
-}
-
-/// Used by tests and `router`: a host window by id.
-pub fn host_of(l: &Little) -> Option<Rc<Browser>> {
-    find(l.host)
 }
 
 #[cfg(test)]

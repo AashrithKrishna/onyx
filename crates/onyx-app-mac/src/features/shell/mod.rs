@@ -316,7 +316,32 @@ pub fn open_window(kind: SyncKind, space: Option<Uuid>) -> Option<Rc<Browser>> {
             }
             Some(b)
         }
-        SyncKind::Unsynced => None,
+        SyncKind::Unsynced => {
+            // Its own tab list, in memory, over the profile of the space in front.
+            let front = crate::features::window::browser()?;
+            let (store, accent) = {
+                let c = front.controller.borrow();
+                let space = c.current_space();
+                let accent = c
+                    .tree()
+                    .space(space)
+                    .map(|s| s.accent_hex.clone())
+                    .unwrap_or_default();
+                (c.tree().store_of(space).unwrap_or(space), accent)
+            };
+            let b = Browser::open(
+                mtm,
+                launch(
+                    load_settings(&data),
+                    &data,
+                    Controller::new_unsynced(now(), store, &accent),
+                    PageCache::in_memory(),
+                    WindowKind::Normal,
+                    SyncKind::Unsynced,
+                ),
+            );
+            Some(b)
+        }
     }
 }
 

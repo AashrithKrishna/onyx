@@ -27,7 +27,9 @@ pub fn parse(action: &str) -> Option<LinkAction> {
 }
 
 /// The menu titles step 9's context menu shows.
+#[allow(dead_code, reason = "read by step 9's link router once it merges")]
 pub const LITTLE_TITLE: &str = "Open link in Little window";
+#[allow(dead_code, reason = "read by step 9's link router once it merges")]
 pub const WINDOW_TITLE: &str = "Open in new window";
 
 #[cfg(test)]

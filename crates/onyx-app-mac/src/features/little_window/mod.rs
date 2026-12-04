@@ -9,6 +9,7 @@ mod hotkey;
 mod panel;
 mod promote;
 mod router;
+pub mod sync;
 
 use std::sync::OnceLock;
 
@@ -19,9 +20,9 @@ use onyx_core::shortcuts::{Action, Registry as Shortcuts};
 use onyx_settings::Registry as Settings;
 
 use crate::context::AppContext;
-use crate::features::{Feature, MenuItem, WindowEvent};
+use crate::features::{Feature, MenuItem, PageGate, WindowEvent};
 
-pub use panel::{close, open, windows};
+pub use panel::open;
 
 pub struct LittleWindow;
 
@@ -78,6 +79,13 @@ pub(crate) fn size(cx: &AppContext) -> (f64, f64) {
         Some(k) => k.size(&cx.settings.borrow()),
         None => (860.0, 620.0),
     }
+}
+
+/// `session.restore_unsynced_windows`: reopen unsynced windows at launch (off by default).
+pub(crate) fn restore_unsynced(cx: &AppContext) -> bool {
+    SYNC_KEYS
+        .get()
+        .is_some_and(|k| cx.settings.borrow().get(&k.restore_unsynced))
 }
 
 /// Where links from other apps go; `None` before the keys are registered.
@@ -153,13 +161,23 @@ impl Feature for LittleWindow {
     }
 
     fn on_window_event(&self, cx: &AppContext, event: WindowEvent) {
+        sync::windows::on_window_event(cx, event, restore_unsynced(cx));
         if event == WindowEvent::Opened {
             external::on_window_opened(cx);
         }
     }
 
-    fn on_quit(&self, _cx: &AppContext) {
+    fn page_gate(&self, cx: &AppContext, tab: uuid::Uuid) -> PageGate {
+        sync::windows::page_gate(cx, tab)
+    }
+
+    fn overlays(&self, cx: &AppContext) -> Vec<objc2::rc::Retained<objc2_app_kit::NSView>> {
+        sync::windows::badge(cx)
+    }
+
+    fn on_quit(&self, cx: &AppContext) {
         hotkey::clear();
+        sync::windows::save_unsynced(restore_unsynced(cx));
     }
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {

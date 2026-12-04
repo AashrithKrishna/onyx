@@ -136,6 +136,7 @@ impl<R: Registrar> Slot<R> {
         }
     }
 
+    #[cfg(test)]
     pub fn is_registered(&self) -> bool {
         self.current.is_some()
     }

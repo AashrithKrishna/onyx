@@ -115,11 +115,6 @@ impl Bar {
         }
     }
 
-    pub fn set_nav(&self, back: bool, forward: bool) {
-        self.back.setEnabled(back);
-        self.forward.setEnabled(forward);
-    }
-
     pub fn set_address(&self, text: &str) {
         // Leave the field alone while the user types in it.
         if self.field.currentEditor().is_none() {
