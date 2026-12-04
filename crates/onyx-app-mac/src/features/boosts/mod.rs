@@ -21,8 +21,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-use objc2::rc::Retained;
-use objc2_app_kit::{NSEventModifierFlags, NSView};
+use objc2_app_kit::NSEventModifierFlags;
 use onyx_engine::PageView;
 use onyx_engine_webkit::{TweakScripts, WebKitPage};
 use onyx_settings::Registry as Settings;
@@ -170,6 +169,9 @@ impl Feature for Boosts {
     }
 
     fn install(&self, cx: &AppContext) {
+        if let Some(b) = for_context(cx) {
+            picker::install_bar(b.id, cx.mtm, &cx.content);
+        }
         if crate::features::settings_ui::is_main(cx) {
             crate::features::settings_ui::contribute(
                 onyx_settings::Tab::Tweaks,
@@ -227,12 +229,6 @@ impl Feature for Boosts {
             item("Zap elements", "", NSEventModifierFlags::empty(), ZAP),
             item("Switch back", "", NSEventModifierFlags::empty(), SWITCH_BACK),
         ]
-    }
-
-    fn overlays(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
-        for_context(cx)
-            .map(|b| vec![picker::bar_view(b.id, cx.mtm)])
-            .unwrap_or_default()
     }
 
     fn on_new_tab_request(&self, cx: &AppContext, url: &url::Url) -> bool {

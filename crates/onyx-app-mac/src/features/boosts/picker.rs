@@ -191,13 +191,18 @@ fn bar(window: u64) -> Option<Rc<Bar>> {
     BARS.with(|b| b.borrow().get(&window).cloned())
 }
 
-/// The window's Zap bar view (made on first use), for `Feature::overlays`.
-pub fn bar_view(window: u64, mtm: MainThreadMarker) -> Retained<NSView> {
-    BARS.with(|b| {
+/// Adds the window's Zap bar (hidden) to its page area. Not an overlay: overlays are stretched
+/// over the whole page, and the bar is a small card.
+pub fn install_bar(window: u64, mtm: MainThreadMarker, content: &NSView) {
+    let bar = BARS.with(|b| {
         b.borrow_mut()
             .entry(window)
             .or_insert_with(|| Rc::new(Bar::new(mtm)))
-            .view
             .clone()
-    })
+    });
+    bar.view.setFrame(NSRect::new(
+        NSPoint::new((content.bounds().size.width - 430.0) / 2.0, 40.0),
+        NSSize::new(430.0, 36.0),
+    ));
+    content.addSubview(&bar.view);
 }
