@@ -28,8 +28,11 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     if !build.status().context("running cargo build")?.success() {
         bail!("cargo build -p onyx-app-mac failed");
     }
-    let bin = root
-        .join("target")
+    // Honour CARGO_TARGET_DIR; a custom `build.target` triple would also move this, which we don't set.
+    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("target"));
+    let bin = target_dir
         .join(if release { "release" } else { "debug" })
         .join("onyx");
 

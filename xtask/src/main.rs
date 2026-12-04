@@ -7,7 +7,10 @@ use std::process::Command;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let release = args.iter().any(|a| a == "--release");
+    let release = args
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--release");
     let out = bundle::root().join("dist");
     match args.first().map(String::as_str) {
         Some("bundle") => {
