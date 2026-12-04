@@ -351,10 +351,10 @@ impl FindUi {
 
     /// Hides the bar and drops the page's highlight.
     pub fn close(&self, page: Option<&dyn PageFind>) {
-        if self.session.borrow_mut().close() {
-            if let Some(p) = page {
-                p.clear_find();
-            }
+        if self.session.borrow_mut().close()
+            && let Some(p) = page
+        {
+            p.clear_find();
         }
         self.hide();
     }

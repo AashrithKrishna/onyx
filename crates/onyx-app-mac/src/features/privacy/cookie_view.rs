@@ -216,7 +216,7 @@ impl SiteData {
     fn object_value(&self, col: Option<&NSTableColumn>, row: NSInteger) -> Option<Retained<AnyObject>> {
         let id = col?.identifier().to_string();
         let text = self.cell(&id, row)?;
-        Some(Retained::into_super(Retained::into_super(NSString::from_str(&text))).into())
+        Some(Retained::into_super(Retained::into_super(NSString::from_str(&text))))
     }
 
     fn cell(&self, column: &str, row: NSInteger) -> Option<String> {

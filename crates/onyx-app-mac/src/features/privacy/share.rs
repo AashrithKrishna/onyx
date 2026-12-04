@@ -88,7 +88,7 @@ pub fn share(b: &Rc<Browser>) {
         b.toast("Open a website to share it.");
         return;
     };
-    let item: Retained<AnyObject> = Retained::into_super(Retained::into_super(ns)).into();
+    let item: Retained<AnyObject> = Retained::into_super(Retained::into_super(ns));
     let items = NSArray::from_retained_slice(&[item]);
     // SAFETY: the picker is made from an array of NSURL on the main thread.
     let picker = unsafe { NSSharingServicePicker::initWithItems(objc2::AnyThread::alloc(), &items) };

@@ -238,7 +238,9 @@ impl Backend for Live {
             .flatten()
             .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
             .map(|e| std::fs::remove_file(e.path()).is_ok())
-            .fold(true, |a, b| a && b)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .all(|ok| ok)
     }
 }
 
