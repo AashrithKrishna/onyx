@@ -64,11 +64,12 @@ pub fn workspace_version(root: &Path) -> Result<Version> {
     bail!("no [workspace.package] version in Cargo.toml")
 }
 
-#[allow(dead_code)] // Bool and Int are used by the release bundle (Sparkle keys)
 pub enum PlistValue {
     Str(String),
     Bool(bool),
     Int(i64),
+    /// Pre-rendered plist XML (for a nested `<dict>`).
+    Raw(String),
 }
 
 fn xml_escape(s: &str) -> String {
@@ -98,6 +99,7 @@ pub fn template_plist(template: &str, version: &Version, extra: &[(&str, PlistVa
                 PlistValue::Str(s) => PlistValue::Str(s.clone()),
                 PlistValue::Bool(b) => PlistValue::Bool(*b),
                 PlistValue::Int(i) => PlistValue::Int(*i),
+                PlistValue::Raw(r) => PlistValue::Raw(r.clone()),
             },
         ));
     }
@@ -119,6 +121,7 @@ pub fn template_plist(template: &str, version: &Version, extra: &[(&str, PlistVa
             PlistValue::Bool(true) => "<true/>".into(),
             PlistValue::Bool(false) => "<false/>".into(),
             PlistValue::Int(i) => format!("<integer>{i}</integer>"),
+            PlistValue::Raw(r) => r.clone(),
         };
         block.push_str(&format!("  <key>{k}</key>{value}\n"));
     }

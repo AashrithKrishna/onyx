@@ -1,6 +1,5 @@
 //! The Sparkle public key. The private key lives in the owner's login Keychain and is never
 //! opened, read or printed here; Sparkle's own tools are the only code that touches it.
-#![allow(dead_code)] // wired up by the release command (task 4)
 
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -58,6 +57,29 @@ pub fn check(public_key_file: &Path, reported: &str) -> Result<()> {
             short(committed),
             short(reported.trim())
         );
+    }
+    Ok(())
+}
+
+/// `cargo xtask keys [check]`: compares the committed key with the one Sparkle's
+/// `generate_keys -p` prints (it reads the Keychain itself; this code never sees the private key).
+pub fn run(args: &[String]) -> Result<()> {
+    let root = crate::bundle::root();
+    match args.first().map(String::as_str) {
+        None => match public_key(&root) {
+            Ok(k) => println!("committed public key: {}", short(&k)),
+            Err(e) => println!("{e}"),
+        },
+        Some("check") => {
+            let sparkle = crate::sparkle::fetch(&root.join("target/sparkle"))?;
+            let reported = crate::sign::tool(
+                std::process::Command::new(crate::sparkle::tool_path(&sparkle, "generate_keys"))
+                    .arg("-p"),
+            )?;
+            check(&key_file(&root), &reported)?;
+            println!("the committed public key matches the Keychain's");
+        }
+        Some(other) => bail!("usage: cargo xtask keys [check] (got `{other}`)"),
     }
     Ok(())
 }

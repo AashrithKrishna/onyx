@@ -1,6 +1,7 @@
 //! Builds `onyx-app-mac` and wraps it in a signed `Onyx.app` bundle.
 
-use crate::{sign, version};
+use crate::version::PlistValue;
+use crate::{appcast, keys, sign, sparkle, version};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,8 +16,54 @@ pub fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Options a release adds to a plain bundle.
+#[derive(Default)]
+pub struct Opts {
+    /// Overrides `SUFeedURL` (a local test feed) and allows local-network HTTP, nothing more.
+    pub test_feed: Option<String>,
+}
+
 /// Builds the app binary and writes `<out>/Onyx.app`. Returns the bundle path.
 pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
+    bundle_with(release, out, &Opts::default())
+}
+
+/// The Sparkle keys for `Info.plist`: none at all without a real public key, so a dev
+/// bundle never tries to update. `allow_local` adds `NSAllowsLocalNetworking` (test feeds).
+pub fn sparkle_plist_keys(
+    feed: &str,
+    public_key: Option<&str>,
+    allow_local: bool,
+) -> Vec<(&'static str, PlistValue)> {
+    let Some(key) = public_key else {
+        return Vec::new();
+    };
+    let mut keys = vec![
+        ("SUFeedURL", PlistValue::Str(feed.to_string())),
+        ("SUPublicEDKey", PlistValue::Str(key.to_string())),
+        ("SUEnableAutomaticChecks", PlistValue::Bool(true)),
+        ("SUScheduledCheckInterval", PlistValue::Int(86400)),
+    ];
+    if allow_local {
+        keys.push((
+            "NSAppTransportSecurity",
+            PlistValue::Raw("<dict><key>NSAllowsLocalNetworking</key><true/></dict>".into()),
+        ));
+    }
+    keys
+}
+
+/// `https://<owner>.github.io/<repo>/appcast.xml` from `git remote get-url origin`.
+pub fn feed_from_git() -> Result<String> {
+    let remote = sign::tool(
+        Command::new("git")
+            .current_dir(root())
+            .args(["remote", "get-url", "origin"]),
+    )?;
+    Ok(appcast::pages_url(remote.trim())?.2)
+}
+
+pub fn bundle_with(release: bool, out: &Path, opts: &Opts) -> Result<PathBuf> {
     let root = root();
     let mut build = Command::new(env!("CARGO"));
     build
@@ -46,9 +93,24 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     let template = std::fs::read_to_string(root.join("crates/onyx-app-mac/resources/Info.plist"))
         .context("reading Info.plist")?;
     let v = version::workspace_version(&root)?;
+    // Sparkle: release bundles only (dev bundles never update), and only with a real key.
+    let key = keys::public_key(&root);
+    let mut extra = Vec::new();
+    if release {
+        match &key {
+            Ok(k) => {
+                let feed = match &opts.test_feed {
+                    Some(f) => f.clone(),
+                    None => feed_from_git()?,
+                };
+                extra = sparkle_plist_keys(&feed, Some(k), opts.test_feed.is_some());
+            }
+            Err(e) => println!("warning: no Sparkle update keys in this bundle: {e}"),
+        }
+    }
     std::fs::write(
         contents.join("Info.plist"),
-        version::template_plist(&template, &v, &[]),
+        version::template_plist(&template, &v, &extra),
     )
     .context("writing Info.plist")?;
     // Every other resource (the app icon, icon styles, the welcome tour), directories whole,
@@ -75,6 +137,13 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         .context("copying the Dock tile plug-in")?;
     std::fs::copy(root.join("crates/onyx-docktile/Info.plist"), &plugin_plist)
         .context("copying the plug-in's Info.plist")?;
+    if release {
+        std::fs::copy(root.join("LICENSE"), contents.join("Resources/LICENSE"))
+            .context("copying LICENSE")?;
+        let sparkle_root = sparkle::fetch(&root.join("target/sparkle"))?;
+        sparkle::embed(&app, &sparkle_root)?;
+    }
+
     // Inside-out signing (plug-in, then the app). The stable `Onyx Signing` identity keeps an
     // update's designated requirement; without it the bundle is ad hoc, as in dev builds.
     let identity = match sign::find_identity(None) {
@@ -199,6 +268,55 @@ mod tests {
             plist.get("NSDockTilePlugIn").and_then(|v| v.as_string()),
             Some("OnyxDock.docktileplugin")
         );
+    }
+
+    const KEY: &str = "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmE=";
+
+    #[test]
+    fn bundle_injects_https_feed_from_remote() {
+        let (_, _, feed) = appcast::pages_url("git@github.com:AashrithKrishna/onyx.git").unwrap();
+        let keys = sparkle_plist_keys(&feed, Some(KEY), false);
+        let get = |k: &str| {
+            keys.iter().find(|(n, _)| *n == k).map(|(_, v)| match v {
+                PlistValue::Str(s) => s.clone(),
+                _ => String::new(),
+            })
+        };
+        assert!(get("SUFeedURL").unwrap().starts_with("https://"));
+        assert_eq!(get("SUPublicEDKey").as_deref(), Some(KEY));
+        assert!(keys.iter().any(|(n, _)| *n == "SUScheduledCheckInterval"));
+    }
+
+    #[test]
+    fn bundle_without_public_key_has_no_sparkle_keys() {
+        assert!(sparkle_plist_keys("https://x/appcast.xml", None, false).is_empty());
+    }
+
+    #[test]
+    fn release_bundle_has_no_ats_exception_and_no_http_url() {
+        let template =
+            std::fs::read_to_string(root().join("crates/onyx-app-mac/resources/Info.plist"))
+                .unwrap();
+        let v = version::Version::parse("1.0.0").unwrap();
+        let keys = sparkle_plist_keys("https://o.github.io/r/appcast.xml", Some(KEY), false);
+        let plist = version::template_plist(&template, &v, &keys);
+        assert!(!plist.contains("NSAppTransportSecurity"));
+        assert!(
+            !plist.contains("<string>http://"),
+            "no plain-http URL in a release plist"
+        );
+        // Only a test feed may carry the local-network exception.
+        let test = sparkle_plist_keys("http://127.0.0.1:8000/appcast.xml", Some(KEY), true);
+        assert!(test.iter().any(|(n, _)| *n == "NSAppTransportSecurity"));
+    }
+
+    #[test]
+    fn release_bundle_order_embeds_before_signing() {
+        let src = include_str!("bundle.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        let embed = prod.find("sparkle::embed(").unwrap();
+        let sign_at = prod.find("sign::sign_bundle(").unwrap();
+        assert!(embed < sign_at);
     }
 
     #[test]
