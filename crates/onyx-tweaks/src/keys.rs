@@ -11,12 +11,6 @@ pub fn default_social_sites() -> Vec<String> {
     vec!["instagram.com".into(), "facebook.com".into()]
 }
 
-const SKIP_CHOICES: &[(&str, &str)] = &[
-    ("auto", "Skip automatically"),
-    ("manual", "Show a skip button"),
-    ("disabled", "Do nothing"),
-];
-
 pub struct TweakKeys {
     pub boosts_enabled: Key<bool>,
     pub dissolve_on_zap: Key<bool>,
@@ -265,7 +259,11 @@ pub fn register(r: &mut Registry) -> TweakKeys {
     for c in Category::ALL {
         r.describe(
             category_key(c).0,
-            info(Tab::Tweaks, Widget::Popup(SKIP_CHOICES), ""),
+            info(
+                Tab::Tweaks,
+                Widget::Custom,
+                "Chosen in the SponsorBlock section.",
+            ),
         );
     }
     k

@@ -104,6 +104,8 @@ pub struct TweakHost {
     pub scripts: TweakScripts,
     pub source: Rc<dyn Source>,
     pub redirect: OnceRedirect,
+    /// The window, for the toast when a saved image or video lands.
+    pub window: u64,
 }
 
 impl TweakHost {
@@ -166,6 +168,18 @@ impl PageHost for TweakHost {
     }
 
     fn download(&self, req: DownloadRequest, reply: Box<dyn FnOnce(DownloadAnswer)>) {
+        // A save from the photo and video button: remember where the file goes, for the toast.
+        let ours = super::social_save::take(&req.url);
+        let reply: Box<dyn FnOnce(DownloadAnswer)> = if ours {
+            Box::new(move |answer| {
+                if let DownloadAnswer::Save(p) = &answer {
+                    super::social_save::mark(p.clone());
+                }
+                reply(answer)
+            })
+        } else {
+            reply
+        };
         match &self.inner {
             Some(h) => h.download(req, reply),
             None => reply(DownloadAnswer::Cancel),
@@ -173,8 +187,14 @@ impl PageHost for TweakHost {
     }
 
     fn download_finished(&self, path: &std::path::Path, result: Result<(), String>) {
+        let ok = result.is_ok();
         if let Some(h) = &self.inner {
             h.download_finished(path, result);
+        }
+        if let Some(text) = super::social_save::finished(path, ok)
+            && let Some(b) = crate::features::window::find(self.window)
+        {
+            b.toast(&text);
         }
     }
 }
