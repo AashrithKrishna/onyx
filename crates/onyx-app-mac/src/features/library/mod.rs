@@ -13,6 +13,7 @@
 
 mod archive;
 mod history;
+mod media;
 mod spaces;
 mod style;
 mod target;
@@ -389,6 +390,7 @@ impl Panel {
                 LibraryTab::Spaces => spaces.view.clone(),
                 LibraryTab::History => history.view.clone(),
                 LibraryTab::Archive => archive.view.clone(),
+                LibraryTab::Media => media::view(cx),
                 _ => archive::placeholder(cx, &target, tab),
             };
             body.addSubview(&view);
@@ -525,6 +527,7 @@ impl Panel {
             LibraryTab::Spaces => self.spaces.reload(&cx, &self.target, false),
             LibraryTab::History => self.history.reload(&cx),
             LibraryTab::Archive => self.archive.reload(&cx),
+            LibraryTab::Media => media::reload(&cx),
             _ => {}
         }
     }
@@ -710,6 +713,7 @@ fn rail_symbol(tab: LibraryTab) -> &'static str {
         LibraryTab::Archive => "archivebox",
         LibraryTab::Spaces => "square.split.2x1",
         LibraryTab::Downloads => "arrow.down.circle",
+        LibraryTab::Media => "photo.on.rectangle",
         LibraryTab::Boosts => "wand.and.stars",
         LibraryTab::SiteRules => "arrow.triangle.branch",
     }

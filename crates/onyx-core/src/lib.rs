@@ -15,6 +15,7 @@ pub mod profiles;
 mod repair;
 pub mod sections;
 pub mod shortcuts;
+pub mod site_name;
 pub mod split;
 pub mod swift_codable;
 pub mod theme;

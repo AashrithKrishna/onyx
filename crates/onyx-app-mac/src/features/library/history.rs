@@ -244,6 +244,16 @@ impl History {
         self.table.reloadData();
     }
 
+    /// Media pages for the Media section, over this section's connection.
+    pub fn media(
+        &self,
+        cx: &AppContext,
+        kind: Option<onyx_history::MediaKind>,
+        limit: usize,
+    ) -> Option<Vec<onyx_history::MediaItem>> {
+        self.with_db(cx, |db| db.media(kind, limit)).and_then(Result::ok)
+    }
+
     pub fn page(&self, row: usize) -> Option<HistoryRow> {
         match self.rows.borrow().get(row) {
             Some(Row::Page(p)) => Some(p.clone()),

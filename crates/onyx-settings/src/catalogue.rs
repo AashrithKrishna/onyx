@@ -64,6 +64,7 @@ pub static REQUIRED: &[Required] = &[
     r("Pinned tab close behaviour", "pinned.close_behaviour", PREFS, "4", true),
     r("Restore pinned tabs to their home URL", "pinned.restore_home_on_launch", PREFS, "4", true),
     r("Middle click closes unloaded pinned tabs", "pinned.middle_click_closes_unloaded", PREFS, "4", true),
+    r("Short names on pinned tabs and favourites", "pinned.auto_name", PREFS, "16", true),
     r("Close on back with no history", "tabs.close_on_back_without_history", PREFS, "4", true),
     r("Select the recent tab on close", "tabs.select_recent_on_close", PREFS, "4", true),
     // Spaces

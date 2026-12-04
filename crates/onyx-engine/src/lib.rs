@@ -167,6 +167,11 @@ pub trait PageView {
     fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {
         done(None)
     }
+    /// The site's own name (`og:site_name`, else `application-name`) from the page's `<meta>`
+    /// tags, or `None` when it has neither. The default has none.
+    fn site_name(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        done(None)
+    }
     /// The fonts for text the page does not style itself. The default ignores them.
     fn set_web_fonts(&self, _fonts: &WebFonts) {}
 }

@@ -219,6 +219,7 @@ features! {
     lookup,
     translate,
     devtools,
+    pinned_names,
 }
 
 /// Sends `action` to the features until one handles it.
@@ -248,6 +249,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 19);
+        assert_eq!(FEATURES.len(), 20);
     }
 }
