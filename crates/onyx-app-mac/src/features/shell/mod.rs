@@ -29,7 +29,7 @@ use crate::context::{Typography, context};
 use crate::features::FEATURES;
 use crate::features::favicons::Favicons;
 use crate::features::sleeper::watch_memory_pressure;
-use crate::features::window::{Browser, Launch, WindowKind, normal, persists, windows};
+use crate::features::window::{Browser, Launch, SyncKind, WindowKind, normal, persists, windows};
 use single_instance::{Forwarder, Listener};
 
 pub enum Mode {
@@ -166,6 +166,7 @@ impl AppDelegate {
                         controller,
                         cache.clone(),
                         WindowKind::Normal,
+                        SyncKind::Synced,
                     ),
                 );
                 // After the first frame: drop snapshots and history of tabs that are gone.
@@ -213,11 +214,31 @@ fn load_settings(data: &std::path::Path) -> (Settings, sleeper::SleeperKeys, ser
 }
 
 fn launch(
-    (mut settings, sleep_keys, saved): (Settings, sleeper::SleeperKeys, serde_json::Value),
+    settings: (Settings, sleeper::SleeperKeys, serde_json::Value),
     data: &std::path::Path,
     controller: Controller,
     cache: PageCache,
     kind: WindowKind,
+    sync: SyncKind,
+) -> Launch {
+    launch_shared(
+        settings,
+        data,
+        Rc::new(RefCell::new(controller)),
+        cache,
+        kind,
+        sync,
+    )
+}
+
+/// Like [`launch`], over a controller that other windows share.
+fn launch_shared(
+    (mut settings, sleep_keys, saved): (Settings, sleeper::SleeperKeys, serde_json::Value),
+    data: &std::path::Path,
+    controller: Rc<RefCell<Controller>>,
+    cache: PageCache,
+    kind: WindowKind,
+    sync: SyncKind,
 ) -> Launch {
     let typography = Typography::from_settings(&mut settings, &saved);
     let rules = sleep_keys.rules(&settings);
@@ -231,12 +252,13 @@ fn launch(
         typography,
         settings,
         data_dir: data.to_path_buf(),
-        controller: Rc::new(RefCell::new(controller)),
+        controller,
         cache,
         rules,
         favicons,
         preview_delay_ms,
         kind,
+        sync,
     }
 }
 
@@ -246,7 +268,7 @@ thread_local! {
 
 /// A private window: an in-memory tab tree, RAM-only snapshots, no favicon fetches, and its
 /// own throwaway website data store. Nothing it does reaches the disk.
-pub fn open_private_window(mtm: MainThreadMarker) {
+pub fn open_private_window(mtm: MainThreadMarker) -> Rc<Browser> {
     let n = PRIVATE_WINDOWS.with(|c| {
         c.set(c.get() + 1);
         c.get()
@@ -260,8 +282,67 @@ pub fn open_private_window(mtm: MainThreadMarker) {
             Controller::new_private(now()),
             PageCache::in_memory(),
             WindowKind::Private(n),
+            SyncKind::Private,
         ),
-    );
+    )
+}
+
+/// A new window of `kind`. A synced one shares the tab list of the others (and switches to
+/// `space` if given); a private one is empty. `None` if the kind can't be opened now.
+pub fn open_window(kind: SyncKind, space: Option<Uuid>) -> Option<Rc<Browser>> {
+    let mtm = MainThreadMarker::new()?;
+    let data = crate::data_dir();
+    match kind {
+        SyncKind::Private => Some(open_private_window(mtm)),
+        SyncKind::Synced => {
+            let primary = windows()
+                .into_iter()
+                .find(|b| persists(b.kind) && b.sync == SyncKind::Synced)?;
+            let cache = primary.pages.borrow().cache().clone();
+            let controller = primary.controller.clone();
+            let b = Browser::open(
+                mtm,
+                launch_shared(
+                    load_settings(&data),
+                    &data,
+                    controller.clone(),
+                    cache,
+                    WindowKind::Normal,
+                    SyncKind::Synced,
+                ),
+            );
+            if let Some(space) = space {
+                let _ = controller.borrow_mut().switch_space(space);
+            }
+            Some(b)
+        }
+        SyncKind::Unsynced => {
+            // Its own tab list, in memory, over the profile of the space in front.
+            let front = crate::features::window::browser()?;
+            let (store, accent) = {
+                let c = front.controller.borrow();
+                let space = c.current_space();
+                let accent = c
+                    .tree()
+                    .space(space)
+                    .map(|s| s.accent_hex.clone())
+                    .unwrap_or_default();
+                (c.tree().store_of(space).unwrap_or(space), accent)
+            };
+            let b = Browser::open(
+                mtm,
+                launch(
+                    load_settings(&data),
+                    &data,
+                    Controller::new_unsynced(now(), store, &accent),
+                    PageCache::in_memory(),
+                    WindowKind::Normal,
+                    SyncKind::Unsynced,
+                ),
+            );
+            Some(b)
+        }
+    }
 }
 
 /// Settings saved in the data dir; missing or unreadable means defaults.

@@ -36,6 +36,17 @@ define_class!(
     }
 
     impl Actions {
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, notification: &NSNotification) {
+            let window = notification.object();
+            let key = super::windows().into_iter().find(|b| {
+                window.as_deref().is_some_and(|w| std::ptr::eq(w, &*b.window as &AnyObject))
+            });
+            if let Some(b) = key {
+                b.send_window_event(crate::features::WindowEvent::BecameKey);
+            }
+        }
+
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: Option<&AnyObject>) {
             let Some(b) = browser() else { return };

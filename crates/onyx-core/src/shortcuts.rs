@@ -30,6 +30,14 @@ pub enum Action {
     ToggleCompact,
     /// Peek's "Open as tab"; enabled only while Peek is open.
     ExpandPeek,
+    /// Cmd-N: a new window, synced or not by `sync.prefer_unsynced`.
+    NewWindow,
+    /// Cmd-Opt-N: the other kind of new window.
+    NewUnsyncedWindow,
+    /// No key here: the global hotkey (`little.hotkey`) opens it.
+    NewLittleWindow,
+    /// Enabled only while a Little window is key.
+    PromoteLittleWindow,
 }
 
 /// AppKit's key-equivalent characters for the arrow keys.
@@ -183,6 +191,9 @@ impl Registry {
                 (NewEmptySplit, Binding::cmd_shift('8')),
                 (ToggleCompact, Binding::cmd('s')),
                 (ExpandPeek, Binding::cmd('o')),
+                (NewWindow, Binding::cmd('n')),
+                (NewUnsyncedWindow, Binding::cmd_opt('n')),
+                (PromoteLittleWindow, Binding::cmd_shift('p')),
             ],
         }
     }
@@ -248,6 +259,9 @@ mod tests {
             NewEmptySplit,
             ToggleCompact,
             ExpandPeek,
+            NewWindow,
+            NewUnsyncedWindow,
+            PromoteLittleWindow,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
@@ -262,6 +276,16 @@ mod tests {
                 .bindings()
                 .iter()
                 .all(|(_, b)| *b != hide_others)
+        );
+    }
+
+    #[test]
+    fn little_window_has_no_default_key() {
+        let r = Registry::defaults();
+        assert!(
+            !r.bindings()
+                .iter()
+                .any(|(a, _)| *a == Action::NewLittleWindow)
         );
     }
 

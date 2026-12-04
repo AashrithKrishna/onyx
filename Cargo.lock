@@ -1121,6 +1121,7 @@ dependencies = [
  "onyx-history",
  "onyx-settings",
  "onyx-store",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

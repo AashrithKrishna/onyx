@@ -375,7 +375,7 @@ impl Browser {
     }
 
     /// An event from tab `id`'s page. Only the shown tab drives the toolbar and error view.
-    fn handle(&self, id: Uuid, event: PageEvent) {
+    pub(crate) fn handle(&self, id: Uuid, event: PageEvent) {
         for f in FEATURES {
             f.on_page_event(&self.cx, id, &event);
         }

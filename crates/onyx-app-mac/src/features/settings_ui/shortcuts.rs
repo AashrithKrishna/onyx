@@ -67,6 +67,10 @@ pub fn label(a: Action) -> &'static str {
         NewEmptySplit => "New empty split",
         ToggleCompact => "Compact mode",
         ExpandPeek => "Open Peek in a tab",
+        NewWindow => "New window",
+        NewUnsyncedWindow => "New unsynced window",
+        NewLittleWindow => "New Little window",
+        PromoteLittleWindow => "Promote to tab",
     }
 }
 

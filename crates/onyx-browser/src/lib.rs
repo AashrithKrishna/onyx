@@ -7,6 +7,7 @@ pub mod compact;
 pub mod controller;
 pub mod favicons;
 pub mod import_nook;
+pub mod little;
 pub mod memory;
 pub mod prefs;
 pub mod recorder;
@@ -15,6 +16,7 @@ pub mod sleeper;
 pub mod split;
 pub mod switcher;
 pub mod tint;
+pub mod windows;
 
 pub use controller::sections::CloseOutcome;
 pub use controller::spaces::stores_to_remove;

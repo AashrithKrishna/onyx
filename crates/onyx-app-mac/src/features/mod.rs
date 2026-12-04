@@ -17,6 +17,7 @@ use onyx_browser::Event;
 use onyx_engine::PageEvent;
 use onyx_engine_webkit::WebKitPage;
 use onyx_settings::Registry as Settings;
+use url::Url;
 use uuid::Uuid;
 
 use crate::context::AppContext;
@@ -40,6 +41,35 @@ pub struct MenuItem {
     pub key: String,
     pub modifiers: NSEventModifierFlags,
     pub action: &'static str,
+}
+
+/// What happened to a browser window (sent for every one, private included).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowEvent {
+    /// Built and registered, before it is first shown.
+    Opened,
+    BecameKey,
+    /// About to close; its pages are still in it.
+    WillClose,
+}
+
+/// Whether the page area may wake or create a tab's page in a window.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageGate {
+    #[default]
+    Allow,
+    /// Show the tab's snapshot and create no page (another window holds the live one).
+    SnapshotOnly,
+}
+
+impl PageGate {
+    /// `SnapshotOnly` if any feature says so.
+    pub fn combine(gates: impl IntoIterator<Item = PageGate>) -> PageGate {
+        gates
+            .into_iter()
+            .find(|g| *g == PageGate::SnapshotOnly)
+            .unwrap_or_default()
+    }
 }
 
 /// The one seam later steps plug into. Every method has a no-op default; implement only what
@@ -140,6 +170,21 @@ pub trait Feature: Sync {
     /// A tab-tree, selection, space or save event, before the window handles it.
     fn on_controller_event(&self, _cx: &AppContext, _event: &Event) {}
 
+    /// Web links (`http` and `https` only) that arrived from outside: another app, the command
+    /// line or a later launch. Return true to take them; otherwise they open as new tabs.
+    fn on_external_urls(&self, _cx: &AppContext, _urls: &[Url]) -> bool {
+        false
+    }
+
+    /// A browser window opened, became key or is closing; `cx` is that window's context.
+    fn on_window_event(&self, _cx: &AppContext, _event: WindowEvent) {}
+
+    /// Asked before the window shows tab `tab`: may it wake or create the page here? A feature
+    /// that moves a live page between windows may do the move here and answer `Allow`.
+    fn page_gate(&self, _cx: &AppContext, _tab: Uuid) -> PageGate {
+        PageGate::Allow
+    }
+
     /// Onyx is quitting, after tabs are flushed.
     fn on_quit(&self, _cx: &AppContext) {}
 }
@@ -180,7 +225,23 @@ pub fn dispatch_action(cx: &AppContext, action: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::FEATURES;
+    use super::{FEATURES, Feature, PageGate};
+
+    struct Bare;
+    impl Feature for Bare {}
+
+    #[test]
+    fn window_hooks_default_to_no_op() {
+        // The defaults need no override: a feature with none still compiles and is object-safe.
+        let _: &dyn Feature = &Bare;
+        assert_eq!(PageGate::default(), PageGate::Allow);
+        assert_eq!(PageGate::combine([]), PageGate::Allow);
+        assert_eq!(PageGate::combine([PageGate::Allow]), PageGate::Allow);
+        assert_eq!(
+            PageGate::combine([PageGate::Allow, PageGate::SnapshotOnly]),
+            PageGate::SnapshotOnly
+        );
+    }
 
     #[test]
     fn every_future_step_has_a_registered_feature() {

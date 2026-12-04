@@ -86,6 +86,46 @@ impl Controller {
         Self::build(None, tree, DeviceState::default(), Archive::default())
     }
 
+    /// An unsynced window's controller: one space in the profile whose store is `store` (its
+    /// sites share that profile's logins), kept only in memory. Its tabs are saved, if at all,
+    /// through the main controller's `set_unsynced_records`.
+    pub fn new_unsynced(now: Date, store: Uuid, accent_hex: &str) -> Controller {
+        let mut tree = TabTree::default();
+        let space = Uuid::new_v4();
+        tree.create_space(
+            space,
+            "Window",
+            "rectangle.on.rectangle.slash",
+            accent_hex,
+            None,
+            now,
+        )
+        .expect("an empty tree takes a space");
+        tree.set_profile(space, Some(store), None, now)
+            .expect("the space exists");
+        Self::build(None, tree, DeviceState::default(), Archive::default())
+    }
+
+    /// The saved unsynced windows (never the main window's own record).
+    pub fn unsynced_records(&self) -> Vec<WindowRecord> {
+        self.device
+            .windows
+            .iter()
+            .skip(1)
+            .filter(|w| w.synced == Some(false))
+            .cloned()
+            .collect()
+    }
+
+    /// Replaces the saved unsynced windows; the main window's record stays.
+    pub fn set_unsynced_records(&mut self, records: Vec<WindowRecord>) {
+        self.device.windows.truncate(1);
+        self.device
+            .windows
+            .extend(records.into_iter().filter(|w| w.synced == Some(false)));
+        self.save();
+    }
+
     pub fn is_private(&self) -> bool {
         self.store.is_none()
     }
@@ -125,6 +165,8 @@ impl Controller {
                 selected_item_by_space: Default::default(),
                 split: None,
                 frame: None,
+                synced: None,
+                unsynced_tabs: None,
             });
         }
         if c.window().space_id.is_none() {
@@ -1101,6 +1143,50 @@ mod tests {
         }
         out.sort();
         out
+    }
+
+    #[test]
+    fn unsynced_controller_shares_the_profile_store_and_stays_off_disk() {
+        let store = Uuid::new_v4();
+        let mut c = Controller::new_unsynced(now(), store, "#336699");
+        assert!(c.is_private(), "no store of its own");
+        let space = c.current_space();
+        assert_eq!(c.tree().store_of(space), Some(store));
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        assert!(c.selected().is_some());
+    }
+
+    #[test]
+    fn unsynced_records_round_trip_and_keep_the_main_window() {
+        use onyx_core::device::UnsyncedTab;
+        let dir = tempfile::tempdir().unwrap();
+        let record = |n: usize| WindowRecord {
+            id: Uuid::new_v4(),
+            space_id: None,
+            selected_item_by_space: Default::default(),
+            split: None,
+            frame: None,
+            synced: Some(false),
+            unsynced_tabs: Some(vec![UnsyncedTab {
+                url: url(n),
+                title: format!("t{n}"),
+                selected: true,
+            }]),
+        };
+        let saved = vec![record(1), record(2)];
+        {
+            let mut c = Controller::new(TabStore::open(dir.path().to_path_buf()), now());
+            c.set_unsynced_records(saved.clone());
+            // A synced record is refused here.
+            let mut synced = record(3);
+            synced.synced = None;
+            c.set_unsynced_records([saved.clone(), vec![synced]].concat());
+            c.flush();
+        }
+        let c = Controller::new(TabStore::open(dir.path().to_path_buf()), now());
+        assert_eq!(c.unsynced_records(), saved);
+        assert_eq!(c.device().windows.len(), 3);
+        assert_eq!(c.device().windows[0].synced, None);
     }
 
     #[test]

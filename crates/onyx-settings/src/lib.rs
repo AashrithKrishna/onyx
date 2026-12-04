@@ -224,6 +224,15 @@ impl Registry {
         }
     }
 
+    /// The key already registered under `name`, for a step that shares a key another one
+    /// registered first. `None` if there is none.
+    pub fn existing_key<T>(&self, name: &'static str) -> Option<Key<T>> {
+        self.defaults.contains_key(name).then_some(Key {
+            name,
+            _t: PhantomData,
+        })
+    }
+
     pub fn get<T: Serialize + DeserializeOwned + Clone>(&self, k: &Key<T>) -> T {
         let default = &self.defaults[k.name];
         self.values
