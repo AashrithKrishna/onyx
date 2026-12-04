@@ -7,3 +7,5 @@
 - Bundle ID `io.github.aashrithkrishna.onyx`; data in `~/Library/Application Support/Onyx`. Never write to anything under `com.gstudios.nook`.
 - Never disable `isFraudulentWebsiteWarningEnabled`. UI copy in sentence case; every control has a VoiceOver label.
 - Before marking a task done: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, tests, and `cr review`.
+- Never override `HOME` when running Onyx or tests: macOS then shows the user a "Keychain Not Found" dialog. To keep the user's data untouched, point Onyx at another data directory (`ONYX_DATA_DIR`, added in step 3) instead. Never send input to, or screenshot, anything but Onyx's own windows.
+- When waiting for your own `cr review`, wait on its PID or its output file, never on `pgrep -f "cr review"` (that matches every builder's prompt text and never ends).
