@@ -1,0 +1,21 @@
+[package]
+name = "onyx-security"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+onyx-adblock = { path = "../onyx-adblock" }
+onyx-engine = { path = "../onyx-engine" }
+onyx-settings = { path = "../onyx-settings" }
+onyx-store = { path = "../onyx-store" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1092,6 +1092,8 @@ dependencies = [
 name = "onyx-engine"
 version = "0.0.1"
 dependencies = [
+ "serde",
+ "serde_json",
  "url",
 ]
 
@@ -1148,6 +1150,22 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "ureq",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "onyx-security"
+version = "0.0.1"
+dependencies = [
+ "libc",
+ "onyx-adblock",
+ "onyx-engine",
+ "onyx-settings",
+ "onyx-store",
+ "serde",
+ "serde_json",
+ "tempfile",
  "url",
  "uuid",
 ]
