@@ -7,11 +7,14 @@ mod external;
 mod focus;
 mod hotkey;
 mod panel;
+mod promote;
+mod router;
 
 use std::sync::OnceLock;
 
 use objc2_app_kit::NSEventModifierFlags;
 use onyx_browser::little::{self, LittleKeys};
+use onyx_browser::windows::{self, SyncKeys, new_window_kind};
 use onyx_core::shortcuts::{Action, Registry as Shortcuts};
 use onyx_settings::Registry as Settings;
 
@@ -25,6 +28,29 @@ pub struct LittleWindow;
 pub static FEATURE: LittleWindow = LittleWindow;
 
 static KEYS: OnceLock<LittleKeys> = OnceLock::new();
+static SYNC_KEYS: OnceLock<SyncKeys> = OnceLock::new();
+
+/// `sync.enabled` and `sync.link_in_unsynced`.
+pub(crate) fn sync_flags(cx: &AppContext) -> (bool, bool) {
+    match SYNC_KEYS.get() {
+        Some(k) => {
+            let s = cx.settings.borrow();
+            (s.get(&k.enabled), s.get(&k.link_in_unsynced))
+        }
+        None => (true, true),
+    }
+}
+
+/// The kind "New window" (or, inverted, "New unsynced window") makes now.
+pub(crate) fn new_kind(cx: &AppContext, invert: bool) -> crate::features::window::SyncKind {
+    match SYNC_KEYS.get() {
+        Some(k) => {
+            let s = cx.settings.borrow();
+            new_window_kind(s.get(&k.enabled), s.get(&k.prefer_unsynced), invert)
+        }
+        None => new_window_kind(true, false, invert),
+    }
+}
 
 /// A shortcut's key equivalent and modifiers for a menu item (empty for an unbound action).
 fn menu_key(action: Action) -> (String, NSEventModifierFlags) {
@@ -101,10 +127,21 @@ fn apply_hotkey(cx: &AppContext) {
     hotkey::apply(cx, enabled, &setting);
 }
 
+/// "Open in new window" for a link: a window of the link kind, then a tab with the address.
+fn open_link_in_new_window(cx: &AppContext, url: url::Url) {
+    use crate::features::window::{SyncKind, open_window};
+    let (enabled, link_unsynced) = sync_flags(cx);
+    let kind = windows::link_window_kind(enabled, link_unsynced);
+    if let Some(b) = open_window(kind, None).or_else(|| open_window(SyncKind::Synced, None)) {
+        b.open_tab(url);
+    }
+}
+
 impl Feature for LittleWindow {
     fn register_settings(&self, settings: &mut Settings) {
         let keys = little::register(settings);
         let _ = KEYS.set(keys);
+        let _ = SYNC_KEYS.set(windows::register(settings));
     }
 
     fn install(&self, cx: &AppContext) {
@@ -127,13 +164,37 @@ impl Feature for LittleWindow {
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
         let (key, modifiers) = menu_key(Action::NewLittleWindow);
+        let item = |title: &str, action: Action, id: &'static str| {
+            let (key, modifiers) = menu_key(action);
+            MenuItem {
+                menu: "File",
+                title: title.to_string(),
+                key,
+                modifiers,
+                action: id,
+            }
+        };
         vec![
+            item("New window", Action::NewWindow, "window.new"),
+            item(
+                "New unsynced window",
+                Action::NewUnsyncedWindow,
+                "window.new_unsynced",
+            ),
             MenuItem {
                 menu: "File",
                 title: "New Little window".to_string(),
                 key,
                 modifiers,
                 action: "little.new",
+            },
+            // Cmd-Shift-P is handled by the panel itself, so it works only while one is key.
+            MenuItem {
+                menu: "File",
+                title: "Promote to tab".to_string(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: "little.promote",
             },
             MenuItem {
                 menu: "Onyx",
@@ -149,6 +210,28 @@ impl Feature for LittleWindow {
         match action {
             "little.new" => {
                 open(cx, None);
+                true
+            }
+            "window.new" | "window.new_unsynced" => {
+                crate::features::window::open_window(new_kind(cx, action == "window.new_unsynced"), None);
+                true
+            }
+            "little.promote" => {
+                if let Some(l) = panel::key_window() {
+                    promote::to_tab(l.id, promote::PromoteTarget::SameWindow);
+                }
+                true
+            }
+            a if router::parse(a).is_some() => {
+                match router::parse(a) {
+                    Some(router::LinkAction::OpenInLittleWindow(url)) => {
+                        open(cx, Some(url));
+                    }
+                    Some(router::LinkAction::OpenInNewWindow(url)) => {
+                        open_link_in_new_window(cx, url);
+                    }
+                    None => {}
+                }
                 true
             }
             a if default_browser::on_action(a, || default_browser::request(cx)) => true,

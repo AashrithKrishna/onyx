@@ -22,6 +22,7 @@ use url::Url;
 use uuid::Uuid;
 
 use super::bar::{self, Bar};
+use super::promote::PromoteTarget;
 use crate::context::AppContext;
 use crate::features::window::{Browser, SyncKind, find, windows as browser_windows};
 use crate::features::{FEATURES, spaces};
@@ -169,6 +170,7 @@ impl LittlePanel {
             (true, _, "[") => little.with_page(|p| p.go_back()),
             (true, _, "]") => little.with_page(|p| p.go_forward()),
             (true, _, "l") => little.bar.focus_address(),
+            (_, true, "p") => super::promote::to_tab(little.id, PromoteTarget::SameWindow),
             _ => return false,
         }
         true
@@ -239,10 +241,28 @@ define_class!(
         }
 
         #[unsafe(method(promote:))]
-        fn promote(&self, _sender: Option<&AnyObject>) {}
+        fn promote(&self, _sender: Option<&AnyObject>) {
+            if let Some(id) = self.ivars().id.get() {
+                super::promote::to_tab(id, PromoteTarget::SameWindow);
+            }
+        }
 
+        /// The "Open in…" pop-up: items 1 to n are the other spaces, then "Open in new window".
         #[unsafe(method(openIn:))]
-        fn open_in(&self, _sender: Option<&AnyObject>) {}
+        fn open_in(&self, sender: Option<&AnyObject>) {
+            let (Some(l), Some(sender)) = (self.little(), sender) else {
+                return;
+            };
+            // SAFETY: the sender is the bar's NSPopUpButton.
+            let picked: isize = unsafe { msg_send![sender, indexOfSelectedItem] };
+            let spaces = l.open_in_spaces.borrow().clone();
+            let target = match usize::try_from(picked) {
+                Ok(0) | Err(_) => return,
+                Ok(n) if n <= spaces.len() => PromoteTarget::Space(spaces[n - 1]),
+                Ok(_) => PromoteTarget::NewWindow,
+            };
+            super::promote::to_tab(l.id, target);
+        }
     }
 );
 
@@ -268,6 +288,9 @@ pub struct Little {
     /// Promoted to a tab: closing must not return focus.
     pub promoted: Cell<bool>,
     pub was_key: Cell<bool>,
+    /// The spaces "Open in…" offers, in menu order.
+    pub open_in_spaces: RefCell<Vec<Uuid>>,
+    title: RefCell<String>,
 }
 
 thread_local! {
@@ -301,6 +324,15 @@ impl Little {
         self.page.borrow_mut().take()
     }
 
+    /// The address the page is at.
+    pub fn url(&self) -> Option<Url> {
+        self.page.borrow().as_ref().and_then(|p| p.current_url())
+    }
+
+    pub fn title(&self) -> String {
+        self.title.borrow().clone()
+    }
+
     fn submit(&self) {
         let text = self.bar.field.stringValue().to_string();
         let template = crate::features::window::SEARCH_TEMPLATE;
@@ -319,6 +351,7 @@ impl Little {
     fn on_event(&self, event: PageEvent) {
         match event {
             PageEvent::UrlChanged(u) => self.bar.set_address(u.as_str()),
+            PageEvent::TitleChanged(t) => *self.title.borrow_mut() = t,
             PageEvent::CanGoBackChanged(b) => self.bar.back.setEnabled(b),
             PageEvent::CanGoForwardChanged(b) => self.bar.forward.setEnabled(b),
             // Links that ask for a new window open in this one; only web addresses.
@@ -463,7 +496,11 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
         previous: RefCell::new(previous),
         promoted: Cell::new(false),
         was_key: Cell::new(false),
+        open_in_spaces: RefCell::new(spaces_list.iter().map(|(id, _)| *id).collect()),
+        title: RefCell::new(String::new()),
     });
+    little.bar.promote.setEnabled(true);
+    little.bar.open_in.setEnabled(true);
     PANELS.with(|p| p.borrow_mut().push(little.clone()));
     super::on_opened(&little);
     match &url {
