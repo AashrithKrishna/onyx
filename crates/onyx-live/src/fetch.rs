@@ -18,6 +18,8 @@ pub struct Request {
 pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
+    /// Where the body came from after redirects; `None` means the request URL.
+    pub final_url: Option<Url>,
 }
 
 /// A transport failure (DNS, timeout, TLS). Never carries request headers.
@@ -67,7 +69,7 @@ pub fn fetch(
                 url.query_pairs_mut()
                     .append_pair("q", &q)
                     .append_pair("per_page", "50");
-                let body = get_ok(fetcher, github_request(url, token), &[401, 403, 404])?;
+                let body = get_ok(fetcher, github_request(url, token), &[401, 403, 404])?.body;
                 for e in github::search_items(&body, kind)? {
                     if !all.iter().any(|x| x.url == e.url) {
                         all.push(e);
@@ -79,7 +81,7 @@ pub fn fetch(
         LiveKind::GithubNotifications => {
             let token = creds.github.as_deref().ok_or(LiveError::NoToken)?;
             let url = Url::parse("https://api.github.com/notifications").expect("static url");
-            let body = get_ok(fetcher, github_request(url, token), &[401, 403, 404])?;
+            let body = get_ok(fetcher, github_request(url, token), &[401, 403, 404])?.body;
             Ok(plain(github::notifications(&body)?))
         }
         LiveKind::AsanaTasks => {
@@ -91,7 +93,7 @@ pub fn fetch(
                     ("Authorization".into(), format!("Bearer {token}")),
                     ("Accept".into(), "application/json".into()),
                 ];
-                get_ok(fetcher, Request { url, headers }, &[401, 403])
+                get_ok(fetcher, Request { url, headers }, &[401, 403]).map(|r| r.body)
             };
             let mut tasks = Vec::new();
             for ws in asana::workspaces(&get("/users/me?opt_fields=workspaces")?)? {
@@ -108,7 +110,7 @@ pub fn fetch(
                 "application/rss+xml, application/atom+xml, application/xml;q=0.9, */*;q=0.8"
                     .into(),
             )];
-            let body = get_ok(
+            let resp = get_ok(
                 fetcher,
                 Request {
                     url: url.clone(),
@@ -116,7 +118,8 @@ pub fn fetch(
                 },
                 &[],
             )?;
-            let parsed = feed::parse(&body, url)?;
+            // Relative links resolve against where the feed was finally served from.
+            let parsed = feed::parse(&resp.body, resp.final_url.as_ref().unwrap_or(url))?;
             let entries = feed::select(
                 parsed.items,
                 to_unix(now) as i64,
@@ -185,10 +188,10 @@ fn github_request(url: Url, token: &str) -> Request {
 
 /// The body of a 200 response. `signed_out` statuses mean the token was refused; anything else
 /// is a failure that names the status only (never the request).
-fn get_ok(fetcher: &dyn Fetcher, req: Request, signed_out: &[u16]) -> Result<Vec<u8>, LiveError> {
+fn get_ok(fetcher: &dyn Fetcher, req: Request, signed_out: &[u16]) -> Result<Response, LiveError> {
     let resp = fetcher.get(&req).map_err(|e| LiveError::Failed(e.0))?;
     match resp.status {
-        200 => Ok(resp.body),
+        200 => Ok(resp),
         s if signed_out.contains(&s) => Err(LiveError::SignedOut),
         s => Err(LiveError::Failed(format!("HTTP {s}"))),
     }
@@ -235,11 +238,16 @@ impl Fetcher for UreqFetcher {
         // The error text from ureq names the URL and cause, not headers.
         let mut resp = builder.call().map_err(|e| FetchError(e.to_string()))?;
         let status = resp.status().as_u16();
+        let final_url = ureq::ResponseExt::get_uri(&resp).to_string().parse().ok();
         let body = resp
             .body_mut()
             .read_to_vec()
             .map_err(|e| FetchError(e.to_string()))?;
-        Ok(Response { status, body })
+        Ok(Response {
+            status,
+            body,
+            final_url,
+        })
     }
 }
 
@@ -272,6 +280,7 @@ mod tests {
         Response {
             status: 200,
             body: body.as_bytes().to_vec(),
+            final_url: None,
         }
     }
     fn creds() -> Credentials {
@@ -399,6 +408,7 @@ mod tests {
             Canned::new(move |_| Response {
                 status: s,
                 body: vec![],
+                final_url: None,
             })
         };
         let run = |f: &Canned| {
@@ -478,11 +488,26 @@ mod tests {
     }
 
     #[test]
+    fn feed_relative_links_use_redirect_destination() {
+        let xml =
+            r#"<rss><channel><item><title>T</title><link>story</link></item></channel></rss>"#;
+        let f = Canned::new(move |_| Response {
+            status: 200,
+            body: xml.as_bytes().to_vec(),
+            final_url: Some(Url::parse("https://blog.test/news/feed.xml").unwrap()),
+        });
+        let kind = LiveKind::Feed(Url::parse("https://feeds.test/feed").unwrap());
+        let got = fetch(&kind, &LiveOptions::default(), &creds(), &f, NOW).unwrap();
+        assert_eq!(got.entries[0].url.as_str(), "https://blog.test/news/story");
+    }
+
+    #[test]
     fn feed_non_200_and_non_feed_are_failed() {
         let kind = LiveKind::Feed(Url::parse("https://e.com/feed").unwrap());
         let f = Canned::new(|_| Response {
             status: 503,
             body: vec![],
+            final_url: None,
         });
         assert!(matches!(
             fetch(&kind, &LiveOptions::default(), &creds(), &f, NOW),

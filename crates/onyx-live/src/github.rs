@@ -15,6 +15,8 @@ pub(crate) fn search_items(body: &[u8], kind: &LiveKind) -> Result<Vec<LiveEntry
     #[derive(Deserialize)]
     struct Resp {
         items: Vec<Item>,
+        #[serde(default)]
+        incomplete_results: bool,
     }
     #[derive(Deserialize)]
     struct Item {
@@ -27,6 +29,12 @@ pub(crate) fn search_items(body: &[u8], kind: &LiveKind) -> Result<Vec<LiveEntry
         &["issues"]
     };
     let resp: Resp = serde_json::from_slice(body).map_err(bad)?;
+    // A timed-out search is a partial list; reconciling on it would close tabs.
+    if resp.incomplete_results {
+        return Err(LiveError::Failed(
+            "GitHub search returned incomplete results".into(),
+        ));
+    }
     let entries = resp
         .items
         .into_iter()
@@ -113,6 +121,15 @@ mod tests {
             search_items(body, &LiveKind::GithubIssues).unwrap().len(),
             1
         );
+    }
+
+    #[test]
+    fn incomplete_search_results_are_failed() {
+        let body = br#"{"incomplete_results":true,"items":[]}"#;
+        assert!(matches!(
+            search_items(body, &LiveKind::GithubPulls),
+            Err(LiveError::Failed(_))
+        ));
     }
 
     #[test]

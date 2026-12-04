@@ -33,7 +33,8 @@ pub(crate) fn parse(body: &[u8], base: &Url) -> Result<Feed, LiveError> {
     let mut reader = Reader::from_reader(body);
     let mut title: Option<String> = None;
     let mut raw: Vec<(String, String, Option<String>)> = Vec::new(); // link, title, date
-    let (mut saw_root, mut in_item) = (false, false);
+    let (mut saw_root, mut in_item, mut in_source) = (false, false, false);
+    let mut depth = 0usize;
     let (mut link, mut item_title, mut date): (Option<String>, String, Option<String>) =
         (None, String::new(), None);
     let mut text = String::new();
@@ -72,8 +73,13 @@ pub(crate) fn parse(body: &[u8], base: &Url) -> Result<Feed, LiveError> {
                     "item" | "entry" => {
                         (in_item, link, item_title, date) = (true, None, String::new(), None)
                     }
-                    "link" if in_item => take_href(e, &mut link),
+                    // Atom's <source> carries the origin feed's own title and links.
+                    "source" if in_item && matches!(event, Event::Start(_)) => in_source = true,
+                    "link" if in_item && !in_source => take_href(e, &mut link),
                     _ => {}
+                }
+                if matches!(event, Event::Start(_)) {
+                    depth += 1;
                 }
                 text.clear();
             }
@@ -94,8 +100,11 @@ pub(crate) fn parse(body: &[u8], base: &Url) -> Result<Feed, LiveError> {
                 }
             }
             Event::End(ref e) => {
+                depth = depth.saturating_sub(1);
                 let value = text.trim().to_owned();
                 match e.name().as_ref() {
+                    "source" => in_source = false,
+                    _ if in_source => {}
                     "item" | "entry" => {
                         if let Some(l) = link.take() {
                             raw.push((l, std::mem::take(&mut item_title), date.take()));
@@ -116,6 +125,8 @@ pub(crate) fn parse(body: &[u8], base: &Url) -> Result<Feed, LiveError> {
                 }
                 text.clear();
             }
+            // An unfinished document must not read as an empty feed.
+            Event::Eof if depth != 0 => return Err(LiveError::Failed("truncated feed".into())),
             Event::Eof => break,
             _ => {}
         }
@@ -243,6 +254,30 @@ mod tests {
         assert_eq!(f.title.as_deref(), Some("Atom blog"));
         assert_eq!(f.items[0].entry.url.as_str(), "https://x.test/1");
         assert_eq!(f.items[0].date, Some(1_796_378_400));
+    }
+
+    #[test]
+    fn atom_source_metadata_is_ignored() {
+        let xml = r#"<feed><title>F</title><entry><source><title>Origin</title><link href="https://o.test/"/></source><title>Post</title><link href="https://x.test/p"/></entry></feed>"#;
+        let f = parse(xml.as_bytes(), &base()).unwrap();
+        assert_eq!(
+            (
+                f.items[0].entry.title.as_str(),
+                f.items[0].entry.url.as_str()
+            ),
+            ("Post", "https://x.test/p")
+        );
+    }
+
+    #[test]
+    fn truncated_feed_is_error_but_empty_feed_is_ok() {
+        assert!(parse(b"<rss><channel>", &base()).is_err());
+        assert!(
+            parse(b"<rss><channel></channel></rss>", &base())
+                .unwrap()
+                .items
+                .is_empty()
+        );
     }
 
     #[test]
