@@ -3,7 +3,8 @@
 
 use objc2::runtime::NSObjectProtocol;
 use objc2::{msg_send, sel};
-use objc2_web_kit::WKWebView;
+use objc2_web_kit::{WKWebView, WKWebpagePreferences};
+use onyx_engine::Autoplay;
 
 /// Starts the first web content process early so the first load is faster.
 pub fn warm_initial_process(view: &WKWebView) {
@@ -49,3 +50,6 @@ pub fn is_capturing_display(view: &WKWebView) -> Option<bool> {
     let state: isize = unsafe { msg_send![view, _displayCaptureState] };
     Some(state != 0)
 }
+
+/// Sets a navigation's autoplay policy. Filled by Task 11.
+pub fn set_autoplay_policy(_prefs: &WKWebpagePreferences, _policy: Autoplay) {}

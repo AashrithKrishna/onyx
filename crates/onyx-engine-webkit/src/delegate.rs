@@ -222,7 +222,6 @@ impl NavigationDelegate {
         *self.ivars().host.borrow_mut() = Some(host);
     }
 
-    #[allow(dead_code, reason = "the policy modules read it from Task 8")]
     pub(crate) fn host(&self) -> Option<Rc<dyn PageHost>> {
         self.ivars().host.borrow().clone()
     }
@@ -231,7 +230,6 @@ impl NavigationDelegate {
         *self.ivars().rule_lists.borrow_mut() = Some(lists);
     }
 
-    #[allow(dead_code, reason = "the policy modules read it from Task 8")]
     pub(crate) fn rule_lists(&self) -> Option<Rc<RuleLists>> {
         self.ivars().rule_lists.borrow().clone()
     }

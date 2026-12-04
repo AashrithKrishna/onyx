@@ -170,3 +170,89 @@ pub fn run(name: &str, tests: &[(&str, fn())]) {
     println!("{name}: {} passed, {failed} failed", tests.len() - failed);
     std::process::exit(if failed == 0 { 0 } else { 1 });
 }
+
+use std::path::{Path, PathBuf};
+
+use onyx_engine::{
+    Autoplay, DownloadAnswer, DownloadRequest, MediaRequest, NavDecision, NavKind, NavRequest,
+    PageHost,
+};
+
+type Pred<T> = Box<dyn Fn(&T) -> bool>;
+type Decide = Box<dyn Fn(&NavRequest) -> NavDecision>;
+type CertOk = Box<dyn Fn(&str, u16) -> bool>;
+
+/// A `PageHost` whose answers each test sets, and which records what it was asked.
+#[derive(Default)]
+pub struct TestHost {
+    pub decide: Option<Decide>,
+    pub exempt: Option<Pred<url::Url>>,
+    pub script: Option<String>,
+    /// Reply to the cosmetic script request after this many milliseconds.
+    pub script_delay_ms: u64,
+    pub cert_ok: Option<CertOk>,
+    pub save_to: Option<PathBuf>,
+    pub autoplay: Autoplay,
+    pub media_answer: bool,
+    pub kinds: RefCell<Vec<NavKind>>,
+    pub hsts: RefCell<Vec<(String, String)>>,
+    pub downloads: RefCell<Vec<DownloadRequest>>,
+    pub finished: RefCell<Vec<(PathBuf, Result<(), String>)>>,
+    pub media: RefCell<Vec<MediaRequest>>,
+}
+
+thread_local! {
+    static LATE: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn run_late() {
+    let late = LATE.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    for f in late {
+        f();
+    }
+}
+
+impl PageHost for TestHost {
+    fn decide_navigation(&self, req: &NavRequest) -> NavDecision {
+        self.kinds.borrow_mut().push(req.kind);
+        self.decide.as_ref().map_or(NavDecision::Allow, |d| d(req))
+    }
+    fn exempt_from_blocking(&self, url: &url::Url) -> bool {
+        self.exempt.as_ref().is_some_and(|e| e(url))
+    }
+    fn cosmetic_script(&self, _url: &url::Url, reply: Box<dyn FnOnce(Option<String>)>) {
+        let script = self.script.clone();
+        if self.script_delay_ms == 0 {
+            return reply(script);
+        }
+        LATE.with(|l| l.borrow_mut().push(Box::new(move || reply(script))));
+        let when =
+            dispatch2::DispatchTime::try_from(Duration::from_millis(self.script_delay_ms)).unwrap();
+        let _ = dispatch2::DispatchQueue::main().after(when, run_late);
+    }
+    fn media_capture(&self, req: MediaRequest, reply: Box<dyn FnOnce(bool)>) {
+        self.media.borrow_mut().push(req);
+        reply(self.media_answer)
+    }
+    fn autoplay(&self, _url: &url::Url) -> Autoplay {
+        self.autoplay
+    }
+    fn cert_exception(&self, host: &str, port: u16) -> bool {
+        self.cert_ok.as_ref().is_some_and(|c| c(host, port))
+    }
+    fn note_hsts(&self, host: &str, header: &str) {
+        self.hsts.borrow_mut().push((host.into(), header.into()));
+    }
+    fn download(&self, req: DownloadRequest, reply: Box<dyn FnOnce(DownloadAnswer)>) {
+        self.downloads.borrow_mut().push(req);
+        reply(match &self.save_to {
+            Some(p) => DownloadAnswer::Save(p.clone()),
+            None => DownloadAnswer::Cancel,
+        })
+    }
+    fn download_finished(&self, path: &Path, result: Result<(), String>) {
+        self.finished
+            .borrow_mut()
+            .push((path.to_path_buf(), result));
+    }
+}
