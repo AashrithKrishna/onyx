@@ -3,6 +3,7 @@
 
 mod delegate;
 pub mod image;
+pub mod local_page;
 pub mod memory;
 pub mod private;
 mod script;
