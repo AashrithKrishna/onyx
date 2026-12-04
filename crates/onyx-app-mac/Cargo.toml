@@ -12,6 +12,7 @@ path = "src/main.rs"
 onyx-ai = { path = "../onyx-ai" }
 onyx-live = { path = "../onyx-live", features = ["http"] }
 onyx-browser = { path = "../onyx-browser" }
+onyx-downloads = { path = "../onyx-downloads" }
 onyx-core = { path = "../onyx-core" }
 onyx-engine = { path = "../onyx-engine" }
 onyx-engine-webkit = { path = "../onyx-engine-webkit" }

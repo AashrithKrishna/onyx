@@ -68,3 +68,11 @@ Run as `crates/onyx-engine-webkit/tests/challenge.rs` (macOS 27, 2026-12-05): `o
 - `webView:didReceiveAuthenticationChallenge:` receives a `WKNSURLAuthenticationChallenge` that forwards `protectionSpace`; objc2's debug message check can't find it on the class, so `challenge.rs` sends that one message raw.
 - Answering `UseCredential` with `+[NSURLCredential credentialForTrust:]` of the space's own `serverTrust` lets the page load. Another port on the same host still fails (the exception is per host and port).
 - HSTS: a `Strict-Transport-Security` header served over the overridden connection reaches `decidePolicyForNavigationResponse:` and the host notes it, and WebKit did not refuse a later override for `localhost`. So WebKit itself does not block the override on HSTS hosts here; Onyx's `HstsSet` / `can_bypass` rule is the gate (no proceed button). Noting a header from an overridden connection only makes Onyx stricter.
+
+## 7. Docked picture-in-picture: NOT BUILT (could not be checked)
+
+Step 13, Task 15 asked whether a live `WKWebView` can be moved into a small sidebar panel, cropped to its video, and back, reliably on this Mac. That needs a window on screen and someone to watch it, and this build was done without driving the screen (and without Nook's `SidebarPiPPanel.swift`, which was not in the checkout). So the question is open, not answered.
+
+**Decision (the orchestrator's rule: if the spike fails, ship system PiP plus the card):** Onyx ships the system PiP window (toolbar button, Cmd-Option-P, optional auto-PiP) and the media-controls card. "Dock in sidebar" is hidden. `features/media/pip_panel.rs` holds the part that does not depend on the answer (panel size with a 16:9 fallback, the crop, a remembered pop-out frame, and a parent tracker that shows a web view always has exactly one parent), with tests, so docking can be added without redoing the rules.
+
+To settle it: in a debug build, move a playing page's web view into a 240-point-wide `NSView` with `clipsToBounds`, offset by minus the video rect's origin, then back, five times, with audio playing. Look for a black frame, lost audio, or a view left without a window.

@@ -1095,6 +1095,7 @@ dependencies = [
  "onyx-ai",
  "onyx-browser",
  "onyx-core",
+ "onyx-downloads",
  "onyx-engine",
  "onyx-engine-webkit",
  "onyx-extensions-mac",
