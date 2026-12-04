@@ -3,7 +3,7 @@
 //! Plan: `docs/superpowers/plans/2026-12-05-onyx-ai-live-app.md`.
 
 pub mod keychain;
-mod model;
+pub(crate) mod model;
 mod panel;
 
 use std::sync::OnceLock;
