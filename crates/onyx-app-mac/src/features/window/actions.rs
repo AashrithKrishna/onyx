@@ -3,8 +3,8 @@
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSAnimatablePropertyContainer, NSMenuItem};
-use objc2_foundation::NSString;
+use objc2_app_kit::{NSAnimatablePropertyContainer, NSMenuItem, NSWindowDelegate};
+use objc2_foundation::{NSNotification, NSString};
 use onyx_browser::Controller;
 use onyx_engine::PageView;
 
@@ -21,11 +21,31 @@ define_class!(
     // SAFETY: NSObjectProtocol has no extra requirements.
     unsafe impl NSObjectProtocol for Actions {}
 
+    // SAFETY: the method signature matches NSWindowDelegate.
+    unsafe impl NSWindowDelegate for Actions {
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, notification: &NSNotification) {
+            let window = notification.object();
+            let closing = super::windows().into_iter().find(|b| {
+                window.as_deref().is_some_and(|w| std::ptr::eq(w, &*b.window as &AnyObject))
+            });
+            if let Some(b) = closing {
+                b.closed();
+            }
+        }
+    }
+
     impl Actions {
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: Option<&AnyObject>) {
-            if let Some(page) = browser().and_then(|b| b.shown_page()) {
+            let Some(b) = browser() else { return };
+            let Some(page) = b.shown_page() else { return };
+            // SAFETY: property getter on the main thread.
+            if unsafe { page.web_view().canGoBack() } {
                 page.go_back();
+            } else if let Some(id) = b.shown() {
+                // A link-opened tab with no history closes back to its opener.
+                b.controller.borrow_mut().back_without_history(id);
             }
         }
 

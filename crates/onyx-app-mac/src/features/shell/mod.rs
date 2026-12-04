@@ -29,7 +29,7 @@ use crate::context::{Typography, context};
 use crate::features::FEATURES;
 use crate::features::favicons::Favicons;
 use crate::features::sleeper::watch_memory_pressure;
-use crate::features::window::{Browser, Launch, browser};
+use crate::features::window::{Browser, Launch, WindowKind, normal, persists, windows};
 use single_instance::{Forwarder, Listener};
 
 pub enum Mode {
@@ -92,7 +92,7 @@ define_class!(
                 .filter_map(|u| u.absoluteString())
                 .map(|s| s.to_string())
                 .collect();
-            match browser() {
+            match normal() {
                 Some(b) => b.open_urls(&urls),
                 None => self.ivars().pending.borrow_mut().extend(urls),
             }
@@ -100,14 +100,14 @@ define_class!(
 
         #[unsafe(method(applicationDidResignActive:))]
         fn did_resign_active(&self, _notification: &NSNotification) {
-            if let Some(b) = browser() {
+            for b in windows() {
                 b.on_background();
             }
         }
 
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
-            if let Some(b) = browser() {
+            for b in windows() {
                 b.flush();
             }
         }
@@ -147,13 +147,7 @@ impl AppDelegate {
             }
             Some(Mode::Primary(listener)) => {
                 let data = crate::data_dir();
-                let mut settings = Settings::default();
-                let sleep_keys = sleeper::register(&mut settings);
-                for f in FEATURES {
-                    f.register_settings(&mut settings);
-                }
-                let saved = read_settings(&data);
-                settings.load_json(&saved);
+                let (settings, sleep_keys, saved) = load_settings(&data);
                 let tabs_dir = data.join("Tabs");
                 // A redirected data dir is a sandbox: it never reads the user's Nook tabs.
                 let imported = if crate::data_dir_overridden() {
@@ -164,21 +158,15 @@ impl AppDelegate {
                 let controller = Controller::new(TabStore::open(tabs_dir), now());
                 let cache = PageCache::on_disk(data.join("Pages"));
                 let keep = known_tabs(&controller);
-                let typography = Typography::from_settings(&mut settings, &saved);
-                let rules = sleep_keys.rules(&settings);
-                let preview_delay_ms = settings.get(&sleep_keys.preview_delay_ms);
                 let browser = Browser::open(
                     mtm,
-                    Launch {
-                        typography,
-                        settings,
-                        data_dir: data.clone(),
-                        controller: Rc::new(RefCell::new(controller)),
-                        cache: cache.clone(),
-                        rules,
-                        favicons: Favicons::new(data.join("Favicons")),
-                        preview_delay_ms,
-                    },
+                    launch(
+                        (settings, sleep_keys, saved),
+                        &data,
+                        controller,
+                        cache.clone(),
+                        WindowKind::Normal,
+                    ),
                 );
                 // After the first frame: drop snapshots and history of tabs that are gone.
                 std::thread::spawn(move || cache.prune(&keep));
@@ -206,6 +194,70 @@ impl AppDelegate {
             None => {}
         }
     }
+}
+
+/// Every registered setting, loaded from the saved file.
+fn load_settings(data: &std::path::Path) -> (Settings, sleeper::SleeperKeys, serde_json::Value) {
+    let mut settings = Settings::default();
+    let sleep_keys = sleeper::register(&mut settings);
+    for f in FEATURES {
+        f.register_settings(&mut settings);
+    }
+    let saved = read_settings(data);
+    settings.load_json(&saved);
+    (settings, sleep_keys, saved)
+}
+
+fn launch(
+    (mut settings, sleep_keys, saved): (Settings, sleeper::SleeperKeys, serde_json::Value),
+    data: &std::path::Path,
+    controller: Controller,
+    cache: PageCache,
+    kind: WindowKind,
+) -> Launch {
+    let typography = Typography::from_settings(&mut settings, &saved);
+    let rules = sleep_keys.rules(&settings);
+    let preview_delay_ms = settings.get(&sleep_keys.preview_delay_ms);
+    let favicons = if persists(kind) {
+        Favicons::new(data.join("Favicons"))
+    } else {
+        Favicons::private(data.join("Favicons"))
+    };
+    Launch {
+        typography,
+        settings,
+        data_dir: data.to_path_buf(),
+        controller: Rc::new(RefCell::new(controller)),
+        cache,
+        rules,
+        favicons,
+        preview_delay_ms,
+        kind,
+    }
+}
+
+thread_local! {
+    static PRIVATE_WINDOWS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A private window: an in-memory tab tree, RAM-only snapshots, no favicon fetches, and its
+/// own throwaway website data store. Nothing it does reaches the disk.
+pub fn open_private_window(mtm: MainThreadMarker) {
+    let n = PRIVATE_WINDOWS.with(|c| {
+        c.set(c.get() + 1);
+        c.get()
+    });
+    let data = crate::data_dir();
+    Browser::open(
+        mtm,
+        launch(
+            load_settings(&data),
+            &data,
+            Controller::new_private(now()),
+            PageCache::in_memory(),
+            WindowKind::Private(n),
+        ),
+    );
 }
 
 /// Settings saved in the data dir; missing or unreadable means defaults.
@@ -267,7 +319,7 @@ fn count(n: usize, noun: &str) -> String {
 fn on_forwarded(urls: Vec<String>) {
     let mtm = MainThreadMarker::new().expect("dispatched to the main queue");
     NSApplication::sharedApplication(mtm).activate();
-    if let Some(b) = browser() {
+    if let Some(b) = normal() {
         b.open_urls(&urls);
     }
 }

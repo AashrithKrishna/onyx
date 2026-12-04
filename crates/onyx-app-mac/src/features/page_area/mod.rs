@@ -16,7 +16,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::features::FEATURES;
-use crate::features::window::{Browser, browser};
+use crate::features::window::Browser;
 
 /// Snapshot width in pixels (spec §3: about 700 px).
 pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
@@ -69,8 +69,9 @@ impl Browser {
                 self.forward.setEnabled(false);
                 self.cover_with_snapshot(id);
                 if defer {
+                    let me = self.id;
                     DispatchQueue::main().exec_async(move || {
-                        if let Some(b) = browser() {
+                        if let Some(b) = crate::features::window::find(me) {
                             b.create_page(id, url);
                         }
                     });
@@ -88,10 +89,12 @@ impl Browser {
             return;
         }
         let mtm = self.window.mtm();
-        let page = Rc::new(WebKitPage::new(mtm));
-        // Look the browser up on each event: the page owns the sink, so holding an Rc would leak.
+        let store = crate::features::spaces::store_for(self, id);
+        let page = Rc::new(WebKitPage::with_store(mtm, &store));
+        // A weak link back: the page owns the sink, so holding an Rc would leak.
+        let me = self.id;
         page.set_event_sink(Box::new(move |event| {
-            if let Some(b) = browser() {
+            if let Some(b) = crate::features::window::find(me) {
                 b.handle(id, event);
             }
         }));
@@ -137,6 +140,7 @@ impl Browser {
             *t
         };
         let cache = self.pages.borrow().cache().clone();
+        let (me, me2) = (self.id, self.id);
         page.snapshot_jpeg(
             SNAPSHOT_PIXELS,
             Box::new(move |jpeg| {
@@ -147,14 +151,14 @@ impl Browser {
                         }
                     });
                 }
-                if let Some(b) = browser() {
+                if let Some(b) = crate::features::window::find(me) {
                     b.detach_if_hidden(id, token);
                 }
             }),
         );
         let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
         let _ = DispatchQueue::main().after(when, move || {
-            if let Some(b) = browser() {
+            if let Some(b) = crate::features::window::find(me2) {
                 b.detach_if_hidden(id, token);
             }
         });
@@ -321,7 +325,7 @@ impl Browser {
                 let url = self.pages.borrow().page_info(id).and_then(|(u, _)| u);
                 if let Some(url) = url {
                     self.favicons.refresh(&url, &json, || {
-                        if let Some(b) = browser() {
+                        for b in crate::features::window::windows() {
                             b.sidebar.reload();
                         }
                     });
@@ -330,7 +334,13 @@ impl Browser {
             PageEvent::CanGoBackChanged(_) | PageEvent::CanGoForwardChanged(_) => {}
             // Pages may only open ordinary web links in new tabs, never file:, data:, javascript: or app schemes.
             PageEvent::OpenRequested { url } if matches!(url.scheme(), "http" | "https") => {
-                self.open_tab(url)
+                let opened = self.controller.borrow_mut().open_from_link(id, url);
+                match opened {
+                    Ok(new) => {
+                        let _ = self.controller.borrow_mut().select(new);
+                    }
+                    Err(e) => eprintln!("onyx: couldn't open the link: {e}"),
+                }
             }
             PageEvent::OpenRequested { url } => {
                 eprintln!("onyx: refused page request to open {}", url.scheme())

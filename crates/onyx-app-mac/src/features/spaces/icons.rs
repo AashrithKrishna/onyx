@@ -1,0 +1,353 @@
+//! Space and profile icons as images: a glyph (SF Symbol, emoji, picture or the dot), drawn
+//! either alone (the sidebar, as in the mockup) or on a rounded tile in the icon's colour
+//! (menus, the picker). Custom pictures live in `<data>/Icons/<UUID>.png`.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use block2::RcBlock;
+use objc2::{AnyThread, Message};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool};
+use objc2_app_kit::{
+    NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSBitmapImageRepPropertyKey, NSColor,
+    NSCompositingOperation, NSDeviceRGBColorSpace, NSFont, NSFontAttributeName, NSGraphicsContext,
+    NSImage, NSImageInterpolation, NSImageSymbolConfiguration, NSAttributedStringNSStringDrawing,
+};
+use objc2_foundation::{NSArray, NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use onyx_core::icon::{Glyph, Icon, Rgb};
+use uuid::Uuid;
+
+/// Bigger inputs are refused before decoding.
+const MAX_PICTURE_BYTES: u64 = 20 * 1024 * 1024;
+/// Longest side of a stored picture, in pixels.
+const PICTURE_PIXELS: f64 = 128.0;
+pub const PICTURE_ERROR: &str = "Couldn't use that picture.";
+
+/// `<data>/Icons`.
+pub fn icons_dir(data: &Path) -> PathBuf {
+    data.join("Icons")
+}
+
+fn picture_path(dir: &Path, id: Uuid) -> PathBuf {
+    let name = id.as_hyphenated().encode_upper(&mut Uuid::encode_buffer()).to_string();
+    dir.join(format!("{name}.png"))
+}
+
+/// WCAG relative luminance of an sRGB colour.
+fn luminance(c: Rgb) -> f64 {
+    let lin = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
+}
+
+/// True when a black glyph reads better than a white one on `c` (higher WCAG contrast).
+pub fn black_on(c: Rgb) -> bool {
+    let l = luminance(c);
+    (l + 0.05) / 0.05 >= 1.05 / (l + 0.05)
+}
+
+fn ns(c: Rgb) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from(c.r) / 255.0,
+        f64::from(c.g) / 255.0,
+        f64::from(c.b) / 255.0,
+        1.0,
+    )
+}
+
+type Key = (String, String, u32, bool);
+
+thread_local! {
+    static CACHE: RefCell<HashMap<Key, Retained<NSImage>>> = RefCell::default();
+}
+
+/// The icon at `size` points. `tile`: on a rounded square in its colour, the glyph white or
+/// black by contrast. Otherwise the glyph alone: symbols are template images (the button
+/// tints them), the dot is a circle in the colour. An unknown symbol or a missing picture
+/// draws the dot.
+pub fn image(icon: &Icon, size: f64, icons_dir: &Path, tile: bool) -> Retained<NSImage> {
+    let key = (icon.glyph.to_wire(), icon.colour.to_hex(), (size * 4.0) as u32, tile);
+    if let Some(i) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return i;
+    }
+    let made = draw(icon, size, icons_dir, tile);
+    CACHE.with(|c| c.borrow_mut().insert(key, made.clone()));
+    made
+}
+
+fn symbol(name: &str, points: f64, colour: Option<&NSColor>) -> Option<Retained<NSImage>> {
+    let base =
+        NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?;
+    // SAFETY: NSFontWeightMedium is an immutable extern static.
+    let weight = unsafe { objc2_app_kit::NSFontWeightMedium };
+    let mut config = NSImageSymbolConfiguration::configurationWithPointSize_weight(points, weight);
+    if let Some(c) = colour {
+        let palette = NSImageSymbolConfiguration::configurationWithPaletteColors(
+            &NSArray::from_retained_slice(&[c.retain()]),
+        );
+        config = config.configurationByApplyingConfiguration(&palette);
+    }
+    base.imageWithSymbolConfiguration(&config)
+}
+
+fn picture(icons_dir: &Path, id: Uuid) -> Option<Retained<NSImage>> {
+    let path = picture_path(icons_dir, id);
+    NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(path.to_str()?))
+}
+
+/// Draws `img` centred in `rect`, scaled to fit `edge`.
+fn draw_centered(img: &NSImage, bounds: NSRect, edge: f64) {
+    let s = img.size();
+    let k = edge / s.width.max(s.height).max(1.0);
+    let (w, h) = (s.width * k, s.height * k);
+    let r = NSRect::new(
+        NSPoint::new(
+            bounds.origin.x + (bounds.size.width - w) / 2.0,
+            bounds.origin.y + (bounds.size.height - h) / 2.0,
+        ),
+        NSSize::new(w, h),
+    );
+    img.drawInRect_fromRect_operation_fraction(r, NSRect::ZERO, NSCompositingOperation::SourceOver, 1.0);
+}
+
+fn draw_emoji(e: &str, bounds: NSRect, points: f64) {
+    let font = NSFont::systemFontOfSize(points);
+    // SAFETY: NSFontAttributeName is an immutable extern static; its value is an NSFont.
+    let attrs = unsafe {
+        NSDictionary::<NSString, AnyObject>::from_slices(&[NSFontAttributeName], &[&*font as &AnyObject])
+    };
+    // SAFETY: the dictionary maps attribute names to valid values.
+    let text = unsafe {
+        NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(e), Some(&attrs))
+    };
+    let s = text.size();
+    text.drawAtPoint(NSPoint::new(
+        bounds.origin.x + (bounds.size.width - s.width) / 2.0,
+        bounds.origin.y + (bounds.size.height - s.height) / 2.0,
+    ));
+}
+
+fn draw(icon: &Icon, size: f64, icons_dir: &Path, tile: bool) -> Retained<NSImage> {
+    let colour = icon.colour;
+    let mut glyph = icon.glyph.clone();
+    let known = match &glyph {
+        Glyph::Symbol(name) => symbol(name, 10.0, None).is_some(),
+        Glyph::Image(id) => picture(icons_dir, *id).is_some(),
+        _ => true,
+    };
+    if !known {
+        glyph = Glyph::Dot;
+    }
+    // A bare symbol is a template the button tints; everything else is drawn by hand.
+    if let (Glyph::Symbol(name), false) = (&glyph, tile)
+        && let Some(i) = symbol(name, size * 0.8, None)
+    {
+        i.setTemplate(true);
+        return i;
+    }
+    let dir = icons_dir.to_path_buf();
+    let handler = RcBlock::new(move |bounds: NSRect| -> Bool {
+        let fill = ns(colour);
+        let ink = if black_on(colour) {
+            NSColor::blackColor()
+        } else {
+            NSColor::whiteColor()
+        };
+        if let Glyph::Image(id) = &glyph {
+            // A picture fills the whole tile, clipped to its corners.
+            if let Some(img) = picture(&dir, *id) {
+                let r = size * 0.28;
+                NSGraphicsContext::saveGraphicsState_class();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, r, r).addClip();
+                draw_centered(&img, bounds, size);
+                NSGraphicsContext::restoreGraphicsState_class();
+            }
+            return Bool::YES;
+        }
+        if tile {
+            fill.setFill();
+            let r = size * 0.28;
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, r, r).fill();
+        }
+        match &glyph {
+            Glyph::Dot => {
+                let d = size * if tile { 0.36 } else { 0.5 };
+                let dot = NSRect::new(
+                    NSPoint::new((size - d) / 2.0, (size - d) / 2.0),
+                    NSSize::new(d, d),
+                );
+                if tile { &ink } else { &fill }.setFill();
+                NSBezierPath::bezierPathWithOvalInRect(dot).fill();
+            }
+            Glyph::Symbol(name) => {
+                if let Some(i) = symbol(name, size * 0.5, Some(&ink)) {
+                    draw_centered(&i, bounds, size * 0.58);
+                }
+            }
+            Glyph::Emoji(e) => draw_emoji(e, bounds, size * if tile { 0.6 } else { 0.8 }),
+            Glyph::Image(_) => {}
+        }
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(size, size), false, &handler)
+}
+
+/// Reads a picture, downscales it to 128 px on its longest side and stores it as PNG.
+pub fn import_picture(path: &Path, icons_dir: &Path) -> Result<Uuid, String> {
+    let err = || PICTURE_ERROR.to_string();
+    let len = std::fs::metadata(path).map_err(|_| err())?.len();
+    if len > MAX_PICTURE_BYTES {
+        return Err(err());
+    }
+    let bytes = std::fs::read(path).map_err(|_| err())?;
+    let png = downscaled_png(&bytes).ok_or_else(err)?;
+    let id = Uuid::new_v4();
+    std::fs::create_dir_all(icons_dir).map_err(|_| err())?;
+    onyx_store::atomic::write(&picture_path(icons_dir, id), &png).map_err(|_| err())?;
+    Ok(id)
+}
+
+fn downscaled_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image =
+        NSImage::initWithData(NSImage::alloc(), &objc2_foundation::NSData::with_bytes(bytes))?;
+    // Pixel size from the bitmap, not the point size (a 144 dpi file reports half).
+    let rep = image.representations().firstObject()?;
+    let (w, h) = (rep.pixelsWide() as f64, rep.pixelsHigh() as f64);
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    let k = (PICTURE_PIXELS / w.max(h)).min(1.0);
+    let (pw, ph) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
+    // SAFETY: null planes ask AppKit to allocate the buffer; the sizes describe 8-bit RGBA.
+    let out: Retained<NSBitmapImageRep> = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            pw as isize,
+            ph as isize,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            0,
+            0,
+        )
+    }?;
+    let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&out)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&ctx));
+    ctx.setImageInterpolation(NSImageInterpolation::High);
+    image.drawInRect_fromRect_operation_fraction(
+        NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(pw, ph)),
+        NSRect::ZERO,
+        NSCompositingOperation::Copy,
+        1.0,
+    );
+    ctx.flushGraphics();
+    NSGraphicsContext::restoreGraphicsState_class();
+    let none: &[&NSBitmapImageRepPropertyKey] = &[];
+    let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
+    // SAFETY: an empty property dictionary is valid for PNG.
+    let data =
+        unsafe { out.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
+    Some(data.to_vec())
+}
+
+/// Pictures in `icons_dir` that no space or profile uses.
+pub fn unused_pictures(icons_dir: &Path, in_use: &HashSet<Uuid>) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(icons_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == "png")
+                && p.file_stem()
+                    .and_then(|s| Uuid::parse_str(&s.to_string_lossy()).ok())
+                    .is_some_and(|id| !in_use.contains(&id))
+        })
+        .collect()
+}
+
+/// Every picture a space or profile names, tombstoned spaces included (undo may need them).
+pub fn pictures_in_use(tree: &onyx_core::tree::TabTree) -> HashSet<Uuid> {
+    tree.spaces
+        .iter()
+        .flat_map(|s| [Some(s.icon.as_str()), s.profile_icon.as_deref()])
+        .flatten()
+        .filter_map(|w| match Glyph::parse(w) {
+            Glyph::Image(id) => Some(id),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_pictures_finds_only_unreferenced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        for id in [a, b] {
+            std::fs::write(picture_path(dir.path(), id), b"x").unwrap();
+        }
+        std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
+        let unused = unused_pictures(dir.path(), &HashSet::from([a]));
+        assert_eq!(unused, vec![picture_path(dir.path(), b)]);
+    }
+
+    #[test]
+    fn contrast_picks_black_on_light_and_white_on_dark() {
+        assert!(black_on(Rgb::from_hex("#FFFFFF").unwrap()));
+        assert!(!black_on(Rgb::from_hex("#1E1E1E").unwrap()));
+    }
+
+    #[test]
+    fn import_rejects_non_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.png");
+        std::fs::write(&f, b"not a picture").unwrap();
+        assert_eq!(
+            import_picture(&f, &dir.path().join("Icons")),
+            Err(PICTURE_ERROR.to_string())
+        );
+    }
+
+    #[test]
+    fn import_downscales_to_128() {
+        let dir = tempfile::tempdir().unwrap();
+        // A 512x256 PNG, made with the same bitmap path.
+        // SAFETY: as in `downscaled_png`.
+        let rep: Retained<NSBitmapImageRep> = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), 512, 256, 8, 4, true, false,
+                NSDeviceRGBColorSpace, 0, 0,
+            )
+        }
+        .unwrap();
+        let none: &[&NSBitmapImageRepPropertyKey] = &[];
+        let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
+        // SAFETY: as above.
+        let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
+            .unwrap();
+        let src = dir.path().join("big.png");
+        std::fs::write(&src, png.to_vec()).unwrap();
+        let icons = dir.path().join("Icons");
+        let id = import_picture(&src, &icons).unwrap();
+        let stored = std::fs::read(picture_path(&icons, id)).unwrap();
+        let img = NSImage::initWithData(NSImage::alloc(), &objc2_foundation::NSData::with_bytes(&stored)).unwrap();
+        let r = img.representations().firstObject().unwrap();
+        assert_eq!((r.pixelsWide(), r.pixelsHigh()), (128, 64));
+    }
+}

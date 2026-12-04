@@ -13,7 +13,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBezierPath, NSButton, NSCellImagePosition,
     NSColor, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSEvent, NSFont,
-    NSImage, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSOutlineView,
+    NSImage, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSMenu, NSOutlineView,
     NSOutlineViewDataSource, NSOutlineViewDelegate, NSPasteboardItem, NSPasteboardWriting,
     NSScrollView, NSStackView, NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableRowView,
     NSTableViewDelegate, NSTableViewStyle, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
@@ -30,12 +30,12 @@ use uuid::Uuid;
 use crate::context::Typography;
 use crate::features::favicons::Favicons;
 use crate::features::window::colored;
-use crate::features::window::look::{color, rounded_box};
+use crate::features::window::look::color;
 use crate::features::window::theme_look::Tone;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
-const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
+pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
 const LABEL_SIZE: f64 = 12.0;
 /// 13 pt text plus 7 pt above and below, as in the mockup.
@@ -47,7 +47,8 @@ const TOP_ROW: f64 = 30.0;
 pub struct Sidebar {
     view: Retained<NSStackView>,
     top: Retained<NSStackView>,
-    name: Retained<NSTextField>,
+    header: Retained<NSStackView>,
+    name_font: Retained<NSFont>,
     spaces: Retained<NSStackView>,
     favorites: Retained<NSStackView>,
     outline: Retained<Outline>,
@@ -82,11 +83,6 @@ impl Sidebar {
         top.heightAnchor()
             .constraintEqualToConstant(TOP_ROW)
             .setActive(true);
-
-        let name = NSTextField::labelWithString(ns_string!(""), mtm);
-        name.setFont(Some(&typography.medium(14.0)));
-        name.setTextColor(Some(&color(Tone::Ink)));
-        name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
 
         let favorites = NSStackView::new(mtm);
         favorites.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
@@ -178,7 +174,6 @@ impl Sidebar {
             bottom: 0.0,
             right: 6.0,
         });
-        header.addView_inGravity(&name, NSStackViewGravity::Leading);
         let order: [(&NSView, f64); 7] = [
             (&top, 8.0),
             (pill, 14.0),
@@ -209,7 +204,8 @@ impl Sidebar {
         Sidebar {
             view,
             top,
-            name,
+            header,
+            name_font: typography.medium(14.0),
             spaces,
             favorites,
             outline,
@@ -219,6 +215,15 @@ impl Sidebar {
 
     pub fn view(&self) -> Retained<NSView> {
         Retained::into_super(self.view.clone())
+    }
+
+    /// The space header (icon tile, name, profile): menus and the icon picker open from it.
+    pub(crate) fn header_view(&self) -> Retained<NSView> {
+        Retained::into_super(self.header.clone())
+    }
+
+    pub(crate) fn favorites_view(&self) -> Retained<NSView> {
+        Retained::into_super(self.favorites.clone())
     }
 
     /// A feature's toolbar item, in the top row after reload.
@@ -245,84 +250,20 @@ impl Sidebar {
         let space = controller.current_space();
         ivars.reloading.set(true);
 
-        // Header, and one button per space along the bottom (step 4 brings real icons).
-        let spaces = tree.ordered_spaces();
-        let current = tree.space(space).map_or("", |s| s.name.as_str());
-        self.name.setStringValue(&NSString::from_str(current));
-        for v in self.spaces.arrangedSubviews().iter() {
-            v.removeFromSuperview();
-        }
-        for (i, s) in spaces.iter().enumerate() {
-            let on = s.id == space;
-            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                &NSString::from_str(&s.icon),
-                None,
-            )
-            .unwrap_or_else(|| symbol(if on { "circle.fill" } else { "circle" }));
-            // SAFETY: `Source` implements `spaceClicked:` and outlives the button.
-            let b = unsafe {
-                NSButton::buttonWithImage_target_action(
-                    &image,
-                    Some(&*self.source as &AnyObject),
-                    Some(sel!(spaceClicked:)),
-                    mtm,
-                )
-            };
-            b.setBordered(false);
-            b.setTag(i as NSInteger);
-            b.setContentTintColor(Some(&color(if on { Tone::Ink } else { Tone::Ink2 })));
-            let label = if on {
-                format!("{}, current space", s.name)
-            } else {
-                s.name.clone()
-            };
-            b.setAccessibilityLabel(Some(&NSString::from_str(&label)));
-            b.setToolTip(Some(&NSString::from_str(&s.name)));
-            let fill = if on {
-                color(Tone::Glass2)
-            } else {
-                NSColor::clearColor()
-            };
-            let chip = rounded_box(mtm, &fill, 8.0, NSSize::ZERO);
-            chip.setContentView(Some(&b));
-            for anchor in [chip.widthAnchor(), chip.heightAnchor()] {
-                anchor.constraintEqualToConstant(28.0).setActive(true);
-            }
-            self.spaces
-                .addView_inGravity(&chip, NSStackViewGravity::Leading);
-        }
-        *ivars.spaces.borrow_mut() = spaces.iter().map(|s| s.id).collect();
+        // Favourites grid, space header and bottom bar (step 4, `features/spaces`).
+        crate::features::spaces::bar::render(
+            mtm,
+            &controller,
+            &crate::features::spaces::bar::Parts {
+                favorites: &self.favorites,
+                header: &self.header,
+                bottom: &self.spaces,
+                name_font: &self.name_font,
+                small_font: &ivars.small,
+            },
+            &ivars.favicons,
+        );
         ivars.hovered.set(-1);
-
-        // Favourites: a vertical list until step 4's grid.
-        for v in self.favorites.arrangedSubviews().iter() {
-            v.removeFromSuperview();
-        }
-        let favorites = tree.favorites(space);
-        for (i, item) in favorites.iter().enumerate() {
-            let title = row_title(item);
-            let globe = item
-                .url()
-                .and_then(|u| ivars.favicons.image(u))
-                .unwrap_or_else(|| symbol("globe"));
-            // SAFETY: `Source` implements `favoriteClicked:` and outlives the button.
-            let b = unsafe {
-                NSButton::buttonWithTitle_image_target_action(
-                    &NSString::from_str(&title),
-                    &globe,
-                    Some(&*self.source as &AnyObject),
-                    Some(sel!(favoriteClicked:)),
-                    mtm,
-                )
-            };
-            style_row_button(&b, &title, &ivars.font, Tone::Ink);
-            b.setTag(i as NSInteger);
-            b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{title}, tab"))));
-            self.favorites
-                .addView_inGravity(&b, NSStackViewGravity::Top);
-        }
-        self.favorites.setHidden(favorites.is_empty());
-        *ivars.favorites.borrow_mut() = favorites.iter().map(|i| i.id).collect();
 
         // Outline: sections stay open; folders follow `device.open_folders`.
         self.outline.reloadData();
@@ -413,8 +354,6 @@ pub struct SourceIvars {
     keys: RefCell<HashMap<String, Retained<NSString>>>,
     /// Set while `reload` drives the outline, so its callbacks don't write back.
     reloading: Cell<bool>,
-    favorites: RefCell<Vec<Uuid>>,
-    spaces: RefCell<Vec<Uuid>>,
 }
 
 define_class!(
@@ -584,28 +523,6 @@ define_class!(
     }
 
     impl Source {
-        #[unsafe(method(spaceClicked:))]
-        fn space_clicked(&self, sender: Option<&AnyObject>) {
-            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else {
-                return;
-            };
-            let space = self.ivars().spaces.borrow().get(button.tag() as usize).copied();
-            if let Some(space) = space {
-                let _ = self.ivars().controller.borrow_mut().switch_space(space);
-            }
-        }
-
-        #[unsafe(method(favoriteClicked:))]
-        fn favorite_clicked(&self, sender: Option<&AnyObject>) {
-            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else {
-                return;
-            };
-            let id = self.ivars().favorites.borrow().get(button.tag() as usize).copied();
-            if let Some(id) = id {
-                let _ = self.ivars().controller.borrow_mut().select(id);
-            }
-        }
-
         #[unsafe(method(mouseMoved:))]
         fn mouse_moved(&self, event: &NSEvent) {
             self.hover(event);
@@ -652,8 +569,6 @@ impl Source {
             hovered: Cell::new(-1),
             keys: RefCell::default(),
             reloading: Cell::new(false),
-            favorites: RefCell::default(),
-            spaces: RefCell::default(),
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
@@ -939,6 +854,14 @@ define_class!(
             let mut frame: NSRect = unsafe { msg_send![super(self), frameOfOutlineCellAtRow: row] };
             frame.origin.x = self.bounds().size.width - TRAILING;
             frame
+        }
+
+        /// Right-click on a row: its tab, pinned, favourite or folder menu (step 4).
+        #[unsafe(method_id(menuForEvent:))]
+        fn menu_for_event(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
+            let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
+            let id = (row >= 0).then(|| self.itemAtRow(row)).flatten().and_then(|i| uuid_of(&i));
+            id.map(|id| crate::features::spaces::bar::row_menu(self.mtm(), id))
         }
     }
 );
