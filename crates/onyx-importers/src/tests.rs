@@ -1,0 +1,1246 @@
+use crate::detect::*;
+use crate::dry_run::*;
+use crate::*;
+use rusqlite::Connection;
+use serde_json::json;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+struct Home {
+    dir: tempfile::TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        Home {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+    fn path(&self) -> &Path {
+        self.dir.path()
+    }
+    fn support(&self) -> PathBuf {
+        self.path().join("Library/Application Support")
+    }
+    fn env(&self) -> Env {
+        Env::new(self.path(), vec![self.path().join("Applications")])
+    }
+    fn write(&self, rel: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
+        let p = self.support().join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, bytes).unwrap();
+        p
+    }
+}
+
+fn chrome_time(unix: i64) -> i64 {
+    (unix + 11_644_473_600) * 1_000_000
+}
+
+fn chromium_history(path: &Path, rows: &[(&str, &str, i64, i64)]) -> Connection {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let c = Connection::open(path).unwrap();
+    c.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE urls(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, last_visit_time INTEGER);").unwrap();
+    for (u, t, n, when) in rows {
+        c.execute(
+            "INSERT INTO urls(url,title,visit_count,last_visit_time) VALUES (?1,?2,?3,?4)",
+            rusqlite::params![u, t, n, chrome_time(*when)],
+        )
+        .unwrap();
+    }
+    c
+}
+
+fn sample_bookmarks() -> serde_json::Value {
+    json!({"roots": {
+        "bookmark_bar": {"type":"folder","name":"Bookmarks bar","children":[
+            {"type":"url","name":"Example","url":"https://example.com/"},
+            {"type":"folder","name":"Reading","children":[{"type":"url","name":"Wiki","url":"https://en.wikipedia.org/wiki/Rust"}]},
+            {"type":"url","name":"Script","url":"javascript:alert(1)"}
+        ]},
+        "other": {"type":"folder","name":"Other bookmarks","children":[]},
+        "synced": {"type":"folder","name":"Mobile bookmarks","children":[{"type":"url","name":"Mobile","url":"http://example.org/m"}]}
+    }})
+}
+
+fn write_forbidden(home: &Home, dir: &str) {
+    for f in [
+        "Cookies",
+        "Login Data",
+        "Web Data",
+        "key4.db",
+        "logins.json",
+        "cookies.sqlite",
+    ] {
+        home.write(&format!("{dir}/{f}"), "SECRET");
+    }
+}
+
+// MARK: - guard
+
+#[test]
+fn forbidden_names_are_refused() {
+    for n in [
+        "Cookies",
+        "cookies",
+        "Login Data",
+        "Web Data",
+        "key4.db",
+        "logins.json",
+        "cookies.sqlite",
+        "Cookies-journal",
+        "Login Data-wal",
+        "cookies.sqlite-shm",
+    ] {
+        assert!(guard::is_forbidden(Path::new(&format!("/x/y/{n}"))), "{n}");
+    }
+    assert!(!guard::is_forbidden(Path::new("/x/History")));
+    assert!(!guard::is_forbidden(Path::new("/x/places.sqlite")));
+    let h = Home::new();
+    let p = h.write("Google/Chrome/Default/Cookies", "SECRET");
+    assert!(matches!(guard::read(&p), Err(ImportError::Forbidden(_))));
+    assert!(matches!(
+        guard::open_sqlite_copy(&p),
+        Err(ImportError::Forbidden(_))
+    ));
+}
+
+#[test]
+fn reader_never_opens_credential_files() {
+    let h = Home::new();
+    for dir in [
+        "Google/Chrome/Default",
+        "Firefox/Profiles/abc.default",
+        "Arc/User Data/Default",
+        "Dia/User Data/Default",
+        "zen/Profiles/x.default",
+    ] {
+        write_forbidden(&h, dir);
+    }
+    h.write(
+        "Google/Chrome/Default/Bookmarks",
+        sample_bookmarks().to_string(),
+    );
+    h.write(
+        "Firefox/Profiles/abc.default/sessionstore.jsonlz4",
+        mozlz4::encode(b"{}"),
+    );
+    h.write(
+        "Arc/StorableSidebar.json",
+        json!({"sidebar":{"containers":[{"spaces":[]}]}}).to_string(),
+    );
+    h.write(
+        "Dia/StorableProfileContainers.json",
+        json!({"containers":[]}).to_string(),
+    );
+    fs::create_dir_all(h.path().join("Library/Safari")).unwrap();
+    fs::write(h.path().join("Library/Safari/Bookmarks.plist"), "x").unwrap();
+    let _hist = chromium_history(
+        &h.support().join("Google/Chrome/Default/History"),
+        &[("https://example.com/", "E", 1, 1_700_000_000)],
+    );
+    let _ = guard::take_log();
+    for kind in BrowserKind::ALL {
+        let _ = read_browser(&h.env(), kind);
+    }
+    let log = guard::take_log();
+    assert!(log.len() > 5, "the readers must have opened something");
+    assert!(
+        log.iter().all(|p| !guard::is_forbidden(p)),
+        "opened: {:?}",
+        log.iter()
+            .filter(|p| guard::is_forbidden(p))
+            .collect::<Vec<_>>()
+    );
+}
+
+// MARK: - detect
+
+fn launch_services(h: &Home, handlers: Vec<(&str, &str)>) {
+    let arr: Vec<plist::Value> = handlers
+        .into_iter()
+        .map(|(scheme, id)| {
+            let mut d = plist::Dictionary::new();
+            d.insert("LSHandlerURLScheme".into(), scheme.into());
+            d.insert("LSHandlerRoleAll".into(), id.into());
+            plist::Value::Dictionary(d)
+        })
+        .collect();
+    let mut root = plist::Dictionary::new();
+    root.insert("LSHandlers".into(), plist::Value::Array(arr));
+    let p = h
+        .path()
+        .join("Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    plist::Value::Dictionary(root).to_file_binary(p).unwrap();
+}
+
+#[test]
+fn launch_services_plist_https_handler() {
+    let h = Home::new();
+    launch_services(
+        &h,
+        vec![
+            ("mailto", "com.apple.mail"),
+            ("http", "com.google.chrome"),
+            ("https", "company.thebrowser.Browser"),
+        ],
+    );
+    assert_eq!(
+        default_from_launch_services(h.path()).as_deref(),
+        Some("company.thebrowser.Browser")
+    );
+    assert_eq!(
+        LaunchServicesPlist {
+            home: h.path().into()
+        }
+        .default_browser(),
+        Some(BrowserKind::Arc)
+    );
+    assert_eq!(
+        kind_from_bundle_id("org.mozilla.firefox"),
+        Some(BrowserKind::Firefox)
+    );
+    assert_eq!(
+        kind_from_bundle_id("com.example.ardia"),
+        Some(BrowserKind::Ardia)
+    );
+    assert_eq!(kind_from_bundle_id("com.example.other"), None);
+    assert_eq!(
+        default_from_launch_services(Path::new("/nonexistent")),
+        None
+    );
+}
+
+#[test]
+fn detects_installed_and_puts_default_first() {
+    let h = Home::new();
+    fs::create_dir_all(h.path().join("Applications/Google Chrome.app")).unwrap();
+    fs::create_dir_all(h.path().join("Applications/Zen.app")).unwrap();
+    h.write("Arc/StorableSidebar.json", "{}");
+    fs::create_dir_all(h.path().join("Library/Safari")).unwrap();
+    fs::write(h.path().join("Library/Safari/History.db"), "").unwrap();
+    let found = detect(
+        &h.env(),
+        &LaunchServicesPlist {
+            home: h.path().into(),
+        },
+    );
+    let kinds: Vec<_> = found.iter().map(|d| d.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            BrowserKind::Safari,
+            BrowserKind::Chrome,
+            BrowserKind::Arc,
+            BrowserKind::Zen
+        ]
+    );
+    launch_services(&h, vec![("https", "app.zen-browser.zen")]);
+    let found = detect(
+        &h.env(),
+        &LaunchServicesPlist {
+            home: h.path().into(),
+        },
+    );
+    assert_eq!(found[0].kind, BrowserKind::Zen);
+    assert!(found[0].is_default && found[0].app.is_some() && !found[0].has_data);
+    assert!(found.iter().filter(|d| d.is_default).count() == 1);
+}
+
+// MARK: - chromium
+
+fn chrome_home() -> Home {
+    let h = Home::new();
+    let d = "Google/Chrome/Default";
+    write_forbidden(&h, d);
+    h.write(&format!("{d}/Bookmarks"), sample_bookmarks().to_string());
+    h.write(
+        &format!("{d}/Preferences"),
+        json!({
+            "default_search_provider_data": {"template_url_data": {"short_name": "DuckDuckGo", "url": "https://duckduckgo.com/?q={searchTerms}"}},
+            "extensions": {"settings": {
+                "aaaa": {"from_webstore": true, "state": 1, "disable_reasons": []},
+                "bbbb": {"from_webstore": true, "state": 1, "disable_reasons": [1]},
+                "cccc": {"from_webstore": false, "state": 1},
+                "dddd": {"from_webstore": true, "state": 0}
+            }}
+        })
+        .to_string(),
+    );
+    h.write("Google/Chrome/Local State", json!({"profile": {"info_cache": {"Default": {"name": "Me"}}}, "os_crypt": {"encrypted_key": "SECRET"}}).to_string());
+    h
+}
+
+#[test]
+fn bookmarks_become_folder_tree() {
+    let h = chrome_home();
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    let p = &b.profiles[0];
+    assert_eq!(p.name, "Me");
+    assert_eq!(
+        p.bookmarks,
+        vec![
+            Node::folder(
+                "Bookmarks bar",
+                vec![
+                    Node::tab("https://example.com/", "Example"),
+                    Node::folder(
+                        "Reading",
+                        vec![Node::tab("https://en.wikipedia.org/wiki/Rust", "Wiki")]
+                    )
+                ]
+            ),
+            Node::folder(
+                "Mobile bookmarks",
+                vec![Node::tab("http://example.org/m", "Mobile")]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn history_read_from_copy_with_wal_and_converted_to_unix() {
+    let h = chrome_home();
+    let path = h.support().join("Google/Chrome/Default/History");
+    // The connection stays open, so the rows live in the -wal file as they would in a running browser.
+    let _live = chromium_history(
+        &path,
+        &[
+            ("https://example.com/a", "A", 3, 1_700_000_000),
+            ("https://example.com/zero", "Z", 0, 1),
+            ("chrome://settings", "S", 1, 1),
+        ],
+    );
+    assert!(path.with_file_name("History-wal").exists());
+    let before = fs::read(&path).unwrap();
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert_eq!(
+        b.profiles[0].history,
+        vec![HistoryEntry {
+            url: "https://example.com/a".into(),
+            title: "A".into(),
+            visit_count: 3,
+            last_visit: 1_700_000_000
+        }]
+    );
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        before,
+        "the original is untouched"
+    );
+}
+
+#[test]
+fn default_search_from_preferences() {
+    let h = chrome_home();
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    let e = b.profiles[0].search_engine.clone().unwrap();
+    assert_eq!(e.name, "DuckDuckGo");
+    assert_eq!(
+        e.url_template.as_deref(),
+        Some("https://duckduckgo.com/?q={searchTerms}")
+    );
+}
+
+#[test]
+fn extension_ids_exclude_disabled_and_non_store() {
+    let h = chrome_home();
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert_eq!(b.profiles[0].extension_ids, vec!["aaaa"]);
+}
+
+#[test]
+fn session_tabs_best_effort_and_garbage_is_ignored() {
+    let h = chrome_home();
+    let snss = chromium::build_snss(
+        &[
+            (1, "https://example.com/one", "One"),
+            (2, "https://example.com/two", "Two ✓"),
+            (3, "https://example.com/closed", "C"),
+        ],
+        &[3],
+    );
+    h.write("Google/Chrome/Default/Sessions/Session_13300000000", &snss);
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert_eq!(
+        b.profiles[0].spaces[0].tabs,
+        vec![
+            Node::tab("https://example.com/one", "One"),
+            Node::tab("https://example.com/two", "Two ✓")
+        ]
+    );
+    // Truncations and noise give less, never a panic.
+    for n in 0..snss.len() {
+        let _ = chromium::parse_snss(&snss[..n]);
+    }
+    assert!(chromium::parse_snss(b"not a session file at all").is_empty());
+}
+
+#[test]
+fn multiple_profiles() {
+    let h = chrome_home();
+    h.write(
+        "Google/Chrome/Profile 1/Bookmarks",
+        sample_bookmarks().to_string(),
+    );
+    h.write("Google/Chrome/Profile 1/Preferences", "{}");
+    h.write("Google/Chrome/Crashpad/junk", "x");
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert_eq!(
+        b.profiles
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Me", "Profile 1"]
+    );
+}
+
+#[test]
+fn opera_flat_layout() {
+    let h = Home::new();
+    h.write(
+        "com.operasoftware.Opera/Bookmarks",
+        sample_bookmarks().to_string(),
+    );
+    let b = chromium::read(&h.env(), BrowserKind::Opera).unwrap();
+    assert_eq!(b.profiles.len(), 1);
+    assert_eq!(b.profiles[0].bookmarks.len(), 2);
+}
+
+#[test]
+fn missing_dir_is_not_installed_error() {
+    let h = Home::new();
+    for kind in BrowserKind::ALL {
+        assert!(
+            matches!(read_browser(&h.env(), kind), Err(ImportError::NotFound(_))),
+            "{kind:?}"
+        );
+    }
+}
+
+#[test]
+fn malformed_input_is_an_error_not_a_panic() {
+    let h = Home::new();
+    h.write("Google/Chrome/Default/Bookmarks", "{ not json");
+    assert!(matches!(
+        chromium::read(&h.env(), BrowserKind::Chrome),
+        Err(ImportError::Malformed { .. })
+    ));
+    h.write("Google/Chrome/Default/History", "this is not a database");
+    assert!(chromium::read_history(&h.support().join("Google/Chrome/Default/History")).is_err());
+    assert!(arc::parse_sidebar(b"[1,2").is_err());
+    assert!(dia::parse(b"nope").is_err());
+}
+
+// MARK: - arc and dia
+
+fn arc_sidebar() -> serde_json::Value {
+    json!({"sidebar": {"containers": [
+        {"global": {}},
+        {
+            "spaces": ["sp1", {"id": "sp1", "title": "Work", "profile": {"default": true},
+                "containerIDs": ["pinned", "c-pin", "unpinned", "c-unp"],
+                "customInfo": {"iconType": {"emoji_v2": "💼"}, "windowTheme": {"primaryColorPalette": {"midTone": {"red": 1.0, "green": 0.5, "blue": 0.0}}}}},
+                "sp2", {"id": "sp2", "title": "Play", "profile": {"custom": {"_0": {"directoryBasename": "Profile 1"}}}, "containerIDs": ["pinned", "c-pin2", "unpinned", "c-unp2"]}],
+            "topAppsContainerIDs": [{"default": true}, "c-fav"],
+            "items": [
+                "c-pin", {"id": "c-pin", "data": {"itemContainer": {}}, "childrenIds": ["t1", "f1"]},
+                "t1", {"id": "t1", "title": "My docs", "data": {"tab": {"savedURL": "https://example.com/docs", "savedTitle": "Docs"}}, "childrenIds": ["t1c"]},
+                "t1c", {"id": "t1c", "title": "Child", "data": {"tab": {"savedURL": "", "currentURL": "https://example.com/child", "savedTitle": "Child"}}, "childrenIds": []},
+                "f1", {"id": "f1", "title": "Folder", "data": {"list": {}}, "childrenIds": ["t2", "split"]},
+                "t2", {"id": "t2", "title": "Two", "data": {"tab": {"savedURL": "https://example.com/two", "savedTitle": "Two"}}, "childrenIds": []},
+                "split", {"id": "split", "data": {"splitView": {}}, "childrenIds": ["t3"]},
+                "t3", {"id": "t3", "data": {"tab": {"savedURL": "https://example.com/three", "savedTitle": "Three"}}, "childrenIds": []},
+                "c-unp", {"id": "c-unp", "data": {"itemContainer": {}}, "childrenIds": ["t4", "t1"]},
+                "t4", {"id": "t4", "title": "Four", "data": {"tab": {"savedURL": "https://example.com/four", "savedTitle": "Four"}}, "childrenIds": []},
+                "c-fav", {"id": "c-fav", "data": {"itemContainer": {}}, "childrenIds": ["t5"]},
+                "t5", {"id": "t5", "data": {"tab": {"savedURL": "https://example.com/fav", "savedTitle": "Fav"}}, "childrenIds": []},
+                "c-pin2", {"id": "c-pin2", "data": {"itemContainer": {}}, "childrenIds": []},
+                "c-unp2", {"id": "c-unp2", "data": {"itemContainer": {}}, "childrenIds": []}
+            ]
+        }
+    ]}})
+}
+
+#[test]
+fn arc_spaces_pinned_unpinned_folders() {
+    let s = arc::parse_sidebar(arc_sidebar().to_string().as_bytes()).unwrap();
+    assert_eq!(s.spaces.len(), 2);
+    let work = &s.spaces[0];
+    assert_eq!(
+        (
+            work.title.as_str(),
+            work.emoji.as_deref(),
+            work.accent.as_deref(),
+            work.profile.as_str()
+        ),
+        ("Work", Some("💼"), Some("#FF8000"), "default")
+    );
+    assert_eq!(
+        work.pinned,
+        vec![
+            Node::Tab {
+                url: "https://example.com/docs".into(),
+                title: "Docs".into(),
+                custom_title: Some("My docs".into())
+            },
+            Node::Tab {
+                url: "https://example.com/child".into(),
+                title: "Child".into(),
+                custom_title: None
+            },
+            Node::folder(
+                "Folder",
+                vec![
+                    Node::tab("https://example.com/two", "Two"),
+                    Node::tab("https://example.com/three", "Three")
+                ]
+            ),
+        ]
+    );
+    // t1 was already placed under pinned: each item is read once.
+    assert_eq!(
+        work.unpinned,
+        vec![Node::tab("https://example.com/four", "Four")]
+    );
+    assert_eq!(s.spaces[1].profile, "Profile 1");
+}
+
+#[test]
+fn arc_favourites_by_profile() {
+    let s = arc::parse_sidebar(arc_sidebar().to_string().as_bytes()).unwrap();
+    assert_eq!(
+        s.favourites["default"],
+        vec![Node::tab("https://example.com/fav", "Fav")]
+    );
+}
+
+fn atc(rules: serde_json::Value) -> Vec<u8> {
+    json!({"rules": rules}).to_string().into_bytes()
+}
+
+fn rule(pattern: &str, space: &str) -> serde_json::Value {
+    json!({"sourceComponents": [{"componentType": {"urlMatch": {"_0": {"contains": {}}, "_1": pattern}}}], "destination": {"space": {"_0": {"space": {"_0": space}}}}})
+}
+
+#[test]
+fn arc_atc_contains_rule_becomes_routing_rule_other_shapes_skipped() {
+    let two_parts = json!({"sourceComponents": [{}, {}], "destination": {}});
+    let matches = json!({"sourceComponents": [{"componentType": {"urlMatch": {"_0": {"matches": {}}, "_1": "x"}}}], "destination": {"space": {"_0": {"space": {"_0": "sp1"}}}}});
+    let r = arc::parse_routing(&atc(json!([
+        rule("example.com/work", "sp1"),
+        two_parts,
+        matches
+    ])));
+    assert_eq!(
+        r.routes,
+        vec![("example.com/work".to_owned(), "sp1".to_owned())]
+    );
+    assert_eq!(r.skipped, 2);
+}
+
+#[test]
+fn arc_site_rules_validate_host_and_dedupe() {
+    let r = arc::parse_routing(&atc(json!([
+        rule("https://Example.com/work", "sp1"),
+        rule("example.com/work", "sp2"),
+        rule("example.com", "sp1"),
+        rule("not a host", "sp1"),
+        rule("example.com/bad path!", "sp1"),
+        rule("other.org", "unknown")
+    ])));
+    let names = [
+        ("sp1".to_owned(), "Work".to_owned()),
+        ("sp2".to_owned(), "Play".to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    let (rules, skipped) = arc::site_rules(&r, &names);
+    assert_eq!(
+        rules,
+        vec![
+            RoutingRule {
+                domain: "example.com".into(),
+                path_prefix: Some("/work".into()),
+                space: "Work".into()
+            },
+            RoutingRule {
+                domain: "example.com".into(),
+                path_prefix: None,
+                space: "Work".into()
+            }
+        ]
+    );
+    assert_eq!(skipped, 3);
+}
+
+#[test]
+fn arc_read_end_to_end() {
+    let h = Home::new();
+    h.write("Arc/StorableSidebar.json", arc_sidebar().to_string());
+    h.write(
+        "Arc/StorableLinkRouting.json",
+        atc(json!([rule("example.com/work", "sp1")])),
+    );
+    h.write(
+        "Arc/User Data/Local State",
+        json!({"profile": {"info_cache": {"Default": {"name": "Main"}}}}).to_string(),
+    );
+    write_forbidden(&h, "Arc/User Data/Default");
+    let _hist = chromium_history(
+        &h.support().join("Arc/User Data/Default/History"),
+        &[("https://example.com/h", "H", 2, 1_700_000_000)],
+    );
+    h.write(
+        "Arc/User Data/Default/Preferences",
+        json!({"extensions": {"settings": {"zzzz": {"from_webstore": true, "state": 1}}}})
+            .to_string(),
+    );
+    let b = arc::read(&h.env()).unwrap();
+    assert_eq!(b.profiles.len(), 2);
+    let main = &b.profiles[0];
+    assert_eq!(
+        (
+            main.name.as_str(),
+            main.spaces[0].name.as_str(),
+            main.history.len(),
+            main.extension_ids.clone()
+        ),
+        ("Main", "Work", 1, vec!["zzzz".to_owned()])
+    );
+    assert_eq!(main.spaces[0].favourites.len(), 1);
+    assert_eq!(main.routing_rules.len(), 1);
+    assert_eq!(b.profiles[1].name, "Profile 1");
+}
+
+fn dia_json() -> String {
+    let tab = |id: &str, url: &str, title: Option<&str>| json!({"id": id, "contents": [{"variant": {"webContent": {"_0": {"url": url, "title": title}}}}]});
+    json!({"version": 1, "containers": [
+        {"tabs": [tab("a", "https://example.com/fav", Some("Fav"))], "id": {"container": {"favorites": {}}, "profileID": "Default"}},
+        {"tabs": [tab("b", "https://example.com/win", None), tab("c", "", Some("Empty")), {"id": "d", "contents": [{"variant": {}}]}], "id": {"container": {"window": {"_0": "w1"}}, "profileID": "Default"}}
+    ]}).to_string()
+}
+
+#[test]
+fn dia_favourites_and_window_tabs() {
+    let p = dia::parse(dia_json().as_bytes()).unwrap();
+    assert_eq!(p.len(), 1);
+    assert_eq!(
+        p[0].favourites,
+        vec![Node::tab("https://example.com/fav", "Fav")]
+    );
+    assert_eq!(
+        p[0].window_tabs,
+        vec![Node::tab(
+            "https://example.com/win",
+            "https://example.com/win"
+        )]
+    );
+}
+
+#[test]
+fn dia_read_end_to_end() {
+    let h = Home::new();
+    h.write("Dia/StorableProfileContainers.json", dia_json());
+    let b = dia::read(&h.env()).unwrap();
+    assert_eq!(b.profiles[0].spaces[0].favourites.len(), 1);
+    assert_eq!(b.profiles[0].spaces[0].tabs.len(), 1);
+}
+
+// MARK: - firefox and zen
+
+#[test]
+fn mozlz4_round_trip() {
+    let data = br#"{"windows":[]}"#.repeat(50);
+    assert_eq!(mozlz4::decode(&mozlz4::encode(&data)).unwrap(), data);
+}
+
+#[test]
+fn mozlz4_rejects_bad_magic_and_huge_size() {
+    assert!(mozlz4::decode(b"").is_err());
+    assert!(mozlz4::decode(b"notmozlz4data").is_err());
+    let mut huge = b"mozLz40\0".to_vec();
+    huge.extend(u32::MAX.to_le_bytes());
+    huge.extend([1, 2, 3]);
+    assert!(mozlz4::decode(&huge).is_err());
+    let mut short = mozlz4::encode(b"hello hello hello hello");
+    short.truncate(14);
+    assert!(mozlz4::decode(&short).is_err());
+}
+
+fn places(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let c = Connection::open(path).unwrap();
+    c.execute_batch(
+        "CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, last_visit_date INTEGER);
+         CREATE TABLE moz_bookmarks(id INTEGER PRIMARY KEY, type INTEGER, parent INTEGER, fk INTEGER, position INTEGER, title TEXT, guid TEXT);
+         INSERT INTO moz_places VALUES (1,'https://example.com/a','A',4,1700000000000000),(2,'https://example.com/b','B',0,NULL),(3,'place:sort=8','Q',1,1700000000000000),(4,'https://example.com/tagged','T',1,1700000000000000);
+         INSERT INTO moz_bookmarks VALUES (1,2,0,NULL,0,'','root________'),(2,2,1,NULL,0,'menu','menu________'),(3,2,1,NULL,1,'toolbar','toolbar_____'),(4,2,1,NULL,2,'','tags________'),(5,2,1,NULL,3,'unfiled','unfiled_____'),
+           (6,1,3,1,0,'Bm A','g6'),(7,2,3,NULL,1,'Sub','g7'),(8,1,7,2,0,'Bm B','g8'),(9,2,4,NULL,0,'tagname','g9'),(10,1,9,4,0,'tagged','g10'),(11,3,3,NULL,2,NULL,'g11'),(12,1,3,3,3,'Query','g12');",
+    )
+    .unwrap();
+}
+
+#[test]
+fn places_bookmarks_tree_skips_tags() {
+    let h = Home::new();
+    places(
+        &h.support()
+            .join("Firefox/Profiles/abc.default-release/places.sqlite"),
+    );
+    let b = firefox::read(&h.env(), BrowserKind::Firefox).unwrap();
+    let p = &b.profiles[0];
+    assert_eq!(p.name, "default-release");
+    assert_eq!(
+        p.bookmarks,
+        vec![Node::folder(
+            "Bookmarks toolbar",
+            vec![
+                Node::tab("https://example.com/a", "Bm A"),
+                Node::folder("Sub", vec![Node::tab("https://example.com/b", "Bm B")])
+            ]
+        )]
+    );
+}
+
+#[test]
+fn places_history_counts() {
+    let h = Home::new();
+    places(
+        &h.support()
+            .join("Firefox/Profiles/abc.default/places.sqlite"),
+    );
+    let b = firefox::read(&h.env(), BrowserKind::Firefox).unwrap();
+    let hist = &b.profiles[0].history;
+    assert_eq!(hist.len(), 2);
+    assert!(hist.contains(&HistoryEntry {
+        url: "https://example.com/a".into(),
+        title: "A".into(),
+        visit_count: 4,
+        last_visit: 1_700_000_000
+    }));
+}
+
+fn zen_json() -> serde_json::Value {
+    let tab = |url: &str, title: &str, extra: serde_json::Value| {
+        let mut t = json!({"entries": [{"url": "about:blank", "title": ""}, {"url": url, "title": title}], "index": 2});
+        t.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        t
+    };
+    json!({
+        "spaces": [
+            {"uuid": "{s1}", "name": "Home", "icon": "🏠", "theme": {"type": "gradient", "gradientColors": [{"c": [255, 128, 0]}]}},
+            {"uuid": "{s2}", "name": "Work", "icon": "", "theme": null}
+        ],
+        "tabs": [
+            tab("https://example.com/ess", "Ess", json!({"zenEssential": true, "zenWorkspace": "{s1}"})),
+            tab("https://example.com/pin", "Pin", json!({"pinned": true, "zenWorkspace": "{s1}"})),
+            tab("https://example.com/open", "Open", json!({"zenWorkspace": "{s1}"})),
+            tab("https://example.com/in-folder", "InFolder", json!({"pinned": true, "zenWorkspace": "{s1}", "groupId": "g1"})),
+            tab("https://example.com/nested", "Nested", json!({"pinned": true, "zenWorkspace": "{s1}", "groupId": "g2"})),
+            tab("https://example.com/work", "Work", json!({"zenWorkspace": "{s2}"})),
+            {"entries": [{"url": "about:blank"}], "zenWorkspace": "{s1}"}
+        ],
+        "groups": [{"id": "g1", "name": "Folder", "pinned": true}, {"id": "g2", "name": "Inner", "parentGroupId": "g1", "pinned": true}]
+    })
+}
+
+#[test]
+fn zen_sessions_spaces_essentials_pinned_folders() {
+    let s = firefox::parse_zen_sessions(&zen_json(), "x");
+    assert_eq!(s.len(), 2);
+    let home = &s[0];
+    assert_eq!(
+        (
+            home.name.as_str(),
+            home.icon.as_deref(),
+            home.colour.as_deref()
+        ),
+        ("Home", Some("🏠"), Some("#FF8000"))
+    );
+    assert!(home.theme.is_some());
+    assert_eq!(
+        home.favourites,
+        vec![Node::tab("https://example.com/ess", "Ess")]
+    );
+    assert_eq!(
+        home.pinned,
+        vec![
+            Node::folder(
+                "Folder",
+                vec![
+                    Node::folder(
+                        "Inner",
+                        vec![Node::tab("https://example.com/nested", "Nested")]
+                    ),
+                    Node::tab("https://example.com/in-folder", "InFolder")
+                ]
+            ),
+            Node::tab("https://example.com/pin", "Pin")
+        ]
+    );
+    assert_eq!(
+        home.tabs,
+        vec![Node::tab("https://example.com/open", "Open")]
+    );
+    assert_eq!(s[1].name, "Work");
+    assert_eq!(
+        s[1].tabs,
+        vec![Node::tab("https://example.com/work", "Work")]
+    );
+    assert!(firefox::parse_zen_sessions(&json!({"spaces": 5}), "x").is_empty());
+}
+
+#[test]
+fn zen_falls_back_to_backup_recovery() {
+    let h = Home::new();
+    let dir = "zen/Profiles/abc.Default (release)";
+    h.write(&format!("{dir}/places.sqlite"), "");
+    h.write(&format!("{dir}/zen-sessions.jsonlz4"), "corrupt");
+    h.write(
+        &format!("{dir}/zen-sessions-backup/recovery.baklz4"),
+        mozlz4::encode(zen_json().to_string().as_bytes()),
+    );
+    write_forbidden(&h, dir);
+    let b = firefox::read(&h.env(), BrowserKind::Zen).unwrap();
+    assert_eq!(b.profiles[0].spaces.len(), 2);
+}
+
+#[test]
+fn firefox_session_tabs_and_pinned() {
+    let h = Home::new();
+    let session = json!({"windows": [{"tabs": [
+        {"entries": [{"url": "https://example.com/p", "title": "P"}], "index": 1, "pinned": true},
+        {"entries": [{"url": "https://example.com/old"}, {"url": "https://example.com/now", "title": "Now"}], "index": 2},
+        {"entries": [{"url": "about:newtab"}], "index": 1},
+        {"entries": []}
+    ]}]});
+    h.write(
+        "Firefox/Profiles/abc.default/sessionstore-backups/recovery.jsonlz4",
+        mozlz4::encode(session.to_string().as_bytes()),
+    );
+    h.write("Firefox/Profiles/abc.default/places.sqlite", "");
+    h.write(
+        "Firefox/Profiles/abc.default/extensions.json",
+        json!({"addons": [{"id": "uBlock0@raymondhill.net", "type": "extension", "active": true, "location": "app-profile"}, {"id": "builtin@mozilla.org", "type": "extension", "active": true, "location": "app-builtin"}, {"id": "off@x", "type": "extension", "active": false, "location": "app-profile"}]}).to_string(),
+    );
+    let engines = json!({"metaData": {"defaultEngineId": "ddg-id"}, "engines": [{"id": "ddg-id", "_name": "DuckDuckGo"}]});
+    h.write(
+        "Firefox/Profiles/abc.default/search.json.mozlz4",
+        mozlz4::encode(engines.to_string().as_bytes()),
+    );
+    let b = firefox::read(&h.env(), BrowserKind::Firefox).unwrap();
+    let p = &b.profiles[0];
+    assert_eq!(
+        p.spaces[0].pinned,
+        vec![Node::tab("https://example.com/p", "P")]
+    );
+    assert_eq!(
+        p.spaces[0].tabs,
+        vec![Node::tab("https://example.com/now", "Now")]
+    );
+    assert_eq!(p.extension_ids, vec!["uBlock0@raymondhill.net"]);
+    assert_eq!(p.search_engine.clone().unwrap().name, "DuckDuckGo");
+}
+
+// MARK: - safari and orion
+
+fn safari_plist() -> Vec<u8> {
+    let leaf = |url: &str, title: &str| {
+        let mut u = plist::Dictionary::new();
+        u.insert("title".into(), title.into());
+        let mut d = plist::Dictionary::new();
+        d.insert("WebBookmarkType".into(), "WebBookmarkTypeLeaf".into());
+        d.insert("URLString".into(), url.into());
+        d.insert("URIDictionary".into(), plist::Value::Dictionary(u));
+        plist::Value::Dictionary(d)
+    };
+    let list = |title: &str, children: Vec<plist::Value>| {
+        let mut d = plist::Dictionary::new();
+        d.insert("WebBookmarkType".into(), "WebBookmarkTypeList".into());
+        d.insert("Title".into(), title.into());
+        d.insert("Children".into(), plist::Value::Array(children));
+        plist::Value::Dictionary(d)
+    };
+    let root = list(
+        "",
+        vec![
+            list(
+                "BookmarksBar",
+                vec![
+                    leaf("https://example.com/s", "S"),
+                    list("Sub", vec![leaf("https://example.com/t", "T")]),
+                ],
+            ),
+            list(
+                "com.apple.ReadingList",
+                vec![leaf("https://example.com/read", "Read")],
+            ),
+        ],
+    );
+    let mut out = Vec::new();
+    root.to_writer_binary(&mut out).unwrap();
+    out
+}
+
+fn safari_history(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let c = Connection::open(path).unwrap();
+    c.execute_batch(
+        "CREATE TABLE history_items(id INTEGER PRIMARY KEY, url TEXT, visit_count INTEGER);
+         CREATE TABLE history_visits(id INTEGER PRIMARY KEY, history_item INTEGER, visit_time REAL, title TEXT);
+         INSERT INTO history_items VALUES (1,'https://example.com/a',5),(2,'file:///x',1);
+         INSERT INTO history_visits VALUES (1,1,100.5,'Old'),(2,1,700000000.2,'New'),(3,2,1.0,'F');",
+    )
+    .unwrap();
+}
+
+#[test]
+fn safari_bookmarks_plist_tree_skips_reading_list() {
+    let n = safari::parse_bookmarks(&safari_plist()).unwrap();
+    assert_eq!(
+        n,
+        vec![Node::folder(
+            "Favorites",
+            vec![
+                Node::tab("https://example.com/s", "S"),
+                Node::folder("Sub", vec![Node::tab("https://example.com/t", "T")])
+            ]
+        )]
+    );
+    assert!(safari::parse_bookmarks(b"garbage").is_err());
+}
+
+#[test]
+fn safari_history_db() {
+    let h = Home::new();
+    safari_history(&h.path().join("Library/Safari/History.db"));
+    fs::write(
+        h.path().join("Library/Safari/Bookmarks.plist"),
+        safari_plist(),
+    )
+    .unwrap();
+    let b = safari::read(&h.env()).unwrap();
+    assert_eq!(
+        b.profiles[0].history,
+        vec![HistoryEntry {
+            url: "https://example.com/a".into(),
+            title: "New".into(),
+            visit_count: 5,
+            last_visit: 700_000_000 + 978_307_200
+        }]
+    );
+    assert_eq!(b.profiles[0].bookmarks.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn safari_permission_denied_is_needs_full_disk_access() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let p = h.path().join("Library/Safari/Bookmarks.plist");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(&p, safari_plist()).unwrap();
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(&p).is_ok() {
+        return; // running as root: nothing to deny
+    }
+    let r = safari::read(&h.env());
+    let rows = dry_run(&h.env(), &detect(&h.env(), &NoDefault));
+    fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(matches!(r, Err(ImportError::NeedsFullDiskAccess)));
+    assert!(rows[0].needs_full_disk_access);
+}
+
+#[test]
+fn orion_unknown_layout_fails_soft() {
+    let h = Home::new();
+    h.write("Orion/Defaults/history", "not sqlite");
+    h.write("Orion/Defaults/favourites.plist", "not a plist");
+    let b = orion::read(&h.env()).unwrap();
+    assert!(b.profiles[0].history.is_empty() && b.profiles[0].spaces.is_empty());
+    let h = Home::new();
+    safari_history(&h.support().join("Orion/Defaults/history"));
+    assert_eq!(orion::read(&h.env()).unwrap().profiles[0].history.len(), 1);
+}
+
+// MARK: - dry run
+
+#[test]
+fn dry_run_counts_per_browser_and_reports_errors() {
+    let h = chrome_home();
+    let _hist = chromium_history(
+        &h.support().join("Google/Chrome/Default/History"),
+        &[("https://example.com/a", "A", 3, 1_700_000_000)],
+    );
+    h.write("Arc/StorableSidebar.json", "{ broken");
+    fs::create_dir_all(h.path().join("Applications/Safari.app")).unwrap();
+    let found = detect(&h.env(), &NoDefault);
+    let rows = dry_run(&h.env(), &found);
+    assert_eq!(rows.len(), 3);
+    let chrome = rows
+        .iter()
+        .find(|r| r.kind == Some(BrowserKind::Chrome))
+        .unwrap();
+    assert_eq!(
+        (
+            chrome.profiles,
+            chrome.bookmarks,
+            chrome.folders,
+            chrome.history,
+            chrome.extensions
+        ),
+        (1, 3, 3, 1, 1)
+    );
+    assert!(
+        rows.iter()
+            .find(|r| r.kind == Some(BrowserKind::Arc))
+            .unwrap()
+            .error
+            .is_some()
+    );
+    assert!(
+        rows.iter()
+            .find(|r| r.kind == Some(BrowserKind::Safari))
+            .unwrap()
+            .error
+            .is_some()
+    );
+}
+
+#[test]
+fn real_machine_counts_only() {
+    if std::env::var("ONYX_REAL_IMPORT").as_deref() != Ok("1") {
+        return;
+    }
+    let env = Env::system();
+    let found = detect(
+        &env,
+        &LaunchServicesPlist {
+            home: env.home.clone(),
+        },
+    );
+    let rows = dry_run(&env, &found);
+    assert_eq!(rows.len(), found.len());
+    for (d, r) in found.iter().zip(&rows) {
+        println!(
+            "{:<8} default={} app={} profiles={} spaces={} tabs={} folders={} bookmarks={} history={} extensions={} rules={} fda={} error={}",
+            d.kind.name(),
+            d.is_default,
+            d.app.is_some(),
+            r.profiles,
+            r.spaces,
+            r.tabs,
+            r.folders,
+            r.bookmarks,
+            r.history,
+            r.extensions,
+            r.routing_rules,
+            r.needs_full_disk_access,
+            r.error.is_some()
+        );
+    }
+}
+
+// MARK: - convert
+
+mod convert_tests {
+    use super::*;
+    use crate::convert::*;
+    use onyx_core::model::Parent;
+    use onyx_core::tree::TabTree;
+    use url::Url;
+
+    fn bundle(profile: ImportedProfile) -> ImportBundle {
+        ImportBundle {
+            source: BrowserKind::Arc,
+            profiles: vec![profile],
+            skipped_routing_rules: 0,
+        }
+    }
+
+    fn sample() -> ImportedProfile {
+        ImportedProfile {
+            name: "Main".into(),
+            spaces: vec![ImportedSpace {
+                name: "Work".into(),
+                icon: Some("💼".into()),
+                colour: Some("#112233".into()),
+                favourites: vec![Node::tab("https://example.com/fav", "Fav")],
+                pinned: vec![Node::folder(
+                    "F",
+                    vec![Node::tab("https://example.com/p", "P")],
+                )],
+                tabs: vec![
+                    Node::tab("https://example.com/t", "T"),
+                    Node::tab("ftp://example.com/x", "Ftp"),
+                    Node::tab("https://example.com/t2", "T2"),
+                ],
+                ..Default::default()
+            }],
+            bookmarks: vec![Node::folder(
+                "Bar",
+                vec![Node::tab("https://example.com/bm", "Bm")],
+            )],
+            routing_rules: vec![RoutingRule {
+                domain: "example.com".into(),
+                path_prefix: None,
+                space: "Work".into(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    fn base() -> TabTree {
+        TabTree::first_launch("Personal", Url::parse("https://example.com/").unwrap(), 0.0)
+    }
+
+    fn space_named(t: &TabTree, n: &str) -> uuid::Uuid {
+        t.ordered_spaces()
+            .into_iter()
+            .find(|s| s.name == n)
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn spaces_pinned_favourites_tabs_land_in_sections() {
+        let mut t = base();
+        let r = merge_into(&mut t, &bundle(sample()), &ConvertOptions::default(), 1.0);
+        let w = space_named(&t, "Work");
+        let sp = t.space(w).unwrap();
+        assert_eq!(
+            (sp.icon.as_str(), sp.accent_hex.as_str()),
+            ("💼", "#112233")
+        );
+        assert_eq!(t.favorites(w).len(), 1);
+        let pinned = t.children(&Parent::Pinned { space_id: w });
+        assert!(pinned[0].is_folder());
+        assert_eq!(
+            t.children(&Parent::Folder {
+                item_id: pinned[0].id
+            })
+            .len(),
+            1
+        );
+        let tabs: Vec<_> = t
+            .children(&Parent::Tabs { space_id: w })
+            .iter()
+            .map(|i| i.page_title().unwrap().to_owned())
+            .collect();
+        assert_eq!(tabs, ["T", "T2"]);
+        assert_eq!(r.skipped, 1);
+        assert_eq!(
+            r.routing_rules,
+            vec![ConvertedRule {
+                domain: "example.com".into(),
+                path_prefix: None,
+                space_id: w
+            }]
+        );
+        assert_eq!(
+            t.ordered_spaces()
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>(),
+            ["Personal", "Work", "Imported"]
+        );
+    }
+
+    #[test]
+    fn bookmarks_become_folders_in_imported_space() {
+        let mut t = base();
+        merge_into(&mut t, &bundle(sample()), &ConvertOptions::default(), 1.0);
+        let imp = space_named(&t, "Imported");
+        let top = t.children(&Parent::Pinned { space_id: imp });
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0].display_title(), "Arc bookmarks");
+        assert!(t.subtree(top[0].id).len() >= 3);
+        // A chosen space is used instead of "Imported".
+        let mut t = base();
+        let personal = space_named(&t, "Personal");
+        merge_into(
+            &mut t,
+            &bundle(sample()),
+            &ConvertOptions {
+                bookmarks_space: Some(personal),
+            },
+            1.0,
+        );
+        assert!(t.ordered_spaces().iter().all(|s| s.name != "Imported"));
+        assert_eq!(t.children(&Parent::Pinned { space_id: personal }).len(), 1);
+    }
+
+    #[test]
+    fn merge_twice_is_idempotent() {
+        let mut t = base();
+        merge_into(&mut t, &bundle(sample()), &ConvertOptions::default(), 1.0);
+        let (items, spaces) = (t.items.len(), t.spaces.len());
+        let r = merge_into(&mut t, &bundle(sample()), &ConvertOptions::default(), 2.0);
+        assert_eq!((t.items.len(), t.spaces.len()), (items, spaces));
+        assert_eq!((r.tabs, r.folders, r.spaces_created), (0, 0, 0));
+    }
+
+    #[test]
+    fn deep_folders_flatten_to_max_depth() {
+        let mut node = Node::tab("https://example.com/leaf", "Leaf");
+        for i in (0..8).rev() {
+            node = Node::folder(
+                &format!("L{i}"),
+                vec![Node::tab(&format!("https://example.com/{i}"), "x"), node],
+            );
+        }
+        let mut t = base();
+        let p = ImportedProfile {
+            name: "d".into(),
+            bookmarks: vec![node],
+            ..Default::default()
+        };
+        let r = merge_into(&mut t, &bundle(p), &ConvertOptions::default(), 1.0);
+        assert_eq!(r.tabs, 9, "no tab is lost");
+        assert!(r.folders <= onyx_core::tree::TabTree::MAX_FOLDER_DEPTH + 1);
+        assert!(!t.repair(3.0), "the tree needs no repair");
+    }
+
+    #[test]
+    fn merged_tree_needs_no_repair() {
+        let mut t = base();
+        merge_into(&mut t, &bundle(sample()), &ConvertOptions::default(), 1.0);
+        assert!(!t.repair(2.0));
+    }
+
+    #[test]
+    fn non_http_urls_skipped() {
+        let mut t = base();
+        let p = ImportedProfile {
+            name: "x".into(),
+            spaces: vec![ImportedSpace {
+                name: "S".into(),
+                tabs: vec![
+                    Node::tab("javascript:alert(1)", "J"),
+                    Node::tab("chrome://settings", "C"),
+                    Node::tab("not a url", "N"),
+                ],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let r = merge_into(&mut t, &bundle(p), &ConvertOptions::default(), 1.0);
+        assert_eq!((r.tabs, r.skipped), (0, 3));
+    }
+
+    #[test]
+    fn works_on_first_launch_tree() {
+        let mut t = base();
+        let before = t.items.len();
+        merge_into(&mut t, &bundle(sample()), &ConvertOptions::default(), 1.0);
+        assert!(t.items.len() > before);
+        assert!(
+            t.items.iter().any(|i| i.page_title() == Some("New Tab")),
+            "the first-launch tab stays"
+        );
+    }
+}
