@@ -1,0 +1,74 @@
+{
+  "formatVersion" : 2,
+  "items" : [
+    {
+      "id" : "BBBBBBBB-0000-4000-8000-000000000001",
+      "kind" : { "tab" : { "pageTitle" : "Wikipedia, the free encyclopedia", "url" : "https:\/\/en.wikipedia.org\/wiki\/Main_Page" } },
+      "modifiedAt" : 817204200,
+      "order" : "V",
+      "parent" : { "tabs" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+    },
+    {
+      "id" : "BBBBBBBB-0000-4000-8000-000000000002",
+      "kind" : { "tab" : { "pageTitle" : "Another example", "url" : "https:\/\/www.example.com\/another?q=1" } },
+      "modifiedAt" : 817204201,
+      "order" : "k",
+      "parent" : { "tabs" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+    }
+  ],
+  "state" : {
+    "closed" : [
+      {
+        "closedAt" : 817204300,
+        "items" : [
+          {
+            "id" : "CCCCCCCC-0000-4000-8000-000000000001",
+            "kind" : { "tab" : { "pageTitle" : "Closed example", "url" : "https:\/\/example.com\/closed" } },
+            "modifiedAt" : 817204250,
+            "order" : "s",
+            "parent" : { "tabs" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+          }
+        ],
+        "section" : { "tabs" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+      },
+      {
+        "closedAt" : 817204400,
+        "endedPage" : { "title" : "Ended page", "url" : "https:\/\/en.wikipedia.org\/wiki\/Example" },
+        "guarded" : [ "AAAAAAAA-0000-4000-8000-000000000002" ],
+        "items" : [
+          {
+            "customTitle" : "Reading",
+            "id" : "AAAAAAAA-0000-4000-8000-000000000002",
+            "kind" : { "tab" : { "pageTitle" : "Rust (programming language) - Wikipedia", "url" : "https:\/\/en.wikipedia.org\/wiki\/Rust_(programming_language)" } },
+            "modifiedAt" : 817204001,
+            "order" : "V",
+            "parent" : { "pinned" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+          }
+        ],
+        "section" : { "pinned" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+      }
+    ],
+    "collapsedPinned" : [ "22222222-2222-4222-8222-222222222222" ],
+    "firstLaunchCompleted" : true,
+    "lastActive" : [
+      "BBBBBBBB-0000-4000-8000-000000000001", 817204500.125,
+      "BBBBBBBB-0000-4000-8000-000000000002", 817204501
+    ],
+    "openFolders" : [ "AAAAAAAA-0000-4000-8000-000000000003" ],
+    "openPages" : [
+      "AAAAAAAA-0000-4000-8000-000000000001", { "title" : "Example Domain", "url" : "https:\/\/example.com\/" }
+    ],
+    "windows" : [
+      {
+        "frame" : "{{100, 120}, {1280, 800}}",
+        "id" : "DDDDDDDD-0000-4000-8000-000000000001",
+        "selectedItemBySpace" : [
+          "11111111-1111-4111-8111-111111111111", "BBBBBBBB-0000-4000-8000-000000000001",
+          "22222222-2222-4222-8222-222222222222", "AAAAAAAA-0000-4000-8000-000000000004"
+        ],
+        "spaceID" : "11111111-1111-4111-8111-111111111111",
+        "split" : { "fraction" : 0.5, "leftItemID" : "BBBBBBBB-0000-4000-8000-000000000001", "rightItemID" : "BBBBBBBB-0000-4000-8000-000000000002" }
+      }
+    ]
+  }
+}
