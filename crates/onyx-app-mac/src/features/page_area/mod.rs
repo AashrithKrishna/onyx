@@ -119,6 +119,30 @@ impl Browser {
         existing.unwrap_or_else(|| self.make_page(id, self.tab_url(id)))
     }
 
+    /// Asks the features' `page_content` again for the shown tab (a split group changed
+    /// without the selection changing) and shows their view or the tab's own page.
+    #[allow(dead_code, reason = "used by split view (step 9)")]
+    pub(crate) fn refresh_content(&self) {
+        let Some(id) = self.shown() else {
+            return;
+        };
+        if let Some(view) = FEATURES.iter().find_map(|f| f.page_content(&self.cx, id)) {
+            return self.host(Some(&view));
+        }
+        if self.hosted.borrow().is_none() {
+            return;
+        }
+        self.host(None);
+        let page = self.pages.borrow().get(id);
+        match page {
+            Some(page) => {
+                self.attach(&page);
+                self.sync_chrome(id, &page);
+            }
+            None => self.create_page(id, self.tab_url(id)),
+        }
+    }
+
     /// Shows `view` in the page area in place of a single web view (a feature's
     /// `page_content`), or, for `None`, takes the one shown before away.
     fn host(&self, view: Option<&NSView>) {
