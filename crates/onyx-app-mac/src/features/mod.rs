@@ -1,0 +1,132 @@
+//! Every part of the app, one folder each.
+//!
+//! RULE for adding or building a feature: touch only `features/<name>/` and, for a brand-new
+//! feature, its ONE line in `features!` below. Every step 4–13 feature already has a stub
+//! folder and line, so its builder edits only that folder. A feature plugs in through the
+//! [`Feature`] hooks (the window, sidebar, menus, toolbar and app call them); it never edits
+//! the core modules. If a feature needs a hook that does not exist yet, add it here as a
+//! default no-op method plus its one call site, in a separate commit, and tell the other
+//! builders.
+//!
+//! Core modules (`shell`, `window`, `sidebar`, `page_area`, `hover_preview`, `favicons`,
+//! `sleeper`, `toasts`) are the step 0–3 app; they own the window and call the hooks.
+
+use objc2::rc::Retained;
+use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSView};
+use onyx_browser::Event;
+use onyx_engine::PageEvent;
+use onyx_settings::Registry as Settings;
+use uuid::Uuid;
+
+use crate::context::AppContext;
+
+pub mod favicons;
+pub mod hover_preview;
+pub mod page_area;
+pub mod shell;
+pub mod sidebar;
+pub mod sleeper;
+pub mod toasts;
+pub mod window;
+
+/// A menu item a feature adds. Choosing it (or pressing its key) sends `action` to every
+/// feature's [`Feature::on_action`].
+pub struct MenuItem {
+    /// The top-level menu, by title: "Onyx", "Edit", "Navigate", or a new one made on first use.
+    pub menu: &'static str,
+    pub title: String,
+    /// Key equivalent, "" for none.
+    pub key: String,
+    pub modifiers: NSEventModifierFlags,
+    pub action: &'static str,
+}
+
+/// The one seam later steps plug into. Every method has a no-op default; implement only what
+/// the feature needs. All hooks run on the main thread. Hooks are called in `features!` order.
+pub trait Feature: Sync {
+    /// Before saved settings load: register this feature's settings keys.
+    fn register_settings(&self, _settings: &mut Settings) {}
+
+    /// Once, after the window is built and before it is shown.
+    fn install(&self, _cx: &AppContext) {}
+
+    /// Menu items, added once after the built-in ones.
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        Vec::new()
+    }
+
+    /// Toolbar items as (unique id, view), placed after the address field.
+    fn toolbar_items(&self, _cx: &AppContext) -> Vec<(&'static str, Retained<NSView>)> {
+        Vec::new()
+    }
+
+    /// Views added to the sidebar, below the tabs and above "New tab".
+    fn sidebar_sections(&self, _cx: &AppContext) -> Vec<Retained<NSView>> {
+        Vec::new()
+    }
+
+    /// Views laid over the page area (above the web view, cover and banners).
+    fn overlays(&self, _cx: &AppContext) -> Vec<Retained<NSView>> {
+        Vec::new()
+    }
+
+    /// A menu item or another feature fired `action`. Return true if handled.
+    fn on_action(&self, _cx: &AppContext, _action: &str) -> bool {
+        false
+    }
+
+    /// Every event the app receives (keys, scrolls, swipes) before AppKit dispatches it.
+    /// Return true to swallow it. Keep this cheap: it runs for every mouse move.
+    fn on_event(&self, _cx: &AppContext, _event: &NSEvent) -> bool {
+        false
+    }
+
+    /// An event from tab `tab`'s page, before the window handles it.
+    fn on_page_event(&self, _cx: &AppContext, _tab: Uuid, _event: &PageEvent) {}
+
+    /// A tab-tree, selection, space or save event, before the window handles it.
+    fn on_controller_event(&self, _cx: &AppContext, _event: &Event) {}
+
+    /// Onyx is quitting, after tabs are flushed.
+    fn on_quit(&self, _cx: &AppContext) {}
+}
+
+/// `features! { a, b }` declares `pub mod a; pub mod b;` and lists `a::FEATURE, b::FEATURE`.
+macro_rules! features {
+    ($($name:ident),* $(,)?) => {
+        $(pub mod $name;)*
+        /// Every pluggable feature, in hook order.
+        pub static FEATURES: &[&dyn Feature] = &[$(&$name::FEATURE),*];
+    };
+}
+
+// One line per feature. Each folder exports `pub static FEATURE`.
+features! {
+    spaces,
+    themes,
+    pager,
+    library,
+    command_bar,
+    security,
+    extensions,
+    split_view,
+    settings_ui,
+    import_tour,
+    little_window,
+    privacy,
+}
+
+/// Sends `action` to the features until one handles it.
+pub fn dispatch_action(cx: &AppContext, action: &str) -> bool {
+    FEATURES.iter().any(|f| f.on_action(cx, action))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FEATURES;
+
+    #[test]
+    fn every_future_step_has_a_registered_feature() {
+        assert_eq!(FEATURES.len(), 12);
+    }
+}

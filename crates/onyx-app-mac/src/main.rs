@@ -1,17 +1,13 @@
 //! Onyx for macOS.
 
-mod app;
-mod favicons;
-mod pages;
-mod preview;
-mod sidebar;
-mod single_instance;
-mod window;
+mod context;
+mod features;
 
 use std::path::PathBuf;
 
+use features::shell::single_instance::{self, Acquire};
+use features::shell::{self as app};
 use objc2::MainThreadMarker;
-use single_instance::Acquire;
 
 /// Set to keep every piece of Onyx data (tabs, snapshots, favicons, settings, the instance
 /// lock and socket) in another folder: for tests and the bench, never the user's own data.
