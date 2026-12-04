@@ -1,0 +1,40 @@
+# Step-1 spikes
+
+Throwaway binaries in `spikes/`. Run each with `cargo run -p spike-<name>`. Results from macOS (Apple Silicon), 2026-12-04.
+
+## 1. One extension controller across data stores: PASS, but don't share it
+
+`spikes/ext-across-stores`: one `WKWebExtensionController` with a tiny MV3 extension (`ext/`), attached to two web views backed by `WKWebsiteDataStore(forIdentifier:)` stores A and B.
+
+- The content script ran in both web views.
+- Each saw its own store's cookie: A saw `store=A`, B saw `store=B`.
+- **`chrome.storage.local` is shared.** After A wrote its marker, B read `store=A` back. One controller means one extension storage, whatever the data store.
+- Two setup facts for step 8: the context must be granted both the host match pattern and every permission in `requestedPermissions` (without `storage`, `chrome.storage` is `undefined`), and `WKWebExtensionContext`/`WKWebExtensionController` are main-thread-only classes.
+
+**Decision:** keep **one controller per data store** (technical-plan §4). A shared controller would leak extension state (a password manager's cache, for example) between profiles. Cookie isolation alone isn't enough. Not tested: the per-store variant with `WKWebExtensionControllerConfiguration(identifier:)`. Step 8 covers it.
+
+## 2. DRM / FairPlay: PASS for EME, Netflix not run
+
+`spikes/drm`: `navigator.requestMediaKeySystemAccess('com.apple.fps', …)` from a plain WKWebView (no entitlements, unsigned debug binary) on `https://example.com/` resolved with key system `com.apple.fps`.
+
+- Netflix `https://www.netflix.com/watch/80018499`: **manual, not run.** It needs a signed-in account.
+- EME access resolving doesn't prove playback. The spec §9.8 rule is not triggered, but it is not cleared either. Someone must sign in to Netflix and play a title in `cargo xtask run` once the app is bundled. If playback fails, DRM goes on the "left out" list and the user is told.
+
+## 3. Safe Browsing interstitial: PASS
+
+`spikes/safe-browsing`: `https://testsafebrowsing.appspot.com/s/phishing.html` with `isFraudulentWebsiteWarningEnabled = true` (what `WebKitPage` sets).
+
+- WebKit showed its "Deceptive Website Warning" page. The title changed to "Deceptive Website Warning" and the view tree held `_WKWarningView` and `_WKWarningViewBox`.
+- No `LoadFailed` event fires. The warning is an overlay on a committed navigation, so the error panel in Task 6 won't show for it.
+- Evidence: `docs/spikes/safe-browsing.png` (whole-view capture, shows the warning). `WKWebView.takeSnapshot` returns a **blank** image (`docs/spikes/safe-browsing-takesnapshot.png`) because the warning is a native subview that it doesn't capture. Use view capture (`cacheDisplayInRect:`) for any test that needs to see it.
+
+**Decision:** leave the setting on and add no custom UI. Tests that need to detect the interstitial should look for `_WKWarningView` or the page title, not for a load failure.
+
+## 4. Option+digit in `sendEvent:`: PASS
+
+`spikes/option-digit`: an `NSApplication` subclass (`define_class!`, registered before `sharedApplication`) overriding `sendEvent:`, over a page with a focused `<input>`.
+
+- `sendEvent:` saw `keyCode 19` with `.option` before the web view acted on it. Passed through, the input became `™`. Swallowed (not calling super), the input stayed empty.
+- The synthesised event was posted with `CGEventPostToPid` on our own pid. `AXIsProcessTrusted` was already true, so no permission dialog was needed. Posting to the HID tap (frontmost app) did not arrive, because the app could not become active from a terminal-launched process. Use `--manual` to press Option+2 by hand instead.
+
+**Decision:** Option+digit shortcuts can be handled in `OnyxApplication::sendEvent:`. Match on `keyCode` plus modifiers, not on the character, because the character is already `™`.
