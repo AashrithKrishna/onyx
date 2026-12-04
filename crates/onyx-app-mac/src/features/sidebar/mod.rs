@@ -13,7 +13,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBezierPath, NSButton, NSCellImagePosition,
     NSColor, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSEvent, NSFont,
-    NSImage, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSOutlineView,
+    NSImage, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSMenu, NSOutlineView,
     NSOutlineViewDataSource, NSOutlineViewDelegate, NSPasteboardItem, NSPasteboardWriting,
     NSScrollView, NSStackView, NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableRowView,
     NSTableViewDelegate, NSTableViewStyle, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
@@ -283,6 +283,16 @@ impl Sidebar {
             };
             b.setAccessibilityLabel(Some(&NSString::from_str(&label)));
             b.setToolTip(Some(&NSString::from_str(&s.name)));
+            if let Some(cx) = crate::context::context() {
+                let menu = NSMenu::new(mtm);
+                for f in crate::features::FEATURES {
+                    f.space_menu(&cx, s.id, &menu);
+                }
+                if menu.numberOfItems() > 0 {
+                    // SAFETY: the button keeps the menu; its items' targets outlive the window.
+                    unsafe { b.setMenu(Some(&menu)) };
+                }
+            }
             let fill = if on {
                 color(Tone::Glass2)
             } else {
