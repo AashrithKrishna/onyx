@@ -283,7 +283,12 @@ impl Feature for AppIcon {
             return;
         }
         crate::features::settings_ui::contribute(Tab::Appearance, Box::new(picker));
-        apply(cx);
+        // Next runloop turn, after the first frame: it decodes a PNG and writes the record.
+        dispatch2::DispatchQueue::main().exec_async(|| {
+            if let Some(cx) = crate::context::context() {
+                apply(&cx);
+            }
+        });
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
