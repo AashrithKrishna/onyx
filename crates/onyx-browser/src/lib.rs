@@ -13,6 +13,7 @@ pub mod runtime;
 pub mod sleeper;
 pub mod switcher;
 pub mod tint;
+pub mod windows;
 
 pub use controller::sections::CloseOutcome;
 pub use controller::spaces::stores_to_remove;
