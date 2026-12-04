@@ -1,8 +1,9 @@
 //! The controller: owns the tree and device state, runs intents, keeps undo and saves.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
+use crate::prefs::Prefs;
 use onyx_core::changes::Change;
 use onyx_core::device::{ClosedEntry, DeviceState, OpenPage, WindowRecord};
 use onyx_core::model::{ItemKind, Parent, Scope, SidebarSection, TreeError};
@@ -18,7 +19,20 @@ pub enum Event {
     SelectionChanged(Option<Uuid>),
     SpaceChanged(Uuid),
     SaveFailed(String),
+    /// A tab's data store changed (its space moved profile); the app rebuilds its view.
+    StoreChanged {
+        item: Uuid,
+        from: Uuid,
+        to: Uuid,
+    },
+    /// A user-facing message, such as "favourites are full".
+    Notice(String),
+    /// The space's last unpinned tab closed and `new_tab_when_last_closed` is on.
+    LastTabClosed(Uuid),
 }
+
+pub mod sections;
+pub mod spaces;
 
 pub type Listener = Box<dyn Fn(&Event)>;
 
@@ -27,10 +41,19 @@ struct Step {
     change: Change,
     closed: Vec<ClosedEntry>,
     guarded: Option<HashSet<Uuid>>,
+    /// (tab, from store, to store) to report when this step is reverted.
+    stores: Vec<(Uuid, Uuid, Uuid)>,
 }
 
 pub struct Controller {
-    store: TabStore,
+    /// `None` for a private window: nothing is ever written.
+    store: Option<TabStore>,
+    prefs: Prefs,
+    /// Who opened a link-opened tab; memory only.
+    #[allow(dead_code)] // read by the link-opened tab behaviours in the next commit
+    openers: HashMap<Uuid, Uuid>,
+    /// The space shown before the current one, for landing back after an undo.
+    last_space: Option<Uuid>,
     tree: TabTree,
     device: DeviceState,
     undo: Vec<Step>,
@@ -44,10 +67,37 @@ impl Controller {
 
     pub fn new(store: TabStore, now: Date) -> Controller {
         let loaded = store.load(now);
+        Self::build(Some(store), loaded.tree, loaded.device)
+    }
+
+    /// A private window's controller: one space "Private", no favourites, no store.
+    pub fn new_private(now: Date) -> Controller {
+        let mut tree = TabTree::default();
+        tree.create_space(Uuid::new_v4(), "Private", "eye.slash", "#7C7C7C", None, now)
+            .expect("an empty tree takes a space");
+        Self::build(None, tree, DeviceState::default())
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.store.is_none()
+    }
+
+    pub fn prefs(&self) -> &Prefs {
+        &self.prefs
+    }
+
+    pub fn set_prefs(&mut self, prefs: Prefs) {
+        self.prefs = prefs;
+    }
+
+    fn build(store: Option<TabStore>, tree: TabTree, device: DeviceState) -> Controller {
         let mut c = Controller {
             store,
-            tree: loaded.tree,
-            device: loaded.device,
+            prefs: Prefs::default(),
+            openers: HashMap::new(),
+            last_space: None,
+            tree,
+            device,
             undo: Vec::new(),
             redo: Vec::new(),
             listeners: Vec::new(),
@@ -131,6 +181,10 @@ impl Controller {
     /// Closes an item with everything under it.
     pub fn close(&mut self, item: Uuid) -> Result<(), TreeError> {
         let before = self.snapshot();
+        let tabs_space = match self.tree.section_of(item) {
+            Some(Parent::Tabs { space_id }) => Some(space_id),
+            _ => None,
+        };
         let (change, mut entry) = self.tree.close(item, false, now())?;
         let guarded = self.device.guarded.as_ref().map(|set| {
             entry
@@ -143,7 +197,23 @@ impl Controller {
         entry.guarded = guarded.filter(|s| !s.is_empty());
         self.device.push_closed(entry);
         self.commit(Step { change, ..before });
+        self.check_last_tab(tabs_space);
         Ok(())
+    }
+
+    /// Emits `LastTabClosed` when a Tabs-section close emptied the space of unpinned tabs.
+    fn check_last_tab(&mut self, closed_in: Option<Uuid>) {
+        let Some(space) = closed_in.filter(|_| self.prefs.new_tab_when_last_closed) else {
+            return;
+        };
+        let any_tab = self.tree.items.iter().any(|i| {
+            i.deleted_at.is_none()
+                && !i.is_folder()
+                && self.tree.section_of(i.id) == Some(Parent::Tabs { space_id: space })
+        });
+        if !any_tab {
+            self.emit(&Event::LastTabClosed(space));
+        }
     }
 
     /// Closes the selected tab and returns its id.
@@ -157,6 +227,15 @@ impl Controller {
         let Some(entry) = self.device.closed.pop() else {
             return Ok(());
         };
+        if let (Some(page), Some(root)) = (&entry.ended_page, entry.items.first())
+            && self.tree.item(root.id).is_some()
+        {
+            // Only the page of a pinned tab ended; the item stayed. Bring the page back.
+            self.device.open_pages.insert(root.id, page.clone());
+            self.save();
+            self.emit(&Event::TreeChanged);
+            return self.select(root.id);
+        }
         let fallback = Parent::Tabs {
             space_id: self.current_space(),
         };
@@ -182,18 +261,22 @@ impl Controller {
 
     pub fn undo(&mut self) -> Result<(), TreeError> {
         if let Some(step) = self.undo.pop() {
+            let moved = step.stores.clone();
             let back = self.revert(step);
             self.redo.push(back);
             self.after_tree_change();
+            self.emit_store_changes(&moved);
         }
         Ok(())
     }
 
     pub fn redo(&mut self) -> Result<(), TreeError> {
         if let Some(step) = self.redo.pop() {
+            let moved = step.stores.clone();
             let back = self.revert(step);
             self.push_undo(back);
             self.after_tree_change();
+            self.emit_store_changes(&moved);
         }
         Ok(())
     }
@@ -258,6 +341,7 @@ impl Controller {
         if self.window().space_id == Some(id) {
             return Ok(());
         }
+        self.last_space = self.window().space_id;
         self.window_mut().space_id = Some(id);
         self.save();
         self.emit(&Event::SpaceChanged(id));
@@ -280,6 +364,13 @@ impl Controller {
             change: Change::default(),
             closed: self.device.closed.clone(),
             guarded: self.device.guarded.clone(),
+            stores: Vec::new(),
+        }
+    }
+
+    fn emit_store_changes(&self, moved: &[(Uuid, Uuid, Uuid)]) {
+        for &(item, from, to) in moved {
+            self.emit(&Event::StoreChanged { item, from, to });
         }
     }
 
@@ -315,6 +406,7 @@ impl Controller {
             change: self.tree.apply(step.change),
             closed: mem::replace(&mut self.device.closed, step.closed),
             guarded: mem::replace(&mut self.device.guarded, step.guarded),
+            stores: step.stores.iter().map(|&(i, f, t)| (i, t, f)).collect(),
         }
     }
 
@@ -324,8 +416,9 @@ impl Controller {
         let selected = self.selected();
         self.device.prune(&self.tree);
         if self.tree.space(space).is_none() {
+            let back = self.last_space.filter(|&s| self.tree.space(s).is_some());
             let first = self.tree.ordered_spaces().first().map(|s| s.id);
-            self.window_mut().space_id = first;
+            self.window_mut().space_id = back.or(first);
         }
         let mut selection_changed = false;
         if self.selected().is_none() && selected.is_some() {
@@ -356,24 +449,28 @@ impl Controller {
     }
 
     fn save(&mut self) {
-        self.store.save(&self.tree, &self.device);
-        self.check_save();
+        if let Some(store) = &self.store {
+            store.save(&self.tree, &self.device);
+            self.check_save();
+        }
     }
 
     /// The latest write's error, or `None` once a write succeeds.
     pub fn save_error(&self) -> Option<String> {
-        self.store.last_error()
+        self.store.as_ref().and_then(TabStore::last_error)
     }
 
     /// Writes any pending save now; the app calls this on quit.
     pub fn flush(&self) {
-        self.store.flush();
+        if let Some(store) = &self.store {
+            store.flush();
+        }
     }
 
     /// Emits `SaveFailed` when the store's latest write failed. Saves are written 0.5 s after
     /// the last edit on the store's thread, so the app calls this on a timer as well.
     pub fn check_save(&mut self) {
-        let error = self.store.last_error();
+        let error = self.save_error();
         if error != self.reported_error {
             self.reported_error = error.clone();
             if let Some(e) = error {
@@ -534,11 +631,11 @@ mod tests {
         }));
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
         c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
-        c.store.flush();
+        c.flush();
         c.check_save();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         // Root ignores permissions, so only check when the write really failed.
-        if c.store.last_error().is_some() {
+        if c.save_error().is_some() {
             assert!(*failed.borrow());
         }
     }
@@ -554,5 +651,67 @@ mod tests {
         let c = Controller::new(TabStore::open(dir.path().to_path_buf()), now());
         assert!(c.tree().item(id).is_some());
         assert_eq!(c.selected(), Some(id));
+    }
+
+    fn files_under(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![dir.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in std::fs::read_dir(d).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    todo.push(p);
+                } else {
+                    out.push((p.clone(), std::fs::read(&p).unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn private_tabs_never_reach_disk() {
+        let (dir, mut normal) = controller();
+        let mut private = Controller::new_private(now());
+        assert!(private.is_private() && !normal.is_private());
+        let secret = Url::parse("https://private-marker.invalid/secret").unwrap();
+        private
+            .new_tab(secret, "Secret", SidebarSection::Tabs)
+            .unwrap();
+        let id = private.selected().unwrap();
+        let page = Url::parse("https://private-marker.invalid/secret2").unwrap();
+        private.set_page(id, page, "private-marker-title").unwrap();
+        private.rename(id, "private-marker-name").unwrap();
+        private.select(id).unwrap();
+        private.close(id).unwrap();
+        private.reopen_last().unwrap();
+        let id = private.selected().unwrap();
+        let space = private.current_space();
+        private
+            .move_item(id, Parent::Pinned { space_id: space }, None)
+            .unwrap();
+        private.flush();
+        private.check_save();
+        assert!(private.save_error().is_none());
+        normal
+            .new_tab(url(1), "Normal", SidebarSection::Tabs)
+            .unwrap();
+        normal.flush();
+        let listing = files_under(dir.path());
+        assert!(!listing.is_empty());
+        for (path, bytes) in &listing {
+            let text = String::from_utf8_lossy(bytes);
+            assert!(
+                !text.contains("private-marker"),
+                "{path:?} holds private data"
+            );
+        }
+        // A private controller never touches the directory again.
+        private
+            .new_tab(url(2), "More", SidebarSection::Tabs)
+            .unwrap();
+        private.flush();
+        assert_eq!(files_under(dir.path()), listing);
     }
 }

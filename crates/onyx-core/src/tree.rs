@@ -10,7 +10,7 @@ use crate::model::{Item, Parent, Row, Scope, SidebarSection, SpaceRecord};
 /// Nook marks its agent space with this icon prefix; that space always sorts last.
 const AGENT_ICON_PREFIX: &str = "nook.agent:";
 
-pub(crate) fn is_agent_icon(icon: &str) -> bool {
+pub fn is_agent_icon(icon: &str) -> bool {
     icon.starts_with(AGENT_ICON_PREFIX)
 }
 

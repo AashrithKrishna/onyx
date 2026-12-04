@@ -1067,7 +1067,9 @@ name = "onyx-browser"
 version = "0.0.1"
 dependencies = [
  "onyx-core",
+ "onyx-settings",
  "onyx-store",
+ "serde",
  "serde_json",
  "tempfile",
  "url",
