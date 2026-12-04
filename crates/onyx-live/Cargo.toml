@@ -1,0 +1,20 @@
+[package]
+name = "onyx-live"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+http = ["dep:ureq"]
+
+[dependencies]
+onyx-core = { path = "../onyx-core" }
+quick-xml = "0.42"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+time = { version = "0.3", features = ["parsing"] }
+ureq = { version = "3", optional = true }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
