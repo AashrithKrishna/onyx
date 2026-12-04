@@ -33,6 +33,9 @@ pub struct DeviceState {
     /// When each tab was last selected or deselected.
     #[serde(with = "flat_map_opt", skip_serializing_if = "Option::is_none")]
     pub last_active: Option<HashMap<Uuid, Date>>,
+    /// When each tab was created on this device (Ctrl+Tab "recently opened" order).
+    #[serde(with = "flat_map_opt", skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<HashMap<Uuid, Date>>,
     #[serde(with = "uuid_set_opt", skip_serializing_if = "Option::is_none")]
     pub guarded: Option<HashSet<Uuid>>,
 }
@@ -60,6 +63,9 @@ impl DeviceState {
             set.retain(|&id| tree.space(id).is_some());
         }
         if let Some(map) = &mut self.last_active {
+            map.retain(|&id, _| tree.item(id).is_some());
+        }
+        if let Some(map) = &mut self.opened_at {
             map.retain(|&id, _| tree.item(id).is_some());
         }
         // A closed tab's mark travels with its closed entry (`ClosedEntry::guarded`).
@@ -247,5 +253,20 @@ mod tests {
         assert_eq!(w.space_id, None);
         assert_eq!(w.selected_item_by_space, HashMap::from([(f.space_a, leaf)]));
         assert_eq!(w.split, None);
+    }
+
+    #[test]
+    fn opened_at_round_trips_and_is_optional() {
+        let mut state = DeviceState::default();
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(!json.contains("openedAt"), "absent when unset");
+        let id = Uuid::new_v4();
+        state.opened_at = Some(HashMap::from([(id, 5.0)]));
+        let back: DeviceState =
+            serde_json::from_str(&serde_json::to_string(&state).unwrap()).unwrap();
+        assert_eq!(back.opened_at, state.opened_at);
+        // A file from before this field still loads.
+        let old: DeviceState = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.opened_at, None);
     }
 }

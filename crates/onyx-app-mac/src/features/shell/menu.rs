@@ -54,6 +54,8 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
                 Some(actions),
             ),
             Action::CloseWindow => (&navigate, "Close window", sel!(performClose:), None),
+            // Handled in `sendEvent:` (step 6 app session), not menu items.
+            _ => continue,
         };
         let item = add(
             mtm,
