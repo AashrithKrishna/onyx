@@ -104,7 +104,10 @@ mod tests {
         assert!(app.join("Contents/Resources/icons/gold-onyx.png").is_file());
         // bundle_copies_every_resource_directory
         assert!(app.join("Contents/Resources/welcome/index.html").is_file());
-        assert!(app.join("Contents/Resources/welcome/browsers/chrome.png").is_file());
+        assert!(
+            app.join("Contents/Resources/welcome/browsers/chrome.png")
+                .is_file()
+        );
         let plist: plist::Dictionary = plist::from_file(app.join("Contents/Info.plist")).unwrap();
         assert_eq!(
             plist.get("CFBundleIdentifier").and_then(|v| v.as_string()),
