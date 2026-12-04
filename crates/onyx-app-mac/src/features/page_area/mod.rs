@@ -118,6 +118,22 @@ impl Browser {
         existing.unwrap_or_else(|| self.make_page(id, self.tab_url(id)))
     }
 
+    /// Makes a live page that was made outside the page area (Peek's) tab `id`'s page: it
+    /// reports to this window and gets the tab's host, with no reload.
+    #[allow(dead_code, reason = "used by Peek (step 9)")]
+    pub(crate) fn adopt_page(&self, id: Uuid, page: Rc<WebKitPage>, url: Url) {
+        let me = self.id;
+        page.set_event_sink(Box::new(move |event| {
+            if let Some(b) = crate::features::window::find(me) {
+                b.handle(id, event);
+            }
+        }));
+        for f in FEATURES {
+            f.page_created(&self.cx, id, &page);
+        }
+        self.pages.borrow_mut().insert(id, page, url);
+    }
+
     /// Asks the features' `page_content` again for the shown tab (a split group changed
     /// without the selection changing) and shows their view or the tab's own page.
     pub(crate) fn refresh_content(&self) {
