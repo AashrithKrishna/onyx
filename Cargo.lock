@@ -1023,8 +1023,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "709fe137109bd1e8b5a99390f77a7d8b2961dafc1a1c5db8f2e60329ad6d895a"
 dependencies = [
  "bitflags",
- "block2",
- "libc",
  "objc2",
  "objc2-core-foundation",
 ]
@@ -1151,15 +1149,15 @@ version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
  "block2",
+ "core-foundation",
  "dispatch2",
  "objc2",
  "objc2-app-kit",
- "objc2-core-foundation",
  "objc2-foundation",
  "objc2-local-authentication",
- "objc2-security",
  "objc2-web-kit",
  "onyx-store",
+ "security-framework",
  "serde",
  "serde_json",
  "tempfile",

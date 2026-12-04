@@ -3,9 +3,11 @@
 //! messaging with a code-signing check, and Bitwarden's Touch ID unlock.
 #![cfg(target_os = "macos")]
 
+pub mod biometric;
 pub mod compat;
 pub mod crx;
 pub mod native;
+pub mod platform;
 pub mod registry;
 pub mod unpack;
 pub mod webstore;
