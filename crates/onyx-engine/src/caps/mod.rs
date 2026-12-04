@@ -1,11 +1,13 @@
 //! Optional page abilities as small neutral traits, so `PageView` stays small and an engine
 //! that lacks one simply does not implement it.
 
+pub mod auth;
 pub mod capture;
 pub mod find;
 pub mod history;
 pub mod zoom;
 
+pub use auth::{AuthAnswer, AuthChallenge, AuthHost};
 pub use capture::PageCapture;
 pub use find::{FindOutcome, PageFind};
 pub use history::{BackForwardEntry, PageHistory};

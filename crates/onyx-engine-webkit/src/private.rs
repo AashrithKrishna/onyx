@@ -147,6 +147,23 @@ fn send_autoplay(obj: &NSObject, value: isize) {
     }
 }
 
+/// Switches WebKit's network-connection-integrity protection (the "advanced tracking and
+/// fingerprinting protection" family) for a navigation. False, without calling anything, when
+/// this macOS lacks the setter.
+pub fn set_network_integrity(prefs: &WKWebpagePreferences, on: bool) -> bool {
+    if !prefs.respondsToSelector(sel!(_setNetworkConnectionIntegrityEnabled:)) {
+        return false;
+    }
+    // SAFETY: guarded by respondsToSelector; the setter takes one BOOL and returns void.
+    let () = unsafe { msg_send![prefs, _setNetworkConnectionIntegrityEnabled: on] };
+    true
+}
+
+/// Whether this macOS has the network-connection-integrity setter at all.
+pub fn network_integrity_available(prefs: &WKWebpagePreferences) -> bool {
+    prefs.respondsToSelector(sel!(_setNetworkConnectionIntegrityEnabled:))
+}
+
 /// What WebKit reports for a record's disk use, in bytes. `None` where this macOS lacks the
 /// private size selectors or answers with an unexpected type: shown as "Unknown", never zero.
 pub fn record_size(record: &WKWebsiteDataRecord) -> Option<u64> {

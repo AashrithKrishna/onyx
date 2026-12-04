@@ -33,6 +33,10 @@ pub(crate) fn handle(
     challenge: &NSURLAuthenticationChallenge,
     handler: &Handler,
 ) {
+    // Basic, digest and proxy challenges belong to the auth capability, not server trust.
+    if crate::caps::auth::handle(delegate, challenge, handler) {
+        return;
+    }
     match exception_credential(delegate, challenge) {
         Some(cred) => handler.call((
             NSURLSessionAuthChallengeDisposition::UseCredential,
@@ -45,23 +49,30 @@ pub(crate) fn handle(
     }
 }
 
-/// A credential for the server's own trust, when the host has an exception for it.
-fn exception_credential(
-    delegate: &NavigationDelegate,
+/// The challenge's protection space. WebKit hands over a `WKNSURLAuthenticationChallenge` that
+/// forwards this message, so objc2's debug check (a method lookup on the class) can't find it:
+/// send it raw.
+pub(crate) fn protection_space(
     challenge: &NSURLAuthenticationChallenge,
-) -> Option<Retained<NSURLCredential>> {
-    // WebKit hands over a `WKNSURLAuthenticationChallenge` that forwards this message, so
-    // objc2's debug check (a method lookup on the class) can't find it: send it raw.
+) -> Option<Retained<NSURLProtectionSpace>> {
     // SAFETY: `protectionSpace` takes no arguments and returns an object owned by the
     // challenge, retained here.
-    let space = unsafe {
+    unsafe {
         let send: unsafe extern "C-unwind" fn(*const AnyObject, Sel) -> *mut NSURLProtectionSpace =
             std::mem::transmute(objc2::ffi::objc_msgSend as unsafe extern "C-unwind" fn());
         Retained::retain(send(
             (challenge as *const NSURLAuthenticationChallenge).cast(),
             sel!(protectionSpace),
         ))
-    }?;
+    }
+}
+
+/// A credential for the server's own trust, when the host has an exception for it.
+fn exception_credential(
+    delegate: &NavigationDelegate,
+    challenge: &NSURLAuthenticationChallenge,
+) -> Option<Retained<NSURLCredential>> {
+    let space = protection_space(challenge)?;
     // SAFETY: NSURLAuthenticationMethodServerTrust is an immutable extern static.
     if &*space.authenticationMethod() != unsafe { NSURLAuthenticationMethodServerTrust } {
         return None;

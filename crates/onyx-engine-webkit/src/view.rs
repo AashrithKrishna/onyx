@@ -43,7 +43,7 @@ pub struct WebKitPage {
     view: Retained<WKWebView>,
     prefs: Retained<WKPreferences>,
     // WKWebView holds its navigation delegate weakly, so the page owns it.
-    delegate: Retained<NavigationDelegate>,
+    pub(crate) delegate: Retained<NavigationDelegate>,
 }
 
 impl WebKitPage {

@@ -1,7 +1,7 @@
 //! Navigation delegate and KVO observer that turn WebKit callbacks into
 //! `PageEvent`s.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -39,6 +39,12 @@ pub(crate) struct Ivars {
     rule_lists: RefCell<Option<Rc<RuleLists>>>,
     /// The URL whose certificate was last refused, for `reload_after_exception`.
     cert_failed: RefCell<Option<url::Url>>,
+    /// Who answers basic-auth challenges (none: WebKit's default handling).
+    auth_host: RefCell<Option<Rc<dyn onyx_engine::caps::AuthHost>>>,
+    /// Network-integrity ("fingerprinting") protection for navigations of this page.
+    fingerprint: Cell<bool>,
+    /// The next main-frame navigation runs without it (the menu's one-shot reload).
+    fingerprint_skip_once: Cell<bool>,
 }
 
 define_class!(
@@ -232,6 +238,22 @@ impl NavigationDelegate {
 
     pub(crate) fn rule_lists(&self) -> Option<Rc<RuleLists>> {
         self.ivars().rule_lists.borrow().clone()
+    }
+
+    pub(crate) fn set_auth_host(&self, host: Rc<dyn onyx_engine::caps::AuthHost>) {
+        *self.ivars().auth_host.borrow_mut() = Some(host);
+    }
+
+    pub(crate) fn auth_host(&self) -> Option<Rc<dyn onyx_engine::caps::AuthHost>> {
+        self.ivars().auth_host.borrow().clone()
+    }
+
+    pub(crate) fn fingerprint(&self) -> &Cell<bool> {
+        &self.ivars().fingerprint
+    }
+
+    pub(crate) fn fingerprint_skip_once(&self) -> &Cell<bool> {
+        &self.ivars().fingerprint_skip_once
     }
 
     pub(crate) fn take_cert_failed(&self) -> Option<url::Url> {
