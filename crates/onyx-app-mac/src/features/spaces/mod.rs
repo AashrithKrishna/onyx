@@ -8,6 +8,7 @@
 pub mod bar;
 mod icons;
 mod picker;
+mod rows;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -133,6 +134,10 @@ impl Feature for Spaces {
             MenuItem { menu, title: title.to_string(), key, modifiers, action: id }
         })
         .collect()
+    }
+
+    fn on_event(&self, _cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        rows::on_event(event)
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
