@@ -32,7 +32,7 @@ pub fn prune_named(dir: &Path, prefix: &str, keep: usize, now_unix: i64) {
             Some((t, e.path()))
         })
         .collect();
-    stamped.sort_by(|a, b| b.0.cmp(&a.0));
+    stamped.sort_by_key(|s| std::cmp::Reverse(s.0));
     for (t, path) in stamped.into_iter().skip(keep) {
         if now_unix - t >= WEEK {
             let _ = fs::remove_dir_all(path);
