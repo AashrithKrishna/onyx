@@ -1057,6 +1057,7 @@ dependencies = [
  "onyx-engine-webkit",
  "onyx-settings",
  "onyx-store",
+ "serde",
  "serde_json",
  "tempfile",
  "url",
