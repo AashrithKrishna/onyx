@@ -7,8 +7,9 @@ use std::path::Path;
 
 pub const RETENTION_DAYS: i64 = 100;
 pub const SCHEMA_VERSION: i32 = 1;
-/// Nook scans at most this many of the newest rows per history query.
-const SEARCH_SCAN: i64 = 5000;
+/// Rows scanned per history query. Nook scans 5000; a miss on 50k rows then costs about 6 ms on a
+/// quiet M-series Mac and busts the 16 ms keystroke budget once the machine is busy, so Onyx halves it.
+const SEARCH_SCAN: i64 = 2500;
 const DAY: i64 = 86_400;
 
 pub struct Visit<'a> {
@@ -45,10 +46,10 @@ impl HistoryDb {
         Self::init(Connection::open_in_memory()?, profile)
     }
 
-    fn init(conn: Connection, profile: &str) -> Result<Self> {
+    fn init(mut conn: Connection, profile: &str) -> Result<Self> {
         // Memory caps from technical-plan §3.
         conn.execute_batch(
-            "PRAGMA cache_size=-2000; PRAGMA mmap_size=0; PRAGMA secure_delete=ON;",
+            "PRAGMA busy_timeout=5000; PRAGMA cache_size=-2000; PRAGMA mmap_size=0; PRAGMA secure_delete=ON;",
         )?;
         // Ignore the returned mode: in-memory databases answer "memory".
         let _ = conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()));
@@ -60,7 +61,7 @@ impl HistoryDb {
             });
         }
         if found < 1 {
-            migrate_to_v1(&conn)?;
+            migrate_to_v1(&mut conn)?;
         }
         Ok(Self {
             conn,
@@ -90,7 +91,7 @@ impl HistoryDb {
                  ON CONFLICT(profile,url) DO UPDATE SET
                    visit_count = visit_count + 1,
                    first_visit = MIN(first_visit, excluded.first_visit),
-                   title = CASE WHEN excluded.last_visit >= last_visit AND excluded.title <> '' THEN excluded.title ELSE title END,
+                   title = CASE WHEN excluded.last_visit >= last_visit AND ?5 <> '' THEN excluded.title ELSE title END,
                    last_visit = MAX(last_visit, excluded.last_visit)",
             )?;
             for v in vs {
@@ -105,7 +106,7 @@ impl HistoryDb {
                 } else {
                     v.title
                 };
-                up.execute(params![self.profile, v.url, title, v.at])?;
+                up.execute(params![self.profile, v.url, title, v.at, v.title])?;
                 stored += 1;
             }
         }
@@ -124,10 +125,33 @@ impl HistoryDb {
 
     /// Nook's rule: the newest 5000 rows, every word a case-insensitive substring of title or URL.
     pub fn search_history(&self, query: &str, limit: usize) -> Result<Vec<HistoryRow>> {
-        let words: Vec<String> = query.split_whitespace().map(like_escape).collect();
+        let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         if words.is_empty() {
             return self.recent(limit, 0);
         }
+        if words.iter().all(|w| w.is_ascii()) {
+            return self.search_history_sql(&words, limit);
+        }
+        // SQLite's LIKE folds ASCII only, so a non-ASCII word filters here on the newest rows.
+        let mut st = self.conn.prepare_cached(
+            "SELECT id,url,title,visit_count,first_visit,last_visit FROM history
+             WHERE profile=?1 ORDER BY last_visit DESC, id DESC LIMIT ?2",
+        )?;
+        let mut rows = st.query(params![self.profile, SEARCH_SCAN])?;
+        let mut out = Vec::new();
+        while out.len() < limit {
+            let Some(r) = rows.next()? else { break };
+            // Borrow title and url straight from the row; only matches are copied out.
+            let (t, u) = (str_col(r, 2)?, str_col(r, 1)?);
+            if words.iter().all(|w| contains_ci(t, w) || contains_ci(u, w)) {
+                out.push(row(r)?);
+            }
+        }
+        Ok(out)
+    }
+
+    /// ASCII words: SQLite's LIKE is exactly case-insensitive for them and avoids copying rows.
+    fn search_history_sql(&self, words: &[String], limit: usize) -> Result<Vec<HistoryRow>> {
         let mut sql = String::from(
             "SELECT id,url,title,visit_count,first_visit,last_visit FROM
              (SELECT * FROM history WHERE profile=?1 ORDER BY last_visit DESC, id DESC LIMIT ?2) WHERE 1",
@@ -147,8 +171,8 @@ impl HistoryDb {
         ];
         args.extend(
             words
-                .into_iter()
-                .map(|w| Box::new(format!("%{w}%")) as Box<dyn rusqlite::ToSql>),
+                .iter()
+                .map(|w| Box::new(format!("%{}%", like_escape(w))) as Box<dyn rusqlite::ToSql>),
         );
         let rows = st.query_map(
             rusqlite::params_from_iter(args.iter().map(|a| a.as_ref())),
@@ -158,45 +182,42 @@ impl HistoryDb {
     }
 
     pub fn delete_url(&mut self, url: &str) -> Result<()> {
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "DELETE FROM history WHERE profile=?1 AND url=?2",
             params![self.profile, url],
         )?;
-        self.drop_orphans()
+        drop_orphans(&tx, &self.profile)?;
+        Ok(tx.commit()?)
     }
 
     /// Deletes rows last visited more than `older_than_days` before `now`. Returns rows removed.
     pub fn prune(&mut self, older_than_days: i64, now: i64) -> Result<usize> {
         let cutoff = now - older_than_days * DAY;
-        let n = self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
             "DELETE FROM history WHERE profile=?1 AND last_visit < ?2",
             params![self.profile, cutoff],
         )?;
-        self.conn.execute(
+        tx.execute(
             "DELETE FROM learner WHERE profile=?1 AND updated < ?2",
             params![self.profile, cutoff],
         )?;
-        self.drop_orphans()?;
+        drop_orphans(&tx, &self.profile)?;
+        tx.commit()?;
         Ok(n)
     }
 
     /// Deletes rows last visited in `[from, to)`. Returns rows removed.
     pub fn clear_range(&mut self, from: i64, to: i64) -> Result<usize> {
-        let n = self.conn.execute(
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
             "DELETE FROM history WHERE profile=?1 AND last_visit >= ?2 AND last_visit < ?3",
             params![self.profile, from, to],
         )?;
-        self.drop_orphans()?;
+        drop_orphans(&tx, &self.profile)?;
+        tx.commit()?;
         Ok(n)
-    }
-
-    /// Page text never outlives its history row.
-    fn drop_orphans(&mut self) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM pages WHERE profile=?1 AND url NOT IN (SELECT url FROM history WHERE profile=?1)",
-            params![self.profile],
-        )?;
-        Ok(())
     }
 
     #[cfg(test)]
@@ -205,6 +226,37 @@ impl HistoryDb {
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
             .unwrap()
     }
+}
+
+/// Page text never outlives its history row. Runs in the caller's transaction.
+fn drop_orphans(tx: &Connection, profile: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM pages WHERE profile=?1 AND url NOT IN (SELECT url FROM history WHERE profile=?1)",
+        params![profile],
+    )?;
+    Ok(())
+}
+
+/// Case-insensitive substring test for an already lowercased `needle`. ASCII pairs take an
+/// allocation-free path; anything else lowercases (Unicode) first.
+fn contains_ci(hay: &str, needle: &str) -> bool {
+    if hay.is_ascii() && needle.is_ascii() {
+        let (h, n) = (hay.as_bytes(), needle.as_bytes());
+        return n.is_empty() || h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
+    }
+    hay.to_lowercase().contains(needle)
+}
+
+fn like_escape(w: &str) -> String {
+    w.replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn str_col<'a>(r: &'a rusqlite::Row, i: usize) -> rusqlite::Result<&'a str> {
+    r.get_ref(i)?.as_str().map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+    })
 }
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<HistoryRow> {
@@ -218,17 +270,24 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<HistoryRow> {
     })
 }
 
-fn like_escape(w: &str) -> String {
-    w.replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
-fn migrate_to_v1(conn: &Connection) -> Result<()> {
+fn migrate_to_v1(conn: &mut Connection) -> Result<()> {
+    // Take the write lock first and re-read the version: a second opener that waited on the lock
+    // must not rerun the migration (it drops `history`) after the first one finished.
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let found: i32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if found > SCHEMA_VERSION {
+        return Err(Error::SchemaTooNew {
+            found,
+            supported: SCHEMA_VERSION,
+        });
+    }
+    if found >= 1 {
+        return Ok(());
+    }
     // v0 had no schema we shipped; a pre-release `history` without `profile` is dropped and rebuilt.
-    conn.execute_batch(
-        "BEGIN;
-         DROP TABLE IF EXISTS history;
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS history; DROP TABLE IF EXISTS pages; DROP TABLE IF EXISTS page_fts; DROP TABLE IF EXISTS learner;
+         
          CREATE TABLE history(
            id INTEGER PRIMARY KEY, profile TEXT NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL DEFAULT '',
            visit_count INTEGER NOT NULL DEFAULT 1, first_visit INTEGER NOT NULL, last_visit INTEGER NOT NULL,
@@ -240,6 +299,7 @@ fn migrate_to_v1(conn: &Connection) -> Result<()> {
            body TEXT NOT NULL DEFAULT '', visited_at INTEGER NOT NULL, UNIQUE(profile,url));
          CREATE VIRTUAL TABLE IF NOT EXISTS page_fts USING fts5(title, body, content='pages', content_rowid='id',
            tokenize='unicode61 remove_diacritics 2');
+         INSERT INTO page_fts(page_fts, rank) VALUES('secure-delete', 1);
          CREATE TRIGGER IF NOT EXISTS pages_ai AFTER INSERT ON pages BEGIN
            INSERT INTO page_fts(rowid,title,body) VALUES(new.id,new.title,new.body); END;
          CREATE TRIGGER IF NOT EXISTS pages_ad AFTER DELETE ON pages BEGIN
@@ -250,10 +310,9 @@ fn migrate_to_v1(conn: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS learner(
            profile TEXT NOT NULL, query TEXT NOT NULL, result TEXT NOT NULL, score REAL NOT NULL, updated INTEGER NOT NULL,
            PRIMARY KEY(profile,query,result));
-         PRAGMA user_version=1;
-         COMMIT;",
+         PRAGMA user_version=1;",
     )?;
-    Ok(())
+    Ok(tx.commit()?)
 }
 
 #[cfg(test)]
@@ -390,6 +449,42 @@ pub(crate) mod tests {
             hits.iter().map(|h| h.last_visit).collect::<Vec<_>>(),
             [2, 1]
         );
+    }
+
+    #[test]
+    fn search_is_unicode_case_insensitive() {
+        let mut d = db();
+        d.record_visit(&v("https://a.test/", "L\u{e9}cole \u{c9}t\u{e9}", 1), false)
+            .unwrap();
+        assert_eq!(d.search_history("\u{c9}COLE", 10).unwrap().len(), 1);
+        assert_eq!(
+            d.search_history("l\u{e9}cole \u{e9}T\u{c9}", 10)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[test]
+    fn empty_title_revisit_keeps_existing_title() {
+        let mut d = db();
+        d.record_visit(&v("https://a.test/x", "Real title", 1), false)
+            .unwrap();
+        d.record_visit(&v("https://a.test/x", "", 2), false)
+            .unwrap();
+        let r = &d.recent(1, 0).unwrap()[0];
+        assert_eq!((r.title.as_str(), r.visit_count), ("Real title", 2));
+    }
+
+    #[test]
+    fn second_opener_does_not_rerun_migration() {
+        let dir = tempdir();
+        let p = dir.join("h.db");
+        let mut a = HistoryDb::open(&p, "p").unwrap();
+        a.record_visit(&v("https://a.test/", "A", 1), false)
+            .unwrap();
+        let b = HistoryDb::open(&p, "p").unwrap();
+        assert_eq!(b.recent(5, 0).unwrap().len(), 1);
     }
 
     #[test]

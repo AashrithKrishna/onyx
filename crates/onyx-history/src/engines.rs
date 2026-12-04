@@ -13,7 +13,11 @@ const QUERY: &AsciiSet = &NON_ALPHANUMERIC
 /// Percent-encodes `query` into `template`. Accepts `{query}` and Nook's `%@`. Plain text
 /// replacement, so a stray `%d` in a user template is left alone.
 pub fn fill_template(template: &str, query: &str) -> String {
-    let encoded = utf8_percent_encode(query, QUERY).to_string();
+    let mut encoded = utf8_percent_encode(query, QUERY).to_string();
+    // A dot-only value in a path template (`/search/..`) would be normalised away by URL parsing.
+    if encoded.chars().all(|c| c == '.') {
+        encoded = encoded.replace('.', "%2E");
+    }
     template
         .replace("{query}", &encoded)
         .replace("%@", &encoded)
@@ -164,6 +168,18 @@ mod tests {
         assert_eq!(
             fill_template("https://x.test/?q=%@", "a b"),
             "https://x.test/?q=a%20b"
+        );
+    }
+
+    #[test]
+    fn dot_only_query_cannot_escape_path() {
+        assert_eq!(
+            fill_template("https://s.test/search/{query}", ".."),
+            "https://s.test/search/%2E%2E"
+        );
+        assert_eq!(
+            fill_template("https://s.test/?q={query}", "a.b"),
+            "https://s.test/?q=a.b"
         );
     }
 

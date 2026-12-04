@@ -45,13 +45,15 @@ pub fn best_host(
     prefix: &str,
     min_visits: u32,
 ) -> Option<String> {
-    if !is_usable(prefix) {
+    let needle = prefix.to_lowercase();
+    // Hosts are indexed without `www.`, so the typed prefix drops it too; `www.` alone is empty.
+    let needle = needle.strip_prefix("www.").unwrap_or(&needle);
+    if !is_usable(needle) {
         return None;
     }
-    let needle = prefix.to_lowercase();
     hosts
         .iter()
-        .filter(|(h, s)| h.starts_with(&needle) && s.visits >= min_visits)
+        .filter(|(h, s)| h.starts_with(needle) && s.visits >= min_visits)
         .max_by(|(ha, a), (hb, b)| {
             a.visits
                 .cmp(&b.visits)
@@ -150,6 +152,13 @@ mod tests {
         let h = rows(&[("https://www.Example.test/", 3, 1)]);
         assert_eq!(best_host(&h, "exa", 2).as_deref(), Some("example.test"));
         assert_eq!(best_host(&h, "www", 2), None);
+        assert_eq!(best_host(&h, "www.exa", 2).as_deref(), Some("example.test"));
+        assert_eq!(best_host(&h, "www.", 2), None);
+        assert_eq!(
+            best_host(&h, "www.e", 2),
+            None,
+            "one char after www. is unusable"
+        );
     }
 
     #[test]

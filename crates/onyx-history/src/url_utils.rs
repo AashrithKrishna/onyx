@@ -12,6 +12,11 @@ const SCHEMES: [&str; 7] = [
     "safari-web-extension://",
 ];
 
+fn has_scheme(t: &str) -> bool {
+    let l = t.to_ascii_lowercase();
+    SCHEMES.iter().any(|s| l.starts_with(s))
+}
+
 fn host_portion(input: &str) -> &str {
     input.split(['/', '?', '#']).next().unwrap_or(input)
 }
@@ -70,7 +75,7 @@ fn looks_like_host(input: &str) -> bool {
 /// localhost and IPs), anything else a search through `query_template`.
 pub fn normalize_url(input: &str, query_template: &str) -> String {
     let t = input.trim();
-    if SCHEMES.iter().any(|s| t.starts_with(s)) {
+    if has_scheme(t) {
         return t.to_string();
     }
     if is_localhost(t) || (looks_like_host(t) && is_ip(host_portion(t))) {
@@ -85,7 +90,7 @@ pub fn normalize_url(input: &str, query_template: &str) -> String {
 /// The same test `normalize_url` navigates on, so the row shown is what Return does.
 pub fn is_likely_url(text: &str) -> bool {
     let t = text.trim();
-    t.starts_with("http://") || t.starts_with("https://") || looks_like_host(t)
+    has_scheme(t) || looks_like_host(t)
 }
 
 /// Lowercase host without `www.`. None when the URL has no host.
@@ -167,6 +172,9 @@ mod tests {
         assert!(is_likely_url("example.test"));
         assert!(is_likely_url("http://x"));
         assert!(is_likely_url("localhost"));
+        assert!(is_likely_url("HTTPS://X.test/a"));
+        assert!(is_likely_url("file:///tmp/x"));
+        assert_eq!(normalize_url("HTTP://A.test", G), "HTTP://A.test");
         assert!(!is_likely_url(""));
     }
 

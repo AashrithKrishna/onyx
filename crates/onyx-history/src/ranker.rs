@@ -157,12 +157,13 @@ const DAY: f64 = 86_400.0;
 
 /// Scheme-, `www.`- and trailing-slash-insensitive key for de-duplicating URLs across groups.
 fn url_key(u: &str) -> String {
-    let l = u.to_lowercase();
-    let l = l.split_once("://").map_or(l.as_str(), |(_, r)| r);
-    l.strip_prefix("www.")
-        .unwrap_or(l)
-        .trim_end_matches('/')
-        .to_string()
+    let rest = u.split_once("://").map_or(u, |(_, r)| r);
+    let (host, tail) = rest
+        .find(['/', '?', '#'])
+        .map_or((rest, ""), |i| rest.split_at(i));
+    let host = host.to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    format!("{host}{}", tail.trim_end_matches('/'))
 }
 
 /// 3 = a word starts the title or host, 2 = starts a word in the title, 1 = substring. None unless
@@ -252,14 +253,22 @@ impl Ranker {
         };
 
         let lower = typed.to_lowercase();
-        let words: Vec<String> = lower.split_whitespace().map(str::to_string).collect();
+        // Hosts carry no `www.`, so the typed text drops it, as `typed_starts_tab` does.
+        let bare = lower.strip_prefix("www.").unwrap_or(&lower);
+        let words: Vec<String> = bare.split_whitespace().map(str::to_string).collect();
         let now = input.now;
 
         let mut buckets: [Vec<Ranked>; 7] = Default::default();
+        let mut text_rank = 0u32;
         for c in input.candidates {
-            // FTS hits and server suggestions were already matched by their source.
+            // FTS hits and server suggestions were already matched by their source. Page text
+            // arrives in bm25 order, so earlier hits score a hair higher and keep that order.
             let quality = match c.source {
-                Source::PageText | Source::Suggestion => Some(1.0),
+                Source::PageText => {
+                    text_rank += 1;
+                    Some(1.0 - f64::from(text_rank) * 1e-4)
+                }
+                Source::Suggestion => Some(1.0),
                 _ => match_quality(&words, c),
             };
             let Some(q) = quality else { continue };
@@ -302,10 +311,9 @@ impl Ranker {
             top = Some(TopRow::Tab(r.candidate));
         }
         if top.is_none() {
-            let host = input.autofill_host.filter(|h| {
-                h.to_lowercase()
-                    .starts_with(lower.strip_prefix("www.").unwrap_or(&lower))
-            });
+            let host = input
+                .autofill_host
+                .filter(|h| !bare.is_empty() && h.to_lowercase().starts_with(bare));
             top = Some(match host {
                 Some(h) => TopRow::Autofill(h.to_string()),
                 None if is_likely_url(typed) => TopRow::Url(typed.to_string()),
@@ -547,6 +555,53 @@ mod tests {
                 (GroupKind::Suggestions, 5)
             ]
         );
+    }
+
+    #[test]
+    fn www_prefix_matches_tab_and_autofill() {
+        let r = run("www.goo", &[tab("t1", "Search", "https://google.test/")]);
+        assert!(matches!(r.top, Some(TopRow::Tab(_))));
+        let r = run_with(
+            "www.",
+            &[],
+            Some("facebook.test"),
+            &LearnerScores::default(),
+        );
+        assert!(!matches!(r.top, Some(TopRow::Autofill(_))));
+    }
+
+    #[test]
+    fn url_dedupe_keeps_path_case() {
+        let cs = [
+            tab("t", "My doc page", "https://Notes.test/A"),
+            hist("https://notes.test/a", "My doc page", 1, 1),
+        ];
+        assert_eq!(
+            run("page", &cs).groups.len(),
+            2,
+            "/A and /a are different pages"
+        );
+        let cs = [
+            tab("t", "My doc page", "https://Notes.test/A"),
+            hist("https://www.notes.TEST/A/", "My doc page", 1, 1),
+        ];
+        assert_eq!(run("page", &cs).groups.len(), 1);
+    }
+
+    #[test]
+    fn page_text_keeps_bm25_order_under_cap() {
+        let cs: Vec<_> = (0..6)
+            .map(|i| {
+                Candidate::new(
+                    &format!("text:{}", 9 - i),
+                    Source::PageText,
+                    "t",
+                    Some(&format!("https://p{i}.test/")),
+                )
+            })
+            .collect();
+        let r = run("t", &cs);
+        assert_eq!(ids(&r.groups[0]), ["text:9", "text:8", "text:7"]);
     }
 
     #[test]

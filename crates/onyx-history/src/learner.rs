@@ -3,7 +3,7 @@
 //! the typed query and decayed over time. Lives in the same DB as history.
 
 use crate::{HistoryDb, Result};
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use std::collections::HashMap;
 
 pub const PRIORITIZE_MAX: f64 = 5.0;
@@ -69,6 +69,7 @@ impl HistoryDb {
                     .query_row(params![self.profile, q, id], |r| {
                         Ok(decayed(r.get(0)?, r.get(1)?, now))
                     })
+                    .optional()?
                     .unwrap_or(0.0);
                 let next = (cur + delta).clamp(DEPRIORITIZE_MAX, PRIORITIZE_MAX);
                 if next.abs() < EPSILON {

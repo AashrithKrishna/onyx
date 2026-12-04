@@ -45,24 +45,19 @@ impl HistoryDb {
         at: i64,
         private: bool,
     ) -> Result<bool> {
-        if private || !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Ok(false);
-        }
-        let known: bool = self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM history WHERE profile=?1 AND url=?2)",
-            params![self.profile, url],
-            |r| r.get(0),
-        )?;
-        if !known {
+        let web = url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        if private || !web {
             return Ok(false);
         }
         let body = truncate_on_char_boundary(body, PAGE_TEXT_CAP);
-        self.conn.execute(
-            "INSERT INTO pages(profile,url,title,body,visited_at) VALUES(?1,?2,?3,?4,?5)
+        // The parent check and the write are one statement, so a concurrent delete cannot orphan text.
+        let n = self.conn.execute(
+            "INSERT INTO pages(profile,url,title,body,visited_at)
+             SELECT ?1,?2,?3,?4,?5 WHERE EXISTS(SELECT 1 FROM history WHERE profile=?1 AND url=?2)
              ON CONFLICT(profile,url) DO UPDATE SET title=excluded.title, body=excluded.body, visited_at=excluded.visited_at",
             params![self.profile, url, title, body, at],
         )?;
-        Ok(true)
+        Ok(n > 0)
     }
 
     /// Pages whose title or text holds every word as a prefix, best bm25 first (title weighted), then newest.
@@ -288,7 +283,7 @@ mod tests {
         d.delete_url("https://b.test/").unwrap();
         d.conn
             .execute(
-                "INSERT INTO page_fts(page_fts) VALUES('integrity-check')",
+                "INSERT INTO page_fts(page_fts, rank) VALUES('integrity-check', 1)",
                 [],
             )
             .unwrap();
