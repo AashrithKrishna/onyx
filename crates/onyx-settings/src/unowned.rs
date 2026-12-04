@@ -6,19 +6,8 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Info, Registry, Widget, tab_for};
 
-/// The app icon finishes, value and label, in picker order. The first is the default.
-pub const APP_ICON_STYLES: &[(&str, &str)] = &[
-    ("gold-onyx", "Gold on onyx"),
-    ("silver-onyx", "Silver on onyx"),
-    ("copper-onyx", "Copper on onyx"),
-    ("gold-navy", "Gold on navy"),
-    ("gold-emerald", "Gold on emerald"),
-    ("gold-oxblood", "Gold on oxblood"),
-    ("gold-porcelain", "Gold on porcelain"),
-    ("onyx-porcelain", "Onyx on porcelain"),
-    ("silver-graphite", "Silver on graphite"),
-    ("mono-dark", "Mono dark"),
-];
+/// The default app icon finish (`onyx_core::app_icon::FINISHES` lists all ten).
+pub const APP_ICON_DEFAULT: &str = "gold-onyx";
 
 const APPEARANCE: &[(&str, &str)] = &[("auto", "Automatic"), ("light", "Light"), ("dark", "Dark")];
 const MATERIAL: &[(&str, &str)] = &[
@@ -95,7 +84,16 @@ pub fn register_unowned(reg: &mut Registry) {
         ),
     ];
     for (key, label, kw) in roles {
-        add(r, key, "inherit".to_string(), label, kw, Some(Widget::Custom), "", true);
+        add(
+            r,
+            key,
+            "inherit".to_string(),
+            label,
+            kw,
+            Some(Widget::Custom),
+            "",
+            true,
+        );
     }
     add(
         r,
@@ -226,10 +224,10 @@ pub fn register_unowned(reg: &mut Registry) {
     add(
         r,
         "app_icon.style",
-        APP_ICON_STYLES[0].0.to_string(),
+        APP_ICON_DEFAULT.to_string(),
         "App icon",
         &["icon", "dock", "app icon", "kintsugi"],
-        Some(Widget::Popup(APP_ICON_STYLES)),
+        Some(Widget::Custom),
         "",
         true,
     );
