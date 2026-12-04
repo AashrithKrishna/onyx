@@ -118,7 +118,10 @@ fn keep(line: &str) -> bool {
         return false;
     };
     let rest = &line[sharp..];
-    if !(rest.starts_with("##") || rest.starts_with("#@#") || rest.starts_with("#?#")) {
+    if !["##", "#@#", "#?#", "#@?#"]
+        .iter()
+        .any(|p| rest.starts_with(p))
+    {
         return false;
     }
     let Ok(ParsedLine::Cosmetic(c)) = parse_filter(line, true, ParseOptions::default()) else {
@@ -304,5 +307,16 @@ mod tests {
         assert!(CosmeticEngine::deserialize(b"garbage").is_err());
         assert!(CosmeticEngine::deserialize(b"OXC1\x01\x00\x00\x00garbage").is_err());
         assert!(CosmeticEngine::deserialize(b"OXC1").is_err());
+    }
+
+    #[test]
+    fn extended_css_exception_reaches_the_engine() {
+        let e = engine(
+            "example.com#?#div:-abp-contains(Sponsored)\nshop.example.com#@?#div:-abp-contains(Sponsored)\n",
+            false,
+        );
+        assert_eq!(e.rule_count(), 2);
+        assert!(!e.procedural_for("https://www.example.com/").is_empty());
+        assert!(e.procedural_for("https://shop.example.com/").is_empty());
     }
 }

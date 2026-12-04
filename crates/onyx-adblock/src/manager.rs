@@ -12,6 +12,7 @@ use crate::{
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// An HTTP response, reduced to what list updates need.
@@ -244,7 +245,8 @@ impl FilterListManager {
 
     fn update_one(&self, fetch: &dyn Fetch, source: &ListSource, now: u64) -> Result<bool, Error> {
         let path = self.file(source, "");
-        let has_file = path.exists();
+        // Validators describe the saved body; without a readable body, fetch unconditionally.
+        let has_file = fs::read_to_string(&path).is_ok();
         let etag = has_file
             .then(|| read_trimmed(&self.file(source, ".etag")))
             .flatten();
@@ -260,7 +262,8 @@ impl FilterListManager {
             200 => {}
             status => {
                 // The removals file may not exist upstream yet; do not ask again every launch.
-                if source.filename == removals_source().filename {
+                // Other failures (5xx) may be brief, so they are retried next time.
+                if status == 404 && source.filename == removals_source().filename {
                     self.mark_checked(source, now)?;
                 }
                 return Err(Error::Fetch(format!("HTTP {status}")));
@@ -269,20 +272,22 @@ impl FilterListManager {
         let text =
             String::from_utf8(resp.body).map_err(|_| Error::Fetch("body is not UTF-8".into()))?;
         validate(&text, source)?;
+        // Old validators go first, so a failure below never pairs them with the new body.
+        for suffix in [".etag", ".last-modified"] {
+            let _ = fs::remove_file(self.file(source, suffix));
+        }
         write_atomic(&path, text.as_bytes())?;
+        // The body is published: the list changed even if a sidecar write fails (best effort;
+        // a missing validator only costs one unconditional fetch).
         for (suffix, value) in [
             (".etag", &resp.etag),
             (".last-modified", &resp.last_modified),
         ] {
-            let p = self.file(source, suffix);
-            match value {
-                Some(v) => write_atomic(&p, v.as_bytes())?,
-                None => {
-                    let _ = fs::remove_file(p);
-                }
+            if let Some(v) = value {
+                let _ = write_atomic(&self.file(source, suffix), v.as_bytes());
             }
         }
-        self.mark_checked(source, now)?;
+        let _ = self.mark_checked(source, now);
         Ok(true)
     }
 
@@ -401,9 +406,16 @@ fn read_trimmed(path: &Path) -> Option<String> {
 
 /// Write a temp file, fsync, rename over `path`.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let tmp = path.with_extension("tmp");
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // A temp name unique to this write, so concurrent writers never share one.
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
     {
-        let mut f = fs::File::create(&tmp)?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
     }
@@ -768,5 +780,43 @@ mod tests {
         assert_eq!(update_interval("! Expires: 30 days"), 7 * 86400);
         assert_eq!(update_interval("! Expires: 10 minutes"), 86400);
         assert_eq!(update_interval("! Expires: 0.1 hours"), 3600);
+    }
+
+    #[test]
+    fn removals_outage_is_retried_but_404_is_throttled() {
+        let m = FilterListManager::new(temp_dir("removals"), vec![]);
+        let mut c = Canned::default();
+        c.responses.insert(
+            removals_source().url,
+            Response {
+                status: 503,
+                ..Response::default()
+            },
+        );
+        m.update(&c, 1000, false).unwrap();
+        m.update(&c, 1001, false).unwrap();
+        assert_eq!(c.seen.borrow().len(), 2, "a 503 is retried");
+        c.responses.insert(
+            removals_source().url,
+            Response {
+                status: 404,
+                ..Response::default()
+            },
+        );
+        m.update(&c, 1002, false).unwrap();
+        m.update(&c, 1003, false).unwrap();
+        assert_eq!(c.seen.borrow().len(), 3, "a 404 waits for the interval");
+    }
+
+    #[test]
+    fn unreadable_body_is_fetched_without_validators() {
+        let m = manager("unreadable");
+        let c = canned(ok(list_body("ads")));
+        m.update(&c, 1000, false).unwrap();
+        fs::write(m.file(&source(), ""), [0xff, 0xfe]).unwrap();
+        m.update(&c, 1001, true).unwrap();
+        let seen = c.seen.borrow();
+        let last = seen.iter().rfind(|s| s.0 == source().url).unwrap();
+        assert_eq!((last.1.as_deref(), last.2.as_deref()), (None, None));
     }
 }

@@ -1,6 +1,7 @@
 //! OAuth/OIDC/SSO detection and the site allowlist. Ports Nook's `OAuthDetector.swift` and
 //! `AllowlistRule.swift`. Sign-in pages are exempt from blocking and URL rewriting.
 
+use crate::compile::normalize_host;
 use url::Url;
 
 /// Hosts that serve sign-in and nothing else, matched as the host or a parent domain.
@@ -97,6 +98,8 @@ pub fn is_oauth_flow(url: &Url) -> bool {
         || STRONG_PATHS.iter().any(|p| path.contains(p))
         || path.contains("/.well-known/openid-configuration")
         || has_param(&query, &OAUTH_PARAMS)
+        // An authorization-code callback: `code` and `state` together (RFC 6749 §4.1.2).
+        || (has_param(&query, &["code="]) && has_param(&query, &["state="]))
 }
 
 /// A query parameter name at the start of the query or after `&` (not `xclient_id=`).
@@ -132,15 +135,14 @@ pub fn is_oauth_popup(url: &Url) -> bool {
 
 /// The allowlist entry that exempts `host`: the host itself or its longest listed parent.
 pub fn allowlist_covering<'a>(host: &str, entries: &'a [String]) -> Option<&'a str> {
-    let h = host.to_ascii_lowercase();
+    // The same normalisation as the compiled allowlist, so IDN entries match punycode hosts.
+    let h = normalize_host(host)?;
     entries
         .iter()
-        .filter(|e| {
-            let e = e.to_ascii_lowercase();
-            h == e || h.strip_suffix(&e).is_some_and(|r| r.ends_with('.'))
-        })
-        .max_by_key(|e| e.len())
-        .map(String::as_str)
+        .filter_map(|entry| normalize_host(entry).map(|e| (entry, e)))
+        .filter(|(_, e)| h == *e || h.strip_suffix(e.as_str()).is_some_and(|r| r.ends_with('.')))
+        .max_by_key(|(_, e)| e.len())
+        .map(|(entry, _)| entry.as_str())
 }
 
 #[cfg(test)]
@@ -231,5 +233,23 @@ mod tests {
             Some("a.example.com")
         );
         assert_eq!(allowlist_covering("x.org", &[]), None);
+    }
+
+    #[test]
+    fn code_and_state_callback_is_a_flow() {
+        assert!(is_oauth_flow(&u(
+            "https://app.example/return?code=abc&state=xyz"
+        )));
+        assert!(!is_oauth_flow(&u("https://app.example/docs?code=abc")));
+    }
+
+    #[test]
+    fn allowlist_matches_idn_entries() {
+        let list = vec!["bücher.example".to_string()];
+        let host = u("https://www.bücher.example/")
+            .host_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(allowlist_covering(&host, &list), Some("bücher.example"));
     }
 }

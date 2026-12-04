@@ -102,8 +102,8 @@ impl UrlSkipper {
             .line_number;
         let rule = self.rules.get(line as usize).filter(|r| r.allows(url))?;
         apply(&rule.steps, url.as_str())
-            .filter(|t| t != url.as_str())
             .and_then(|t| Url::parse(&t).ok())
+            .filter(|t| t != url)
     }
 }
 
@@ -368,6 +368,17 @@ mod tests {
             skip(
                 rules,
                 "https://login.microsoftonline.com/x?u=https%3A%2F%2Fshop.example"
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_target_equal_to_the_url_is_no_skip() {
+        assert_eq!(
+            skip(
+                "||r.test^$doc,urlskip=/^(https:\\/\\/[^\\/]+)/\n",
+                "https://r.test/"
             ),
             None
         );

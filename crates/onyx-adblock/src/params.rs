@@ -55,11 +55,20 @@ fn covers(host: &str, domain: &str) -> bool {
 }
 
 impl Rule {
-    fn matches(&self, url: &str, host: &str) -> bool {
+    fn matches(&self, url: &Url, host: &str) -> bool {
         if self.host.as_deref().is_some_and(|h| !covers(host, h)) {
             return false;
         }
-        if self.path_hint.as_deref().is_some_and(|p| !url.contains(p)) {
+        // A slash-prefixed hint names a path; only a hint with `?` may look into the query.
+        let haystack = match &self.path_hint {
+            Some(p) if p.starts_with('/') && !p.contains('?') => url.path(),
+            _ => url.as_str(),
+        };
+        if self
+            .path_hint
+            .as_deref()
+            .is_some_and(|p| !haystack.contains(p))
+        {
             return false;
         }
         if self.restricted.iter().any(|d| covers(host, d)) {
@@ -120,7 +129,7 @@ impl TrackingParamStripper {
         }
         let applicable: Vec<&Rule> = candidates
             .into_iter()
-            .filter(|r| r.matches(url.as_str(), &host))
+            .filter(|r| r.matches(url, &host))
             .collect();
         if !applicable.iter().any(|r| !r.exception) {
             return None;
@@ -200,7 +209,13 @@ fn parse(raw: &str) -> Option<Rule> {
     if exception {
         line = &line[2..];
     }
-    let (pattern, options) = line.rsplit_once('$')?;
+    // The first `$` ends the pattern, so a regex value may end in `$`. A regex pattern
+    // (`/.../$opts`) may itself hold `$`, so it splits at the last one instead.
+    let (pattern, options) = if line.starts_with('/') {
+        line.rsplit_once('$')?
+    } else {
+        line.split_once('$')?
+    };
 
     let mut param = None;
     let (mut permitted, mut restricted) = (Vec::new(), Vec::new());
@@ -246,7 +261,12 @@ fn parse(raw: &str) -> Option<Rule> {
         path_hint = (!hint.is_empty()).then(|| hint.to_owned());
     }
     // A bare `$removeparam` strips every parameter from every navigation, OAuth callbacks included.
-    if matches!(param, Param::All) && host.is_none() && path_hint.is_none() && permitted.is_empty()
+    // An exception of that form is harmless and switches stripping off everywhere it applies.
+    if !exception
+        && matches!(param, Param::All)
+        && host.is_none()
+        && path_hint.is_none()
+        && permitted.is_empty()
     {
         return None;
     }
@@ -390,5 +410,26 @@ mod tests {
     fn oauth_urls_are_never_rewritten() {
         let url = "https://accounts.google.com/o/oauth2/v2/auth?client_id=1&utm_source=x";
         assert_eq!(strip("$removeparam=utm_source", url), None);
+    }
+
+    #[test]
+    fn path_hint_does_not_match_inside_the_query() {
+        let rules = "||example.com/track$removeparam=ref";
+        assert!(strip(rules, "https://example.com/other?next=/track&ref=x").is_none());
+    }
+
+    #[test]
+    fn global_exception_switches_stripping_off() {
+        let rules = "$removeparam=gclid\n@@$removeparam";
+        assert!(strip(rules, "https://shop.example/?gclid=1").is_none());
+    }
+
+    #[test]
+    fn regex_value_may_end_in_dollar() {
+        let rules = "$removeparam=/^ref=campaign$/";
+        assert_eq!(
+            strip(rules, "https://shop.example/?ref=campaign&ref=other").as_deref(),
+            Some("https://shop.example/?ref=other")
+        );
     }
 }

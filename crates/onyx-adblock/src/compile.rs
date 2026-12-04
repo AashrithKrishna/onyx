@@ -6,14 +6,14 @@ use adblock::content_blocking::{CbRule, CbRuleEquivalent, CbTrigger, CbType};
 use adblock::filters::cosmetic::CosmeticFilterMask;
 use adblock::lists::{ParseOptions, ParsedLine, parse_filter};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Rules per compiled list, as in Nook. WebKit compiles larger lists, but slowly and with
 /// occasional failures; each list is loaded into every WebContent process.
 pub const CHUNK_SIZE: usize = 30_000;
 
 /// Part of every cache key. Bump it when the converter's output changes for the same input.
-pub(crate) const CONVERTER_VERSION: &str = "onyx-adblock-cb-v1";
+pub(crate) const CONVERTER_VERSION: &str = "onyx-adblock-cb-v2";
 
 /// The compiled rule lists for a set of filter lists and an allowlist.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -33,20 +33,27 @@ pub struct Compiled {
     pub unconverted: usize,
 }
 
-/// Convert and chunk `lists`; every chunk ends with one `ignore-previous-rules` entry per
-/// allowlisted host, since `ignore-previous-rules` only reaches rules in its own list.
+/// Convert and chunk `lists`. `ignore-previous-rules` only reaches earlier rules in its own
+/// list, so every chunk holds its share of the other rules, then every converted exception
+/// (`@@`), then one entry per allowlisted host.
 pub fn compile_rule_lists(lists: &[FilterList], allowlist: &[String]) -> Compiled {
     let mut conversion = Conversion::default();
     for list in lists {
         conversion.add_text(&list.text);
     }
     let converted = conversion.finish();
-    let exempt = allowlist_rules(allowlist);
-    let chunks = converted
+    let (exceptions, rules): (Vec<&CbRule>, Vec<&CbRule>) = converted
         .rules
-        .chunks(CHUNK_SIZE)
+        .iter()
+        .partition(|r| matches!(r.action.typ, CbType::IgnorePreviousRules));
+    let exempt = allowlist_rules(allowlist);
+    let tail: Vec<&CbRule> = exceptions.into_iter().chain(exempt.iter()).collect();
+    // Keep each chunk within CHUNK_SIZE; a huge exception set still leaves half for rules.
+    let per_chunk = CHUNK_SIZE.saturating_sub(tail.len()).max(CHUNK_SIZE / 2);
+    let chunks = rules
+        .chunks(per_chunk)
         .map(|chunk| {
-            let all: Vec<&CbRule> = chunk.iter().chain(exempt.iter()).collect();
+            let all: Vec<&CbRule> = chunk.iter().chain(tail.iter()).copied().collect();
             serde_json::to_string(&all).expect("CbRule always serializes")
         })
         .collect();
@@ -60,17 +67,23 @@ pub fn compile_rule_lists(lists: &[FilterList], allowlist: &[String]) -> Compile
 }
 
 /// SHA-256 over the converter version, each list's trust and text, and the allowlist.
+/// Every field is length-prefixed, so different splits of the same bytes differ.
 pub fn rules_sha(lists: &[FilterList], allowlist: &[String]) -> String {
     let mut h = Sha256::new();
-    h.update(CONVERTER_VERSION);
+    let mut field = |bytes: &[u8]| {
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    field(CONVERTER_VERSION.as_bytes());
+    field(&(lists.len() as u64).to_le_bytes());
     for list in lists {
-        h.update([0, u8::from(list.trusted)]);
-        h.update(&list.text);
+        field(&[u8::from(list.trusted)]);
+        field(list.text.as_bytes());
     }
-    h.update([1]);
-    for host in normalized_allowlist(allowlist) {
-        h.update(host);
-        h.update([0]);
+    let hosts = normalized_allowlist(allowlist);
+    field(&(hosts.len() as u64).to_le_bytes());
+    for host in hosts {
+        field(host.as_bytes());
     }
     hex(&h.finalize())
 }
@@ -82,16 +95,18 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 /// Allowlist entries as lowercase ASCII (punycode) domains, sorted and deduplicated.
 /// Anything that is not a domain name is dropped.
 fn normalized_allowlist(allowlist: &[String]) -> Vec<String> {
-    let mut hosts: Vec<String> = allowlist
-        .iter()
-        .filter_map(|e| match url::Host::parse(e.trim()) {
-            Ok(url::Host::Domain(d)) if !d.is_empty() => Some(d),
-            _ => None,
-        })
-        .collect();
+    let mut hosts: Vec<String> = allowlist.iter().filter_map(|e| normalize_host(e)).collect();
     hosts.sort();
     hosts.dedup();
     hosts
+}
+
+/// A host or allowlist entry as a lowercase ASCII (punycode) domain, or `None`.
+pub(crate) fn normalize_host(entry: &str) -> Option<String> {
+    match url::Host::parse(entry.trim()) {
+        Ok(url::Host::Domain(d)) if !d.is_empty() => Some(d),
+        _ => None,
+    }
 }
 
 fn allowlist_rules(allowlist: &[String]) -> Vec<CbRule> {
@@ -123,6 +138,8 @@ pub(crate) struct Converted {
 #[derive(Default)]
 struct Conversion<'a> {
     parsed: Vec<ParsedLine<'a>>,
+    /// Selectors of generic `#@#` lines, which adblock-rust does not parse.
+    generic_unhides: HashSet<&'a str>,
     unconverted: usize,
 }
 
@@ -136,7 +153,12 @@ impl<'a> Conversion<'a> {
             }
             match parse_filter(line, true, opts) {
                 Ok(parsed) => self.parsed.push(parsed),
-                Err(_) => self.unconverted += 1,
+                Err(_) => match line.strip_prefix("#@#") {
+                    Some(selector) if !selector.starts_with("+js(") => {
+                        self.generic_unhides.insert(selector);
+                    }
+                    _ => self.unconverted += 1,
+                },
             }
         }
     }
@@ -155,6 +177,11 @@ impl<'a> Conversion<'a> {
                 _ => None,
             })
             .collect();
+        let mut unhidden = cosmetic_exceptions(&self.parsed);
+        for selector in &self.generic_unhides {
+            unhidden.insert((*selector).to_owned(), None);
+        }
+        c.skipped += self.generic_unhides.len();
         for parsed in self.parsed {
             let is_cancelled =
                 matches!(&parsed, ParsedLine::Network(n) if cancelled.contains(&n.get_id()));
@@ -167,10 +194,16 @@ impl<'a> Conversion<'a> {
                 Ok(rules) if scoped && rules.iter().any(|r| r.trigger.if_domain.is_none()) => {
                     c.unconverted += 1
                 }
-                Ok(rules) => c.rules.extend(rules.into_iter().map(|mut r| {
-                    widen_domains_to_subdomains(&mut r);
-                    r
-                })),
+                Ok(rules) => {
+                    for mut r in rules {
+                        if !apply_cosmetic_exceptions(&mut r, &unhidden) {
+                            c.skipped += 1;
+                            continue;
+                        }
+                        widen_domains_to_subdomains(&mut r);
+                        c.rules.push(r);
+                    }
+                }
                 Err(_) => c.unconverted += 1,
             }
         }
@@ -183,6 +216,70 @@ pub(crate) fn convert_text(text: &str) -> Converted {
     let mut c = Conversion::default();
     c.add_text(text);
     c.finish()
+}
+
+/// Sites named by `#@#` exceptions, by selector. `None` marks a generic exception (`#@#.x`).
+/// Scriptlet and entity (`site.*`) exceptions are left to the cosmetic engine.
+fn cosmetic_exceptions(parsed: &[ParsedLine]) -> HashMap<String, Option<Vec<String>>> {
+    let mut map: HashMap<String, Option<Vec<String>>> = HashMap::new();
+    for p in parsed {
+        let ParsedLine::Cosmetic(c) = p else { continue };
+        if !c.mask.contains(CosmeticFilterMask::UNHIDE) {
+            continue;
+        }
+        let Some((sites, selector)) = c.raw_line.as_deref().and_then(|l| l.split_once("#@#"))
+        else {
+            continue;
+        };
+        if selector.starts_with("+js(") {
+            continue;
+        }
+        let domains: Vec<String> = sites
+            .split(',')
+            .filter(|s| !s.is_empty() && !s.starts_with('~') && !s.contains('*'))
+            .filter_map(normalize_host)
+            .collect();
+        let entry = map
+            .entry(selector.to_owned())
+            .or_insert_with(|| Some(Vec::new()));
+        match (sites.is_empty(), entry) {
+            (true, e) => *e = None,
+            (false, Some(list)) => list.extend(domains),
+            (false, None) => {}
+        }
+    }
+    map
+}
+
+/// Folds cosmetic exceptions into a site-wide `css-display-none` rule: a generic exception
+/// drops it (returns false), site exceptions become `unless-domain`. WebKit cannot let a rule
+/// in one list cancel another, so this is the only place they can apply. A rule that
+/// already has `if-domain` cannot also take `unless-domain`; those exceptions stay lost.
+fn apply_cosmetic_exceptions(
+    rule: &mut CbRule,
+    unhidden: &HashMap<String, Option<Vec<String>>>,
+) -> bool {
+    if !matches!(rule.action.typ, CbType::CssDisplayNone) || rule.trigger.if_domain.is_some() {
+        return true;
+    }
+    match rule
+        .action
+        .selector
+        .as_deref()
+        .and_then(|s| unhidden.get(s))
+    {
+        None => true,
+        Some(None) => false,
+        Some(Some(domains)) => {
+            if !domains.is_empty() {
+                rule.trigger
+                    .unless_domain
+                    .get_or_insert_with(Vec::new)
+                    .extend(domains.iter().cloned());
+            }
+            true
+        }
+    }
 }
 
 /// True for rules that cancel another rule rather than describing one. The crate inverts a
@@ -450,5 +547,55 @@ mod tests {
         let out = compile_rule_lists(&[], &["example.com".into()]);
         assert!(out.chunks.is_empty());
         assert_eq!(out.rule_count, 0);
+    }
+
+    #[test]
+    fn network_exceptions_follow_blocks_in_every_chunk() {
+        // The exception comes first in the input and the blocks span two chunks.
+        let mut text = String::from("@@||cdn.example.com/ok.js\n");
+        text.extend((0..30_000).map(|i| format!("||ads{i}.test^\n")));
+        text.push_str("||cdn.example.com^\n");
+        let out = compile_rule_lists(&[list(&text)], &[]);
+        assert_eq!(out.chunks.len(), 2);
+        let mut saw_block = false;
+        for chunk in &out.chunks {
+            let rules: Vec<Value> = serde_json::from_str(chunk).unwrap();
+            assert!(rules.len() <= CHUNK_SIZE);
+            let ignore = rules
+                .iter()
+                .position(|r| r["action"]["type"] == "ignore-previous-rules")
+                .expect("every chunk carries the exception");
+            assert_eq!(
+                ignore,
+                rules.len() - 1,
+                "exception must come after every block"
+            );
+            saw_block |= rules[..ignore]
+                .iter()
+                .any(|r| r["trigger"]["url-filter"].as_str().unwrap().contains("cdn"));
+        }
+        assert!(saw_block);
+    }
+
+    #[test]
+    fn generic_hide_takes_site_exceptions_as_unless_domain() {
+        let out = convert("##.adBanner\njeep-cj.com#@#.adBanner\n");
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["trigger"]["unless-domain"][0], "*jeep-cj.com");
+    }
+
+    #[test]
+    fn generic_exception_drops_the_generic_hide() {
+        let c = convert_text("##.x\n#@#.x\nexample.com##.x\n");
+        assert_eq!(c.rules.len(), 1, "only the site-scoped hide stays");
+        assert!(c.rules[0].trigger.if_domain.is_some());
+    }
+
+    #[test]
+    fn sha_separates_list_boundaries() {
+        assert_ne!(
+            rules_sha(&[list("! note"), list("||ads.test^")], &[]),
+            rules_sha(&[list("! note\0\0||ads.test^")], &[])
+        );
     }
 }
