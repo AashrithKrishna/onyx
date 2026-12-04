@@ -13,7 +13,8 @@ pub(crate) use model::{Readiness, readiness};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::sync::Arc;
 
 use dispatch2::DispatchQueue;
@@ -29,7 +30,9 @@ use uuid::Uuid;
 
 use crate::context::AppContext;
 use crate::features::ai::{self, keychain, model::provider_name};
-use crate::features::window::{SEARCH_TEMPLATE, Browser, find, for_context, owner_of_view};
+use crate::features::window::{
+    Browser, SEARCH_TEMPLATE, WindowKind, find, for_context, owner_of_view,
+};
 use crate::features::Feature;
 use model::Body;
 
@@ -57,7 +60,50 @@ thread_local! {
 
 /// Written once per run; removed on quit.
 fn temp_root() -> PathBuf {
-    std::env::temp_dir().join(format!("onyx-lookup-{}", std::process::id()))
+    std::env::temp_dir().join(format!("{TEMP_PREFIX}{}", std::process::id()))
+}
+
+const TEMP_PREFIX: &str = "onyx-lookup-";
+
+/// Removes `onyx-lookup-<pid>` folders under `dir` left by a run that no longer exists (a crash
+/// skips `on_quit`). Only folders of that exact name shape, never this run's, never links.
+fn sweep_stale(dir: &Path, alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(TEMP_PREFIX))
+            .and_then(|p| p.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        if is_dir && pid != std::process::id() && !alive(pid) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// After the first frame, once per run (`install` runs for every window).
+fn schedule_sweep() {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    if let Ok(when) = dispatch2::DispatchTime::try_from(Duration::from_secs(5)) {
+        let _ = DispatchQueue::main().after(when, || {
+            std::thread::spawn(|| sweep_stale(&std::env::temp_dir(), pid_alive));
+        });
+    }
+}
+
+fn pid_alive(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else { return true };
+    // SAFETY: signal 0 only checks that the process exists.
+    let found = unsafe { libc::kill(pid, 0) } == 0;
+    // EPERM: it exists but belongs to someone else.
+    found || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn write_files(a: &Answer, body: &str) {
@@ -116,6 +162,11 @@ fn make_answer(
 
 fn start(cx: &AppContext, query: &str) {
     let Some(b) = for_context(cx) else { return };
+    // The answer is written under the temp folder and asked of the AI provider: neither
+    // belongs in a private window.
+    if matches!(b.kind, WindowKind::Private(_)) {
+        return b.toast(model::PRIVATE_NOTE);
+    }
     let id = Uuid::new_v4();
     let prefs = ai::prefs(cx);
     let provider = provider_name(prefs.kind);
@@ -206,6 +257,7 @@ fn lookup_id(cx: &AppContext, tab: Uuid) -> Option<Uuid> {
 
 impl Feature for Lookup {
     fn install(&self, _cx: &AppContext) {
+        schedule_sweep();
         extra_menu::add_handler(std::rc::Rc::new(|choice, view| {
             if let MenuChoice::LookUp(q) = choice
                 && let Some((b, _tab)) = owner_of_view(view)
@@ -269,5 +321,31 @@ impl Feature for Lookup {
 
     fn on_quit(&self, _cx: &AppContext) {
         let _ = std::fs::remove_dir_all(temp_root());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_removes_only_dead_lookup_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mk = |n: &str| std::fs::create_dir(tmp.path().join(n)).unwrap();
+        let own = format!("{TEMP_PREFIX}{}", std::process::id());
+        for n in ["onyx-lookup-111", "onyx-lookup-222", "onyx-lookup-x", "other-111", &own] {
+            mk(n);
+        }
+        std::fs::write(tmp.path().join("onyx-lookup-333"), "a file").unwrap();
+        sweep_stale(tmp.path(), |pid| pid == 222);
+        let left = |n: &str| tmp.path().join(n).exists();
+        assert!(!left("onyx-lookup-111"));
+        assert!(left("onyx-lookup-222") && left("onyx-lookup-x") && left("other-111"));
+        assert!(left(&own) && left("onyx-lookup-333"));
+    }
+
+    #[test]
+    fn this_process_is_alive() {
+        assert!(pid_alive(std::process::id()));
     }
 }

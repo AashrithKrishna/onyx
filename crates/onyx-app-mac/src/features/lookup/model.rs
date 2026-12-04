@@ -247,6 +247,9 @@ pub fn note(destination_model: &str) -> String {
     )
 }
 
+/// Why nothing was looked up in a private window.
+pub const PRIVATE_NOTE: &str = "Look it up isn\u{2019}t available in private windows. Nothing was sent.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
