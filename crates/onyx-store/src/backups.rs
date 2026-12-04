@@ -50,6 +50,7 @@ pub fn folders(dir: &Path) -> Vec<PathBuf> {
     let mut names: Vec<String> = read
         .filter_map(Result::ok)
         .filter(|e| e.path().is_dir())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.file_name().into_string().ok())
         .collect();
     names.sort_by(|a, b| (!is_day_name(a), b).cmp(&(!is_day_name(b), a)));
@@ -59,17 +60,28 @@ pub fn folders(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Copies whichever of the two files exist into `Backups/<name>/`.
+/// Copies whichever of the two files exist into `Backups/<name>/`. The folder is staged under a
+/// dot-name and renamed last, so a failed or interrupted copy never leaves a half-filled backup.
 pub fn copy_into(dir: &Path, name: &str) -> io::Result<()> {
-    let target = backups_dir(dir).join(name);
-    fs::create_dir_all(&target)?;
-    for file in FILES {
-        let source = dir.join(file);
-        if source.exists() {
-            crate::atomic::write(&target.join(file), &fs::read(&source)?)?;
+    let root = backups_dir(dir);
+    let staging = root.join(format!(".{name}.tmp"));
+    let _ = fs::remove_dir_all(&staging);
+    fs::create_dir_all(&staging)?;
+    let copied = (|| {
+        for file in FILES {
+            let source = dir.join(file);
+            if source.exists() {
+                crate::atomic::write(&staging.join(file), &fs::read(&source)?)?;
+            }
         }
+        let target = root.join(name);
+        let _ = fs::remove_dir_all(&target);
+        fs::rename(&staging, &target)
+    })();
+    if copied.is_err() {
+        let _ = fs::remove_dir_all(&staging);
     }
-    Ok(())
+    copied
 }
 
 /// Backs up the current files under `day` unless that folder exists, then keeps the newest

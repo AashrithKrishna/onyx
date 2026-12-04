@@ -8,20 +8,30 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use onyx_core::model::Parent;
 use onyx_store::tabs::{LoadOutcome, TabStore};
 
-/// Builds the example (a no-op when current) and returns its path. `cargo test --test crash`
-/// alone doesn't build examples, so we do.
+/// Builds the example (a no-op when current) and returns the executable path Cargo reports.
 fn writer_path() -> std::path::PathBuf {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let status = Command::new(cargo)
-        .args(["build", "-q", "-p", "onyx-store", "--example", "writer"])
-        .status()
+    let out = Command::new(cargo)
+        .args([
+            "build",
+            "-q",
+            "-p",
+            "onyx-store",
+            "--example",
+            "writer",
+            "--message-format=json",
+        ])
+        .stderr(Stdio::inherit())
+        .output()
         .unwrap();
-    assert!(status.success());
-    let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(
-        || std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target"),
-        Into::into,
-    );
-    target.join("debug/examples/writer")
+    assert!(out.status.success());
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|v| v["reason"] == "compiler-artifact" && v["target"]["name"] == "writer")
+        .find_map(|v| v["executable"].as_str().map(std::path::PathBuf::from))
+        .expect("cargo reported no writer executable")
 }
 
 #[test]
@@ -57,6 +67,12 @@ fn kill_minus_nine_never_loses_last_good_state() {
             ),
             "round {round}: {:?}",
             loaded.outcome
+        );
+        assert!(
+            loaded.tree.items.iter().any(|i| i
+                .url()
+                .is_some_and(|u| u.as_str() == "https://example.com/")),
+            "round {round}: the first saved tab is gone"
         );
         let spaces: HashSet<_> = loaded.tree.spaces.iter().map(|s| s.id).collect();
         for item in &loaded.tree.items {

@@ -53,6 +53,8 @@ struct Shared {
     writes: AtomicUsize,
     read_only: AtomicBool,
     last_error: Mutex<Option<String>>,
+    /// Ids last written to `structure.json`, to bridge items that leave the synced scope.
+    written_synced: Mutex<Option<HashSet<Uuid>>>,
 }
 
 pub struct TabStore {
@@ -74,6 +76,7 @@ impl TabStore {
             writes: AtomicUsize::new(0),
             read_only: AtomicBool::new(false),
             last_error: Mutex::new(None),
+            written_synced: Mutex::new(None),
         });
         let worker = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
@@ -154,6 +157,11 @@ impl TabStore {
         p.snapshot = Some((tree.clone(), device.clone()));
         p.due = Some(Instant::now() + COALESCE);
         self.shared.wake.notify_all();
+        drop(p);
+        if lock(&self.thread).is_none() {
+            // No worker (spawn failed): write now rather than queue forever.
+            self.shared.write_pending();
+        }
     }
 
     /// Writes any queued save now.
@@ -250,14 +258,53 @@ impl Shared {
             state: device.clone(),
         };
         let to_io = |e: serde_json::Error| std::io::Error::other(e);
-        atomic::write(
-            &self.dir.join("structure.json"),
-            &serde_json::to_vec(&structure).map_err(to_io)?,
-        )?;
-        atomic::write(
-            &self.dir.join("device.json"),
-            &serde_json::to_vec(&device_file).map_err(to_io)?,
-        )
+        let structure_path = self.dir.join("structure.json");
+        let mut previous = lock(&self.written_synced);
+        let previous_ids = previous.take().unwrap_or_else(|| {
+            fs::read(&structure_path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<StructureFile>(&b).ok())
+                .map_or_else(HashSet::new, |f| f.items.iter().map(|i| i.id).collect())
+        });
+        let synced_ids: HashSet<Uuid> = structure.items.iter().map(|i| i.id).collect();
+        // Destination first: items leaving the synced scope stay in structure.json until
+        // device.json holds them, so a crash between the two writes leaves a duplicate (load
+        // keeps the synced copy), never a loss.
+        let leaving: Vec<Item> = device_file
+            .items
+            .iter()
+            .filter(|i| previous_ids.contains(&i.id) && !synced_ids.contains(&i.id))
+            .cloned()
+            .collect();
+        let bridge = StructureFile {
+            items: structure
+                .items
+                .iter()
+                .cloned()
+                .chain(leaving.iter().cloned())
+                .collect(),
+            ..structure.clone()
+        };
+        let result = (|| {
+            atomic::write(
+                &structure_path,
+                &serde_json::to_vec(&bridge).map_err(to_io)?,
+            )?;
+            atomic::write(
+                &self.dir.join("device.json"),
+                &serde_json::to_vec(&device_file).map_err(to_io)?,
+            )?;
+            if !leaving.is_empty() {
+                atomic::write(
+                    &structure_path,
+                    &serde_json::to_vec(&structure).map_err(to_io)?,
+                )?;
+            }
+            Ok(())
+        })();
+        // After a failure the disk state is unknown, so re-read it on the next write.
+        *previous = result.is_ok().then_some(synced_ids);
+        result
     }
 }
 
@@ -494,6 +541,21 @@ mod tests {
         }
         std::thread::sleep(Duration::from_millis(1000));
         assert_eq!(s.writes(), 1);
+    }
+
+    #[test]
+    fn tab_moved_out_of_pinned_survives_a_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        let mut tree = tree_with(1);
+        let space_id = tree.spaces[0].id;
+        tree.items[1].parent = Parent::Pinned { space_id };
+        save_now(&s, &tree);
+        tree.items[1].parent = Parent::Tabs { space_id };
+        save_now(&s, &tree);
+        let loaded = store(&dir).load(0.0);
+        assert!(loaded.tree.items.iter().any(|i| i.id == tree.items[1].id));
+        assert_eq!(loaded.tree.items.len(), tree.items.len());
     }
 
     #[cfg(unix)]
