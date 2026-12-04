@@ -59,3 +59,12 @@ ok removed both test stores
 - The registry stored the raw `__MSG_extName__`; fixed right after by reading the default locale's messages.
 
 **Decision:** keep one controller per store. Bitwarden needs nothing beyond the granted permissions and the shim.
+
+## 6. Self-signed certificate override: PASS
+
+Run as `crates/onyx-engine-webkit/tests/challenge.rs` (macOS 27, 2026-12-05): `openssl s_server -HTTP` with a throwaway self-signed certificate for `localhost`.
+
+- With default handling, the provisional navigation fails with `NSURLErrorDomain` `-1202` (`NSURLErrorServerCertificateUntrusted`); the failing URL is in `NSURLErrorFailingURLErrorKey`. Onyx turns it into `PageEvent::CertificateError { kind: Untrusted }`.
+- `webView:didReceiveAuthenticationChallenge:` receives a `WKNSURLAuthenticationChallenge` that forwards `protectionSpace`; objc2's debug message check can't find it on the class, so `challenge.rs` sends that one message raw.
+- Answering `UseCredential` with `+[NSURLCredential credentialForTrust:]` of the space's own `serverTrust` lets the page load. Another port on the same host still fails (the exception is per host and port).
+- HSTS: a `Strict-Transport-Security` header served over the overridden connection reaches `decidePolicyForNavigationResponse:` and the host notes it, and WebKit did not refuse a later override for `localhost`. So WebKit itself does not block the override on HSTS hosts here; Onyx's `HstsSet` / `can_bypass` rule is the gate (no proceed button). Noting a header from an overridden connection only makes Onyx stricter.

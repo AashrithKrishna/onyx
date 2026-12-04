@@ -3,21 +3,29 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::ptr::NonNull;
 use std::rc::Rc;
 
+use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
-    NSError, NSString, NSURL, NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey,
+    NSError, NSString, NSURL, NSURLAuthenticationChallenge, NSURLCredential, NSURLErrorCancelled,
+    NSURLErrorDomain, NSURLErrorFailingURLErrorKey, NSURLSessionAuthChallengeDisposition,
     ns_string,
 };
 use objc2_web_kit::{
-    WKNavigation, WKNavigationAction, WKNavigationDelegate, WKScriptMessage,
-    WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKWebView,
-    WKWebViewConfiguration, WKWindowFeatures,
+    WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler,
+    WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
+    WKWebpagePreferences, WKWindowFeatures,
 };
-use onyx_engine::PageEvent;
+use onyx_engine::{PageEvent, PageHost};
+
+use crate::blocking::RuleLists;
+use crate::{challenge, download, policy, ui_delegate};
 
 pub(crate) type Sink = Rc<dyn Fn(PageEvent)>;
 
@@ -27,6 +35,10 @@ pub(crate) const OBSERVED_KEYS: [&str; 4] = ["URL", "title", "canGoBack", "canGo
 #[derive(Default)]
 pub(crate) struct Ivars {
     sink: RefCell<Option<Sink>>,
+    host: RefCell<Option<Rc<dyn PageHost>>>,
+    rule_lists: RefCell<Option<Rc<RuleLists>>>,
+    /// The URL whose certificate was last refused, for `reload_after_exception`.
+    cert_failed: RefCell<Option<url::Url>>,
 }
 
 define_class!(
@@ -67,6 +79,47 @@ define_class!(
         ) {
             self.fail(web_view, error);
         }
+
+        #[unsafe(method(webView:decidePolicyForNavigationAction:preferences:decisionHandler:))]
+        fn decide_action(
+            &self,
+            web_view: &WKWebView,
+            action: &WKNavigationAction,
+            prefs: &WKWebpagePreferences,
+            handler: &DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
+        ) {
+            policy::action(self, web_view, action, prefs, handler);
+        }
+
+        #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+        fn decide_response(
+            &self,
+            _web_view: &WKWebView,
+            response: &WKNavigationResponse,
+            handler: &DynBlock<dyn Fn(WKNavigationResponsePolicy)>,
+        ) {
+            policy::response(self, response, handler);
+        }
+
+        #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+        fn challenge(
+            &self,
+            _web_view: &WKWebView,
+            challenge: &NSURLAuthenticationChallenge,
+            handler: &DynBlock<dyn Fn(NSURLSessionAuthChallengeDisposition, *mut NSURLCredential)>,
+        ) {
+            challenge::handle(self, challenge, handler);
+        }
+
+        #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
+        fn action_download(&self, _web_view: &WKWebView, _action: &WKNavigationAction, d: &WKDownload) {
+            download::attach(self, d);
+        }
+
+        #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
+        fn response_download(&self, _web_view: &WKWebView, _r: &WKNavigationResponse, d: &WKDownload) {
+            download::attach(self, d);
+        }
     }
 
     // SAFETY: the method signature matches WKScriptMessageHandler.
@@ -105,6 +158,18 @@ define_class!(
                 self.emit(PageEvent::OpenRequested { url });
             }
             std::ptr::null_mut()
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media_capture(
+            &self,
+            web_view: &WKWebView,
+            origin: &WKSecurityOrigin,
+            frame: &WKFrameInfo,
+            kind: WKMediaCaptureType,
+            handler: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            ui_delegate::media_capture(self, web_view, origin, frame, kind, handler);
         }
     }
 
@@ -153,6 +218,26 @@ impl NavigationDelegate {
         *self.ivars().sink.borrow_mut() = Some(sink);
     }
 
+    pub(crate) fn set_host(&self, host: Rc<dyn PageHost>) {
+        *self.ivars().host.borrow_mut() = Some(host);
+    }
+
+    pub(crate) fn host(&self) -> Option<Rc<dyn PageHost>> {
+        self.ivars().host.borrow().clone()
+    }
+
+    pub(crate) fn set_rule_lists(&self, lists: Rc<RuleLists>) {
+        *self.ivars().rule_lists.borrow_mut() = Some(lists);
+    }
+
+    pub(crate) fn rule_lists(&self) -> Option<Rc<RuleLists>> {
+        self.ivars().rule_lists.borrow().clone()
+    }
+
+    pub(crate) fn take_cert_failed(&self) -> Option<url::Url> {
+        self.ivars().cert_failed.borrow_mut().take()
+    }
+
     pub(crate) fn emit(&self, event: PageEvent) {
         // Clone out first so the sink may call back into the page.
         let sink = self.ivars().sink.borrow().clone();
@@ -178,6 +263,11 @@ impl NavigationDelegate {
             .and_then(|u| to_url(&u))
             // SAFETY: property getter on a live WKWebView on the main thread.
             .or_else(|| unsafe { web_view.URL() }.and_then(|u| to_url(&u)));
+        if let (Some(kind), Some(url)) = (challenge::classify(error), url.clone()) {
+            *self.ivars().cert_failed.borrow_mut() = Some(url.clone());
+            self.emit(PageEvent::CertificateError { url, kind });
+            return;
+        }
         let reason = error.localizedDescription().to_string();
         self.emit(PageEvent::LoadFailed { url, reason });
     }

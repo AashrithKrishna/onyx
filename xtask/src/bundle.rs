@@ -66,7 +66,15 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
 
     // Ad-hoc signature with hardened runtime; a stable self-signed identity replaces this in step 14.
     let signed = Command::new("codesign")
-        .args(["-s", "-", "--force", "--options", "runtime"])
+        .args([
+            "-s",
+            "-",
+            "--force",
+            "--options",
+            "runtime",
+            "--entitlements",
+        ])
+        .arg(root.join("crates/onyx-app-mac/resources/Onyx.entitlements"))
         .arg(&app)
         .status()
         .context("running codesign")?;

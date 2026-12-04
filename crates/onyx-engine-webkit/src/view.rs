@@ -17,7 +17,9 @@ use objc2_web_kit::{
     WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
     WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
-use onyx_engine::{PageEvent, PageView};
+use onyx_engine::{PageEvent, PageHost, PageView};
+
+use crate::blocking::RuleLists;
 
 use crate::delegate::{NavigationDelegate, OBSERVED_KEYS, to_url};
 use crate::{image, private, script};
@@ -205,6 +207,24 @@ impl WebKitPage {
         }
     }
 
+    /// Puts this page under `lists`: they apply to every navigation it makes.
+    pub fn use_rule_lists(&self, lists: Rc<RuleLists>) {
+        self.delegate.set_rule_lists(lists);
+    }
+
+    /// Loads the address whose certificate was refused again, after the host allowed it.
+    pub fn reload_after_exception(&self) {
+        if let Some(url) = self.delegate.take_cert_failed() {
+            self.load(&url);
+        }
+    }
+
+    /// Whether WebKit's fraudulent-site warning (Safe Browsing) is on. It always is.
+    pub fn safe_browsing_enabled(&self) -> bool {
+        // SAFETY: getter on the page's own preferences, on the main thread.
+        unsafe { self.prefs.isFraudulentWebsiteWarningEnabled() }
+    }
+
     pub fn web_process_id(&self) -> Option<i32> {
         private::web_process_identifier(&self.view)
     }
@@ -246,6 +266,10 @@ impl PageView for WebKitPage {
 
     fn set_event_sink(&self, sink: Box<dyn Fn(PageEvent)>) {
         self.delegate.set_sink(Rc::from(sink));
+    }
+
+    fn set_host(&self, host: Rc<dyn PageHost>) {
+        self.delegate.set_host(host);
     }
 
     fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {

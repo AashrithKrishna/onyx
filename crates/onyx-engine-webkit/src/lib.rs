@@ -1,13 +1,19 @@
 //! WKWebView adapter for the `onyx-engine` `PageView` trait.
 #![cfg(target_os = "macos")]
 
+pub mod blocking;
+mod challenge;
 mod delegate;
+mod download;
 pub mod image;
 pub mod memory;
+mod policy;
 pub mod private;
 mod script;
 mod stores;
+mod ui_delegate;
 mod view;
 
+pub use blocking::RuleLists;
 pub use stores::{DataStores, StoreChoice};
 pub use view::{InactivePolicy, Media, WebKitPage};

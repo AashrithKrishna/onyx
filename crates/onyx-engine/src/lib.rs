@@ -7,8 +7,6 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// Something a page reports to its host.
-// TODO(step 7, Task 9/13): add `CertificateError { url, kind: CertErrorKind }` together with the
-// onyx-app-mac arm that handles it (the window code is off limits until step 3 merges).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageEvent {
     UrlChanged(url::Url),
@@ -30,6 +28,11 @@ pub enum PageEvent {
     /// A link with `target=_blank` or `window.open` asked for a new tab. The host opens it.
     OpenRequested {
         url: url::Url,
+    },
+    /// The server's certificate was refused. The host shows its interstitial instead of the page.
+    CertificateError {
+        url: url::Url,
+        kind: CertErrorKind,
     },
 }
 

@@ -1,9 +1,10 @@
 //! The only place private WebKit selectors are called. Each call is guarded
 //! by `respondsToSelector:` and is a no-op (or `None`) when the selector is missing.
 
-use objc2::runtime::NSObjectProtocol;
+use objc2::runtime::{NSObject, NSObjectProtocol};
 use objc2::{msg_send, sel};
-use objc2_web_kit::WKWebView;
+use objc2_web_kit::{WKWebView, WKWebpagePreferences};
+use onyx_engine::Autoplay;
 
 /// Starts the first web content process early so the first load is faster.
 pub fn warm_initial_process(view: &WKWebView) {
@@ -48,4 +49,53 @@ pub fn is_capturing_display(view: &WKWebView) -> Option<bool> {
     // returns an NSInteger enum where 0 means none.
     let state: isize = unsafe { msg_send![view, _displayCaptureState] };
     Some(state != 0)
+}
+
+/// `_WKWebsiteAutoplayPolicy`: 0 default, 2 allow without sound, 3 deny.
+fn autoplay_value(policy: Autoplay) -> isize {
+    match policy {
+        Autoplay::AllowAll => 0,
+        Autoplay::StopMediaWithSound => 2,
+        Autoplay::Never => 3,
+    }
+}
+
+/// Sets a navigation's autoplay policy; a no-op where WebKit lacks the selector.
+pub fn set_autoplay_policy(prefs: &WKWebpagePreferences, policy: Autoplay) {
+    send_autoplay(prefs, autoplay_value(policy));
+}
+
+/// The autoplay value set on `prefs`, where WebKit has the getter.
+pub fn autoplay_policy(prefs: &WKWebpagePreferences) -> Option<isize> {
+    if !prefs.respondsToSelector(sel!(_autoplayPolicy)) {
+        return None;
+    }
+    // SAFETY: guarded by respondsToSelector; `_autoplayPolicy` takes no arguments and returns
+    // an NSInteger enum.
+    Some(unsafe { msg_send![prefs, _autoplayPolicy] })
+}
+
+fn send_autoplay(obj: &NSObject, value: isize) {
+    if obj.respondsToSelector(sel!(_setAutoplayPolicy:)) {
+        // SAFETY: guarded by respondsToSelector; `_setAutoplayPolicy:` takes an NSInteger enum
+        // and returns void.
+        let () = unsafe { msg_send![obj, _setAutoplayPolicy: value] };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autoplay_policy_values() {
+        assert_eq!(autoplay_value(Autoplay::AllowAll), 0);
+        assert_eq!(autoplay_value(Autoplay::StopMediaWithSound), 2);
+        assert_eq!(autoplay_value(Autoplay::Never), 3);
+    }
+
+    #[test]
+    fn missing_selector_is_a_no_op() {
+        send_autoplay(&NSObject::new(), 3);
+    }
 }
