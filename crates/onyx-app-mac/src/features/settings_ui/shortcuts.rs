@@ -60,6 +60,10 @@ pub fn label(a: Action) -> &'static str {
         NewSpace => "New space",
         NewPrivateWindow => "New private window",
         ToggleLibrary => "Show or hide the Library",
+        NewWindow => "New window",
+        NewUnsyncedWindow => "New unsynced window",
+        NewLittleWindow => "New Little window",
+        PromoteLittleWindow => "Promote to tab",
     }
 }
 

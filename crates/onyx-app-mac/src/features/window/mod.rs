@@ -5,6 +5,7 @@
 
 mod actions;
 mod address;
+pub(crate) mod handoff;
 pub(crate) mod look;
 pub(crate) mod theme_look;
 
@@ -44,7 +45,7 @@ use crate::features::favicons::Favicons;
 use crate::features::hover_preview::Preview;
 use crate::features::page_area::pages::Pages;
 use crate::features::sidebar::Sidebar;
-use crate::features::{FEATURES, toasts};
+use crate::features::{FEATURES, WindowEvent, toasts};
 use theme_look::Tone;
 
 pub(crate) const SEARCH_TEMPLATE: &str = "https://www.google.com/search?q={q}";
@@ -61,6 +62,10 @@ pub enum WindowKind {
     Normal,
     Private(u64),
 }
+
+/// Whether a window shares its tab list with the others (see `little_window::sync`).
+/// Private windows are `Private`; a normal window is `Synced` unless opened unsynced.
+pub use onyx_browser::windows::WindowKind as SyncKind;
 
 /// Whether a window's tabs, snapshots, favicons and history may touch the disk.
 pub fn persists(kind: WindowKind) -> bool {
@@ -87,6 +92,8 @@ pub fn browser() -> Option<Rc<Browser>> {
         .cloned()
 }
 
+pub use crate::features::shell::open_window;
+
 /// The normal window: URLs from the system, favicons and the save check go here.
 pub fn normal() -> Option<Rc<Browser>> {
     windows().into_iter().find(|b| b.kind == WindowKind::Normal)
@@ -106,12 +113,14 @@ pub struct Launch {
     pub favicons: Favicons,
     pub preview_delay_ms: u64,
     pub kind: WindowKind,
+    pub sync: SyncKind,
 }
 
 pub struct Browser {
     /// This window's number, for callbacks that must come back to it (see [`find`]).
     pub(crate) id: u64,
     pub(crate) kind: WindowKind,
+    pub(crate) sync: SyncKind,
     pub(crate) cx: Rc<AppContext>,
     pub(crate) window: Retained<NSWindow>,
     pub(crate) pages: RefCell<Pages>,
@@ -161,6 +170,7 @@ impl Browser {
             favicons,
             preview_delay_ms,
             kind,
+            sync,
         } = launch;
         let actions = Actions::new(mtm);
         let target: &AnyObject = &actions;
@@ -374,7 +384,7 @@ impl Browser {
             window: window.clone(),
             content: content.clone(),
         });
-        if persists(kind) {
+        if persists(kind) && sync == SyncKind::Synced {
             set_context(cx.clone());
         }
 
@@ -384,6 +394,7 @@ impl Browser {
                 n.get()
             }),
             kind,
+            sync,
             cx,
             window,
             pages: RefCell::new(Pages::new(cache, rules)),
@@ -415,6 +426,7 @@ impl Browser {
         });
         BROWSERS.with(|b| b.borrow_mut().push(this.clone()));
         this.install_features();
+        this.send_window_event(WindowEvent::Opened);
 
         // Listeners run inside controller calls; defer so handlers can borrow the controller.
         let me = this.id;
@@ -430,7 +442,7 @@ impl Browser {
             }));
         this.reload_sidebar();
         // First frame: the snapshot only; the web view comes on the next runloop turn.
-        this.show_selected(true);
+        this.show_selected_gated(true);
         if persists(kind) {
             toasts::schedule_save_check();
         }
@@ -469,9 +481,25 @@ impl Browser {
         }
     }
 
-    /// A private window closed: its pages, its tab tree and its data store go.
+    pub(crate) fn send_window_event(&self, event: WindowEvent) {
+        for f in FEATURES {
+            f.on_window_event(&self.cx, event);
+        }
+    }
+
+    /// A window closed. A private window's pages, tab tree and data store go. A normal window
+    /// goes from the list only when another normal window remains (the last one stays, as it
+    /// always has, so URLs sent to a closed Onyx still have somewhere to land).
     pub(crate) fn closed(&self) {
+        self.send_window_event(WindowEvent::WillClose);
         if persists(self.kind) {
+            let others = windows()
+                .iter()
+                .any(|w| persists(w.kind) && !std::ptr::eq(&**w, self));
+            if others {
+                self.flush_pages();
+                BROWSERS.with(|b| b.borrow_mut().retain(|w| !std::ptr::eq(&**w, self)));
+            }
             return;
         }
         for id in self.pages.borrow().ids() {
@@ -485,6 +513,11 @@ impl Browser {
         BROWSERS.with(|b| b.borrow_mut().retain(|w| !std::ptr::eq(&**w, self)));
     }
 
+    /// Saves every awake page's history (a window is going while the app keeps running).
+    fn flush_pages(&self) {
+        self.pages.borrow().save_all_states();
+    }
+
     pub fn actions(&self) -> &Actions {
         &self.actions
     }
@@ -495,7 +528,21 @@ impl Browser {
 
     /// Opens URLs from the system or a forwarding launch, each in a new tab.
     pub fn open_urls(&self, urls: &[String]) {
+        // Web links go to the features first (the Little window takes them if the user chose
+        // that); the rest, and any a feature leaves, open as tabs.
+        let web: Vec<Url> = urls
+            .iter()
+            .filter_map(|s| Url::parse(s).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https"))
+            .collect();
+        let taken = !web.is_empty() && FEATURES.iter().any(|f| f.on_external_urls(&self.cx, &web));
+        if taken && web.len() == urls.len() {
+            return; // a panel took them all: leave the main window where it is
+        }
         for s in urls {
+            if taken && Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
+                continue;
+            }
             if Url::parse(s).is_ok_and(|u| u.scheme() == "onyx") {
                 // Declared so the OS routes it here; commands arrive with the command bar.
                 eprintln!("onyx: ignoring command URL {s}");
@@ -539,7 +586,7 @@ impl Browser {
             }
             Event::SelectionChanged(_) => {
                 self.reload_sidebar();
-                self.show_selected(false);
+                self.show_selected_gated(false);
             }
             // The save check hides the banner again once a write succeeds.
             Event::SaveFailed(e) => {
@@ -555,7 +602,7 @@ impl Browser {
                     page.ns_view().removeFromSuperview();
                 }
                 if shown {
-                    self.show_selected(false);
+                    self.show_selected_gated(false);
                 }
             }
             Event::LastTabClosed(space) => {
