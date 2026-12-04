@@ -1,6 +1,7 @@
 //! NSApplication subclass, app delegate and main menu.
 
 use std::cell::RefCell;
+use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -12,8 +13,12 @@ use objc2_app_kit::{
     NSEventModifierFlags, NSMenu, NSMenuItem,
 };
 use objc2_foundation::{NSArray, NSNotification, NSString, NSURL};
+use onyx_browser::import_nook::{import_if_first_launch, nook_tabs_dir};
+use onyx_browser::{Controller, ImportResult};
 use onyx_core::shortcuts::{Action, Registry};
+use onyx_core::swift_codable::now;
 use onyx_settings::Registry as Settings;
+use onyx_store::tabs::TabStore;
 
 use crate::single_instance::{Forwarder, Listener};
 use crate::window::{Actions, Browser, Typography, browser};
@@ -79,6 +84,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(applicationWillTerminate:))]
+        fn will_terminate(&self, _notification: &NSNotification) {
+            if let Some(b) = browser() {
+                b.flush();
+            }
+        }
+
         #[unsafe(method(applicationShouldTerminateAfterLastWindowClosed:))]
         fn should_terminate_after_last_window_closed(&self, _sender: &NSApplication) -> bool {
             true
@@ -114,7 +126,25 @@ impl AppDelegate {
             }
             Some(Mode::Primary(listener)) => {
                 let mut settings = Settings::default();
-                let browser = Browser::open(mtm, Typography::from_settings(&mut settings));
+                let tabs_dir = crate::data_dir().join("Tabs");
+                let imported = import_if_first_launch(&tabs_dir, &nook_tabs_dir());
+                let controller = Controller::new(TabStore::open(tabs_dir), now());
+                let browser = Browser::open(
+                    mtm,
+                    Typography::from_settings(&mut settings),
+                    Rc::new(RefCell::new(controller)),
+                );
+                match imported {
+                    ImportResult::Imported { spaces, items, .. } => browser.toast(&format!(
+                        "Brought over {} and {} from Nook",
+                        count(spaces, "space"),
+                        count(items, "tab")
+                    )),
+                    ImportResult::Unreadable(e) => {
+                        eprintln!("onyx: couldn't read Nook's tabs: {e}")
+                    }
+                    ImportResult::AlreadyHaveData | ImportResult::NookNotFound => {}
+                }
                 NSApplication::sharedApplication(mtm)
                     .setMainMenu(Some(&main_menu(mtm, browser.actions())));
                 if let Some(listener) = listener {
@@ -125,6 +155,15 @@ impl AppDelegate {
             }
             None => {}
         }
+    }
+}
+
+/// "1 tab", "3 tabs".
+fn count(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
     }
 }
 
@@ -166,32 +205,41 @@ fn main_menu(mtm: MainThreadMarker, actions: &Actions) -> Retained<NSMenu> {
     );
 
     let edit = submenu(mtm, &bar, "Edit");
-    for (title, action, key) in [
-        ("Undo", sel!(undo:), "z"),
-        ("Redo", sel!(redo:), "Z"),
-        ("Cut", sel!(cut:), "x"),
-        ("Copy", sel!(copy:), "c"),
-        ("Paste", sel!(paste:), "v"),
-        ("Select all", sel!(selectAll:), "a"),
-    ] {
-        add(mtm, &edit, title, Some(action), key, None);
-    }
-
     let navigate = submenu(mtm, &bar, "Navigate");
     for (action, binding) in Registry::defaults().bindings() {
-        let (title, selector, target) = match action {
-            Action::FocusAddress => ("Open location", Some(sel!(focusAddress:)), Some(actions)),
-            Action::Back => ("Back", Some(sel!(goBack:)), Some(actions)),
-            Action::Forward => ("Forward", Some(sel!(goForward:)), Some(actions)),
-            Action::Reload => ("Reload page", Some(sel!(reload:)), Some(actions)),
-            Action::NewTab => ("New tab", None, None), // tabs arrive in a later step
-            Action::CloseWindow => ("Close window", Some(sel!(performClose:)), None),
+        let (menu, title, selector, target) = match action {
+            Action::FocusAddress => (
+                &navigate,
+                "Open location",
+                sel!(focusAddress:),
+                Some(actions),
+            ),
+            Action::Back => (&navigate, "Back", sel!(goBack:), Some(actions)),
+            Action::Forward => (&navigate, "Forward", sel!(goForward:), Some(actions)),
+            Action::Reload => (&navigate, "Reload page", sel!(reload:), Some(actions)),
+            Action::NewTab => (&navigate, "New tab", sel!(newTab:), Some(actions)),
+            Action::CloseTab => (&navigate, "Close tab", sel!(closeTab:), Some(actions)),
+            Action::ReopenClosed => (
+                &navigate,
+                "Reopen closed tab",
+                sel!(reopenClosed:),
+                Some(actions),
+            ),
+            Action::Undo => (&edit, "Undo", sel!(undoTabs:), Some(actions)),
+            Action::Redo => (&edit, "Redo", sel!(redoTabs:), Some(actions)),
+            Action::ToggleSidebar => (
+                &navigate,
+                "Show or hide sidebar",
+                sel!(toggleSidebar:),
+                Some(actions),
+            ),
+            Action::CloseWindow => (&navigate, "Close window", sel!(performClose:), None),
         };
         let item = add(
             mtm,
-            &navigate,
+            menu,
             title,
-            selector,
+            Some(selector),
             &binding.key.to_string(),
             target,
         );
@@ -208,6 +256,15 @@ fn main_menu(mtm: MainThreadMarker, actions: &Actions) -> Retained<NSMenu> {
         }
         item.setKeyEquivalentModifierMask(mask);
     }
+    for (title, action, key) in [
+        ("Cut", sel!(cut:), "x"),
+        ("Copy", sel!(copy:), "c"),
+        ("Paste", sel!(paste:), "v"),
+        ("Select all", sel!(selectAll:), "a"),
+    ] {
+        add(mtm, &edit, title, Some(action), key, None);
+    }
+
     bar
 }
 

@@ -6,6 +6,11 @@ pub enum Action {
     Forward,
     Reload,
     NewTab,
+    CloseTab,
+    ReopenClosed,
+    Undo,
+    Redo,
+    ToggleSidebar,
     CloseWindow,
 }
 
@@ -28,6 +33,20 @@ impl Binding {
             shift: false,
         }
     }
+
+    pub const fn cmd_shift(key: char) -> Self {
+        Binding {
+            shift: true,
+            ..Binding::cmd(key)
+        }
+    }
+
+    pub const fn cmd_opt(key: char) -> Self {
+        Binding {
+            opt: true,
+            ..Binding::cmd(key)
+        }
+    }
 }
 
 pub struct Registry {
@@ -43,8 +62,13 @@ impl Registry {
                 (Back, Binding::cmd('[')),
                 (Forward, Binding::cmd(']')),
                 (Reload, Binding::cmd('r')),
-                (NewTab, Binding::cmd('t')), // no-op in step 1
-                (CloseWindow, Binding::cmd('w')),
+                (NewTab, Binding::cmd('t')),
+                (CloseTab, Binding::cmd('w')),
+                (ReopenClosed, Binding::cmd_shift('t')),
+                (Undo, Binding::cmd('z')),
+                (Redo, Binding::cmd_shift('z')),
+                (ToggleSidebar, Binding::cmd_opt('s')),
+                (CloseWindow, Binding::cmd_shift('w')),
             ],
         }
     }
@@ -82,6 +106,17 @@ mod tests {
     #[test]
     fn defaults_have_no_conflicts() {
         assert!(Registry::defaults().conflicts().is_empty());
+    }
+
+    #[test]
+    fn defaults_cover_tab_actions() {
+        use Action::*;
+        let r = Registry::defaults();
+        let bound = |a| r.bindings().iter().any(|(b, _)| *b == a);
+        for a in [NewTab, CloseTab, ReopenClosed, Undo, Redo, ToggleSidebar] {
+            assert!(bound(a), "{a:?} has no default binding");
+        }
+        assert!(r.conflicts().is_empty());
     }
 
     #[test]

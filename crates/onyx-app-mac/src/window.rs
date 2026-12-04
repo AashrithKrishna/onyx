@@ -1,28 +1,36 @@
-//! The browser window: toolbar, address field, web view and error panel.
+//! The browser window: toolbar, address field, sidebar, web view and error panel.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSBezelStyle, NSButton,
     NSColor, NSFont, NSFontAttributeName, NSFontManager, NSFontTraitMask, NSImage,
-    NSLayoutAttribute, NSLayoutConstraintOrientation, NSStackView, NSStackViewGravity, NSTextField,
-    NSToolbar, NSToolbarDelegate, NSToolbarItem, NSToolbarItemIdentifier,
-    NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
-    NSWindowToolbarStyle,
+    NSLayoutAttribute, NSLayoutConstraintOrientation, NSSplitViewController, NSSplitViewItem,
+    NSStackView, NSStackViewGravity, NSTextField, NSToolbar, NSToolbarDelegate, NSToolbarItem,
+    NSToolbarItemIdentifier, NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWindow,
+    NSWindowStyleMask, NSWindowTitleVisibility, NSWindowToolbarStyle,
 };
 use objc2_foundation::{
     NSArray, NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSPoint,
     NSRect, NSSize, NSString, ns_string,
 };
+use onyx_browser::{Controller, Event};
+use onyx_core::model::SidebarSection;
 use onyx_core::url_input::{Navigation, RefusalReason, display, interpret};
 use onyx_engine::{PageEvent, PageView};
 use onyx_engine_webkit::{WebKitPage, private};
 use onyx_settings::Registry as Settings;
 use url::Url;
+use uuid::Uuid;
+
+use crate::sidebar::Sidebar;
 
 const SEARCH_TEMPLATE: &str = "https://www.google.com/search?q={q}";
 const FIELD_SIZE: f64 = 13.0;
@@ -82,14 +90,28 @@ pub struct Browser {
     notice: Retained<NSTextField>,
     error: Retained<NSStackView>,
     error_reason: Retained<NSTextField>,
+    banner: Retained<NSTextField>,
+    toast: Retained<NSTextField>,
+    split: Retained<NSSplitViewController>,
+    sidebar: Sidebar,
+    controller: Rc<RefCell<Controller>>,
     typography: Typography,
     current: RefCell<Option<Url>>,
+    title: RefCell<String>,
+    /// The tab whose page the web view shows.
+    shown: Cell<Option<Uuid>>,
+    /// Cmd-T was pressed: the next address entered opens a new tab.
+    new_tab: Cell<bool>,
     failed: RefCell<Option<Url>>,
     warmed: Cell<bool>,
 }
 
 impl Browser {
-    pub fn open(mtm: MainThreadMarker, typography: Typography) -> Rc<Browser> {
+    pub fn open(
+        mtm: MainThreadMarker,
+        typography: Typography,
+        controller: Rc<RefCell<Controller>>,
+    ) -> Rc<Browser> {
         let actions = Actions::new(mtm);
         let target: &AnyObject = &actions;
         let button = |symbol: &NSString, label: &NSString, action| {
@@ -197,6 +219,53 @@ impl Browser {
         notice.setHidden(true);
         content.addSubview(&notice);
 
+        let banner = NSTextField::labelWithString(
+            ns_string!(
+                "Couldn't save your tabs. Changes are kept in memory until saving works again."
+            ),
+            mtm,
+        );
+        banner.setFont(Some(&typography.font(13.0, false)));
+        banner.setDrawsBackground(true);
+        banner.setBackgroundColor(Some(&NSColor::systemYellowColor()));
+        banner.setTextColor(Some(&NSColor::blackColor()));
+        banner.setFrame(NSRect::new(
+            NSPoint::new(0.0, 800.0 - 20.0),
+            NSSize::new(1280.0, 20.0),
+        ));
+        banner.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewMinYMargin,
+        );
+        banner.setHidden(true);
+        content.addSubview(&banner);
+
+        let toast = NSTextField::labelWithString(ns_string!(""), mtm);
+        toast.setFont(Some(&typography.font(13.0, false)));
+        toast.setDrawsBackground(true);
+        toast.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
+        toast.setFrame(NSRect::new(
+            NSPoint::new(12.0, 12.0),
+            NSSize::new(480.0, 20.0),
+        ));
+        toast.setHidden(true);
+        content.addSubview(&toast);
+
+        let sidebar = Sidebar::new(mtm, controller.clone(), &typography);
+        let pane = |view: &NSView| {
+            let vc = NSViewController::new(mtm);
+            vc.setView(view);
+            vc
+        };
+        let side = NSSplitViewItem::sidebarWithViewController(&pane(&sidebar.view()));
+        side.setMinimumThickness(200.0);
+        side.setMaximumThickness(420.0);
+        side.setCanCollapse(true);
+        let split = NSSplitViewController::new(mtm);
+        split.addSplitViewItem(&side);
+        split.addSplitViewItem(&NSSplitViewItem::splitViewItemWithViewController(&pane(
+            &content,
+        )));
+
         // SAFETY: standard NSWindow initialiser on the main thread.
         let window = unsafe {
             NSWindow::initWithContentRect_styleMask_backing_defer(
@@ -215,7 +284,9 @@ impl Browser {
         window.setTitle(ns_string!("Onyx"));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setToolbarStyle(NSWindowToolbarStyle::Unified);
-        window.setContentView(Some(&content));
+        window.setContentViewController(Some(&split));
+        window.setContentSize(frame.size);
+        split.splitView().setPosition_ofDividerAtIndex(260.0, 0);
         window.center();
 
         let this = Rc::new(Browser {
@@ -229,8 +300,16 @@ impl Browser {
             notice,
             error,
             error_reason,
+            banner,
+            toast,
+            split,
+            sidebar,
+            controller,
             typography,
             current: RefCell::new(None),
+            title: RefCell::new(String::new()),
+            shown: Cell::new(None),
+            new_tab: Cell::new(false),
             failed: RefCell::new(None),
             warmed: Cell::new(false),
         });
@@ -241,6 +320,19 @@ impl Browser {
                 b.handle(event);
             }
         }));
+
+        // Listeners run inside controller calls; defer so handlers can borrow the controller.
+        this.controller.borrow_mut().subscribe(Box::new(|event| {
+            let event = event.clone();
+            DispatchQueue::main().exec_async(move || {
+                if let Some(b) = browser() {
+                    b.on_controller(event);
+                }
+            });
+        }));
+        this.sidebar.reload();
+        this.show_selected();
+        schedule_save_check();
 
         // The toolbar asks `Actions` for its items, which reads BROWSER, so it is attached last.
         let toolbar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm), ns_string!("onyx.main"));
@@ -255,9 +347,8 @@ impl Browser {
         &self.actions
     }
 
-    /// Opens URLs from the system or a forwarding launch. Only one page exists, so the last wins.
+    /// Opens URLs from the system or a forwarding launch, each in a new tab.
     pub fn open_urls(&self, urls: &[String]) {
-        let mut target = None;
         for s in urls {
             if Url::parse(s).is_ok_and(|u| u.scheme() == "onyx") {
                 // Declared so the OS routes it here; commands arrive with the command bar.
@@ -265,19 +356,107 @@ impl Browser {
                 continue;
             }
             match interpret(s, SEARCH_TEMPLATE) {
-                Navigation::Go(u) | Navigation::Search(u) => target = Some(u),
+                Navigation::Go(u) | Navigation::Search(u) => self.open_tab(u),
                 Navigation::Refused(r) => eprintln!("onyx: refused to open {s:?}: {r:?}"),
             }
-        }
-        if let Some(u) = target {
-            self.page.load(&u);
         }
         self.window.makeKeyAndOrderFront(None);
     }
 
+    fn open_tab(&self, url: Url) {
+        let result = self
+            .controller
+            .borrow_mut()
+            .new_tab(url, "", SidebarSection::Tabs);
+        if let Err(e) = result {
+            eprintln!("onyx: couldn't open a tab: {e}");
+        }
+    }
+
+    /// Cmd-T: the next address entered opens in a new tab.
+    pub fn begin_new_tab(&self) {
+        self.new_tab.set(true);
+        self.field.setStringValue(ns_string!(""));
+        self.focus_address();
+    }
+
+    /// Shows "Brought over N spaces and M tabs from Nook" for a few seconds.
+    pub fn toast(&self, text: &str) {
+        self.toast.setStringValue(&NSString::from_str(text));
+        self.toast.sizeToFit();
+        self.toast.setHidden(false);
+        let when = DispatchTime::try_from(Duration::from_secs(6)).unwrap_or(DispatchTime::NOW);
+        let _ = DispatchQueue::main().after(when, || {
+            if let Some(b) = browser() {
+                b.toast.setHidden(true);
+            }
+        });
+    }
+
+    /// Writes any pending save now; called on quit.
+    pub fn flush(&self) {
+        self.controller.borrow().flush();
+    }
+
+    fn on_controller(&self, event: Event) {
+        match event {
+            Event::TreeChanged | Event::SpaceChanged(_) => self.sidebar.reload(),
+            Event::SelectionChanged(_) => {
+                self.sidebar.reload();
+                self.show_selected();
+            }
+            Event::SaveFailed(e) => {
+                eprintln!("onyx: saving tabs failed: {e}");
+                self.banner.setHidden(false);
+            }
+        }
+    }
+
+    /// Loads the selected tab's page, unless the web view already shows it.
+    fn show_selected(&self) {
+        let c = self.controller.borrow();
+        let selected = c.selected();
+        if selected == self.shown.get() {
+            return;
+        }
+        self.shown.set(selected);
+        let url = selected.and_then(|id| {
+            let open = c.device().open_pages.get(&id).map(|p| p.url.clone());
+            open.or_else(|| c.tree().item(id)?.url().cloned())
+        });
+        drop(c);
+        let url = url.unwrap_or_else(|| Url::parse("about:blank").expect("valid URL"));
+        self.page.load(&url);
+    }
+
+    /// Records the page the selected tab committed.
+    fn record_page(&self) {
+        let Some(id) = self.shown.get() else { return };
+        let Some(url) = self.current.borrow().clone() else {
+            return;
+        };
+        if url.scheme() == "about" {
+            return;
+        }
+        let title = self.title.borrow().clone();
+        let _ = self.controller.borrow_mut().set_page(id, url, &title);
+    }
+
+    fn close_tab(&self) {
+        let closed = self.controller.borrow_mut().close_selected();
+        if closed.is_none() {
+            self.window.performClose(None);
+        }
+    }
+
     fn submit(&self) {
         self.notice.setHidden(true);
+        let new_tab = self.new_tab.replace(false) || self.shown.get().is_none();
         match interpret(&self.field.stringValue().to_string(), SEARCH_TEMPLATE) {
+            Navigation::Go(u) | Navigation::Search(u) if new_tab => {
+                self.open_tab(u);
+                self.window.makeFirstResponder(Some(&self.page.ns_view()));
+            }
             Navigation::Go(u) | Navigation::Search(u) => {
                 self.page.load(&u);
                 self.window.makeFirstResponder(Some(&self.page.ns_view()));
@@ -307,10 +486,13 @@ impl Browser {
                 if self.field.currentEditor().is_none() {
                     self.show_display();
                 }
+                self.record_page();
             }
             PageEvent::TitleChanged(t) => {
-                let title = if t.is_empty() { "Onyx".to_string() } else { t };
-                self.window.setTitle(&NSString::from_str(&title));
+                let title = if t.is_empty() { "Onyx" } else { &t };
+                self.window.setTitle(&NSString::from_str(title));
+                *self.title.borrow_mut() = t;
+                self.record_page();
             }
             PageEvent::LoadStarted => {
                 self.notice.setHidden(true);
@@ -473,6 +655,45 @@ define_class!(
                 b.focus_address();
             }
         }
+
+        #[unsafe(method(newTab:))]
+        fn new_tab(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                b.begin_new_tab();
+            }
+        }
+
+        #[unsafe(method(closeTab:))]
+        fn close_tab(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                b.close_tab();
+            }
+        }
+
+        #[unsafe(method(reopenClosed:))]
+        fn reopen_closed(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                let _ = b.controller.borrow_mut().reopen_last();
+            }
+        }
+
+        #[unsafe(method(undoTabs:))]
+        fn undo_tabs(&self, _sender: Option<&AnyObject>) {
+            self.undo_or(sel!(undo:), Controller::undo);
+        }
+
+        #[unsafe(method(redoTabs:))]
+        fn redo_tabs(&self, _sender: Option<&AnyObject>) {
+            self.undo_or(sel!(redo:), Controller::redo);
+        }
+
+        #[unsafe(method(toggleSidebar:))]
+        fn toggle_sidebar(&self, sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                // SAFETY: NSSplitViewController's own action; `sender` is the menu item or None.
+                unsafe { b.split.toggleSidebar(sender) };
+            }
+        }
     }
 );
 
@@ -481,6 +702,33 @@ impl Actions {
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![Self::alloc(mtm), init] }
     }
+
+    /// Text undo while the address field is editing; tab undo otherwise.
+    fn undo_or(
+        &self,
+        text: objc2::runtime::Sel,
+        tabs: fn(&mut Controller) -> Result<(), onyx_core::model::TreeError>,
+    ) {
+        let Some(b) = browser() else { return };
+        if b.field.currentEditor().is_some() {
+            let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm());
+            // SAFETY: a nil target sends the standard action to the field editor.
+            unsafe { app.sendAction_to_from(text, None, None) };
+        } else {
+            let _ = tabs(&mut b.controller.borrow_mut());
+        }
+    }
+}
+
+/// Checks the store's last write about once a second and re-arms itself.
+fn schedule_save_check() {
+    let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, || {
+        if let Some(b) = browser() {
+            b.controller.borrow_mut().check_save();
+            schedule_save_check();
+        }
+    });
 }
 
 fn toolbar_ids() -> Retained<NSArray<NSToolbarItemIdentifier>> {
@@ -513,6 +761,7 @@ define_class!(
             // SAFETY: forwards to NSTextField's implementation, which sends the action on Return.
             let () = unsafe { msg_send![super(self), textDidEndEditing: notification] };
             if let Some(b) = browser() {
+                b.new_tab.set(false);
                 b.show_display();
             }
         }
