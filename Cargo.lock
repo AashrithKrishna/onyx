@@ -1156,6 +1156,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-downloads"
+version = "0.0.1"
+dependencies = [
+ "onyx-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "onyx-engine"
 version = "0.0.1"
 dependencies = [
