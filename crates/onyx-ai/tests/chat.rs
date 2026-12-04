@@ -402,3 +402,44 @@ fn other_400_is_an_http_error() {
     );
     assert!(matches!(r, Err(Error::Http { status: 400, .. })));
 }
+
+#[test]
+fn length_finish_drops_incomplete_tool_call_and_reports_max_tokens() {
+    let body = sse(&[
+        r#"{"choices":[{"delta":{"content":"hm","tool_calls":[{"index":0,"id":"c0","function":{"name":"searchInPage","arguments":"{\"query\":\"ru"}}]}}]}"#,
+        r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+        "[DONE]",
+    ]);
+    let m = run(ProviderKind::OpenRouter, &body).0.unwrap();
+    assert_eq!(m.finish_reason, Some(FinishReason::MaxTokens));
+    assert!(m.tool_calls.is_empty());
+    assert_eq!(m.content, "hm");
+}
+
+#[test]
+fn gemini_keeps_every_system_message() {
+    let t = Canned::new(&[(200, "")]);
+    let msgs = [
+        Message::system("Be brief"),
+        Message::system("Answer in French"),
+        Message::user("hi"),
+    ];
+    let _ = client(&t).chat(
+        &cfg(ProviderKind::Gemini),
+        &msgs,
+        &[],
+        &CancelToken::new(),
+        |_| {},
+    );
+    let parts = &t.body(0)["system_instruction"]["parts"];
+    assert_eq!(parts.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn provider_error_message_never_contains_the_key() {
+    let body = sse(&[&format!(r#"{{"error":{{"message":"bad key {KEY}"}}}}"#)]);
+    match run(ProviderKind::OpenRouter, &body).0 {
+        Err(Error::Provider(m)) => assert!(!m.contains(KEY) && m.contains("***")),
+        other => panic!("{other:?}"),
+    }
+}

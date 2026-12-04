@@ -143,12 +143,12 @@ fn ollama_body(cfg: &ProviderConfig, messages: &[Message], tools: &[ReadOnlyTool
 
 fn gemini_body(cfg: &ProviderConfig, messages: &[Message], tools: &[ReadOnlyTool]) -> Value {
     let mut contents = vec![];
-    let mut system = None;
+    let mut system: Vec<Value> = vec![];
     for m in messages {
         match m.role {
             Role::System => {
-                if system.is_none() && !m.content.is_empty() {
-                    system = Some(m.content.clone());
+                if !m.content.is_empty() {
+                    system.push(json!({"text": m.content}));
                 }
             }
             Role::User => contents.push(json!({"role":"user","parts":[{"text":m.content}]})),
@@ -188,8 +188,8 @@ fn gemini_body(cfg: &ProviderConfig, messages: &[Message], tools: &[ReadOnlyTool
         gen_cfg["maxOutputTokens"] = json!(n);
     }
     let mut b = json!({"contents":contents,"generationConfig":gen_cfg});
-    if let Some(s) = system {
-        b["system_instruction"] = json!({"parts":[{"text":s}]});
+    if !system.is_empty() {
+        b["system_instruction"] = json!({"parts":system});
     }
     if !tools.is_empty() {
         // Gemini rejects an OBJECT schema with empty `properties`, so no-argument tools omit it.
@@ -386,12 +386,13 @@ impl Decoder {
             }
         }
         if let Some(reason) = choice["finish_reason"].as_str() {
-            self.flush_partial(out)?;
-            self.finish = Some(if reason == "length" {
-                FinishReason::MaxTokens
+            if reason == "length" {
+                self.partial.clear(); // cut off mid-call: arguments may be incomplete JSON
+                self.finish = Some(FinishReason::MaxTokens);
             } else {
-                FinishReason::Stop
-            });
+                self.flush_partial(out)?;
+                self.finish = Some(FinishReason::Stop);
+            }
             self.finished = true;
         }
         Ok(())

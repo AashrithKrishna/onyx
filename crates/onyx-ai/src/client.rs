@@ -65,10 +65,14 @@ impl Client {
         let mut dec = wire::Decoder::new(cfg.kind);
         let mut feed = |rec: &str| dec.feed(rec, &mut on_delta);
         if cfg.kind == ProviderKind::Ollama {
-            read_ndjson(resp.body, cancel, &mut feed)?;
+            read_ndjson(resp.body, cancel, &mut feed)
         } else {
-            read_sse(resp.body, cancel, &mut feed)?;
+            read_sse(resp.body, cancel, &mut feed)
         }
+        .map_err(|e| match (e, key.as_deref()) {
+            (Error::Provider(m), Some(k)) => Error::Provider(m.replace(k, "***")),
+            (e, _) => e,
+        })?;
         dec.finish()
     }
 }

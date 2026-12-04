@@ -76,9 +76,16 @@ impl UreqTransport {
     pub fn new() -> Self {
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // A redirect could carry the key header to another origin; 3xx comes back as an HTTP error.
+            .max_redirects(0)
             .timeout_connect(Some(Duration::from_secs(15)))
             // Platform TLS (Security.framework / Schannel): no C toolchain, uses the system trust store.
-            .tls_config(ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build())
+            .tls_config(
+                ureq::tls::TlsConfig::builder()
+                    .provider(ureq::tls::TlsProvider::NativeTls)
+                    .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .build()
             .into();
         UreqTransport { agent }
