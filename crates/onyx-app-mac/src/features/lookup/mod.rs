@@ -9,6 +9,8 @@
 
 mod model;
 
+pub(crate) use model::{Readiness, readiness};
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,7 +31,7 @@ use crate::context::AppContext;
 use crate::features::ai::{self, keychain, model::provider_name};
 use crate::features::window::{SEARCH_TEMPLATE, Browser, find, for_context, owner_of_view};
 use crate::features::Feature;
-use model::{Body, Readiness};
+use model::Body;
 
 pub struct Lookup;
 

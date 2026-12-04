@@ -217,6 +217,7 @@ features! {
     fonts,
     appicon,
     lookup,
+    translate,
 }
 
 /// Sends `action` to the features until one handles it.
@@ -246,6 +247,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 17);
+        assert_eq!(FEATURES.len(), 18);
     }
 }
