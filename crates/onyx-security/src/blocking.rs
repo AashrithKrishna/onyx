@@ -2,7 +2,7 @@
 //! thread. A failed fetch or a corrupt cache never costs protection: the previous lists stay.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use onyx_adblock::{Fetch, FilterListManager};
 use serde::{Deserialize, Serialize};
@@ -56,13 +56,14 @@ impl ActiveRules {
     }
 }
 
-/// What a refresh produced: the lists that changed or failed, and the full compiled set.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a refresh produced: the lists that changed or failed, and the compiled set as
+/// chunk files (JSON arrays, in the manager's cache) rather than strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refresh {
     pub changed: Vec<String>,
     pub failed: Vec<String>,
     pub sha: String,
-    pub chunks: Vec<String>,
+    pub chunks: Vec<PathBuf>,
 }
 
 /// Updates the lists that are due, then returns the compiled rules (from the SHA-keyed cache
@@ -75,14 +76,89 @@ pub fn refresh(
 ) -> Result<Refresh, onyx_adblock::Error> {
     let report = manager.update(fetch, now, false)?;
     let lists = manager.load();
-    let compiled = manager.compiled(&lists, allowlist)?;
+    let compiled = manager.compiled_files(&lists, allowlist)?;
     manager.cosmetic(&lists)?;
     Ok(Refresh {
         changed: report.changed,
         failed: report.failed,
-        sha: compiled.sha,
+        sha: compiled.stats.sha,
         chunks: compiled.chunks,
     })
+}
+
+/// First argument of the hidden helper mode: `onyx --onyx-refresh-lists <dir> online|offline`.
+pub const HELPER_FLAG: &str = "--onyx-refresh-lists";
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// Runs `refresh` in a short-lived child (this same executable in helper mode), so the
+/// list text, the converted rules and the cosmetic engine, hundreds of MB at their peak and
+/// kept by the allocator after they are freed, go away with the process. The chunk JSON
+/// comes back as files; stdout carries only the small `Refresh`.
+pub fn refresh_in_helper(dir: &Path, online: bool) -> io::Result<Refresh> {
+    let out = std::process::Command::new(std::env::current_exe()?)
+        .arg(HELPER_FLAG)
+        .arg(dir)
+        .arg(if online { "online" } else { "offline" })
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::inherit())
+        .output()?;
+    if !out.status.success() {
+        return Err(io::Error::other(format!(
+            "helper exited with {}",
+            out.status
+        )));
+    }
+    serde_json::from_slice(&out.stdout).map_err(io::Error::other)
+}
+
+/// Call first thing in `main`: when the process was started as the helper, does its work,
+/// prints the `Refresh` to stdout and returns true (the caller then exits).
+pub fn run_helper_if_requested() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|a| a != HELPER_FLAG) {
+        return false;
+    }
+    let (Some(dir), Some(mode)) = (args.next(), args.next()) else {
+        std::process::exit(2);
+    };
+    let manager = FilterListManager::new(PathBuf::from(&dir), onyx_adblock::default_sources());
+    let fetch: Box<dyn Fetch> = if mode == "online" {
+        Box::new(onyx_adblock::UreqFetcher::default())
+    } else {
+        Box::new(Offline)
+    };
+    match refresh(&manager, &*fetch, unix_now(), &[]) {
+        Ok(r) => {
+            let _ = io::Write::write_all(
+                &mut io::stdout(),
+                &serde_json::to_vec(&r).unwrap_or_default(),
+            );
+        }
+        Err(e) => {
+            eprintln!("onyx: filter list refresh failed: {e}");
+            std::process::exit(1);
+        }
+    }
+    true
+}
+
+/// No network: the first compile uses only what is on disk or bundled.
+pub struct Offline;
+
+impl Fetch for Offline {
+    fn fetch(
+        &self,
+        _: &str,
+        _: Option<&str>,
+        _: Option<&str>,
+    ) -> Result<onyx_adblock::Response, onyx_adblock::Error> {
+        Err(onyx_adblock::Error::Fetch("offline at startup".into()))
+    }
 }
 
 #[cfg(test)]
@@ -214,7 +290,8 @@ mod tests {
         let cache = d
             .path()
             .join("cache")
-            .join(format!("{}.rules.json", first.sha));
+            .join(format!("{}.rules.d", first.sha))
+            .join("meta.json");
         let mtime = std::fs::metadata(&cache).unwrap().modified().unwrap();
         let second = refresh(&m, &fetch, 0, &[]).unwrap();
         assert!(second.changed.is_empty());

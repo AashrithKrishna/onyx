@@ -12,11 +12,13 @@ mod preprocess;
 mod script;
 mod urlskip;
 
-pub use compile::{CHUNK_SIZE, Compiled, compile_rule_lists, rules_sha};
+pub use compile::{
+    CHUNK_SIZE, ChunkStats, Compiled, compile_rule_lists, rules_sha, write_rule_chunks,
+};
 pub use cosmetic::CosmeticEngine;
 pub use manager::{
-    Fetch, FilterListManager, ListSource, Response, UpdateReport, UreqFetcher, default_sources,
-    removals_source, update_interval,
+    CompiledFiles, Fetch, FilterListManager, ListSource, Response, UpdateReport, UreqFetcher,
+    default_sources, removals_source, update_interval,
 };
 pub use oauth::{allowlist_covering, is_oauth_flow, is_oauth_popup};
 pub use params::{TrackingParamStripper, strip_tracking_params};

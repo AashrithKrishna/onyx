@@ -67,6 +67,10 @@ pub fn report_first_frame() {
 }
 
 fn main() {
+    // Hidden helper mode: the rule-list compile runs here and exits, before any AppKit.
+    if onyx_security::blocking::run_helper_if_requested() {
+        return;
+    }
     let mtm = MainThreadMarker::new().expect("Onyx must start on the main thread");
     let mode = match single_instance::acquire(&data_dir()) {
         Ok(Acquire::Primary(listener)) => app::Mode::Primary(Some(listener)),

@@ -33,10 +33,43 @@ pub struct Compiled {
     pub unconverted: usize,
 }
 
+/// What `write_rule_chunks` reports once every chunk has been handed to its sink.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChunkStats {
+    pub chunk_count: usize,
+    pub sha: String,
+    pub rule_count: usize,
+    pub skipped: usize,
+    pub unconverted: usize,
+}
+
 /// Convert and chunk `lists`. `ignore-previous-rules` only reaches earlier rules in its own
 /// list, so every chunk holds its share of the other rules, then every converted exception
 /// (`@@`), then one entry per allowlisted host.
 pub fn compile_rule_lists(lists: &[FilterList], allowlist: &[String]) -> Compiled {
+    let mut chunks = Vec::new();
+    let stats = write_rule_chunks(lists, allowlist, |_, rules| {
+        chunks.push(serde_json::to_string(rules).expect("CbRule always serializes"));
+        Ok(())
+    })
+    .expect("collecting into memory cannot fail");
+    Compiled {
+        chunks,
+        sha: stats.sha,
+        rule_count: stats.rule_count,
+        skipped: stats.skipped,
+        unconverted: stats.unconverted,
+    }
+}
+
+/// `compile_rule_lists` without the chunk strings: `emit(n, rules)` gets each chunk's rules
+/// in turn, so the caller can serialize straight into a file and never hold a whole chunk
+/// as text. The JSON of `rules` is exactly what `compile_rule_lists` returns for chunk `n`.
+pub fn write_rule_chunks(
+    lists: &[FilterList],
+    allowlist: &[String],
+    mut emit: impl FnMut(usize, &[&CbRule]) -> Result<(), crate::Error>,
+) -> Result<ChunkStats, crate::Error> {
     let mut conversion = Conversion::default();
     for list in lists {
         conversion.add_text(&list.text);
@@ -50,20 +83,19 @@ pub fn compile_rule_lists(lists: &[FilterList], allowlist: &[String]) -> Compile
     let tail: Vec<&CbRule> = exceptions.into_iter().chain(exempt.iter()).collect();
     // Keep each chunk within CHUNK_SIZE; a huge exception set still leaves half for rules.
     let per_chunk = CHUNK_SIZE.saturating_sub(tail.len()).max(CHUNK_SIZE / 2);
-    let chunks = rules
-        .chunks(per_chunk)
-        .map(|chunk| {
-            let all: Vec<&CbRule> = chunk.iter().chain(tail.iter()).copied().collect();
-            serde_json::to_string(&all).expect("CbRule always serializes")
-        })
-        .collect();
-    Compiled {
-        chunks,
+    let mut chunk_count = 0;
+    for chunk in rules.chunks(per_chunk) {
+        let all: Vec<&CbRule> = chunk.iter().chain(tail.iter()).copied().collect();
+        emit(chunk_count, &all)?;
+        chunk_count += 1;
+    }
+    Ok(ChunkStats {
+        chunk_count,
         sha: rules_sha(lists, allowlist),
         rule_count: converted.rules.len(),
         skipped: converted.skipped,
         unconverted: converted.unconverted,
-    }
+    })
 }
 
 /// SHA-256 over the converter version, each list's trust and text, and the allowlist.
