@@ -1041,13 +1041,16 @@ dependencies = [
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
+ "onyx-browser",
  "onyx-core",
  "onyx-engine",
  "onyx-engine-webkit",
  "onyx-settings",
+ "onyx-store",
  "serde_json",
  "tempfile",
  "url",
+ "uuid",
 ]
 
 [[package]]

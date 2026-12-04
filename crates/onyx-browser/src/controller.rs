@@ -360,6 +360,16 @@ impl Controller {
         self.check_save();
     }
 
+    /// The latest write's error, or `None` once a write succeeds.
+    pub fn save_error(&self) -> Option<String> {
+        self.store.last_error()
+    }
+
+    /// Writes any pending save now; the app calls this on quit.
+    pub fn flush(&self) {
+        self.store.flush();
+    }
+
     /// Emits `SaveFailed` when the store's latest write failed. Saves are written 0.5 s after
     /// the last edit on the store's thread, so the app calls this on a timer as well.
     pub fn check_save(&mut self) {
