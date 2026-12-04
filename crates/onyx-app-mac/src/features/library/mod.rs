@@ -1,15 +1,711 @@
 //! Step 5c: the swipe-left Library.
-//! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-5c.md`.
+//! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-5c.md`. Look: mockup section 3.
 //!
-//! Stub: build this step here, inside `features/library/` only (see `features/mod.rs`).
+//! A full-window overlay above the browser with a rail (History, Archive, Spaces, Downloads,
+//! Boosts, Site rules) and the chosen section beside it. Cmd-Shift-L and "Show or hide Library"
+//! toggle it; Esc and Back close it. Step 5b's pager drives a swipe with [`drag`] and
+//! [`release`]; the decision rule and rubber band come from `onyx_core::library`.
 
-use crate::context::AppContext;
-use crate::features::Feature;
+mod archive;
+mod history;
+mod spaces;
+mod style;
+mod target;
+mod text;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, ProtocolObject};
+use objc2::{MainThreadMarker, MainThreadOnly, Message, sel};
+use objc2_app_kit::{
+    NSAppearanceCustomization,
+    NSUserInterfaceItemIdentification,
+    NSAccessibility, NSAccessibilityRadioButtonRole, NSAccessibilityTabGroupRole,
+    NSAnimatablePropertyContainer, NSAnimationContext, NSAppearance, NSAppearanceNameDarkAqua,
+    NSAutoresizingMaskOptions, NSBox, NSButton, NSCellImagePosition, NSEvent,
+    NSEventModifierFlags, NSEventType, NSMenu, NSMenuItem, NSStackViewGravity, NSTableView,
+    NSView, NSWorkspace,
+};
+use objc2_foundation::{NSIndexSet, NSPoint, NSString};
+use onyx_browser::Event;
+use onyx_core::library::{LibraryTab, opens, shown};
+use uuid::Uuid;
+
+use crate::context::{AppContext, context};
+use crate::features::{Feature, MenuItem};
+use archive::ArchiveList;
+use history::History;
+use spaces::Spaces;
+use style::{ink, shade};
+use target::{Backdrop, Target};
 
 pub struct Library;
 
 pub static FEATURE: Library = Library;
 
+const TOGGLE: &str = "library.toggle";
+const RAIL_WIDTH: f64 = 96.0;
+const DURATION: f64 = 0.25;
+
+thread_local! {
+    static PANEL: RefCell<Option<Rc<Panel>>> = const { RefCell::new(None) };
+}
+
+fn panel() -> Option<Rc<Panel>> {
+    PANEL.with(|p| p.borrow().clone())
+}
+
+// MARK: - What other features call (5b's pager, menus)
+
+pub fn is_open() -> bool {
+    panel().is_some_and(|p| p.open.get())
+}
+
+/// Opens on `tab`, or on the section shown last.
+pub fn open(tab: Option<LibraryTab>) {
+    if let Some(p) = panel() {
+        if let Some(tab) = tab {
+            p.show_tab(tab);
+        }
+        p.reload();
+        p.settle(true, 0.0);
+    }
+}
+
+pub fn close() {
+    if let Some(p) = panel() {
+        p.settle(false, 0.0);
+    }
+}
+
+pub fn toggle() {
+    if is_open() { close() } else { open(None) }
+}
+
+pub fn select(tab: LibraryTab) {
+    if let Some(p) = panel() {
+        p.show_tab(tab);
+        p.reload();
+        p.focus();
+    }
+}
+
+#[allow(dead_code, reason = "step 5b's pager calls this")]
+/// A swipe in progress: `distance` is how far out the Library is (0 shut, the window's width
+/// open), measured from shut. The Library follows the fingers, rubber-banding past open.
+pub fn drag(distance: f64) {
+    if let Some(p) = panel() {
+        if !p.dragging.replace(true) {
+            p.reload();
+        }
+        p.place(shown(Some(distance), p.open.get(), p.width()));
+    }
+}
+
+#[allow(dead_code, reason = "step 5b's pager calls this")]
+/// The swipe ended with `velocity` (points a second, positive toward open): settle open or shut
+/// by Nook's rule. Also call this with 0 velocity when a swipe is cancelled or the window
+/// stops being key mid-swipe, so the Library never stays half out.
+pub fn release(distance: f64, velocity: f64) {
+    if let Some(p) = panel() {
+        p.dragging.set(false);
+        let ends_open = opens(distance, velocity, p.width(), p.open.get());
+        p.settle(ends_open, velocity);
+    }
+}
+
+// MARK: - The feature
+
 impl Feature for Library {
-    fn install(&self, _cx: &AppContext) {}
+    fn install(&self, cx: &AppContext) {
+        let p = Panel::new(cx);
+        PANEL.with(|slot| *slot.borrow_mut() = Some(p));
+        // Debug builds only: `ONYX_OPEN_LIBRARY=spaces` (or `history`, …) opens it at launch,
+        // so the look can be checked without driving the keyboard.
+        #[cfg(debug_assertions)]
+        if let Ok(name) = std::env::var("ONYX_OPEN_LIBRARY") {
+            let tab = serde_json::from_value(serde_json::Value::String(name)).ok();
+            dispatch2::DispatchQueue::main().exec_async(move || open(tab));
+        }
+    }
+
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        vec![MenuItem {
+            menu: "Navigate",
+            title: "Show or hide Library".into(),
+            key: "l".into(),
+            modifiers: NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+            action: TOGGLE,
+        }]
+    }
+
+    fn on_action(&self, _cx: &AppContext, action: &str) -> bool {
+        let ours = action == TOGGLE;
+        if ours {
+            toggle();
+        }
+        ours
+    }
+
+    fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
+        if event.r#type() != NSEventType::KeyDown || !is_open() {
+            return false;
+        }
+        panel().is_some_and(|p| p.key_down(cx, event))
+    }
+
+    fn on_controller_event(&self, _cx: &AppContext, event: &Event) {
+        if !matches!(event, Event::SaveFailed(_))
+            && let Some(p) = panel().filter(|p| p.open.get())
+        {
+            p.reload();
+        }
+    }
+}
+
+// MARK: - The panel
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Space,
+    History,
+    Archive,
+    Other,
+}
+
+fn kind_of(table: &NSTableView) -> Kind {
+    let id = table.identifier().map(|s| s.to_string()).unwrap_or_default();
+    match id.as_str() {
+        "history" => Kind::History,
+        "archive" => Kind::Archive,
+        s if s.starts_with("space:") => Kind::Space,
+        _ => Kind::Other,
+    }
+}
+
+/// Hooks a Library table to the shared target: data, rows, double-click and the row menu.
+fn attach(mtm: MainThreadMarker, table: &NSTableView, target: &Target) {
+    // SAFETY: data source, delegate, target and menu delegate are weak; the panel keeps
+    // `target` alive as long as the tables.
+    unsafe {
+        table.setDataSource(Some(ProtocolObject::from_ref(target)));
+        table.setDelegate(Some(ProtocolObject::from_ref(target)));
+        table.setTarget(Some(target as &AnyObject));
+        table.setDoubleAction(Some(sel!(rowDoubleClicked:)));
+    }
+    let menu = NSMenu::new(mtm);
+    menu.setDelegate(Some(ProtocolObject::from_ref(target)));
+    // SAFETY: the table keeps the menu; its delegate is the long-lived target.
+    unsafe { table.setMenu(Some(&menu)) };
+}
+
+/// The row a context menu is for: the clicked row, else (keyboard) the selected one.
+fn menu_row(table: &NSTableView) -> Option<usize> {
+    let row = table.clickedRow();
+    let row = if row >= 0 { row } else { table.selectedRow() };
+    (row >= 0).then_some(row as usize)
+}
+
+fn menu_item(
+    mtm: MainThreadMarker,
+    menu: &NSMenu,
+    target: &Target,
+    title: &str,
+    action: objc2::runtime::Sel,
+    value: &str,
+) -> Retained<NSMenuItem> {
+    // SAFETY: `Target` implements every action passed here.
+    let item = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            Some(action),
+            &NSString::from_str(""),
+        )
+    };
+    // SAFETY: the target outlives the menu (menu targets are weak); the represented object
+    // is an NSString read back by `Target`.
+    unsafe {
+        item.setTarget(Some(target as &AnyObject));
+        item.setRepresentedObject(Some(&NSString::from_str(value) as &AnyObject));
+    }
+    menu.addItem(&item);
+    item
+}
+
+struct Panel {
+    root: Retained<Backdrop>,
+    rail: Vec<(LibraryTab, Retained<NSBox>, Retained<NSButton>)>,
+    bodies: Vec<(LibraryTab, Retained<NSView>)>,
+    target: Retained<Target>,
+    spaces: Spaces,
+    history: History,
+    archive: ArchiveList,
+    tab: Cell<LibraryTab>,
+    open: Cell<bool>,
+    dragging: Cell<bool>,
+    /// Bumped on every settle, so only the newest animation's end hides the panel.
+    generation: Cell<u64>,
+}
+
+impl Panel {
+    fn new(cx: &AppContext) -> Rc<Panel> {
+        let mtm = cx.mtm;
+        let target = Target::new(mtm);
+        let root = Backdrop::new(mtm);
+        // Popups, search field and scrollers draw for a dark surface.
+        // SAFETY: reading an immutable AppKit constant.
+        let dark = NSAppearance::appearanceNamed(unsafe { NSAppearanceNameDarkAqua });
+        root.setAppearance(dark.as_deref());
+        root.setAccessibilityElement(true);
+        root.setAccessibilityLabel(Some(&NSString::from_str("Library")));
+        root.setAccessibilityRole(Some(unsafe {
+            // SAFETY: reading an immutable AppKit constant.
+            objc2_app_kit::NSAccessibilityGroupRole
+        }));
+
+        // The rail: dark chips stacked in the middle, Back at the foot.
+        let rail_box = style::rounded(mtm, 0.0, &shade(0.12), None);
+        let rail_stack = style::vstack(mtm, 10.0);
+        rail_stack.setAlignment(objc2_app_kit::NSLayoutAttribute::CenterX);
+        rail_stack.setAccessibilityElement(true);
+        // SAFETY: reading an immutable AppKit constant.
+        rail_stack.setAccessibilityRole(Some(unsafe { NSAccessibilityTabGroupRole }));
+        rail_stack.setAccessibilityLabel(Some(&NSString::from_str("Library sections")));
+        let target_obj: &AnyObject = &target;
+        let mut rail = Vec::new();
+        for (i, tab) in LibraryTab::ALL.into_iter().enumerate() {
+            let chip = style::rounded(mtm, 14.0, &shade(0.0), None);
+            let image = style::symbol(rail_symbol(tab)).expect("SF Symbol exists");
+            // SAFETY: `Target` implements `railClicked:` and lives as long as the panel.
+            let button = unsafe {
+                NSButton::buttonWithTitle_image_target_action(
+                    &NSString::from_str(tab.title()),
+                    &image,
+                    Some(target_obj),
+                    Some(sel!(railClicked:)),
+                    mtm,
+                )
+            };
+            button.setBordered(false);
+            button.setImagePosition(NSCellImagePosition::ImageAbove);
+            button.setFont(Some(&cx.typography.font(12.5, false)));
+            button.setTag(i as isize);
+            button.setSymbolConfiguration(Some(
+                &objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(
+                    20.0, 0.0,
+                ),
+            ));
+            // SAFETY: reading an immutable AppKit constant.
+            button.setAccessibilityRole(Some(unsafe { NSAccessibilityRadioButtonRole }));
+            button.setAccessibilityLabel(Some(&NSString::from_str(tab.title())));
+            button.setToolTip(Some(&NSString::from_str(&format!(
+                "{} (Command-{})",
+                tab.title(),
+                i + 1
+            ))));
+            chip.setContentView(Some(&button));
+            chip.setTranslatesAutoresizingMaskIntoConstraints(false);
+            chip.widthAnchor().constraintEqualToConstant(80.0).setActive(true);
+            chip.heightAnchor().constraintEqualToConstant(62.0).setActive(true);
+            rail_stack.addView_inGravity(&chip, NSStackViewGravity::Center);
+            rail.push((tab, chip, button));
+        }
+        let back_image = style::symbol("chevron.left").expect("SF Symbol exists");
+        // SAFETY: as for the rail buttons.
+        let back = unsafe {
+            NSButton::buttonWithTitle_image_target_action(
+                &NSString::from_str("Back"),
+                &back_image,
+                Some(target_obj),
+                Some(sel!(back:)),
+                mtm,
+            )
+        };
+        back.setBordered(false);
+        back.setFont(Some(&cx.typography.font(12.5, false)));
+        back.setContentTintColor(Some(&ink(0.75)));
+        back.setAccessibilityLabel(Some(&NSString::from_str("Back to browsing")));
+        back.setToolTip(Some(&NSString::from_str("Back to browsing (Esc)")));
+
+        let rail_view: Retained<NSView> = Retained::into_super(rail_box.clone());
+        let body = NSView::new(mtm);
+        for v in [&*rail_view, &body] {
+            root.addSubview(v);
+            v.setTranslatesAutoresizingMaskIntoConstraints(false);
+        }
+        rail_box.addSubview(&rail_stack);
+        rail_box.addSubview(&back);
+        for v in [&*rail_stack as &NSView, &back] {
+            v.setTranslatesAutoresizingMaskIntoConstraints(false);
+            v.centerXAnchor()
+                .constraintEqualToAnchor(&rail_view.centerXAnchor())
+                .setActive(true);
+        }
+        rail_stack
+            .centerYAnchor()
+            .constraintEqualToAnchor(&rail_view.centerYAnchor())
+            .setActive(true);
+        back.bottomAnchor()
+            .constraintEqualToAnchor_constant(&rail_view.bottomAnchor(), -18.0)
+            .setActive(true);
+        rail_view
+            .widthAnchor()
+            .constraintEqualToConstant(RAIL_WIDTH)
+            .setActive(true);
+        for (a, b) in [
+            (rail_view.topAnchor(), root.topAnchor()),
+            (rail_view.bottomAnchor(), root.bottomAnchor()),
+            (body.topAnchor(), root.topAnchor()),
+            (body.bottomAnchor(), root.bottomAnchor()),
+        ] {
+            a.constraintEqualToAnchor(&b).setActive(true);
+        }
+        rail_view
+            .leadingAnchor()
+            .constraintEqualToAnchor(&root.leadingAnchor())
+            .setActive(true);
+        body.leadingAnchor()
+            .constraintEqualToAnchor(&rail_view.trailingAnchor())
+            .setActive(true);
+        body.trailingAnchor()
+            .constraintEqualToAnchor(&root.trailingAnchor())
+            .setActive(true);
+
+        let spaces = Spaces::new(mtm, &target);
+        let history = History::new(cx, &target);
+        let archive = ArchiveList::new(cx, &target);
+        let mut bodies = Vec::new();
+        for tab in LibraryTab::ALL {
+            let view = match tab {
+                LibraryTab::Spaces => spaces.view.clone(),
+                LibraryTab::History => history.view.clone(),
+                LibraryTab::Archive => archive.view.clone(),
+                _ => archive::placeholder(cx, &target, tab),
+            };
+            body.addSubview(&view);
+            style::pin(&view, &body, 0.0);
+            bodies.push((tab, view));
+        }
+
+        // Above the browser's split view, hidden until opened.
+        let host = cx.window.contentView().expect("the window has a content view");
+        root.setFrame(host.bounds());
+        root.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        root.setHidden(true);
+        host.addSubview(&root);
+
+        let p = Rc::new(Panel {
+            root,
+            rail,
+            bodies,
+            target,
+            spaces,
+            history,
+            archive,
+            tab: Cell::new(LibraryTab::Spaces),
+            open: Cell::new(false),
+            dragging: Cell::new(false),
+            generation: Cell::new(0),
+        });
+        p.show_tab(LibraryTab::Spaces);
+        p
+    }
+
+    fn host(&self) -> Option<Retained<NSView>> {
+        // SAFETY: the window's content view outlives the panel added to it.
+        unsafe { self.root.superview() }
+    }
+
+    fn width(&self) -> f64 {
+        self.host()
+            .map_or(self.root.frame().size.width, |s| s.bounds().size.width)
+    }
+
+    /// Shows `shown` points of the Library, sliding in from the leading edge.
+    fn place(&self, shown: f64) {
+        if let Some(host) = self.host() {
+            self.root.setFrame(host.bounds());
+        }
+        self.root.setAlphaValue(1.0);
+        self.root.setHidden(shown <= 0.0);
+        self.root
+            .setFrameOrigin(NSPoint::new(shown - self.width(), 0.0));
+    }
+
+    /// Animates to open or shut; `velocity` (points a second) shortens the run after a flick.
+    fn settle(&self, open: bool, velocity: f64) {
+        let was_open = self.open.replace(open);
+        let generation = self.generation.get() + 1;
+        self.generation.set(generation);
+        let w = self.width();
+        if let Some(host) = self.host() {
+            let mut frame = host.bounds();
+            frame.origin.x = self.root.frame().origin.x;
+            self.root.setFrame(frame);
+        }
+        if open && !was_open && !self.dragging.get() && self.root.isHidden() {
+            self.root.setFrameOrigin(NSPoint::new(-w, 0.0));
+        }
+        self.root.setHidden(false);
+        let reduce = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+        let end_x = if open { 0.0 } else { -w };
+        let remaining = (end_x - self.root.frame().origin.x).abs();
+        let duration = if reduce {
+            0.15
+        } else if velocity.abs() > 1.0 {
+            (remaining / velocity.abs()).clamp(0.12, DURATION)
+        } else {
+            DURATION
+        };
+        if reduce {
+            // A fade in place instead of a slide.
+            self.root.setFrameOrigin(NSPoint::new(0.0, 0.0));
+            if open {
+                self.root.setAlphaValue(0.0);
+            }
+        }
+        let root = self.root.retain();
+        let changes = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
+            // SAFETY: AppKit passes a live context for the duration of the block.
+            let ctx = unsafe { ctx.as_ref() };
+            ctx.setDuration(duration);
+            let animator = root.animator();
+            if reduce {
+                animator.setAlphaValue(if open { 1.0 } else { 0.0 });
+            } else {
+                animator.setFrameOrigin(NSPoint::new(end_x, 0.0));
+            }
+        });
+        let done = RcBlock::new(move || {
+            let Some(p) = panel() else { return };
+            if p.generation.get() == generation && !p.open.get() {
+                p.root.setHidden(true);
+                p.root.setAlphaValue(1.0);
+            }
+        });
+        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
+        if open && !was_open {
+            self.focus();
+        } else if !open && was_open {
+            // Back to the page; the hidden Library must not keep keyboard focus.
+            if let Some(cx) = context() {
+                cx.window.makeFirstResponder(None);
+            }
+        }
+    }
+
+    fn show_tab(&self, tab: LibraryTab) {
+        self.tab.set(tab);
+        for (t, chip, button) in &self.rail {
+            let on = *t == tab;
+            chip.setFillColor(&shade(if on { 0.28 } else { 0.0 }));
+            button.setContentTintColor(Some(&ink(if on { 1.0 } else { 0.75 })));
+            button.setAccessibilitySelected(on);
+        }
+        for (t, view) in &self.bodies {
+            view.setHidden(*t != tab);
+        }
+    }
+
+    fn reload(&self) {
+        let Some(cx) = context() else { return };
+        match self.tab.get() {
+            LibraryTab::Spaces => self.spaces.reload(&cx, &self.target, false),
+            LibraryTab::History => self.history.reload(&cx),
+            LibraryTab::Archive => self.archive.reload(&cx),
+            _ => {}
+        }
+    }
+
+    /// Keyboard focus to the section: the current tab's row, the history search, the archive.
+    fn focus(&self) {
+        let Some(cx) = context() else { return };
+        match self.tab.get() {
+            LibraryTab::Spaces => {
+                let current = cx.controller.borrow().current_space();
+                let selected = cx.controller.borrow().selected();
+                let columns = self.spaces.columns.borrow();
+                if let Some(col) = columns.iter().find(|c| c.space == current) {
+                    cx.window.makeFirstResponder(Some(&col.table));
+                    let row = selected.and_then(|s| col.rows.iter().position(|r| *r == s));
+                    if let Some(row) = row {
+                        col.table
+                            .selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(row), false);
+                        col.table.scrollRowToVisible(row as isize);
+                    }
+                }
+            }
+            LibraryTab::History => {
+                cx.window.makeFirstResponder(Some(&self.history.search));
+            }
+            LibraryTab::Archive => {
+                cx.window.makeFirstResponder(Some(&self.archive.table));
+            }
+            _ => {
+                cx.window.makeFirstResponder(None);
+            }
+        }
+    }
+
+    fn table_for_menu(&self, menu: &NSMenu) -> Option<Retained<NSTableView>> {
+        let mut tables: Vec<Retained<NSTableView>> =
+            self.spaces.columns.borrow().iter().map(|c| c.table.clone()).collect();
+        tables.push(self.history.table.clone());
+        tables.push(self.archive.table.clone());
+        tables
+            .into_iter()
+            .find(|t| t.menu().is_some_and(|m| std::ptr::eq(&*m, menu)))
+    }
+
+    /// Return or double-click on a row.
+    fn open_row(&self, table: &NSTableView, row: isize) {
+        let Ok(row) = usize::try_from(row) else { return };
+        let key = match kind_of(table) {
+            Kind::Space => self.spaces.column_of(table).and_then(|i| {
+                self.spaces.columns.borrow()[i]
+                    .rows
+                    .get(row)
+                    .map(|id| format!("space|{id}"))
+            }),
+            Kind::History => self.history.page(row).map(|p| format!("history|{}", p.url)),
+            Kind::Archive => self.archive.id(row).map(|id| format!("archive|{id}")),
+            Kind::Other => None,
+        };
+        if let Some(key) = key {
+            self.activate(&key);
+        }
+    }
+
+    /// Opens what a row stands for, then closes the Library.
+    fn activate(&self, key: &str) {
+        let Some(cx) = context() else { return };
+        let Some((kind, value)) = key.split_once('|') else { return };
+        let done = match kind {
+            "space" => Uuid::parse_str(value).is_ok_and(|id| {
+                let mut c = cx.controller.borrow_mut();
+                match c.select(id) {
+                    Ok(()) => true,
+                    // A folder: show its space.
+                    Err(_) => c
+                        .tree()
+                        .space_id_of(id)
+                        .is_some_and(|s| c.switch_space(s).is_ok()),
+                }
+            }),
+            "archive" => Uuid::parse_str(value).is_ok_and(|id| {
+                let restored = cx.controller.borrow_mut().restore_archived(id);
+                restored.inspect_err(|e| eprintln!("onyx: can't restore that tab: {e}")).is_ok()
+            }),
+            "history" => match url::Url::parse(value) {
+                Ok(url) => {
+                    let open = {
+                        let c = cx.controller.borrow();
+                        let space = onyx_core::model::Parent::Tabs { space_id: c.current_space() };
+                        c.tree()
+                            .children(&space)
+                            .iter()
+                            .find(|i| i.url() == Some(&url))
+                            .map(|i| i.id)
+                    };
+                    match open {
+                        Some(id) => cx.controller.borrow_mut().select(id).is_ok(),
+                        None => crate::features::window::browser()
+                            .map(|b| b.open_tab(url))
+                            .is_some(),
+                    }
+                }
+                Err(_) => false,
+            },
+            _ => false,
+        };
+        if done {
+            close();
+        }
+    }
+
+    /// Keys while open: Esc closes, Cmd-1…6 pick a section, Return opens the focused row,
+    /// Ctrl-Return opens its menu, Left and Right move between space columns.
+    fn key_down(&self, cx: &AppContext, event: &NSEvent) -> bool {
+        let mods = event.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;
+        let code = event.keyCode();
+        let focused = cx
+            .window
+            .firstResponder()
+            .and_then(|r| r.downcast::<NSTableView>().ok())
+            .filter(|t| kind_of(t) != Kind::Other);
+        match code {
+            53 if mods.is_empty() => {
+                close();
+                true
+            }
+            36 | 76 => {
+                let Some(table) = focused else { return false };
+                if mods == NSEventModifierFlags::Control {
+                    let row = table.selectedRow().max(0);
+                    if let Some(menu) = table.menu() {
+                        let rect = table.rectOfRow(row);
+                        menu.popUpMenuPositioningItem_atLocation_inView(
+                            None,
+                            NSPoint::new(rect.origin.x + 24.0, rect.origin.y + rect.size.height),
+                            Some(&table),
+                        );
+                    }
+                } else {
+                    self.open_row(&table, table.selectedRow());
+                }
+                true
+            }
+            // Arrow keys carry the Function and NumericPad flags.
+            123 | 124
+                if (mods - NSEventModifierFlags::Function - NSEventModifierFlags::NumericPad)
+                    .is_empty() =>
+            {
+                let Some(table) = focused.filter(|t| kind_of(t) == Kind::Space) else {
+                    return false;
+                };
+                let Some(i) = self.spaces.column_of(&table) else { return false };
+                let columns = self.spaces.columns.borrow();
+                let next = if code == 123 { i.checked_sub(1) } else { Some(i + 1) };
+                let Some(col) = next.and_then(|n| columns.get(n)) else { return true };
+                cx.window.makeFirstResponder(Some(&col.table));
+                if !col.rows.is_empty() {
+                    let row = (table.selectedRow().max(0) as usize).min(col.rows.len() - 1);
+                    col.table
+                        .selectRowIndexes_byExtendingSelection(&NSIndexSet::indexSetWithIndex(row), false);
+                }
+                true
+            }
+            _ if mods == NSEventModifierFlags::Command => {
+                let digit = event
+                    .charactersIgnoringModifiers()
+                    .and_then(|s| s.to_string().parse::<usize>().ok());
+                match digit.and_then(|d| d.checked_sub(1)).and_then(|d| LibraryTab::ALL.get(d)) {
+                    Some(&tab) => {
+                        select(tab);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
+fn rail_symbol(tab: LibraryTab) -> &'static str {
+    match tab {
+        LibraryTab::History => "clock",
+        LibraryTab::Archive => "archivebox",
+        LibraryTab::Spaces => "square.split.2x1",
+        LibraryTab::Downloads => "arrow.down.circle",
+        LibraryTab::Boosts => "wand.and.stars",
+        LibraryTab::SiteRules => "arrow.triangle.branch",
+    }
 }
