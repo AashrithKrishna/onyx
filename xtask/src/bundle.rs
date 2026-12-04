@@ -64,6 +64,12 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         }
     }
 
+    // Bundled OFL font families (step 10), registered at run time only when a setting uses one.
+    let fonts_src = root.join("crates/onyx-app-mac/resources/fonts");
+    if fonts_src.is_dir() {
+        copy_dir(&fonts_src, &contents.join("Resources/Fonts")).context("copying fonts")?;
+    }
+
     // Ad-hoc signature with hardened runtime; a stable self-signed identity replaces this in step 14.
     let signed = Command::new("codesign")
         .args(["-s", "-", "--force", "--options", "runtime"])
@@ -74,6 +80,21 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         bail!("codesign failed");
     }
     Ok(app)
+}
+
+/// Copies `from` into `to`, recursively.
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let path = entry?.path();
+        let dest = to.join(path.file_name().expect("a file"));
+        if path.is_dir() {
+            copy_dir(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
