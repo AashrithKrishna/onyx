@@ -1,38 +1,77 @@
 //! `WebKitPage`: a WKWebView behind the `PageView` trait.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::NSView;
+use objc2_app_kit::{NSImage, NSView};
 use objc2_foundation::{
-    NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration, NSPoint, NSRect, NSSize,
-    NSString, NSURL, NSURLRequest,
+    NSData, NSError, NSKeyValueObservingOptions, NSNumber, NSObjectNSKeyValueObserverRegistration,
+    NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
 };
-use objc2_web_kit::{WKWebView, WKWebViewConfiguration, WKWebsiteDataStore};
+use objc2_web_kit::{
+    WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+};
 use onyx_engine::{PageEvent, PageView};
 
 use crate::delegate::{NavigationDelegate, OBSERVED_KEYS, to_url};
+use crate::{image, private, script};
+
+/// What a hidden page may do while it isn't shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InactivePolicy {
+    Suspend,
+    Throttle,
+    None,
+}
+
+/// Reasons not to put a page to sleep that WebKit knows about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Media {
+    pub audio: bool,
+    pub capture: bool,
+}
 
 pub struct WebKitPage {
     view: Retained<WKWebView>,
+    prefs: Retained<WKPreferences>,
     // WKWebView holds its navigation delegate weakly, so the page owns it.
     delegate: Retained<NavigationDelegate>,
 }
 
 impl WebKitPage {
     pub fn new(mtm: MainThreadMarker) -> Self {
+        let delegate = NavigationDelegate::new(mtm);
+        // Each page has its own preferences so its hidden-page policy can change alone.
         // SAFETY: all calls are WebKit initialisers and setters on the main thread.
-        let view = unsafe {
+        let (view, prefs) = unsafe {
+            let prefs = WKPreferences::new(mtm);
+            prefs.setFraudulentWebsiteWarningEnabled(true);
+            prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(&WKWebsiteDataStore::defaultDataStore(mtm));
-            config
-                .preferences()
-                .setFraudulentWebsiteWarningEnabled(true);
+            config.setPreferences(&prefs);
+            let content = config.userContentController();
+            let user_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(script::SOURCE),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                true,
+            );
+            content.addUserScript(&user_script);
+            content.addScriptMessageHandler_name(
+                ProtocolObject::from_ref(&*delegate),
+                &NSString::from_str(script::HANDLER),
+            );
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
-            WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config)
+            let view =
+                WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), frame, &config);
+            (view, prefs)
         };
         #[cfg(debug_assertions)]
         // SAFETY: setter on the main thread.
@@ -40,7 +79,6 @@ impl WebKitPage {
             view.setInspectable(true)
         };
 
-        let delegate = NavigationDelegate::new(mtm);
         // SAFETY: the delegate outlives its registration: Drop unregisters it.
         unsafe {
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -53,7 +91,11 @@ impl WebKitPage {
                 );
             }
         }
-        Self { view, delegate }
+        Self {
+            view,
+            prefs,
+            delegate,
+        }
     }
 
     pub fn ns_view(&self) -> Retained<NSView> {
@@ -63,6 +105,89 @@ impl WebKitPage {
     /// The underlying web view, for the few callers that need WebKit itself.
     pub fn web_view(&self) -> &WKWebView {
         &self.view
+    }
+
+    pub fn set_inactive_policy(&self, policy: InactivePolicy) {
+        let p = match policy {
+            InactivePolicy::Suspend => WKInactiveSchedulingPolicy::Suspend,
+            InactivePolicy::Throttle => WKInactiveSchedulingPolicy::Throttle,
+            InactivePolicy::None => WKInactiveSchedulingPolicy::None,
+        };
+        // SAFETY: setter on the page's own preferences, on the main thread.
+        unsafe { self.prefs.setInactiveSchedulingPolicy(p) };
+    }
+
+    /// The back/forward list and scroll positions, as WebKit's opaque blob.
+    pub fn interaction_state(&self) -> Option<Vec<u8>> {
+        // SAFETY: property getters on the main thread.
+        unsafe { self.view.backForwardList().currentItem() }?;
+        // SAFETY: as above; WebKit returns NSData on macOS.
+        let state = unsafe { self.view.interactionState() }?;
+        Some(state.downcast::<NSData>().ok()?.to_vec())
+    }
+
+    /// Restores a saved state and reloads its current page, as Back would show it. Returns
+    /// false if WebKit didn't accept the state; the caller then loads the URL itself.
+    pub fn restore_state(&self, state: &[u8]) -> bool {
+        let data = NSData::with_bytes(state);
+        // SAFETY: setter and navigation on the main thread; WebKit validates the blob and
+        // ignores one it can't read.
+        unsafe {
+            self.view.setInteractionState(Some(&data));
+            self.view.backForwardList().currentItem().is_some() && self.view.reload().is_some()
+        }
+    }
+
+    /// A JPEG of the visible page, `pixels` wide, delivered to `done` (`None` on failure). Take
+    /// it while the view is in a window: a detached view can draw blank.
+    pub fn snapshot_jpeg(&self, pixels: f64, done: Box<dyn FnOnce(Option<Vec<u8>>)>) {
+        let scale = self
+            .view
+            .window()
+            .map(|w| w.backingScaleFactor())
+            .filter(|s| *s > 0.0)
+            .unwrap_or(2.0);
+        // SAFETY: WebKit initialiser and setters on the main thread.
+        let config = unsafe {
+            let c = WKSnapshotConfiguration::new(MainThreadMarker::from(&*self.view));
+            c.setSnapshotWidth(Some(&NSNumber::new_f64(pixels / scale)));
+            c.setAfterScreenUpdates(false);
+            c
+        };
+        let done = Cell::new(Some(done));
+        let block = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
+            // SAFETY: WebKit passes a valid NSImage or null.
+            let jpeg = unsafe { img.as_ref() }.and_then(|i| image::jpeg(i, 0.7));
+            if let Some(done) = done.take() {
+                done(jpeg);
+            }
+        });
+        // SAFETY: the block is retained by WebKit until it runs on the main thread.
+        unsafe {
+            self.view
+                .takeSnapshotWithConfiguration_completionHandler(Some(&config), &block)
+        };
+    }
+
+    pub fn media(&self) -> Media {
+        // SAFETY: property getters on the main thread.
+        let (camera, mic) = unsafe {
+            (
+                self.view.cameraCaptureState(),
+                self.view.microphoneCaptureState(),
+            )
+        };
+        let capture = camera != WKMediaCaptureState::None
+            || mic != WKMediaCaptureState::None
+            || private::is_capturing_display(&self.view).unwrap_or(false);
+        Media {
+            audio: private::is_playing_audio(&self.view).unwrap_or(false),
+            capture,
+        }
+    }
+
+    pub fn web_process_id(&self) -> Option<i32> {
+        private::web_process_identifier(&self.view)
     }
 }
 
@@ -115,6 +240,11 @@ impl Drop for WebKitPage {
                     .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(key));
             }
             self.view.setNavigationDelegate(None);
+            // The content controller retains the delegate as a message handler.
+            self.view
+                .configuration()
+                .userContentController()
+                .removeScriptMessageHandlerForName(&NSString::from_str(script::HANDLER));
         }
     }
 }

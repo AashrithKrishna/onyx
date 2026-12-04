@@ -1,7 +1,16 @@
 //! NSApplication subclass, app delegate and main menu.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
+
+use dispatch2::{
+    _dispatch_source_type_memorypressure, _dispatch_source_type_signal, DispatchObject,
+    DispatchQueue, DispatchRetained, DispatchSource, dispatch_source_memorypressure_flags_t,
+};
+use onyx_browser::sleeper::{self, Level};
+use onyx_store::pages::PageCache;
+use uuid::Uuid;
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject, Sel};
@@ -20,6 +29,7 @@ use onyx_core::swift_codable::now;
 use onyx_settings::Registry as Settings;
 use onyx_store::tabs::TabStore;
 
+use crate::favicons::Favicons;
 use crate::single_instance::{Forwarder, Listener};
 use crate::window::{Actions, Browser, Typography, browser};
 
@@ -84,6 +94,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(applicationDidResignActive:))]
+        fn did_resign_active(&self, _notification: &NSNotification) {
+            if let Some(b) = browser() {
+                b.on_background();
+            }
+        }
+
         #[unsafe(method(applicationWillTerminate:))]
         fn will_terminate(&self, _notification: &NSNotification) {
             if let Some(b) = browser() {
@@ -125,15 +142,34 @@ impl AppDelegate {
                 std::process::exit(code);
             }
             Some(Mode::Primary(listener)) => {
+                let data = crate::data_dir();
                 let mut settings = Settings::default();
-                let tabs_dir = crate::data_dir().join("Tabs");
-                let imported = import_if_first_launch(&tabs_dir, &nook_tabs_dir());
+                let sleep_keys = sleeper::register(&mut settings);
+                let saved = read_settings(&data);
+                settings.load_json(&saved);
+                let tabs_dir = data.join("Tabs");
+                // A redirected data dir is a sandbox: it never reads the user's Nook tabs.
+                let imported = if crate::data_dir_overridden() {
+                    ImportResult::AlreadyHaveData
+                } else {
+                    import_if_first_launch(&tabs_dir, &nook_tabs_dir())
+                };
                 let controller = Controller::new(TabStore::open(tabs_dir), now());
+                let cache = PageCache::on_disk(data.join("Pages"));
+                let keep = known_tabs(&controller);
                 let browser = Browser::open(
                     mtm,
-                    Typography::from_settings(&mut settings),
+                    Typography::from_settings(&mut settings, &saved),
                     Rc::new(RefCell::new(controller)),
+                    cache.clone(),
+                    sleep_keys.rules(&settings),
+                    Favicons::new(data.join("Favicons")),
+                    settings.get(&sleep_keys.preview_delay_ms),
                 );
+                // After the first frame: drop snapshots and history of tabs that are gone.
+                std::thread::spawn(move || cache.prune(&keep));
+                watch_memory_pressure();
+                quit_on_sigterm();
                 match imported {
                     ImportResult::Imported { spaces, items, .. } => browser.toast(&format!(
                         "Brought over {} and {} from Nook",
@@ -155,6 +191,86 @@ impl AppDelegate {
             }
             None => {}
         }
+    }
+}
+
+/// Settings saved in the data dir; missing or unreadable means defaults.
+fn read_settings(data: &std::path::Path) -> serde_json::Value {
+    std::fs::read(onyx_store::settings_file(data))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Tabs whose cached pages are kept: every item, and every closed one Reopen can bring back.
+fn known_tabs(c: &Controller) -> HashSet<Uuid> {
+    let open = c.tree().items.iter().map(|i| i.id);
+    let closed = c
+        .device()
+        .closed
+        .iter()
+        .flat_map(|e| e.items.iter().map(|i| i.id));
+    open.chain(closed).collect()
+}
+
+thread_local! {
+    static PRESSURE: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
+    static TERM: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
+}
+
+/// SIGTERM quits like Cmd-Q, so tabs and their history are saved (logout, `kill`, the bench).
+fn quit_on_sigterm() {
+    // SAFETY: ignoring the default action lets the dispatch source receive the signal.
+    unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+    // SAFETY: a signal source's handle is the signal number; the main queue outlives it.
+    let source = unsafe {
+        DispatchSource::new(
+            &raw const _dispatch_source_type_signal as *mut _,
+            libc::SIGTERM as usize,
+            0,
+            Some(DispatchQueue::main()),
+        )
+    };
+    source.set_event_handler_f(on_sigterm);
+    source.resume();
+    TERM.with(|t| *t.borrow_mut() = Some(source));
+}
+
+extern "C" fn on_sigterm(_context: *mut std::ffi::c_void) {
+    let mtm = MainThreadMarker::new().expect("signal source runs on the main queue");
+    NSApplication::sharedApplication(mtm).terminate(None);
+}
+
+/// Forwards the system's memory-pressure warnings to the sleeper.
+fn watch_memory_pressure() {
+    let mask = dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN.0
+        | dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
+    // SAFETY: a memory-pressure source takes no handle; the mask holds memory-pressure flags;
+    // the main queue outlives the source.
+    let source = unsafe {
+        DispatchSource::new(
+            &raw const _dispatch_source_type_memorypressure as *mut _,
+            0,
+            mask as usize,
+            Some(DispatchQueue::main()),
+        )
+    };
+    source.set_event_handler_f(on_memory_pressure);
+    source.resume();
+    PRESSURE.with(|p| *p.borrow_mut() = Some(source));
+}
+
+extern "C" fn on_memory_pressure(_context: *mut std::ffi::c_void) {
+    let data = PRESSURE.with(|p| p.borrow().as_ref().map_or(0, |s| s.data()));
+    let critical = data
+        & dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0 as usize
+        != 0;
+    if let Some(b) = browser() {
+        b.on_memory_pressure(if critical {
+            Level::Critical
+        } else {
+            Level::Warning
+        });
     }
 }
 

@@ -2,7 +2,10 @@
 #![cfg(target_os = "macos")]
 
 mod delegate;
+pub mod image;
+pub mod memory;
 pub mod private;
+mod script;
 mod view;
 
-pub use view::WebKitPage;
+pub use view::{InactivePolicy, Media, WebKitPage};

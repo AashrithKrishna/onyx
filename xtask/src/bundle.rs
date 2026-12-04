@@ -4,7 +4,6 @@ use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-#[cfg_attr(not(test), allow(dead_code))] // used by `bench` in task 2
 pub const BUNDLE_ID: &str = "io.github.aashrithkrishna.onyx";
 
 /// Workspace root (the parent of `xtask/`).

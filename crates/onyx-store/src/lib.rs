@@ -1,6 +1,8 @@
 //! onyx-store: crash-safe files for the tab tree and device state.
 pub mod atomic;
 pub mod backups;
+pub mod favicons;
+pub mod pages;
 pub mod tabs;
 
 use std::path::{Path, PathBuf};

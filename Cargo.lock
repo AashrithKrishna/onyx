@@ -1067,9 +1067,12 @@ name = "onyx-browser"
 version = "0.0.1"
 dependencies = [
  "onyx-core",
+ "onyx-settings",
  "onyx-store",
+ "serde",
  "serde_json",
  "tempfile",
+ "ureq",
  "url",
  "uuid",
 ]
@@ -1099,12 +1102,16 @@ dependencies = [
 name = "onyx-engine-webkit"
 version = "0.0.1"
 dependencies = [
+ "block2",
  "dispatch2",
+ "libc",
  "objc2",
  "objc2-app-kit",
+ "objc2-core-graphics",
  "objc2-foundation",
  "objc2-web-kit",
  "onyx-engine",
+ "serde_json",
  "url",
 ]
 
