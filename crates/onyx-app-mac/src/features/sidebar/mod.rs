@@ -374,6 +374,13 @@ fn style_row_button(b: &NSButton, title: &str, font: &NSFont, tone: Tone) {
     b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
     b.setContentTintColor(Some(&color(Tone::Ink2)));
     b.setAttributedTitle(&colored(&format!("  {title}"), font, &color(tone)));
+    // A button's title sets its minimum width at 750, which outranks the split's divider:
+    // the longest title would pin the sidebar wide. Truncate instead.
+    b.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    b.setContentCompressionResistancePriority_forOrientation(
+        250.0,
+        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+    );
     b.heightAnchor()
         .constraintEqualToConstant(ROW_HEIGHT)
         .setActive(true);
