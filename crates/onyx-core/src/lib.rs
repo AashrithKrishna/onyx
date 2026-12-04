@@ -5,6 +5,7 @@ pub mod changes;
 pub mod device;
 pub mod fonts;
 pub mod icon;
+pub mod layout;
 pub mod library;
 pub mod migrate;
 pub mod model;
@@ -15,6 +16,7 @@ pub mod sections;
 pub mod shortcuts;
 pub mod swift_codable;
 pub mod theme;
+pub mod theme_extras;
 pub mod tree;
 pub mod url_input;
 
