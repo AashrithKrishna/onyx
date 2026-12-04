@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::ProtocolObject;
+use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{NSImage, NSView};
 use objc2_foundation::{
@@ -235,6 +235,26 @@ impl PageView for WebKitPage {
 
     fn set_event_sink(&self, sink: Box<dyn Fn(PageEvent)>) {
         self.delegate.set_sink(Rc::from(sink));
+    }
+
+    fn page_text(&self, done: Box<dyn FnOnce(Option<String>)>) {
+        let done = Cell::new(Some(done));
+        let block = RcBlock::new(move |result: *mut AnyObject, _err: *mut NSError| {
+            // SAFETY: WebKit passes the script's result (an NSString here, NSNull for null) or nil.
+            let text = unsafe { result.as_ref() }
+                .and_then(|o| o.downcast_ref::<NSString>())
+                .map(|s| s.to_string());
+            if let Some(done) = done.take() {
+                done(text);
+            }
+        });
+        // SAFETY: the block is retained by WebKit until it runs on the main thread.
+        unsafe {
+            self.view.evaluateJavaScript_completionHandler(
+                &NSString::from_str(script::PAGE_TEXT),
+                Some(&block),
+            )
+        };
     }
 }
 

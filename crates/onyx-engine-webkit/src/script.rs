@@ -25,3 +25,40 @@ pub(crate) const SOURCE: &str = r#"(() => {
   // A hidden page gets no animation frames, so it counts as painted at load.
   addEventListener("load", () => { if (document.hidden) paint(); else requestAnimationFrame(paint); icons(); });
 })();"#;
+
+/// Characters of page text the extractor returns at most (onyx-history's `PAGE_TEXT_CAP`).
+#[cfg(test)]
+pub(crate) const PAGE_TEXT_LIMIT: usize = 50 * 1024;
+
+/// Evaluated in the main frame: the body's visible text, or `null` for a page with a password
+/// field, a document that is not HTML (PDF, image) and an empty body. Capped in the script so
+/// a huge page never crosses into the app whole.
+pub(crate) const PAGE_TEXT: &str = r#"(() => {
+  if (!/html/i.test(document.contentType || "")) return null;
+  if (document.querySelector("input[type=password i]")) return null;
+  const t = document.body ? document.body.innerText : "";
+  if (!t || !t.trim()) return null;
+  return t.slice(0, 51200);
+})()"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_text_script_returns_null_for_password_page() {
+        assert!(PAGE_TEXT.contains(r#"querySelector("input[type=password i]")) return null"#));
+    }
+
+    #[test]
+    fn page_text_script_caps_length() {
+        assert!(PAGE_TEXT.contains(&format!("slice(0, {PAGE_TEXT_LIMIT})")));
+    }
+
+    #[test]
+    fn page_text_script_skips_non_html() {
+        assert!(
+            PAGE_TEXT.contains(r#"if (!/html/i.test(document.contentType || "")) return null"#)
+        );
+    }
+}

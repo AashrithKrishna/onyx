@@ -28,3 +28,7 @@ harness = false
 [[test]]
 name = "stores"
 harness = false
+
+[[test]]
+name = "page_text"
+harness = false
