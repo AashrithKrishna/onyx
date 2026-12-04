@@ -9,6 +9,7 @@ pub mod bar;
 mod icons;
 mod picker;
 mod rows;
+pub(crate) mod search;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -137,7 +138,14 @@ impl Feature for Spaces {
     }
 
     fn on_event(&self, _cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        search::on_event(event);
         rows::on_event(event)
+    }
+
+    fn on_controller_event(&self, _cx: &AppContext, event: &onyx_browser::Event) {
+        if matches!(event, onyx_browser::Event::SpaceChanged(_)) {
+            dispatch2::DispatchQueue::main().exec_async(search::close);
+        }
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {

@@ -19,10 +19,9 @@ pub(super) fn item_of_identifier(s: &str) -> Option<Uuid> {
 }
 
 /// Where an item was found: a favourite tile, or a row of the sidebar's outline.
-#[allow(dead_code, reason = "the folder search reads the row")]
 pub(super) enum Hit {
     Tile(Uuid),
-    Row { id: Uuid, outline: Retained<NSOutlineView>, row: isize },
+    Row { id: Uuid, outline: Retained<NSOutlineView> },
 }
 
 impl Hit {
@@ -49,7 +48,7 @@ pub(super) fn hit(event: &NSEvent) -> Option<(Rc<Browser>, Hit)> {
             let row = outline.rowAtPoint(outline.convertPoint_fromView(point, None));
             let key = (row >= 0).then(|| outline.itemAtRow(row)).flatten()?;
             let id = item_of_identifier(&key.downcast_ref::<NSString>()?.to_string())?;
-            return Some((b, Hit::Row { id, outline, row }));
+            return Some((b, Hit::Row { id, outline }));
         }
         if let Some(button) = v.downcast_ref::<NSButton>()
             && let Some(id) = button.identifier().and_then(|i| {

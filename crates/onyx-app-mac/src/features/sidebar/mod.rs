@@ -646,7 +646,9 @@ impl Source {
     fn children(&self, key: &str) -> Vec<Uuid> {
         let c = self.ivars().controller.borrow();
         let parent = self.parent_of(key, c.current_space());
-        c.tree().children(&parent).iter().map(|i| i.id).collect()
+        let ids = c.tree().children(&parent).iter().map(|i| i.id).collect();
+        // A folder search (step 4) narrows the folder's rows.
+        crate::features::spaces::search::filter(c.tree(), &parent, ids)
     }
 
     fn writer(
