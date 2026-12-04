@@ -1,0 +1,17 @@
+[package]
+name = "onyx-engine-webkit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+onyx-engine = { path = "../onyx-engine" }
+url = "2"
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSObject", "NSString", "NSError", "NSURL", "NSURLRequest", "NSURLError", "NSKeyValueObserving", "NSDictionary", "NSGeometry"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSResponder", "NSView"] }
+objc2-web-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKWebView", "WKWebViewConfiguration", "WKNavigationDelegate", "WKNavigation", "WKPreferences", "WKWebsiteDataStore", "WKProcessPool"] }
+
+[dev-dependencies]
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSApplication", "NSRunningApplication", "NSWindow", "NSResponder", "NSView", "NSGraphics"] }
+dispatch2 = "0.3"
