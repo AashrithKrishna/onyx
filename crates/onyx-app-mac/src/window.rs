@@ -288,7 +288,9 @@ impl Browser {
     }
 
     fn try_again(&self) {
-        match self.failed.borrow_mut().take() {
+        // Take first: `load` may emit LoadFailed synchronously, which writes `failed` again.
+        let failed = self.failed.borrow_mut().take();
+        match failed {
             Some(u) => self.page.load(&u),
             None => self.page.reload(),
         }

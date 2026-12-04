@@ -88,10 +88,7 @@ define_class!(
 
 impl AppDelegate {
     fn new(mtm: MainThreadMarker, mode: Mode) -> Retained<Self> {
-        let pending = std::env::args()
-            .skip(1)
-            .filter(|a| !a.starts_with('-')) // -psn_…, -NSDocumentRevisionsDebugMode …
-            .collect();
+        let pending = launch_urls(std::env::args().skip(1));
         let this = Self::alloc(mtm).set_ivars(DelegateIvars {
             mode: RefCell::new(Some(mode)),
             pending: RefCell::new(pending),
@@ -244,4 +241,40 @@ fn add(
     unsafe { item.setTarget(target.map(|t| t as &objc2::runtime::AnyObject)) };
     menu.addItem(&item);
     item
+}
+
+/// URLs from argv, skipping `-psn_…` and `-Key value` pairs such as `-NSDocumentRevisionsDebugMode YES`.
+fn launch_urls(args: impl Iterator<Item = String>) -> Vec<String> {
+    let mut urls = Vec::new();
+    let mut args = args.peekable();
+    while let Some(a) = args.next() {
+        if a.starts_with("-psn_") {
+            continue;
+        }
+        if a.starts_with('-') {
+            args.next_if(|v| !v.starts_with('-'));
+            continue;
+        }
+        urls.push(a);
+    }
+    urls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch_urls;
+
+    #[test]
+    fn launch_urls_skip_flags_and_their_values() {
+        let args = [
+            "-psn_0_1",
+            "-NSDocumentRevisionsDebugMode",
+            "YES",
+            "example.com",
+        ];
+        assert_eq!(
+            launch_urls(args.iter().map(|s| s.to_string())),
+            vec!["example.com"]
+        );
+    }
 }
