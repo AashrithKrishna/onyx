@@ -387,6 +387,13 @@ fn profile_menu(mtm: MainThreadMarker, store: Uuid) -> Retained<NSMenu> {
     m
 }
 
+/// Which split items a tab's menu offers: "Split with current tab" for another tab that is not
+/// already in the current tab's split, "Remove from split" for a tab that is in one.
+pub fn split_choices(selected: Option<Uuid>, tab: Uuid, tab_group: Option<Uuid>, selected_group: Option<Uuid>) -> (bool, bool) {
+    let split_with = selected.is_some_and(|s| s != tab) && (tab_group.is_none() || tab_group != selected_group);
+    (split_with, tab_group.is_some())
+}
+
 /// The context menu of a sidebar row or favourite tile.
 pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
@@ -421,6 +428,16 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
                 }
                 item(mtm, &m, "Pin tab", &format!("pin:{id}"));
             }
+        }
+    }
+    if !it.is_folder() {
+        let group = |t| c.device().group_of(t).map(|g| g.id);
+        let (split_with, remove) = split_choices(c.selected(), id, group(id), c.selected().and_then(group));
+        if split_with {
+            item(mtm, &m, "Split with current tab", &format!("split-with:{id}"));
+        }
+        if remove {
+            item(mtm, &m, "Remove from split", &format!("unsplit:{id}"));
         }
     }
     if !private {
@@ -617,6 +634,8 @@ pub fn run(cmd: &str) {
                 report("rename", c.borrow_mut().rename(id, &t));
             }));
         }
+        ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
+        ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
         _ => eprintln!("onyx: unknown sidebar command {cmd}"),
     }
@@ -911,11 +930,25 @@ impl DropView {
 
 #[cfg(test)]
 mod tests {
-    use super::{space_label, tabs_to_unload};
+    use super::{space_label, split_choices, tabs_to_unload};
     use onyx_browser::Controller;
     use onyx_core::model::{Parent, SidebarSection};
     use onyx_core::swift_codable::now;
     use url::Url;
+
+    #[test]
+    fn split_menu_items_follow_the_current_split() {
+        let (sel, tab, g, other) = (Some(uuid::Uuid::new_v4()), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        // A loose tab: can split with the current one, nothing to remove.
+        assert_eq!(split_choices(sel, tab, None, None), (true, false));
+        // Already in the current tab's split: only remove.
+        assert_eq!(split_choices(sel, tab, Some(g), Some(g)), (false, true));
+        // In another split: can join the current one, or leave its own.
+        assert_eq!(split_choices(sel, tab, Some(g), Some(other)), (true, true));
+        // The current tab itself, or no tab shown: never "split with".
+        assert_eq!(split_choices(sel, sel.unwrap(), None, None), (false, false));
+        assert_eq!(split_choices(None, tab, None, None), (false, false));
+    }
 
     #[test]
     fn unload_space_takes_every_tab_of_that_space_but_the_shown_one() {

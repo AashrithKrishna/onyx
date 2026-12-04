@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::Path;
 
-use onyx_tweaks::RoutingTable;
+use onyx_tweaks::{RoutingRule, RoutingTable};
 use url::Url;
 use uuid::Uuid;
 
@@ -16,6 +16,41 @@ pub fn load(data_dir: &Path) -> RoutingTable {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
+}
+
+/// Writes the rules (to a temporary file first, so a crash never leaves half a file).
+pub fn save(data_dir: &Path, table: &RoutingTable) -> std::io::Result<()> {
+    let tmp = data_dir.join("routing.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(table).map_err(std::io::Error::other)?)?;
+    std::fs::rename(tmp, data_dir.join("routing.json"))
+}
+
+/// Adds a rule, or points the existing rule for the same domain and path at `space`. `None`
+/// when the domain is not a usable host.
+pub fn add_rule(table: &mut RoutingTable, domain: &str, space: Uuid) -> Option<()> {
+    let rule = RoutingRule::new(domain, None, space)?;
+    match table
+        .rules
+        .iter_mut()
+        .find(|r| r.domain == rule.domain && r.path_prefix == rule.path_prefix)
+    {
+        Some(old) => old.target_space_id = space,
+        None => table.rules.push(rule),
+    }
+    Some(())
+}
+
+/// Changes rule `id` to `domain` and `space`. `None` when the rule is gone or the domain is bad.
+pub fn edit_rule(table: &mut RoutingTable, id: Uuid, domain: &str, space: Uuid) -> Option<()> {
+    let domain = RoutingRule::new(domain, None, space)?.domain;
+    let r = table.rules.iter_mut().find(|r| r.id == id)?;
+    r.domain = domain;
+    r.target_space_id = space;
+    Some(())
+}
+
+pub fn delete_rule(table: &mut RoutingTable, id: Uuid) {
+    table.rules.retain(|r| r.id != id);
 }
 
 /// The space `url` should open in, if that is not the current one: a rule covers it, its space
@@ -79,7 +114,6 @@ pub fn space_choices(spaces: &[(Uuid, String)], current: Uuid) -> Vec<(Uuid, Str
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use onyx_tweaks::RoutingRule;
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
@@ -128,6 +162,28 @@ mod tests {
         assert_eq!(log[0], "switch");
         assert_eq!(log[1], "tab https://app.work.test/x");
         assert!(log[2].starts_with("toast Opened in Work."));
+    }
+
+    #[test]
+    fn rules_add_edit_delete_and_round_trip_through_the_file() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut t = RoutingTable::default();
+        assert!(add_rule(&mut t, "  ", a).is_none());
+        assert!(add_rule(&mut t, "Example.com", a).is_some());
+        // The same domain again retargets instead of adding a second rule.
+        assert!(add_rule(&mut t, "example.com", b).is_some());
+        assert_eq!(t.rules.len(), 1);
+        assert_eq!(t.rules[0].target_space_id, b);
+        let id = t.rules[0].id;
+        assert!(edit_rule(&mut t, id, "work.test", a).is_some());
+        assert_eq!((t.rules[0].domain.as_str(), t.rules[0].target_space_id), ("work.test", a));
+        assert!(edit_rule(&mut t, id, "", a).is_none());
+        assert!(edit_rule(&mut t, Uuid::new_v4(), "x.test", a).is_none());
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &t).unwrap();
+        assert_eq!(load(dir.path()), t);
+        delete_rule(&mut t, id);
+        assert!(t.rules.is_empty());
     }
 
     #[test]

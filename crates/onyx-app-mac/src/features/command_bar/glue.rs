@@ -72,7 +72,7 @@ const UI_COMMANDS: [(&str, UiCommand); 10] = [
 ];
 
 /// Commands another feature runs: the bar sends the id on as an action (`dispatch_action`).
-pub const FEATURE_COMMANDS: [&str; 2] = ["translate-page", "show-developer-tools"];
+pub const FEATURE_COMMANDS: [&str; 3] = ["translate-page", "show-developer-tools", "show-tour"];
 
 pub fn ui_command(id: &str) -> Option<UiCommand> {
     UI_COMMANDS.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)

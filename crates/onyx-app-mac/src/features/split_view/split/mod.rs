@@ -422,6 +422,11 @@ pub(crate) fn split_with(cx: &AppContext, tab: Uuid) {
     report(cx, result.map(|_| ()));
 }
 
+/// Takes `tab` out of its split (the sidebar row menu's "Remove from split").
+pub(crate) fn remove_from_split(cx: &AppContext, tab: Uuid) {
+    Splits::remove(&mut cx.controller.borrow_mut(), tab);
+}
+
 #[cfg(test)]
 mod tests {
     use super::container::ns_rect;

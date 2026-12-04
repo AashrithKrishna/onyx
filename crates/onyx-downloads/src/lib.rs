@@ -3,6 +3,7 @@ pub mod list;
 pub mod media;
 pub mod pip;
 pub mod store;
+pub mod tidy;
 
 /// A file name safe to show and to create: one path component, no controls or bidi marks, no
 /// leading dots. Idempotent. (The same rules as `onyx-security`'s, kept here so this crate

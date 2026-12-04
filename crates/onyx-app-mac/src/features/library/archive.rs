@@ -1,12 +1,10 @@
-//! The Archive section (tabs closed from a Tabs section, restorable into their space) and the
-//! empty states of Downloads, Boosts and Site rules until steps 7 and 13b fill them.
+//! The Archive section (tabs closed from a Tabs section, restorable into their space).
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, MainThreadOnly, sel};
+use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
     NSUserInterfaceItemIdentification,
-    NSAccessibility, NSButton, NSImageView, NSLineBreakMode, NSMenu, NSScrollView,
+    NSAccessibility, NSImageView, NSLineBreakMode, NSMenu, NSScrollView,
     NSTableCellView, NSTableColumn, NSTableView, NSTableViewStyle, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -139,54 +137,4 @@ impl ArchiveList {
         super::menu_item(mtm, menu, target, "Restore", sel!(openRow:), &format!("archive|{id}"));
         super::menu_item(mtm, menu, target, "Remove from archive", sel!(removeArchived:), &id.to_string());
     }
-}
-
-/// Downloads, Boosts and Site rules: empty states for now.
-pub fn placeholder(cx: &AppContext, target: &Target, tab: onyx_core::library::LibraryTab) -> Retained<NSView> {
-    use onyx_core::library::LibraryTab;
-    let mtm = cx.mtm;
-    let fonts = (&*cx.typography.font(15.0, true), &*cx.typography.font(13.0, false));
-    match tab {
-        LibraryTab::Downloads => {
-            let button = show_downloads(mtm, target);
-            style::empty_state(
-                mtm,
-                "arrow.down.circle",
-                "No downloads yet",
-                "Downloads show up here.",
-                fonts,
-                Some(&button),
-            )
-        }
-        LibraryTab::Boosts => style::empty_state(
-            mtm,
-            "wand.and.stars",
-            "No boosts yet",
-            "Boosts restyle a site the way you like. Make one from any page.",
-            fonts,
-            None,
-        ),
-        _ => style::empty_state(
-            mtm,
-            "arrow.triangle.branch",
-            "No site rules yet",
-            "Site rules open a site in the space you choose, wherever you click its links.",
-            fonts,
-            None,
-        ),
-    }
-}
-
-fn show_downloads(mtm: MainThreadMarker, target: &Target) -> Retained<NSView> {
-    let target: &AnyObject = target;
-    // SAFETY: `Target` implements `showDownloads:` and lives as long as the Library.
-    let b = unsafe {
-        NSButton::buttonWithTitle_target_action(
-            &NSString::from_str("Show downloads folder"),
-            Some(target),
-            Some(sel!(showDownloads:)),
-            mtm,
-        )
-    };
-    Retained::into_super(Retained::into_super(b))
 }

@@ -1,0 +1,239 @@
+//! The Library's Site rules section: list, add, edit and delete the rules in `routing.json`
+//! (the file `features/boosts` routing reads on every new tab, so a change applies at once).
+
+use std::cell::RefCell;
+
+use objc2::MainThreadOnly;
+use objc2::rc::Retained;
+use objc2_app_kit::{
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSButton, NSLayoutAttribute, NSPopUpButton,
+    NSScrollView, NSStackView, NSTextField, NSView,
+};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use onyx_tweaks::RoutingTable;
+use uuid::Uuid;
+
+use super::style::{self, ink};
+use crate::context::AppContext;
+use crate::features::boosts::{fn_target::FnTarget, routing};
+
+/// One rule as a row.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Row {
+    pub id: Uuid,
+    pub title: String,
+    pub detail: String,
+}
+
+/// Rows for `table`; `name_of` gives a space's name, or `None` when the space is gone.
+pub fn rows(table: &RoutingTable, name_of: &dyn Fn(Uuid) -> Option<String>) -> Vec<Row> {
+    table
+        .rules
+        .iter()
+        .map(|r| {
+            let space = name_of(r.target_space_id)
+                .map_or_else(|| "a space that no longer exists".to_string(), |n| format!("the space {n}"));
+            let path = r.path_prefix.as_deref().map(|p| format!(" under {p}")).unwrap_or_default();
+            let off = if r.is_enabled { "" } else { " (off)" };
+            Row {
+                id: r.id,
+                title: r.domain.clone(),
+                detail: format!("Opens in {space}{path}{off}"),
+            }
+        })
+        .collect()
+}
+
+struct Body {
+    list: Retained<NSStackView>,
+    empty: Retained<NSView>,
+    target: Retained<FnTarget>,
+    /// Serves "Add rule…", built once.
+    _controls: Retained<FnTarget>,
+}
+
+thread_local! {
+    static BODY: RefCell<Option<Body>> = const { RefCell::new(None) };
+}
+
+fn spaces(cx: &AppContext) -> Vec<(Uuid, String)> {
+    let c = cx.controller.borrow();
+    c.tree().ordered_spaces().iter().map(|s| (s.id, s.name.clone())).collect()
+}
+
+pub fn body(cx: &AppContext) -> Retained<NSView> {
+    let mtm = cx.mtm;
+    let controls = FnTarget::new(mtm);
+    let list = style::vstack(mtm, 6.0);
+    let scroll = NSScrollView::new(mtm);
+    scroll.setDrawsBackground(false);
+    scroll.setHasVerticalScroller(true);
+    scroll.setDocumentView(Some(&list));
+    // SAFETY: a plain push button; the target is bound below.
+    let add = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Add rule\u{2026}"), None, None, mtm) };
+    add.setAccessibilityLabel(Some(&NSString::from_str("Add a site rule")));
+    controls.bind(&add, |_| {
+        if let Some(cx) = crate::context::context() {
+            edit_dialog(&cx, None);
+        }
+    });
+    let bar = style::hstack(mtm, 8.0);
+    bar.addArrangedSubview(&add);
+    let column = style::vstack(mtm, 12.0);
+    column.addArrangedSubview(&bar);
+    column.addArrangedSubview(&scroll);
+    let view = NSView::new(mtm);
+    view.addSubview(&column);
+    style::pin(&column, &view, 16.0);
+    let empty = style::empty_state(
+        mtm,
+        "arrow.triangle.branch",
+        "No site rules yet",
+        "Site rules open a site in the space you choose, wherever you click its links.",
+        (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+        None,
+    );
+    empty.setHidden(true);
+    view.addSubview(&empty);
+    style::pin(&empty, &view, 0.0);
+    BODY.with(|b| *b.borrow_mut() = Some(Body { list, empty, target: FnTarget::new(mtm), _controls: controls }));
+    reload(cx);
+    view
+}
+
+pub fn reload(cx: &AppContext) {
+    BODY.with(|b| {
+        let b = b.borrow();
+        let Some(body) = b.as_ref() else { return };
+        let mtm = cx.mtm;
+        body.target.reset();
+        for v in body.list.arrangedSubviews().iter() {
+            body.list.removeArrangedSubview(&v);
+            v.removeFromSuperview();
+        }
+        let table = routing::load(&cx.data_dir);
+        let known = spaces(cx);
+        body.empty.setHidden(!table.rules.is_empty());
+        let name_of = |id: Uuid| known.iter().find(|(s, _)| *s == id).map(|(_, n)| n.clone());
+        for r in rows(&table, &name_of) {
+            let line = style::hstack(mtm, 10.0);
+            let text = style::vstack(mtm, 2.0);
+            text.addArrangedSubview(&style::label(mtm, &r.title, &cx.typography.font(13.0, true), &ink(1.0)));
+            text.addArrangedSubview(&style::label(mtm, &r.detail, &cx.typography.font(11.0, false), &ink(0.6)));
+            text.setAlignment(NSLayoutAttribute::Leading);
+            line.addArrangedSubview(&text);
+            for (i, title) in ["Edit\u{2026}", "Delete"].into_iter().enumerate() {
+                // SAFETY: a plain push button; the target is bound below.
+                let button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), None, None, mtm) };
+                button.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} rule for {}", title.trim_end_matches('\u{2026}'), r.title))));
+                let (id, domain) = (r.id, r.title.clone());
+                body.target.bind(&button, move |_| {
+                    let Some(cx) = crate::context::context() else { return };
+                    if i == 0 {
+                        edit_dialog(&cx, Some(id));
+                    } else {
+                        delete(&cx, id, &domain);
+                    }
+                });
+                line.addArrangedSubview(&button);
+            }
+            body.list.addArrangedSubview(&line);
+        }
+    });
+}
+
+fn save(cx: &AppContext, table: &RoutingTable) {
+    if let Err(e) = routing::save(&cx.data_dir, table) {
+        eprintln!("onyx: couldn't save site rules: {e}");
+    }
+    reload(cx);
+}
+
+fn delete(cx: &AppContext, id: Uuid, domain: &str) {
+    let a = NSAlert::new(cx.mtm);
+    a.setMessageText(&NSString::from_str(&format!("Delete the rule for {domain}?")));
+    a.setInformativeText(&NSString::from_str("Links to this site open in the current space again."));
+    a.addButtonWithTitle(&NSString::from_str("Delete"));
+    a.addButtonWithTitle(&NSString::from_str("Cancel"));
+    if a.runModal() != NSAlertFirstButtonReturn {
+        return;
+    }
+    let mut table = routing::load(&cx.data_dir);
+    routing::delete_rule(&mut table, id);
+    save(cx, &table);
+}
+
+/// Asks for a site and a space, then adds the rule (or edits rule `id`).
+fn edit_dialog(cx: &AppContext, id: Option<Uuid>) {
+    let mtm = cx.mtm;
+    let known = spaces(cx);
+    if known.is_empty() {
+        return;
+    }
+    let mut table = routing::load(&cx.data_dir);
+    let current = id.and_then(|id| table.rules.iter().find(|r| r.id == id).cloned());
+    let a = NSAlert::new(mtm);
+    a.setMessageText(&NSString::from_str(if current.is_some() { "Edit site rule" } else { "Add site rule" }));
+    a.setInformativeText(&NSString::from_str("Links to this site, and its subdomains, open in the space you choose."));
+    a.addButtonWithTitle(&NSString::from_str("Save"));
+    a.addButtonWithTitle(&NSString::from_str("Cancel"));
+    let site = NSTextField::new(mtm);
+    site.setPlaceholderString(Some(&NSString::from_str("example.com")));
+    site.setAccessibilityLabel(Some(&NSString::from_str("Site")));
+    if let Some(r) = &current {
+        site.setStringValue(&NSString::from_str(&r.domain));
+    }
+    let space = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, false);
+    for (_, name) in &known {
+        space.addItemWithTitle(&NSString::from_str(name));
+    }
+    if let Some(i) = current.as_ref().and_then(|r| known.iter().position(|(s, _)| *s == r.target_space_id)) {
+        space.selectItemAtIndex(i as isize);
+    }
+    space.setAccessibilityLabel(Some(&NSString::from_str("Space")));
+    let stack = style::vstack(mtm, 8.0);
+    stack.addArrangedSubview(&site);
+    stack.addArrangedSubview(&space);
+    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(300.0, 56.0)));
+    a.setAccessoryView(Some(&stack));
+    if a.runModal() != NSAlertFirstButtonReturn {
+        return;
+    }
+    let target = usize::try_from(space.indexOfSelectedItem()).ok().and_then(|i| known.get(i)).map(|(s, _)| *s);
+    let (domain, Some(target)) = (site.stringValue().to_string(), target) else { return };
+    let ok = match id {
+        Some(id) => routing::edit_rule(&mut table, id, &domain, target),
+        None => routing::add_rule(&mut table, &domain, target),
+    };
+    if ok.is_none() {
+        let n = NSAlert::new(mtm);
+        n.setMessageText(&NSString::from_str("That isn't a site"));
+        n.setInformativeText(&NSString::from_str("Enter a site name such as example.com."));
+        n.addButtonWithTitle(&NSString::from_str("OK"));
+        n.runModal();
+        return;
+    }
+    save(cx, &table);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onyx_tweaks::RoutingRule;
+
+    #[test]
+    fn rows_name_the_space_and_flag_a_missing_one() {
+        let (a, gone) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut off = RoutingRule::new("b.test", Some("/x"), a).unwrap();
+        off.is_enabled = false;
+        let t = RoutingTable {
+            rules: vec![RoutingRule::new("a.test", None, a).unwrap(), RoutingRule::new("c.test", None, gone).unwrap(), off],
+        };
+        let r = rows(&t, &|s| (s == a).then(|| "Work".to_string()));
+        assert_eq!(r[0].title, "a.test");
+        assert_eq!(r[0].detail, "Opens in the space Work");
+        assert_eq!(r[1].detail, "Opens in a space that no longer exists");
+        assert_eq!(r[2].detail, "Opens in the space Work under /x (off)");
+        assert!(rows(&RoutingTable::default(), &|_| None).is_empty());
+    }
+}

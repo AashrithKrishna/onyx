@@ -14,7 +14,7 @@ use crate::context::AppContext;
 use crate::features::{Feature, MenuItem};
 
 const IMPORT_SHEET: &str = "import.sheet";
-/// The command bar's "Show the tour" command.
+/// The command bar's "Show welcome tour" command.
 const SHOW_TOUR: &str = "show-tour";
 
 pub struct ImportTour;

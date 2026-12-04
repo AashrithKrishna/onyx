@@ -45,8 +45,17 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
             library_body::confirm_clear_all(&cx);
         }
     });
+    // SAFETY: a plain push button; the target is bound below.
+    let tidy = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Tidy downloads\u{2026}"), None, None, mtm) };
+    tidy.setAccessibilityLabel(Some(&NSString::from_str("Tidy downloads")));
+    target.bind(&tidy, |_| {
+        if let Some(cx) = crate::context::context() {
+            crate::features::downloads::tidy::run(&cx);
+        }
+    });
     let bar = style::hstack(mtm, 8.0);
     bar.addArrangedSubview(&search);
+    bar.addArrangedSubview(&tidy);
     bar.addArrangedSubview(&clear);
     let list = style::vstack(mtm, 8.0);
     let scroll = NSScrollView::new(mtm);

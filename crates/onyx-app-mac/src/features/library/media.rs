@@ -1,7 +1,7 @@
 //! The Media section: images, videos and audio from recent history, as a grid with a filter by
 //! type. A card shows the site's favicon when one is cached, else a symbol for the type; nothing
-//! is fetched to build it. Clicking a card opens its page. Downloads' media will join once the
-//! downloads list exists (`onyx_history::media::kind_of_filename` is ready for it).
+//! is fetched to build it. Clicking a card opens its page; finished downloads that are media join
+//! the list and open the file.
 
 use std::cell::RefCell;
 
@@ -15,8 +15,10 @@ use objc2_app_kit::{
     NSView,
 };
 use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
+use onyx_downloads::list::{Item, State as DownloadState};
+use onyx_history::media::kind_of_filename;
 use onyx_history::url_utils::host_of;
-use onyx_history::{MediaItem, MediaKind};
+use onyx_history::{HistoryRow, MediaItem, MediaKind};
 
 use super::style::{self, ink, light};
 use crate::context::{AppContext, context};
@@ -34,6 +36,8 @@ struct State {
     grid: Retained<NSStackView>,
     empty: Retained<NSTextField>,
     items: Vec<MediaItem>,
+    /// The file to open for a card that is a download, by the same index as `items`.
+    files: Vec<Option<std::path::PathBuf>>,
 }
 
 thread_local! {
@@ -59,6 +63,15 @@ define_class!(
         #[unsafe(method(openMedia:))]
         fn open_media(&self, sender: Option<&AnyObject>) {
             let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let file = STATE.with(|s| {
+                s.borrow().as_ref().and_then(|s| s.files.get(b.tag() as usize).cloned().flatten())
+            });
+            if let Some(f) = file {
+                objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(
+                    &objc2_foundation::NSURL::fileURLWithPath(&NSString::from_str(&f.to_string_lossy())),
+                );
+                return;
+            }
             let url = STATE.with(|s| {
                 s.borrow()
                     .as_ref()
@@ -153,7 +166,7 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
     }
 
     STATE.with(|s| {
-        *s.borrow_mut() = Some(State { target, filter, grid, empty, items: Vec::new() });
+        *s.borrow_mut() = Some(State { target, filter, grid, empty, items: Vec::new(), files: Vec::new() });
     });
     root
 }
@@ -168,7 +181,12 @@ pub fn reload(cx: &AppContext) {
         return;
     };
     let kind = usize::try_from(index - 1).ok().and_then(|i| MediaKind::ALL.get(i)).copied();
-    let found = super::panel().and_then(|p| p.history.media(cx, kind, LIMIT));
+    let history = super::panel().and_then(|p| p.history.media(cx, kind, LIMIT));
+    let downloads = download_media(&crate::features::downloads::store_io::items(), kind, &|p| p.exists());
+    let found = match history {
+        None if downloads.is_empty() => None,
+        h => Some(merge(h.unwrap_or_default(), downloads, LIMIT)),
+    };
     let message = match &found {
         None => "Media can't be read by this version of Onyx.",
         Some(items) if items.is_empty() && kind.is_none() => {
@@ -182,7 +200,7 @@ pub fn reload(cx: &AppContext) {
     for v in grid.arrangedSubviews() {
         grid.removeView(&v);
     }
-    let items = found.unwrap_or_default();
+    let (items, files): (Vec<_>, Vec<_>) = found.unwrap_or_default().into_iter().unzip();
     for (r, chunk) in items.chunks(COLUMNS).enumerate() {
         let row = style::hstack(cx.mtm, 12.0);
         for (c, item) in chunk.iter().enumerate() {
@@ -194,6 +212,7 @@ pub fn reload(cx: &AppContext) {
     STATE.with(|s| {
         if let Some(s) = s.borrow_mut().as_mut() {
             s.items = items;
+            s.files = files;
         }
     });
 }
@@ -261,4 +280,98 @@ fn card(cx: &AppContext, target: &MediaTarget, item: &MediaItem, index: usize) -
     box_.widthAnchor().constraintEqualToConstant(w).setActive(true);
     box_.heightAnchor().constraintEqualToConstant(h).setActive(true);
     Retained::into_super(box_)
+}
+
+/// Finished downloads that are an image, video or audio (of `kind`, if given) and still on disk,
+/// as media cards that open the file. The row's URL is where the file came from.
+fn download_media(
+    items: &[Item],
+    kind: Option<MediaKind>,
+    exists: &dyn Fn(&std::path::Path) -> bool,
+) -> Vec<(MediaItem, Option<std::path::PathBuf>)> {
+    items
+        .iter()
+        .filter(|i| i.state == DownloadState::Done && !i.private)
+        .filter_map(|i| {
+            let path = i.path.as_ref().filter(|p| exists(p))?;
+            let k = kind_of_filename(&i.name)?;
+            (kind.is_none() || kind == Some(k)).then(|| {
+                let when = i.finished.unwrap_or(i.started) as i64;
+                let row = HistoryRow {
+                    id: 0,
+                    url: i.url.to_string(),
+                    title: i.name.clone(),
+                    visit_count: 1,
+                    first_visit: when,
+                    last_visit: when,
+                };
+                (MediaItem { row, kind: k }, Some(path.clone()))
+            })
+        })
+        .collect()
+}
+
+/// History cards and download cards, newest first, at most `limit`.
+fn merge(
+    history: Vec<MediaItem>,
+    downloads: Vec<(MediaItem, Option<std::path::PathBuf>)>,
+    limit: usize,
+) -> Vec<(MediaItem, Option<std::path::PathBuf>)> {
+    let mut all: Vec<_> = history.into_iter().map(|m| (m, None)).chain(downloads).collect();
+    all.sort_by_key(|(m, _)| std::cmp::Reverse(m.row.last_visit));
+    all.truncate(limit);
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use url::Url;
+    use uuid::Uuid;
+
+    fn dl(name: &str, state: DownloadState, finished: f64) -> Item {
+        Item {
+            id: Uuid::new_v4(),
+            url: Url::parse("https://x.test/f").unwrap(),
+            name: name.into(),
+            path: Some(format!("/d/{name}").into()),
+            received: 1,
+            total: Some(1),
+            state,
+            started: 1.0,
+            finished: Some(finished),
+            private: false,
+            quarantined: None,
+        }
+    }
+
+    #[test]
+    fn downloads_join_media_by_type_and_state() {
+        let items = [
+            dl("a.png", DownloadState::Done, 50.0),
+            dl("b.mp3", DownloadState::Done, 10.0),
+            dl("c.pdf", DownloadState::Done, 60.0),
+            dl("d.mp4", DownloadState::Cancelled, 70.0),
+        ];
+        let all = download_media(&items, None, &|_| true);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].0.kind, MediaKind::Image);
+        assert_eq!(download_media(&items, Some(MediaKind::Audio), &|_| true).len(), 1);
+        assert!(download_media(&items, None, &|_| false).is_empty());
+    }
+
+    #[test]
+    fn merge_is_newest_first_and_capped() {
+        let items = [dl("a.png", DownloadState::Done, 50.0), dl("b.mp3", DownloadState::Done, 10.0)];
+        let d = download_media(&items, None, &|_| true);
+        let hist = MediaItem {
+            row: HistoryRow { id: 1, url: "https://h.test/x.jpg".into(), title: "h".into(), visit_count: 1, first_visit: 30, last_visit: 30 },
+            kind: MediaKind::Image,
+        };
+        let m = merge(vec![hist], d, 2);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m[0].0.row.last_visit, 50);
+        assert_eq!(m[1].0.row.last_visit, 30);
+        assert!(m[1].1.is_none());
+    }
 }
