@@ -18,7 +18,13 @@ pub enum Action {
     NextSpace,
     PreviousSpace,
     ShowMemoryHungry,
+    NewSpace,
+    NewPrivateWindow,
 }
+
+/// AppKit's key-equivalent characters for the arrow keys.
+pub const LEFT_ARROW: char = '\u{F702}';
+pub const RIGHT_ARROW: char = '\u{F703}';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Binding {
@@ -142,6 +148,16 @@ impl Registry {
                 (CloseWindow, Binding::cmd_shift('w')),
                 (SwitcherNext, Binding::ctrl('\t')),
                 (SwitcherPrevious, Binding::ctrl_shift('\t')),
+                (NextSpace, Binding::cmd_opt(RIGHT_ARROW)),
+                (PreviousSpace, Binding::cmd_opt(LEFT_ARROW)),
+                (
+                    NewSpace,
+                    Binding {
+                        shift: true,
+                        ..Binding::cmd_opt('n')
+                    },
+                ),
+                (NewPrivateWindow, Binding::cmd_shift('n')),
             ],
         }
     }
@@ -195,6 +211,10 @@ mod tests {
             ToggleSidebar,
             SwitcherNext,
             SwitcherPrevious,
+            NextSpace,
+            PreviousSpace,
+            NewSpace,
+            NewPrivateWindow,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
