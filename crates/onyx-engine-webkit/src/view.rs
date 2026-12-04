@@ -53,6 +53,16 @@ impl WebKitPage {
 
     /// A page whose cookies and logins live in `store` (see `DataStores`).
     pub fn with_store(mtm: MainThreadMarker, store: &WKWebsiteDataStore) -> Self {
+        Self::with_store_configured(mtm, store, |_| {})
+    }
+
+    /// `with_store`, letting `configure` adjust the configuration (its data store already set)
+    /// before the web view is made, e.g. to attach an extension controller.
+    pub fn with_store_configured(
+        mtm: MainThreadMarker,
+        store: &WKWebsiteDataStore,
+        configure: impl FnOnce(&WKWebViewConfiguration),
+    ) -> Self {
         let delegate = NavigationDelegate::new(mtm);
         // Each page has its own preferences so its hidden-page policy can change alone.
         // SAFETY: all calls are WebKit initialisers and setters on the main thread.
@@ -63,6 +73,7 @@ impl WebKitPage {
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
+            configure(&config);
             let content = config.userContentController();
             let user_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm),
