@@ -1,0 +1,13 @@
+[package]
+name = "onyx-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+onyx-core = { path = "../onyx-core" }
+onyx-store = { path = "../onyx-store" }
+serde_json = "1"
+tempfile = "3"
+url = "2"
+uuid = { version = "1", features = ["v4"] }

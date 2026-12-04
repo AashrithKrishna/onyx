@@ -636,6 +636,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-browser"
+version = "0.0.1"
+dependencies = [
+ "onyx-core",
+ "onyx-store",
+ "serde_json",
+ "tempfile",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "onyx-core"
 version = "0.0.1"
 dependencies = [
