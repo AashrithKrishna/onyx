@@ -12,6 +12,7 @@ mod picker;
 pub mod profiles;
 mod rows;
 pub(crate) mod search;
+mod tiles;
 
 use std::cell::RefCell;
 use std::rc::Rc;

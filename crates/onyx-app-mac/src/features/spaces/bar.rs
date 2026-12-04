@@ -147,6 +147,7 @@ pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &F
             row.widthAnchor().constraintEqualToAnchor(&grid.widthAnchor()).setActive(true);
         }
         let drop = DropView::new(mtm, "fav-add:", "");
+        drop.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(DRAG_TYPE), url_type()]));
         pin(&grid, &drop);
         parts.favorites.addArrangedSubview(&drop);
         drop.widthAnchor()
@@ -256,7 +257,7 @@ fn favorite_tile(mtm: MainThreadMarker, item: &Item, on: bool, favicons: &Favico
         .url()
         .and_then(|u| favicons.image(u))
         .unwrap_or_else(|| symbol("globe", &title));
-    let b = command_button(mtm, &image, &format!("select:{}", item.id), &title);
+    let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("select:{}", item.id), &title);
     b.setContentTintColor(Some(&color(Tone::Ink)));
     b.setToolTip(Some(&NSString::from_str(&title)));
     set_menu(&b, &row_menu(mtm, item.id));
@@ -455,6 +456,17 @@ fn report<T>(what: &str, r: Result<T, onyx_core::model::TreeError>) {
 /// Runs a sidebar command in the front window.
 pub fn run(cmd: &str) {
     let Some(b) = browser() else { return };
+    // A web address dropped on the favourites grid (it holds colons, so before the split).
+    if let Some(dropped) = cmd.strip_prefix("fav-url:") {
+        let (url, title) = dropped.split_once('\n').unwrap_or((dropped, ""));
+        match url::Url::parse(url) {
+            Ok(url) if matches!(url.scheme(), "http" | "https") => {
+                report("add a favourite", b.controller.borrow_mut().add_favorite(url, title));
+            }
+            _ => eprintln!("onyx: only web addresses can be favourites"),
+        }
+        return;
+    }
     let mtm = b.window.mtm();
     let mut parts = cmd.split(':');
     let verb = parts.next().unwrap_or_default();
@@ -540,6 +552,20 @@ pub fn run(cmd: &str) {
             let (item, space) = if verb == "move" { (Some(item), second) } else { (second, Some(item)) };
             if let (Some(item), Some(space)) = (item, space) {
                 report("move it to that space", ctl.borrow_mut().move_to_space(item, space));
+            }
+        }
+        ("fav-drop", Some(id)) => {
+            let (home, order) = {
+                let c = ctl.borrow();
+                let home = c.tree().favorites_home(c.current_space(), c.prefs().favorites_shared);
+                let order: Vec<Uuid> = home.map(|h| c.tree().favorites(h).iter().map(|f| f.id).collect()).unwrap_or_default();
+                (home, order)
+            };
+            if !order.contains(&id) {
+                // A sidebar row dropped on the grid becomes a favourite.
+                report("add a favourite", ctl.borrow_mut().make_favorite(id));
+            } else if let (Some(home), Some(after)) = (home, second.and_then(|on| super::tiles::reorder_after(&order, id, on))) {
+                report("reorder the favourites", ctl.borrow_mut().move_item(id, Parent::Favorites { space_id: home }, after));
             }
         }
         ("fav-add", Some(id)) => report("add a favourite", ctl.borrow_mut().make_favorite(id)),
@@ -798,7 +824,7 @@ define_class!(
 
     impl DropView {
         #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
             let generation = HOVER.with(|h| {
                 h.set(h.get() + 1);
                 h.get()
@@ -813,7 +839,7 @@ define_class!(
                     }
                 });
             }
-            NSDragOperation::Move
+            if dragged_item(info).is_none() { NSDragOperation::Copy } else { NSDragOperation::Move }
         }
 
         #[unsafe(method(draggingExited:))]
@@ -824,17 +850,44 @@ define_class!(
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
             HOVER.with(|h| h.set(h.get() + 1));
-            let id = info
-                .draggingPasteboard()
-                .stringForType(&NSString::from_str(DRAG_TYPE))
-                .and_then(|s| Uuid::parse_str(&s.to_string()).ok());
-            let Some(id) = id else { return Bool::NO };
-            let cmd = format!("{}{id}", self.ivars().on_drop);
+            let grid = self.ivars().on_drop == "fav-add:";
+            let cmd = match dragged_item(info) {
+                // Onto another favourite: take its place.
+                Some(id) if grid => {
+                    let on = super::tiles::tile_at(self, info.draggingLocation()).map(|t| t.to_string());
+                    format!("fav-drop:{id}:{}", on.unwrap_or_default())
+                }
+                Some(id) => format!("{}{id}", self.ivars().on_drop),
+                None if grid => {
+                    let pb = info.draggingPasteboard();
+                    let Some(url) = pb.stringForType(&url_type()) else { return Bool::NO };
+                    let title = pb.stringForType(ns_string!("public.url-name")).map(|t| t.to_string()).unwrap_or_default();
+                    let mut url = url.to_string();
+                    // The title rides after a newline: URLs can't hold one.
+                    if !title.is_empty() {
+                        url = format!("{url}\n{title}");
+                    }
+                    format!("fav-url:{url}")
+                }
+                None => return Bool::NO,
+            };
             DispatchQueue::main().exec_async(move || run(&cmd));
             Bool::YES
         }
     }
 );
+
+/// The sidebar row or favourite being dragged, if it is one of ours.
+fn dragged_item(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Uuid> {
+    info.draggingPasteboard()
+        .stringForType(&NSString::from_str(DRAG_TYPE))
+        .and_then(|s| Uuid::parse_str(&s.to_string()).ok())
+}
+
+/// `NSPasteboardTypeURL`: a web address dragged from another app or a page.
+fn url_type() -> Retained<NSString> {
+    NSString::from_str("public.url")
+}
 
 impl DropView {
     fn new(mtm: MainThreadMarker, on_drop: &str, on_hover: &str) -> Retained<Self> {
