@@ -1053,7 +1053,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "onyx-adblock"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "adblock",
  "base64 0.22.1",
@@ -1069,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-ai"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-app-mac"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-browser"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "onyx-core",
  "onyx-history",
@@ -1133,7 +1133,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-core"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "idna",
  "proptest",
@@ -1147,7 +1147,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-docktile"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-engine"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-engine-webkit"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1190,7 +1190,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-extensions-mac"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -1212,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-history"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "percent-encoding",
  "rusqlite",
@@ -1225,7 +1225,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-importers"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "lz4_flex",
  "onyx-core",
@@ -1241,7 +1241,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-live"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "onyx-core",
  "quick-xml",
@@ -1256,7 +1256,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-onboarding"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "onyx-browser",
  "onyx-core",
@@ -1275,7 +1275,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-privacy"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "onyx-store",
  "serde",
@@ -1287,7 +1287,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-security"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "libc",
  "onyx-adblock",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-settings"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "onyx-browser",
  "onyx-security",
@@ -1313,7 +1313,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-store"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "onyx-core",
  "serde",
@@ -1325,7 +1325,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-tweaks"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "onyx-core",
  "onyx-store",
@@ -1924,7 +1924,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "spike-drm"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1939,7 +1939,7 @@ dependencies = [
 
 [[package]]
 name = "spike-ext-across-stores"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1951,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "spike-option-digit"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "spike-safe-browsing"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2470,7 +2470,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "libc",

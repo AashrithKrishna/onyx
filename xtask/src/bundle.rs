@@ -1,5 +1,6 @@
 //! Builds `onyx-app-mac` and wraps it in a signed `Onyx.app` bundle.
 
+use crate::{sign, version};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,7 +23,7 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
         .current_dir(&root)
         .args(["build", "-q", "-p", "onyx-app-mac", "-p", "onyx-docktile"]);
     if release {
-        build.arg("--release");
+        build.arg("--release").env("RUSTFLAGS", release_rustflags());
     }
     if !build.status().context("running cargo build")?.success() {
         bail!("cargo build -p onyx-app-mac -p onyx-docktile failed");
@@ -42,11 +43,14 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::create_dir_all(contents.join("Resources"))?;
     std::fs::copy(&bin, contents.join("MacOS/onyx")).context("copying binary")?;
-    std::fs::copy(
-        root.join("crates/onyx-app-mac/resources/Info.plist"),
+    let template = std::fs::read_to_string(root.join("crates/onyx-app-mac/resources/Info.plist"))
+        .context("reading Info.plist")?;
+    let v = version::workspace_version(&root)?;
+    std::fs::write(
         contents.join("Info.plist"),
+        version::template_plist(&template, &v, &[]),
     )
-    .context("copying Info.plist")?;
+    .context("writing Info.plist")?;
     // Every other resource (the app icon, icon styles, the welcome tour), directories whole,
     // so later steps add resources without editing this file.
     for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources"))? {
@@ -65,39 +69,49 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     }
 
     // The Dock tile plug-in (step 10), signed before the app (inside-out).
-    let [plugin, plugin_bin, plugin_plist] = plugin_layout(&app);
+    let [_, plugin_bin, plugin_plist] = plugin_layout(&app);
     std::fs::create_dir_all(plugin_bin.parent().expect("a parent"))?;
     std::fs::copy(built.join("libonyx_docktile.dylib"), &plugin_bin)
         .context("copying the Dock tile plug-in")?;
     std::fs::copy(root.join("crates/onyx-docktile/Info.plist"), &plugin_plist)
         .context("copying the plug-in's Info.plist")?;
-    let signed = Command::new("codesign")
-        .args(["-s", "-", "--force", "--options", "runtime"])
-        .arg(&plugin)
-        .status()
-        .context("running codesign on the plug-in")?;
-    if !signed.success() {
-        bail!("codesign of the Dock tile plug-in failed");
-    }
-
-    // Ad-hoc signature with hardened runtime; a stable self-signed identity replaces this in step 14.
-    let signed = Command::new("codesign")
-        .args([
-            "-s",
-            "-",
-            "--force",
-            "--options",
-            "runtime",
-            "--entitlements",
-        ])
-        .arg(root.join("crates/onyx-app-mac/resources/Onyx.entitlements"))
-        .arg(&app)
-        .status()
-        .context("running codesign")?;
-    if !signed.success() {
-        bail!("codesign failed");
-    }
+    // Inside-out signing (plug-in, then the app). The stable `Onyx Signing` identity keeps an
+    // update's designated requirement; without it the bundle is ad hoc, as in dev builds.
+    let identity = match sign::find_identity(None) {
+        Ok(Some(name)) if release => name,
+        _ => "-".to_string(),
+    };
+    println!(
+        "signing with {}",
+        if identity == "-" {
+            "an ad hoc signature (no `Onyx Signing` identity, or a dev build)"
+        } else {
+            sign::IDENTITY
+        }
+    );
+    sign::sign_bundle(
+        &app,
+        &identity,
+        &root.join("crates/onyx-app-mac/resources/Onyx.entitlements"),
+        None,
+    )?;
     Ok(app)
+}
+
+/// `RUSTFLAGS` for a release build: Apple Silicon codegen, and no build-machine paths in the
+/// public binary (`--remap-path-prefix`; later mappings win, so the cargo home goes last).
+fn release_rustflags() -> String {
+    let home = std::env::home_dir().unwrap_or_default();
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cargo"));
+    let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
+    flags.push_str(&format!(
+        " -C target-cpu=apple-m1 --remap-path-prefix={}=/home --remap-path-prefix={}=/cargo",
+        home.display(),
+        cargo_home.display()
+    ));
+    flags.trim().to_string()
 }
 
 /// The Dock tile plug-in inside `app`: the bundle, its binary and its Info.plist.
@@ -169,6 +183,17 @@ mod tests {
         assert_eq!(
             plist.get("CFBundleIdentifier").and_then(|v| v.as_string()),
             Some(BUNDLE_ID)
+        );
+        let v = version::workspace_version(&root()).unwrap();
+        assert_eq!(
+            plist
+                .get("CFBundleShortVersionString")
+                .and_then(|v| v.as_string()),
+            Some(v.to_string().as_str())
+        );
+        assert_eq!(
+            plist.get("CFBundleVersion").and_then(|v| v.as_string()),
+            Some(v.build_number().to_string().as_str())
         );
         assert_eq!(
             plist.get("NSDockTilePlugIn").and_then(|v| v.as_string()),
