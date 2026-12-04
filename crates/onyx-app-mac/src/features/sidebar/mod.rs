@@ -437,6 +437,8 @@ define_class!(
             item: Option<&AnyObject>,
             index: NSInteger,
         ) -> NSDragOperation {
+            // Resting at the sidebar's edge switches space (step 4).
+            crate::features::spaces::edge::drag_over(info.draggingLocation());
             match self.drop_target(info, item, index) {
                 Some(_) => NSDragOperation::Move,
                 None => NSDragOperation::None,

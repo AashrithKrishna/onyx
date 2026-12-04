@@ -6,6 +6,7 @@
 //! own website data store ([`store_for`]); private windows get a throwaway one each.
 
 pub mod bar;
+pub(crate) mod edge;
 mod icons;
 mod picker;
 mod rows;

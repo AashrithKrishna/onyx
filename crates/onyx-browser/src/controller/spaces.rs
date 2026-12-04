@@ -37,7 +37,7 @@ impl Controller {
     }
 
     /// Runs an edit that may change the stores of `tabs`; reports and records the moves.
-    fn edit_moving_stores(
+    pub(super) fn edit_moving_stores(
         &mut self,
         tabs: impl Fn(&Controller) -> Vec<Uuid>,
         store_of_tab: impl Fn(&Controller, Uuid) -> Option<Uuid>,
@@ -61,7 +61,7 @@ impl Controller {
         Ok(())
     }
 
-    fn store_of_item(&self, item: Uuid) -> Option<Uuid> {
+    pub(super) fn store_of_item(&self, item: Uuid) -> Option<Uuid> {
         self.tree
             .space_id_of(item)
             .and_then(|s| self.tree.store_of(s))
@@ -297,6 +297,29 @@ mod tests {
         assert_eq!(changes(&seen), vec![(store_b, store_a); 2]);
         c.redo().unwrap();
         assert_eq!(changes(&seen), vec![(store_a, store_b); 2]);
+    }
+
+    #[test]
+    fn drag_into_another_profiles_space_reports_store_change() {
+        // A sidebar drop (move_item) after a drag switched spaces must rebuild the page in the
+        // new profile's store, like move_to_space.
+        let (_d, mut c) = controller();
+        let (a, b) = two_profiles(&mut c);
+        let (store_a, store_b) = (c.tree().store_of(a).unwrap(), c.tree().store_of(b).unwrap());
+        c.new_tab(url(1), "Tab", SidebarSection::Tabs).unwrap();
+        let tab = c.selected().unwrap();
+        let seen = events(&mut c);
+        c.move_item(tab, Parent::Tabs { space_id: b }, None)
+            .unwrap();
+        let changes: Vec<(Uuid, Uuid)> = seen
+            .borrow()
+            .iter()
+            .filter_map(|e| match e {
+                Event::StoreChanged { from, to, .. } => Some((*from, *to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(changes, vec![(store_a, store_b)]);
     }
 
     #[test]
