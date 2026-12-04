@@ -328,7 +328,13 @@ impl Browser {
                 }
             }
             PageEvent::CanGoBackChanged(_) | PageEvent::CanGoForwardChanged(_) => {}
-            PageEvent::OpenRequested { url } => self.open_tab(url),
+            // Pages may only open ordinary web links in new tabs, never file:, data:, javascript: or app schemes.
+            PageEvent::OpenRequested { url } if matches!(url.scheme(), "http" | "https") => {
+                self.open_tab(url)
+            }
+            PageEvent::OpenRequested { url } => {
+                eprintln!("onyx: refused page request to open {}", url.scheme())
+            }
         }
     }
 }
