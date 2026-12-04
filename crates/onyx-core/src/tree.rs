@@ -10,7 +10,7 @@ use crate::model::{Item, Parent, Row, Scope, SidebarSection, SpaceRecord};
 /// Nook marks its agent space with this icon prefix; that space always sorts last.
 const AGENT_ICON_PREFIX: &str = "nook.agent:";
 
-pub(crate) fn is_agent_icon(icon: &str) -> bool {
+pub fn is_agent_icon(icon: &str) -> bool {
     icon.starts_with(AGENT_ICON_PREFIX)
 }
 
@@ -187,7 +187,7 @@ impl TabTree {
 
     /// Number of folders and parent tabs an item sits inside.
     #[cfg(test)]
-    pub(crate) fn folder_depth(&self, id: Uuid) -> usize {
+    pub(crate) fn depth_of(&self, id: Uuid) -> usize {
         self.folder_chain(id).map_or(0, |(f, _)| f.len())
     }
 

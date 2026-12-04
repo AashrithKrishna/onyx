@@ -427,7 +427,9 @@ pub fn run(c: &mut Controller, id: &str) -> RunOutcome {
     let selected = c.selected().ok_or(TreeError::MissingItem);
     let tabs = Parent::Tabs { space_id: space };
     let r = match id {
-        "new-space" => c.new_space("New space").map(|_| ()),
+        "new-space" => c
+            .new_space("New space", "circle", "#7C7C7C", false)
+            .map(|_| ()),
         "new-folder" => c.new_folder("New folder", SidebarSection::Tabs),
         "close-tab" => selected.and_then(|i| c.close(i)),
         "reopen-closed-tab" => c.reopen_last(),

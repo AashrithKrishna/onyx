@@ -328,6 +328,7 @@ impl TabTree {
             deleted_at: None,
             data_store_id: None,
             profile_name: None,
+            profile_icon: None,
             theme: None,
         };
         self.record_space(&mut change, space);
@@ -475,7 +476,7 @@ impl TabTree {
 
     // MARK: - Helpers
 
-    fn record(&mut self, change: &mut Change, item: Item) {
+    pub(crate) fn record(&mut self, change: &mut Change, item: Item) {
         let id = item.id;
         change
             .items
@@ -484,7 +485,7 @@ impl TabTree {
         self.set_item(id, Some(item));
     }
 
-    fn record_space(&mut self, change: &mut Change, space: SpaceRecord) {
+    pub(crate) fn record_space(&mut self, change: &mut Change, space: SpaceRecord) {
         let id = space.id;
         change
             .spaces
@@ -674,6 +675,7 @@ fn new_item(
         modified_at: now,
         deleted_at: None,
         live: None,
+        origin_space: None,
     }
 }
 

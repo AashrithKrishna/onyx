@@ -697,7 +697,7 @@ impl<'a> BarSession<'a> {
                     return ActionResult::Declined;
                 };
                 let made = c
-                    .new_space("New space")
+                    .new_space("New space", "circle", "#7C7C7C", false)
                     .and_then(|_| c.new_tab(url, &cand.title, SidebarSection::Tabs));
                 model(made)
             }
@@ -870,7 +870,10 @@ mod tests {
     fn open_tab_in_other_space_is_found() {
         let mut env = Env::new();
         let first = env.c.borrow().current_space();
-        env.c.borrow_mut().new_space("Work").unwrap();
+        env.c
+            .borrow_mut()
+            .new_space("Work", "circle", "#7C7C7C", false)
+            .unwrap();
         let id = env.tab("https://elsewhere.test/", "Elsewhere");
         env.c.borrow_mut().switch_space(first).unwrap();
         let mut s = env.session(BarMode::NewTab, false);

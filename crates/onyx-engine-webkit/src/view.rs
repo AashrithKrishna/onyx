@@ -45,7 +45,14 @@ pub struct WebKitPage {
 }
 
 impl WebKitPage {
+    /// A page in the default data store; `with_store` is the per-profile constructor.
     pub fn new(mtm: MainThreadMarker) -> Self {
+        // SAFETY: class getter on the main thread.
+        Self::with_store(mtm, &*unsafe { WKWebsiteDataStore::defaultDataStore(mtm) })
+    }
+
+    /// A page whose cookies and logins live in `store` (see `DataStores`).
+    pub fn with_store(mtm: MainThreadMarker, store: &WKWebsiteDataStore) -> Self {
         let delegate = NavigationDelegate::new(mtm);
         // Each page has its own preferences so its hidden-page policy can change alone.
         // SAFETY: all calls are WebKit initialisers and setters on the main thread.
@@ -54,7 +61,7 @@ impl WebKitPage {
             prefs.setFraudulentWebsiteWarningEnabled(true);
             prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
             let config = WKWebViewConfiguration::new(mtm);
-            config.setWebsiteDataStore(&WKWebsiteDataStore::defaultDataStore(mtm));
+            config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
             let content = config.userContentController();
             let user_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
@@ -82,6 +89,7 @@ impl WebKitPage {
         // SAFETY: the delegate outlives its registration: Drop unregisters it.
         unsafe {
             view.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             for key in OBSERVED_KEYS {
                 view.addObserver_forKeyPath_options_context(
                     &delegate,
@@ -240,6 +248,7 @@ impl Drop for WebKitPage {
                     .removeObserver_forKeyPath(&self.delegate, &NSString::from_str(key));
             }
             self.view.setNavigationDelegate(None);
+            self.view.setUIDelegate(None);
             // The content controller retains the delegate as a message handler.
             self.view
                 .configuration()
