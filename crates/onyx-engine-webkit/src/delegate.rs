@@ -147,11 +147,14 @@ define_class!(
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
-            _web_view: &WKWebView,
+            web_view: &WKWebView,
             _configuration: &WKWebViewConfiguration,
             action: &WKNavigationAction,
             _features: &WKWindowFeatures,
         ) -> *mut WKWebView {
+            if crate::menu::take_pending(web_view, action) {
+                return std::ptr::null_mut();
+            }
             // SAFETY: property getters on a live navigation action, on the main thread.
             let url = unsafe { action.request().URL() }.and_then(|u| to_url(&u));
             if let Some(url) = url {
