@@ -348,6 +348,9 @@ impl Browser {
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
             }
+            for f in FEATURES {
+                f.on_tab_closed(&self.cx, id);
+            }
         }
     }
 
