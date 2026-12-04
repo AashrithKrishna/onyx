@@ -174,7 +174,17 @@ impl Sidebar {
         self.name.setStringValue(&NSString::from_str(current));
         self.spaces.removeAllItems();
         for s in &spaces {
-            self.spaces.addItemWithTitle(&NSString::from_str(&s.name));
+            // Through the menu: the popup's own `addItemWithTitle` drops duplicate titles.
+            if let Some(menu) = self.spaces.menu() {
+                // SAFETY: no action; the popup's own target and action handle the choice.
+                unsafe {
+                    menu.addItemWithTitle_action_keyEquivalent(
+                        &NSString::from_str(&s.name),
+                        None,
+                        ns_string!(""),
+                    )
+                };
+            }
         }
         if let Some(i) = spaces.iter().position(|s| s.id == space) {
             self.spaces.selectItemAtIndex(i as NSInteger);

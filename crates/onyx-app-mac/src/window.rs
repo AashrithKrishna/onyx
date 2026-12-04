@@ -765,7 +765,8 @@ define_class!(
     impl AddressField {
         #[unsafe(method(becomeFirstResponder))]
         fn become_first_responder(&self) -> bool {
-            if let Some(b) = browser() {
+            // A pending new tab starts from an empty field.
+            if let Some(b) = browser().filter(|b| !b.new_tab.get()) {
                 b.show_full();
             }
             // SAFETY: forwards to NSTextField's implementation.
