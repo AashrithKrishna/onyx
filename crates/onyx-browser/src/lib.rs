@@ -2,6 +2,7 @@
 //! brings in Nook's tabs on first launch.
 pub mod controller;
 pub mod import_nook;
+pub mod sleeper;
 
 pub use controller::{Controller, Event};
 pub use import_nook::ImportResult;
