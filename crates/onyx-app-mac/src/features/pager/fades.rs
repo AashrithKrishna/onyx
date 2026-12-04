@@ -156,6 +156,7 @@ fn decode(cx: &AppContext, space: Uuid) -> Option<Retained<NSImage>> {
             .copied()?
     };
     let jpeg = b.pages.borrow().cache().snapshot(tab)?;
+    super::frame_test::on_decode();
     let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&jpeg))?;
     // Touching the pixels decodes the JPEG now, not on the first frame that draws it.
     let _ = rep.bitmapData();

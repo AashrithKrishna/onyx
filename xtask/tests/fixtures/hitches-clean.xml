@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!-- Hand-written in the shape `xctrace export` gives the hitches table. Check it against the
+     first real export and update it if Apple's shape differs. -->
+<trace-query-result>
+<node xpath='//trace-toc[1]/run[1]/data[1]/table[1]'>
+<schema name="hitches"><col><mnemonic>start</mnemonic></col><col><mnemonic>duration</mnemonic></col></schema>
+</node>
+</trace-query-result>

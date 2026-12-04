@@ -77,6 +77,8 @@ pub struct SpacePager {
     moving: Cell<bool>,
     /// A space switch this pager made itself (its event must not animate again).
     own_switch: Cell<Option<Uuid>>,
+    /// The space a settle lands on; the switch happens when it lands.
+    landing: Cell<Option<Uuid>>,
     last_shown: Cell<f64>,
     idle: Cell<u64>,
 }
@@ -131,9 +133,27 @@ impl SpacePager {
             settling: Cell::new(false),
             moving: Cell::new(false),
             own_switch: Cell::new(None),
+            landing: Cell::new(None),
             last_shown: Cell::new(0.0),
             idle: Cell::new(0),
         })
+    }
+
+    pub(super) fn is_settling(&self) -> bool {
+        self.settling.get()
+    }
+
+    /// The sidebar, which the pictures cover while moving.
+    pub(super) fn view(&self) -> Retained<NSView> {
+        Retained::into_super(self.sidebar.clone())
+    }
+
+    /// Whether any part of the live sidebar is waiting to lay out (for the frame test).
+    pub(super) fn live_needs_layout(&self) -> bool {
+        self.sidebar
+            .arrangedSubviews()
+            .iter()
+            .any(|v| v.needsLayout())
     }
 
     pub(super) fn center(&self) -> usize {
@@ -188,6 +208,7 @@ impl SpacePager {
     /// Stops a running settle where it is on screen.
     fn adopt(&self) {
         if let Some(shown) = self.presented() {
+            super::frame_test::on_regrab(shown);
             self.motion.set(self.motion.get() + 1);
             self.settling.set(false);
             if let Some(layer) = self.band.layer() {
@@ -259,18 +280,46 @@ impl SpacePager {
     }
 
     /// Back to the live sidebar.
+    /// The strip landed: the space switches now (so no web view is made or attached while it
+    /// moves), and the live sidebar comes back once the window has redrawn it.
     fn finish(&self) {
         self.settling.set(false);
-        if self.moving.replace(false) {
-            self.container.setHidden(true);
-            for v in self.sidebar.arrangedSubviews().iter() {
-                v.setAlphaValue(1.0);
+        let landing = self.landing.take();
+        let was_moving = self.moving.replace(false);
+        let switched = match (landing, crate::context::context()) {
+            (Some(id), Some(cx)) if cx.controller.borrow().current_space() != id => {
+                self.own_switch.set(Some(id));
+                if let Err(e) = cx.controller.borrow_mut().switch_space(id) {
+                    eprintln!("onyx: couldn't switch space: {e}");
+                }
+                true
             }
+            _ => false,
+        };
+        if switched {
+            // The window redraws on the next turns of the main queue; reveal after it.
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                if let Some(p) = super::pager() {
+                    p.reveal();
+                }
+            });
+        } else if was_moving {
+            self.reveal();
+        }
+        self.schedule_idle();
+    }
+
+    fn reveal(&self) {
+        if self.moving.get() {
+            return;
+        }
+        self.container.setHidden(true);
+        for v in self.sidebar.arrangedSubviews().iter() {
+            v.setAlphaValue(1.0);
         }
         if let Some(cx) = crate::context::context() {
             super::fades::after_settle(&cx);
         }
-        self.schedule_idle();
     }
 
     /// Does what the gesture asked. Returns false for `Pass`.
@@ -293,6 +342,7 @@ impl SpacePager {
                 neighbour,
             } => {
                 self.place(shown);
+                super::frame_test::on_track(shown);
                 super::fades::on_progress(neighbour, progress);
             }
             Command::Settle { to, from, velocity } => self.settle(cx, to, from, velocity),
@@ -324,18 +374,13 @@ impl SpacePager {
         if !self.moving.get() || w <= 0.0 {
             return self.finish();
         }
+        let id = self.order.borrow().get(to).copied();
+        let current = cx.controller.borrow().current_space();
+        self.landing.set(id.filter(|&id| id != current));
         let goal = to as f64 * w;
         let duration = self.animate(from, goal, velocity);
         super::fades::on_settle(to, duration);
-        let id = self.order.borrow().get(to).copied();
-        let current = cx.controller.borrow().current_space();
-        if let Some(id) = id.filter(|&id| id != current) {
-            // Hand the slide to the render server before the switch's main-thread work.
-            CATransaction::flush();
-            self.own_switch.set(Some(id));
-            if let Err(e) = cx.controller.borrow_mut().switch_space(id) {
-                eprintln!("onyx: couldn't switch space: {e}");
-            }
+        if self.landing.get().is_some() {
             NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
                 NSHapticFeedbackPattern::Alignment,
                 NSHapticFeedbackPerformanceTime::Now,

@@ -1,0 +1,501 @@
+//! `cargo xtask frames [--app dist/Onyx.app] [--hitches] [--allow-60hz]`: the swipe frame test.
+//!
+//! Runs Onyx's hidden `--frame-test` mode in a throwaway data folder (`ONYX_DATA_DIR`, never a
+//! fake `HOME`), then checks (a) the main thread's display-link cadence while the fingers are
+//! down, the re-grab offsets and the "nothing happens mid-swipe" counters, and (b) with
+//! `--hitches`, the compositor hitches `xctrace` records during the settle springs.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+
+/// What the app writes.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Log {
+    pub max_fps: u32,
+    pub low_power: bool,
+    /// The display link's media time when the app started (to line up xctrace's times).
+    #[serde(default)]
+    pub started: f64,
+    pub frames: Vec<Frame>,
+    pub counters: Counters,
+    #[serde(default)]
+    pub offsets: Vec<f64>,
+    #[serde(default)]
+    pub regrabs: Vec<Regrab>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Frame {
+    pub t: f64,
+    pub phase: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct Counters {
+    pub layouts_during_motion: u32,
+    pub webviews_created_during_motion: u32,
+    pub webviews_attached_during_motion: u32,
+    pub decodes_during_motion: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Regrab {
+    pub presented: f64,
+    pub first_tracked: f64,
+    pub delta: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Verdict {
+    Pass,
+    Fail(String),
+    Skipped(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct FrameReport {
+    pub refresh_hz: u32,
+    pub track_frames: usize,
+    pub late_frames: usize,
+    pub worst_ms: f64,
+    pub offset_jumps: usize,
+    pub counters_ok: bool,
+    pub verdict: Verdict,
+}
+
+/// Part (a).
+pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
+    let hz = log.max_fps.max(1);
+    let limit = 1.5 / f64::from(hz);
+    let mut track_frames = 0;
+    let mut late = 0;
+    let mut worst: f64 = 0.0;
+    for pair in log.frames.windows(2) {
+        // Only gaps between two frames with the fingers down count.
+        if pair[0].phase == "track" && pair[1].phase == "track" {
+            track_frames += 1;
+            let gap = pair[1].t - pair[0].t;
+            worst = worst.max(gap);
+            if gap > limit {
+                late += 1;
+            }
+        }
+    }
+    let jumps = log
+        .regrabs
+        .iter()
+        .filter(|r| (r.first_tracked - r.presented).abs() > r.delta.abs() + 1.0)
+        .count();
+    let c = &log.counters;
+    let counters_ok = c.layouts_during_motion == 0
+        && c.webviews_created_during_motion == 0
+        && c.webviews_attached_during_motion == 0
+        && c.decodes_during_motion == 0;
+    let verdict = if log.low_power {
+        Verdict::Skipped("Low Power Mode is on, which caps the frame rate".into())
+    } else if hz < 120 && !allow_60hz {
+        Verdict::Skipped(format!(
+            "the screen runs at {hz} Hz; pass --allow-60hz for a provisional run"
+        ))
+    } else if track_frames == 0 {
+        Verdict::Fail("no frames were recorded while the fingers were down".into())
+    } else if late > 0 {
+        Verdict::Fail(format!(
+            "{late} frame(s) over {:.1} ms while tracking",
+            limit * 1000.0
+        ))
+    } else if jumps > 0 {
+        Verdict::Fail(format!("{jumps} re-grab(s) jumped"))
+    } else if !counters_ok {
+        Verdict::Fail(format!("work happened mid-swipe: {c:?}"))
+    } else {
+        Verdict::Pass
+    };
+    FrameReport {
+        refresh_hz: hz,
+        track_frames,
+        late_frames: late,
+        worst_ms: worst * 1000.0,
+        offset_jumps: jumps,
+        counters_ok,
+        verdict,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hitch {
+    pub start_ns: u64,
+    pub duration_ns: u64,
+}
+
+/// The `hitches` table from `xctrace export`. Values repeat as `<x ref="N"/>` pointing at an
+/// earlier `<x id="N">value</x>`.
+pub fn parse_hitches(xml: &str) -> Vec<Hitch> {
+    let mut ids: std::collections::HashMap<String, u64> = Default::default();
+    let mut out = Vec::new();
+    for row in xml.split("<row>").skip(1) {
+        let row = row.split("</row>").next().unwrap_or_default();
+        let start = element(row, "start-time", &mut ids);
+        let duration = element(row, "duration", &mut ids);
+        if let (Some(start_ns), Some(duration_ns)) = (start, duration) {
+            out.push(Hitch {
+                start_ns,
+                duration_ns,
+            });
+        }
+    }
+    out
+}
+
+fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let at = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+    tag[at..].split('"').next()
+}
+
+fn element(row: &str, name: &str, ids: &mut std::collections::HashMap<String, u64>) -> Option<u64> {
+    let open = row.find(&format!("<{name}"))?;
+    let rest = &row[open..];
+    let tag_end = rest.find('>')?;
+    let tag = &rest[..tag_end];
+    if let Some(r) = attr(tag, "ref") {
+        return ids.get(r).copied();
+    }
+    let value: u64 = rest[tag_end + 1..].split('<').next()?.trim().parse().ok()?;
+    if let Some(id) = attr(tag, "id") {
+        ids.insert(id.to_string(), value);
+    }
+    Some(value)
+}
+
+/// The settle windows (start, end) in the log's seconds.
+fn settle_windows(log: &Log) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut open: Option<(f64, f64)> = None;
+    for f in &log.frames {
+        match (&mut open, f.phase == "settle") {
+            (Some(w), true) => w.1 = f.t,
+            (None, true) => open = Some((f.t, f.t)),
+            (Some(_), false) => out.extend(open.take()),
+            (None, false) => {}
+        }
+    }
+    out.extend(open);
+    out
+}
+
+/// Part (b): any hitch that starts inside a settle fails. Returns the verdict and the hitch
+/// time per second of settle (ms/s).
+pub fn judge_hitches(log: &Log, hitches: &[Hitch]) -> (Verdict, f64) {
+    let windows = settle_windows(log);
+    let settle_secs: f64 = windows.iter().map(|(a, b)| b - a).sum();
+    let inside: Vec<&Hitch> = hitches
+        .iter()
+        .filter(|h| {
+            let t = log.started + h.start_ns as f64 / 1e9;
+            windows.iter().any(|(a, b)| t >= *a && t <= *b)
+        })
+        .collect();
+    let hitch_ms: f64 = inside.iter().map(|h| h.duration_ns as f64 / 1e6).sum();
+    let ratio = if settle_secs > 0.0 {
+        hitch_ms / settle_secs
+    } else {
+        0.0
+    };
+    let verdict = if inside.is_empty() {
+        Verdict::Pass
+    } else {
+        Verdict::Fail(format!("{} hitch(es) during the settle", inside.len()))
+    };
+    (verdict, ratio)
+}
+
+const NO_XCTRACE: &str = "Skipped: part (b) needs full Xcode (xctrace). Install Xcode from the App Store, run sudo xcode-select -s /Applications/Xcode.app, then cargo xtask frames --hitches.";
+
+/// Whether `xcrun -f xctrace` finds the tool; `probe` runs the command (a test swaps it).
+fn xctrace_available(probe: impl Fn() -> bool) -> Verdict {
+    if probe() {
+        Verdict::Pass
+    } else {
+        Verdict::Skipped(NO_XCTRACE.into())
+    }
+}
+
+fn has_xctrace() -> bool {
+    Command::new("xcrun")
+        .args(["-f", "xctrace"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+/// Runs `cmd` with a timeout; kills it if it runs over.
+fn run_with_timeout(mut cmd: Command, limit: Duration) -> Result<()> {
+    let mut child = cmd.spawn().context("starting Onyx")?;
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            if !status.success() {
+                bail!("Onyx's frame test exited with {status}");
+            }
+            return Ok(());
+        }
+        if start.elapsed() > limit {
+            let _ = child.kill();
+            bail!("Onyx's frame test took longer than {limit:?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn read_log(path: &Path) -> Result<Log> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    Ok(serde_json::from_str(&text)?)
+}
+
+pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
+    let flag = |f: &str| args.iter().any(|a| a == f);
+    let app = match args.iter().position(|a| a == "--app") {
+        Some(i) => PathBuf::from(args.get(i + 1).context("--app needs a path")?),
+        None => default_app()?,
+    };
+    let exe = app.join("Contents/MacOS/onyx");
+    let data = tempfile_dir()?;
+    let log_path = data.join("frames.json");
+
+    let mut cmd = Command::new(&exe);
+    cmd.env("ONYX_DATA_DIR", data.join("data"))
+        .args(["--frame-test", &log_path.to_string_lossy()]);
+    run_with_timeout(cmd, Duration::from_secs(120))?;
+    let log = read_log(&log_path)?;
+    let report = analyse(&log, flag("--allow-60hz"));
+
+    let mut hitches_line = "not run (pass --hitches)".to_string();
+    let mut verdict_b = None;
+    if flag("--hitches") {
+        match xctrace_available(has_xctrace) {
+            Verdict::Skipped(why) => {
+                println!("{why}");
+                hitches_line = "skipped (no xctrace)".into();
+                verdict_b = Some(Verdict::Skipped(why));
+            }
+            _ => {
+                let trace = data.join("swipe.trace");
+                let log_b = data.join("frames-b.json");
+                let mut rec = Command::new("xcrun");
+                rec.args([
+                    "xctrace",
+                    "record",
+                    "--template",
+                    "Animation Hitches",
+                    "--output",
+                ])
+                .arg(&trace)
+                .args(["--env"])
+                .arg(format!("ONYX_DATA_DIR={}", data.join("data-b").display()))
+                .args(["--launch", "--"])
+                .arg(&exe)
+                .args(["--frame-test", &log_b.to_string_lossy()]);
+                run_with_timeout(rec, Duration::from_secs(300))?;
+                let out = Command::new("xcrun")
+                    .args(["xctrace", "export", "--input"])
+                    .arg(&trace)
+                    .args(["--xpath", "/trace-toc/run/data/table[@schema=\"hitches\"]"])
+                    .output()?;
+                let hitches = parse_hitches(&String::from_utf8_lossy(&out.stdout));
+                let (v, ratio) = judge_hitches(&read_log(&log_b)?, &hitches);
+                hitches_line = format!("{} recorded, {ratio:.1} ms per s of settle", hitches.len());
+                verdict_b = Some(v);
+            }
+        }
+    }
+
+    let c = &log.counters;
+    println!(
+        "refresh rate     {} Hz{}",
+        report.refresh_hz,
+        if log.low_power {
+            " (Low Power Mode)"
+        } else {
+            ""
+        }
+    );
+    println!("tracked frames   {}", report.track_frames);
+    println!("late frames      {}", report.late_frames);
+    println!("worst frame      {:.2} ms", report.worst_ms);
+    println!("re-grab jumps    {}", report.offset_jumps);
+    println!(
+        "offsets tracked  {} ({} re-grabs)",
+        log.offsets.len(),
+        log.regrabs.len()
+    );
+    println!(
+        "counters         {} - layouts {} / web views made {} / attached {} / decodes {}",
+        if report.counters_ok { "ok" } else { "NOT ZERO" },
+        c.layouts_during_motion,
+        c.webviews_created_during_motion,
+        c.webviews_attached_during_motion,
+        c.decodes_during_motion
+    );
+    println!("(b) hitches      {hitches_line}");
+    println!("(a) verdict      {:?}", report.verdict);
+    if let Some(v) = &verdict_b {
+        println!("(b) verdict      {v:?}");
+    }
+    let failed =
+        matches!(report.verdict, Verdict::Fail(_)) || matches!(verdict_b, Some(Verdict::Fail(_)));
+    let _ = std::fs::remove_dir_all(&data);
+    if failed {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
+fn tempfile_dir() -> Result<PathBuf> {
+    let dir = std::env::temp_dir().join(format!("onyx-frames-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frames(phase: &str, start: f64, n: usize, step: f64) -> Vec<Frame> {
+        (0..n)
+            .map(|i| Frame {
+                t: start + i as f64 * step,
+                phase: phase.into(),
+            })
+            .collect()
+    }
+
+    fn log(frames: Vec<Frame>) -> Log {
+        Log {
+            max_fps: 120,
+            low_power: false,
+            started: 0.0,
+            frames,
+            counters: Counters::default(),
+            offsets: Vec::new(),
+            regrabs: Vec::new(),
+        }
+    }
+
+    const HZ120: f64 = 1.0 / 120.0;
+
+    #[test]
+    fn clean_log_passes() {
+        let r = analyse(&log(frames("track", 0.0, 100, HZ120)), false);
+        assert_eq!(r.verdict, Verdict::Pass);
+        assert_eq!(r.track_frames, 99);
+    }
+
+    #[test]
+    fn one_late_track_frame_fails() {
+        let mut f = frames("track", 0.0, 10, HZ120);
+        f.extend(frames("track", 9.0 * HZ120 + 0.013, 10, HZ120));
+        let r = analyse(&log(f), false);
+        assert_eq!(r.late_frames, 1);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn late_settle_frame_is_not_part_a() {
+        let mut f = frames("track", 0.0, 10, HZ120);
+        f.extend(frames("settle", 1.0, 5, 0.05));
+        assert_eq!(analyse(&log(f), false).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn regrab_jump_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.regrabs.push(Regrab {
+            presented: 100.0,
+            first_tracked: 110.0,
+            delta: 6.0,
+        });
+        let r = analyse(&l, false);
+        assert_eq!(r.offset_jumps, 1);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn nonzero_counter_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.counters.webviews_attached_during_motion = 1;
+        let r = analyse(&l, false);
+        assert!(!r.counters_ok);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn sixty_hz_is_skipped_unless_allowed() {
+        let mut l = log(frames("track", 0.0, 10, 1.0 / 60.0));
+        l.max_fps = 60;
+        assert!(matches!(analyse(&l, false).verdict, Verdict::Skipped(_)));
+        assert_eq!(analyse(&l, true).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn low_power_is_skipped() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.low_power = true;
+        assert!(matches!(analyse(&l, true).verdict, Verdict::Skipped(_)));
+    }
+
+    fn fixture(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(name),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn parse_hitches_reads_fixture() {
+        assert_eq!(
+            parse_hitches(&fixture("hitches-two.xml")),
+            vec![
+                Hitch {
+                    start_ns: 2_100_000_000,
+                    duration_ns: 25_000_000
+                },
+                Hitch {
+                    start_ns: 5_000_000_000,
+                    duration_ns: 25_000_000
+                },
+            ]
+        );
+        assert!(parse_hitches(&fixture("hitches-clean.xml")).is_empty());
+    }
+
+    #[test]
+    fn hitch_inside_settle_fails_and_outside_is_ignored() {
+        let mut f = frames("track", 1.0, 10, HZ120);
+        f.extend(frames("settle", 2.0, 50, HZ120));
+        f.extend(frames("idle", 3.0, 10, HZ120));
+        let l = log(f);
+        let hitches = parse_hitches(&fixture("hitches-two.xml"));
+        let (v, ratio) = judge_hitches(&l, &hitches);
+        assert!(
+            matches!(v, Verdict::Fail(_)),
+            "the 2.1 s hitch is inside the settle"
+        );
+        assert!(ratio > 0.0);
+        let (v, _) = judge_hitches(&l, &hitches[1..]);
+        assert_eq!(v, Verdict::Pass, "the 5 s hitch is after it");
+    }
+
+    #[test]
+    fn missing_xctrace_is_skipped_not_passed() {
+        assert!(
+            matches!(xctrace_available(|| false), Verdict::Skipped(s) if s.contains("full Xcode"))
+        );
+        assert_eq!(xctrace_available(|| true), Verdict::Pass);
+    }
+}

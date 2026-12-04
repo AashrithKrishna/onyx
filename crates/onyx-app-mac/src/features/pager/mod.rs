@@ -7,6 +7,7 @@
 //! `release`); far past the last one a new space is offered.
 
 mod fades;
+mod frame_test;
 mod view;
 
 use std::cell::RefCell;
@@ -112,6 +113,7 @@ impl Feature for Pager {
         p.gesture.borrow_mut().set_leading(true);
         p.schedule_idle();
         PAGER.with(|slot| *slot.borrow_mut() = Some(p));
+        frame_test::start(cx);
     }
 
     fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
@@ -138,7 +140,7 @@ impl Feature for Pager {
         if !dragging {
             let ours = event
                 .window(p.mtm)
-                .is_some_and(|w| std::ptr::eq(&*w, &*cx.window));
+                .map_or(frame_test::active(), |w| std::ptr::eq(&*w, &*cx.window));
             let momentum = event.momentumPhase() != NSEventPhase::None;
             if !ours || (!momentum && !p.contains(event.locationInWindow())) {
                 return false;
@@ -148,6 +150,9 @@ impl Feature for Pager {
             }
         }
         let input = input_of(event);
+        if input.phase == Phase::Changed {
+            frame_test::on_finger(input.dx);
+        }
         // A new gesture or a wheel notch starts from the spaces as they are now.
         let fresh = matches!(input.phase, Phase::Began | Phase::None) && input.momentum == Phase::None;
         if fresh && !dragging {
