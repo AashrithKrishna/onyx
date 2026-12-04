@@ -23,3 +23,7 @@ dispatch2 = "0.3"
 [[test]]
 name = "page_state"
 harness = false
+
+[[test]]
+name = "page_text"
+harness = false
