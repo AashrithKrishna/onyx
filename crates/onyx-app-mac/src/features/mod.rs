@@ -221,6 +221,9 @@ features! {
     devtools,
     pinned_names,
     crash_dialog,
+    updates,
+    about,
+    ax_smoke,
 }
 
 /// Sends `action` to the features until one handles it.
@@ -250,6 +253,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 21);
+        assert_eq!(FEATURES.len(), 24);
     }
 }

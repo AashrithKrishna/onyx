@@ -67,6 +67,10 @@ pub fn report_first_frame() {
 }
 
 fn main() {
+    // `--delivery-probe` (the release gate's Keychain check) runs without a window and exits.
+    if features::updates::probe::run_if_requested() {
+        return;
+    }
     let mtm = MainThreadMarker::new().expect("Onyx must start on the main thread");
     let mode = match single_instance::acquire(&data_dir()) {
         Ok(Acquire::Primary(listener)) => app::Mode::Primary(Some(listener)),
