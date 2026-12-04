@@ -1,0 +1,17 @@
+[package]
+name = "onyx-importers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lz4_flex = "0.14.2"
+onyx-core = { path = "../onyx-core" }
+plist = "1.10.5"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+url = "2.5.9"
+uuid = "1.29.3"
