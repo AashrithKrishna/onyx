@@ -264,7 +264,7 @@ impl Browser {
         // A plain item, not `sidebarWithViewController`: that one paints its own material
         // over the space gradient.
         let side = NSSplitViewItem::splitViewItemWithViewController(&pane(&sidebar.view()));
-        side.setMinimumThickness(200.0);
+        side.setMinimumThickness(180.0);
         side.setMaximumThickness(420.0);
         side.setCanCollapse(true);
         let split = NSSplitViewController::new(mtm);
@@ -309,7 +309,7 @@ impl Browser {
         window.setMovableByWindowBackground(true);
         window.setContentView(Some(&root));
         window.setContentSize(frame.size);
-        split.splitView().setPosition_ofDividerAtIndex(268.0, 0);
+        split.splitView().setPosition_ofDividerAtIndex(228.0, 0);
         window.center();
 
         let cx = Rc::new(AppContext {
