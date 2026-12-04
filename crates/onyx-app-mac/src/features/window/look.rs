@@ -134,7 +134,8 @@ impl Backdrop {
     pub(crate) fn new(mtm: MainThreadMarker, frame: NSRect) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(BackdropIvars {
             accent: RefCell::default(),
-            grain: grain().map(|image| NSColor::colorWithPatternImage(&image)),
+            // Clean gradient by default (user's call); grain returns as an option in the 5a theme editor.
+            grain: None,
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -152,6 +153,7 @@ impl Backdrop {
 }
 
 /// A 128 px tile of faint black and white specks.
+#[allow(dead_code)] // kept for the 5a theme editor's grain option
 fn grain() -> Option<Retained<NSImage>> {
     const SIDE: usize = 128;
     // SAFETY: null planes ask AppKit to allocate the buffer; the sizes describe 8-bit

@@ -59,6 +59,9 @@ pub fn browser() -> Option<Rc<Browser>> {
 }
 
 /// What `Browser::open` needs besides the main-thread marker.
+/// Default sidebar width in points (Nook's width; the user asked for it).
+const SIDEBAR_WIDTH: f64 = 180.0;
+
 pub struct Launch {
     pub typography: Typography,
     pub settings: Settings,
@@ -179,6 +182,11 @@ impl Browser {
         // One line, and the pill keeps its height; the tab list takes the sidebar's slack.
         field.setUsesSingleLineMode(true);
         field.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+        // Long titles truncate instead of widening the sidebar.
+        field.setContentCompressionResistancePriority_forOrientation(
+            250.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
         pill.heightAnchor()
             .constraintEqualToConstant(34.0)
             .setActive(true);
@@ -264,7 +272,8 @@ impl Browser {
         // A plain item, not `sidebarWithViewController`: that one paints its own material
         // over the space gradient.
         let side = NSSplitViewItem::splitViewItemWithViewController(&pane(&sidebar.view()));
-        side.setMinimumThickness(180.0);
+        side.setMinimumThickness(150.0);
+        side.setPreferredThicknessFraction(0.0);
         side.setMaximumThickness(420.0);
         side.setCanCollapse(true);
         let split = NSSplitViewController::new(mtm);
@@ -309,7 +318,6 @@ impl Browser {
         window.setMovableByWindowBackground(true);
         window.setContentView(Some(&root));
         window.setContentSize(frame.size);
-        split.splitView().setPosition_ofDividerAtIndex(228.0, 0);
         window.center();
 
         let cx = Rc::new(AppContext {
@@ -371,6 +379,10 @@ impl Browser {
         toasts::schedule_save_check();
 
         this.window.makeKeyAndOrderFront(None);
+        // The split only honours a position once it is laid out on screen; set the default width here.
+        let split_view = this.split.splitView();
+        split_view.layoutSubtreeIfNeeded();
+        split_view.setPosition_ofDividerAtIndex(SIDEBAR_WIDTH, 0);
         this.focus_address();
         // Commit the first frame now, so the window is on screen before the web view is built.
         this.window.displayIfNeeded();

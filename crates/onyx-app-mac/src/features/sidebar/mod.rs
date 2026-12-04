@@ -87,6 +87,11 @@ impl Sidebar {
         name.setFont(Some(&typography.medium(14.0)));
         name.setTextColor(Some(&color(Tone::Ink)));
         name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        // Long titles truncate instead of widening the sidebar.
+        name.setContentCompressionResistancePriority_forOrientation(
+            250.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
 
         let favorites = NSStackView::new(mtm);
         favorites.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
@@ -769,6 +774,12 @@ impl Source {
                 "Tabs"
             };
             let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+            label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            // Long titles truncate instead of widening the sidebar.
+            label.setContentCompressionResistancePriority_forOrientation(
+                250.0,
+                objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+            );
             label.setFont(Some(&self.ivars().small));
             label.setTextColor(Some(&color(Tone::Ink3)));
             label.setFrame(NSRect::new(
@@ -801,6 +812,11 @@ impl Source {
         text.setFont(Some(&self.ivars().font));
         text.setTextColor(Some(&color(Tone::Ink)));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        // Long titles truncate instead of widening the sidebar.
+        text.setContentCompressionResistancePriority_forOrientation(
+            250.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
         text.setFrame(NSRect::new(
             NSPoint::new(25.0, 7.0),
             NSSize::new(170.0, 16.0),
