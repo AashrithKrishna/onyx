@@ -1091,6 +1091,7 @@ dependencies = [
  "onyx-core",
  "onyx-engine",
  "onyx-engine-webkit",
+ "onyx-extensions-mac",
  "onyx-history",
  "onyx-settings",
  "onyx-store",

@@ -40,6 +40,8 @@ struct Inner {
     /// Parsed packages, by extension ID. Filled asynchronously after `new` and `install`.
     extensions: RefCell<HashMap<String, Retained<WKWebExtension>>>,
     controllers: RefCell<HashMap<Key, Retained<WKWebExtensionController>>>,
+    /// Called after a package loads or unloads (the toolbar redraws).
+    on_change: RefCell<Option<Rc<dyn Fn()>>>,
 }
 
 /// The per-store controllers. Cloning shares them.
@@ -68,6 +70,7 @@ impl Controllers {
                 delegate,
                 extensions: RefCell::default(),
                 controllers: RefCell::default(),
+                on_change: RefCell::default(),
             }),
         };
         let installed = this.inner.registry.borrow().extensions.clone();
@@ -195,6 +198,18 @@ impl Controllers {
         list
     }
 
+    /// Calls `f` whenever the set of loaded extensions changes.
+    pub fn set_on_change(&self, f: Rc<dyn Fn()>) {
+        *self.inner.on_change.borrow_mut() = Some(f);
+    }
+
+    fn changed(inner: &Inner) {
+        let f = inner.on_change.borrow().clone();
+        if let Some(f) = f {
+            f();
+        }
+    }
+
     /// Whether the registry says `id` came from the Chrome Web Store.
     pub fn store_verified(&self, id: &str) -> bool {
         self.inner.registry.borrow().store_verified(id)
@@ -217,6 +232,7 @@ impl Controllers {
                 }
             }
         }
+        Controllers::changed(&self.inner);
     }
 
     /// Parses `installed`'s package, then loads it into every controller.
@@ -247,6 +263,7 @@ impl Controllers {
                 load_into(mtm, controller, &id, &extension);
             }
             inner.extensions.borrow_mut().insert(id.clone(), extension);
+            Controllers::changed(&inner);
         });
         // SAFETY: class method on the main thread with a file URL and a valid block.
         unsafe {

@@ -94,6 +94,93 @@ pub fn install_crx(
     result
 }
 
+/// The package's `manifest.json`, read straight from the CRX (nothing is written), so the user
+/// can see the permissions before installing.
+pub fn read_manifest(crx: &[u8]) -> Result<Value, ExtensionError> {
+    use std::io::Read;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(crx_to_zip(crx)?))
+        .map_err(|e| ExtensionError::Unpack(e.to_string()))?;
+    let mut text = String::new();
+    archive
+        .by_name("manifest.json")
+        .map_err(|e| ExtensionError::Manifest(e.to_string()))?
+        .take(1 << 20)
+        .read_to_string(&mut text)?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| ExtensionError::Manifest(e.to_string()))
+}
+
+/// What an extension may do, as sentence-case lines for the install sheet (Chrome's warnings).
+pub fn describe_permissions(manifest: &Value) -> Vec<String> {
+    let strings = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let permissions = strings(&manifest["permissions"]);
+    let mut hosts: Vec<String> = strings(&manifest["host_permissions"]);
+    // MV2 lists hosts among the permissions.
+    hosts.extend(
+        permissions
+            .iter()
+            .filter(|p| p.contains("://") || *p == "<all_urls>")
+            .cloned(),
+    );
+    for script in manifest["content_scripts"].as_array().into_iter().flatten() {
+        hosts.extend(strings(&script["matches"]));
+    }
+    let mut lines = Vec::new();
+    let all = hosts.iter().any(|h| {
+        h == "<all_urls>"
+            || h.starts_with("*://*/")
+            || h.starts_with("http://*/")
+            || h.starts_with("https://*/")
+    });
+    if all {
+        lines.push("Read and change data on all websites".to_owned());
+    } else {
+        let mut names: Vec<String> = hosts
+            .iter()
+            .filter_map(|h| {
+                h.split("://")
+                    .nth(1)?
+                    .split('/')
+                    .next()
+                    .map(|d| d.trim_start_matches("*.").to_owned())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if !names.is_empty() {
+            lines.push(format!("Read and change data on {}", names.join(", ")));
+        }
+    }
+    const WARNINGS: &[(&str, &str)] = &[
+        ("tabs", "Read your browsing history"),
+        ("history", "Read and change your browsing history"),
+        ("bookmarks", "Read and change your bookmarks"),
+        ("clipboardRead", "Read what you copy and paste"),
+        ("clipboardWrite", "Change what you copy and paste"),
+        ("nativeMessaging", "Talk to apps on this Mac"),
+        ("notifications", "Show notifications"),
+        ("downloads", "Manage your downloads"),
+        ("privacy", "Change your privacy settings"),
+        ("management", "Manage your extensions"),
+        ("declarativeNetRequest", "Block content on any page"),
+        ("webRequest", "Block content on any page"),
+    ];
+    for (permission, line) in WARNINGS {
+        if permissions.iter().any(|p| p == permission) && !lines.iter().any(|l| l == line) {
+            lines.push((*line).to_owned());
+        }
+    }
+    lines
+}
+
 fn stage(staging: &Path, zip: &[u8], id: &str, now: u64) -> Result<Installed, ExtensionError> {
     unzip(zip, staging)?;
     let path = staging.join("manifest.json");
@@ -204,6 +291,39 @@ mod tests {
         assert_eq!(m["background"]["service_worker"], "onyx_compat_worker.js");
         assert!(!dir.path().join("Extensions").join(ID).join("1.0").exists());
         assert!(Registry::load(dir.path()).store_verified(ID));
+    }
+
+    #[test]
+    fn manifest_is_read_without_installing() {
+        let m = read_manifest(&crx(&[("manifest.json", r#"{"name":"x","version":"1"}"#)])).unwrap();
+        assert_eq!(m["name"], "x");
+        assert!(read_manifest(&crx(&[("a.js", "")])).is_err());
+    }
+
+    #[test]
+    fn permissions_read_like_chrome() {
+        let bitwarden = serde_json::json!({
+            "permissions": ["tabs", "storage", "nativeMessaging", "clipboardWrite", "tabs"],
+            "host_permissions": ["https://*/*", "http://*/*"],
+        });
+        assert_eq!(
+            describe_permissions(&bitwarden),
+            [
+                "Read and change data on all websites",
+                "Read your browsing history",
+                "Change what you copy and paste",
+                "Talk to apps on this Mac",
+            ]
+        );
+        let narrow = serde_json::json!({
+            "permissions": ["storage"],
+            "content_scripts": [{"matches": ["https://*.example.com/*", "https://a.org/x"]}],
+        });
+        assert_eq!(
+            describe_permissions(&narrow),
+            ["Read and change data on a.org, example.com"]
+        );
+        assert!(describe_permissions(&serde_json::json!({})).is_empty());
     }
 
     #[test]
