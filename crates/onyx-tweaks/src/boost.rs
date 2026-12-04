@@ -18,6 +18,8 @@ pub enum BoostError {
     CssTooLarge,
     #[error("the script is larger than 64 KB")]
     ScriptTooLarge,
+    #[error("a number is not finite")]
+    NotFinite,
     #[error("there are already 200 Boosts")]
     TooMany,
 }
@@ -148,7 +150,14 @@ impl Boost {
             && host
                 .chars()
                 .all(|c| !c.is_ascii() || c.is_ascii_alphanumeric() || c == '-' || c == '.');
-        if ok { host } else { String::new() }
+        if !ok {
+            return String::new();
+        }
+        // Unicode hosts are stored as Url::host_str() reports them (punycode), or they never match.
+        Url::parse(&format!("http://{host}/"))
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default()
     }
 
     /// http(s) pages only: same host, or a subdomain of it when `include_subdomains`.
@@ -201,6 +210,17 @@ impl Boost {
     pub fn validate(&self) -> Result<(), BoostError> {
         if Self::normalize_host(&self.host).is_empty() {
             return Err(BoostError::InvalidHost);
+        }
+        let numbers = [
+            self.brightness,
+            self.contrast,
+            self.saturation,
+            self.tint_strength,
+            self.font_scale,
+            self.size,
+        ];
+        if numbers.iter().any(|n| !n.is_finite()) {
+            return Err(BoostError::NotFinite);
         }
         if self.css.len() > MAX_CSS_BYTES {
             return Err(BoostError::CssTooLarge);
@@ -255,7 +275,8 @@ pub fn is_allowed_zap(selector: &str) -> bool {
     if s.is_empty() || s.len() > 500 || s.replace('\\', "").to_lowercase().contains("player-ads") {
         return false;
     }
-    !s.contains(['{', '}', ';', '\n', '\r', '\\'])
+    !s.contains("/*")
+        && !s.contains(['{', '}', ';', '\n', '\r', '\\'])
         && !s.contains("##")
         && !s.contains("#@#")
         && !s.contains("#?#")
@@ -439,7 +460,7 @@ pub fn zap_filter_lines(boosts: &[Boost]) -> Vec<String> {
 /// A font list the user typed goes into a stylesheet: keep names, commas and quotes only.
 fn safe_font(s: &str) -> String {
     s.chars()
-        .filter(|c| c.is_alphanumeric() || " ,-'\"".contains(*c))
+        .filter(|c| c.is_alphanumeric() || " ,-".contains(*c))
         .collect::<String>()
         .trim()
         .to_string()
@@ -678,5 +699,24 @@ mod tests {
         b.script = "a".repeat(MAX_SCRIPT_BYTES + 1);
         assert_eq!(b.validate(), Err(BoostError::ScriptTooLarge));
         assert_eq!(Boost::new("nope").validate(), Err(BoostError::InvalidHost));
+        let mut n = Boost::new("example.com");
+        n.brightness = f64::NAN;
+        assert_eq!(n.validate(), Err(BoostError::NotFinite));
+    }
+
+    #[test]
+    fn unicode_host_stored_as_punycode_and_matches() {
+        let b = Boost::new("münchen.de");
+        assert_eq!(b.host, "xn--mnchen-3ya.de");
+        assert!(b.matches(&u("https://münchen.de/")));
+        assert_eq!(Boost::normalize_host("example.com:8080"), "");
+    }
+
+    #[test]
+    fn zap_comment_opener_and_font_quotes_cannot_break_the_stylesheet() {
+        assert!(!is_allowed_zap(".ad /*"));
+        let mut b = Boost::new("example.com");
+        b.font_family = "\"Helvetica Neue".into();
+        assert!(boost_to_css(&b).contains("font-family: Helvetica Neue !important; }"));
     }
 }

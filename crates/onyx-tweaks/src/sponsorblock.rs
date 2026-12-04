@@ -133,7 +133,9 @@ impl Segment {
 
     /// The API is a third party: a range like [0, 1e9] would skip any video to its end.
     fn is_sane(&self) -> bool {
-        matches!(self.segment[..], [s, e] if s >= 0.0 && s < e && e < 86_400.0)
+        // A highlight is a single point in time: start equals end.
+        let point = self.category == "poi_highlight";
+        matches!(self.segment[..], [s, e] if s >= 0.0 && (s < e || (point && s == e)) && e < 86_400.0)
     }
 }
 
@@ -238,11 +240,6 @@ impl<F: Fetcher> SponsorBlock<F> {
     /// hash-prefix endpoint (only 4 hex characters of the video's SHA-256 leave the machine) for
     /// the categories that are not disabled. Failures give no segments. `now` is Unix seconds.
     pub fn fetch_segments(&mut self, video_id: &str, options: &Options, now: u64) -> Vec<Segment> {
-        if let Some((at, segs)) = self.cache.get(video_id)
-            && now.saturating_sub(*at) < CACHE_TTL_SECS
-        {
-            return segs.clone();
-        }
         let enabled: Vec<&str> = options
             .iter()
             .filter(|(_, o)| **o != SkipOption::Disabled)
@@ -250,6 +247,13 @@ impl<F: Fetcher> SponsorBlock<F> {
             .collect();
         if enabled.is_empty() {
             return Vec::new();
+        }
+        // Keyed by the enabled categories too, so turning one on is not answered from the cache.
+        let key = format!("{video_id}:{}", enabled.join(","));
+        if let Some((at, segs)) = self.cache.get(&key)
+            && now.saturating_sub(*at) < CACHE_TTL_SECS
+        {
+            return segs.clone();
         }
         let hash = sha256_hex(video_id);
         let cats = format!(
@@ -270,7 +274,7 @@ impl<F: Fetcher> SponsorBlock<F> {
         };
         match resp.status {
             404 => {
-                self.remember(video_id, Vec::new(), now);
+                self.remember(key, Vec::new(), now);
                 return Vec::new();
             }
             200 => {}
@@ -293,18 +297,19 @@ impl<F: Fetcher> SponsorBlock<F> {
             .filter(|s| {
                 s.is_sane()
                     && enabled.contains(&s.category.as_str())
-                    && matches!(s.action_type.as_str(), "skip" | "mute")
+                    && (matches!(s.action_type.as_str(), "skip" | "mute")
+                        || (s.category == "poi_highlight" && s.action_type == "poi"))
             })
             .collect();
         segs.sort_by(|a, b| a.start().total_cmp(&b.start()));
-        self.remember(video_id, segs.clone(), now);
+        self.remember(key, segs.clone(), now);
         segs
     }
 
-    fn remember(&mut self, video_id: &str, segs: Vec<Segment>, now: u64) {
+    fn remember(&mut self, key: String, segs: Vec<Segment>, now: u64) {
         self.cache
             .retain(|_, (at, _)| now.saturating_sub(*at) < CACHE_TTL_SECS);
-        self.cache.insert(video_id.to_string(), (now, segs));
+        self.cache.insert(key, (now, segs));
     }
 
     /// Tells SponsorBlock a segment was skipped (supports the community data). Nothing is sent
@@ -503,6 +508,29 @@ mod tests {
         let got = SponsorBlock::new(&c).fetch_segments(ID, &default_options(), 0);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].uuid, "ok");
+    }
+
+    #[test]
+    fn enabling_a_category_bypasses_the_cache_and_highlights_are_kept() {
+        let b = body(
+            ID,
+            &[
+                seg("hl", 27.9, 27.9, "poi_highlight", "poi"),
+                seg("bad", 5.0, 5.0, "sponsor", "skip"),
+            ],
+        );
+        let c = Canned::with(200, &b);
+        let mut sb = SponsorBlock::new(&c);
+        let got = sb.fetch_segments(ID, &default_options(), 0);
+        assert_eq!(
+            got.iter().map(|s| s.uuid.as_str()).collect::<Vec<_>>(),
+            ["hl"]
+        );
+        let mut o = default_options();
+        o.insert("intro".into(), SkipOption::Manual);
+        c.push(404, "");
+        assert!(sb.fetch_segments(ID, &o, 1).is_empty());
+        assert_eq!(c.gets.borrow().len(), 2);
     }
 
     #[test]
