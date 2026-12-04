@@ -185,7 +185,10 @@ pub enum Target {
 #[derive(Debug, PartialEq, Eq)]
 pub enum BarOutcome {
     SwitchTab(Uuid),
-    Open { url: Url, target: Target },
+    Open {
+        url: Url,
+        target: Target,
+    },
     RunCommand(&'static str),
     ToggleSetting(&'static str),
     /// "Look it up: <query>": the app opens a written answer page for the query.
