@@ -11,6 +11,7 @@ pub mod library_body;
 pub mod popover;
 pub mod preview;
 pub mod store_io;
+pub mod tidy;
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -167,10 +168,19 @@ fn toggle_popover(window: u64) {
         store_io::schedule_save();
         refresh();
     });
+    // SAFETY: a plain push button; the target is bound below.
+    let tidy = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Tidy downloads\u{2026}"), None, None, mtm) };
+    tidy.setAccessibilityLabel(Some(&NSString::from_str("Tidy downloads")));
+    target.bind(&tidy, |_| {
+        if let Some(cx) = crate::context::context() {
+            tidy::run(&cx);
+        }
+    });
     let column = NSStackView::new(mtm);
     column.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     column.setSpacing(8.0);
     column.addArrangedSubview(&scroll);
+    column.addArrangedSubview(&tidy);
     column.addArrangedSubview(&clear);
     column.setFrame(NSRect::new(
         objc2_foundation::NSPoint::ZERO,
