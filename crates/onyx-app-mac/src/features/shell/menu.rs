@@ -88,6 +88,8 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
     }
 
     let mut menus = vec![("Onyx", app_menu), ("Edit", edit), ("Navigate", navigate)];
+    // Feature items in the Onyx menu (About, Check for updates…) go above Hide and Quit.
+    let mut onyx_items = 0;
     for f in FEATURES {
         for entry in f.menu_items(browser.context()) {
             let menu = match menus.iter().find(|(t, _)| *t == entry.menu) {
@@ -107,12 +109,27 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
                 Some(actions),
             );
             item.setKeyEquivalentModifierMask(entry.modifiers);
+            if entry.menu == "Onyx" {
+                menu.removeItem(&item);
+                // "About Onyx" is always first, as in every Mac app.
+                let at = if entry.title.starts_with("About") {
+                    0
+                } else {
+                    onyx_items
+                };
+                menu.insertItem_atIndex(&item, at);
+                onyx_items += 1;
+            }
             let action = NSString::from_str(entry.action);
             // SAFETY: `featureAction:` reads the represented object back as an NSString.
             unsafe { item.setRepresentedObject(Some(&action as &AnyObject)) };
         }
     }
 
+    if onyx_items > 0 {
+        let app = &menus[0].1;
+        app.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), onyx_items);
+    }
     bar
 }
 
