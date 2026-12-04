@@ -138,6 +138,8 @@ fn quit(bundle_id: &str, exe: &str) -> Result<()> {
         .status();
     for _ in 0..100 {
         if pid_of(exe).is_none() {
+            // LaunchServices lags behind process exit; reopening too soon fails with -600.
+            std::thread::sleep(Duration::from_secs(3));
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -202,13 +204,21 @@ pub fn run(args: &[String]) -> Result<()> {
             cold = false;
         }
         let start = Instant::now();
-        if !Command::new("open")
-            .arg("-a")
-            .arg(&o.app)
-            .status()?
-            .success()
-        {
-            bail!("open -a {} failed", o.app.display());
+        let mut opened = false;
+        for _ in 0..5 {
+            if Command::new("open")
+                .arg("-a")
+                .arg(&o.app)
+                .status()?
+                .success()
+            {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        if !opened {
+            bail!("open -a {} failed 5 times", o.app.display());
         }
         let launch_ms = loop {
             if let Some(pid) = pid_of(&exe)
