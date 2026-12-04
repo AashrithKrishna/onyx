@@ -10,6 +10,7 @@ mod repair;
 pub mod sections;
 pub mod shortcuts;
 pub mod swift_codable;
+pub mod theme;
 pub mod tree;
 pub mod url_input;
 

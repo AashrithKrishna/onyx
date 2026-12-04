@@ -535,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_file_is_migrated_with_pre_migrate_v1_backup() {
+    fn v1_file_migrates_straight_to_current_with_pre_migrate_v1_backup() {
         let dir = tempfile::tempdir().unwrap();
         write_nook_files(dir.path(), Some(1));
         let s = store(&dir);
@@ -550,14 +550,40 @@ mod tests {
         save_now(&s, &loaded.tree);
         let written: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.path().join("structure.json")).unwrap()).unwrap();
-        assert_eq!(written["schemaVersion"], 2);
+        assert_eq!(written["schemaVersion"], 3);
+        assert_eq!(store(&dir).load(0.0).outcome, LoadOutcome::Loaded);
+    }
+
+    #[test]
+    fn v2_file_with_nook_theme_migrates_to_3_with_pre_migrate_v2_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(2));
+        // Schema 2 kept Nook's theme as it was.
+        let path = dir.path().join("structure.json");
+        let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["spaces"][0]["theme"] = serde_json::json!({
+            "colorCount": 2, "grain": 0.25, "intensity": 0.5, "mode": "dark",
+            "overlay": "sand", "points": [{ "x": 0.448, "y": 0.205 }], "wheel": "complementary"
+        });
+        fs::write(&path, serde_json::to_vec(&raw).unwrap()).unwrap();
+        let s = store(&dir);
+        let loaded = s.load(0.0);
+        assert_eq!(loaded.outcome, LoadOutcome::Migrated { from_schema: 2 });
+        let backup = backups::backups_dir(dir.path()).join("pre-migrate-v2");
+        assert!(backup.join("structure.json").exists() && backup.join("device.json").exists());
+        assert!(loaded.tree.spaces[0].theme.is_some());
+        save_now(&s, &loaded.tree);
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["schemaVersion"], 3);
+        assert_eq!(written["spaces"][0]["theme"]["type"], "gradient");
+        // A file already at the current schema is not migrated.
         assert_eq!(store(&dir).load(0.0).outcome, LoadOutcome::Loaded);
     }
 
     #[test]
     fn newer_schema_is_read_only_and_refuses_save() {
         let dir = tempfile::tempdir().unwrap();
-        write_nook_files(dir.path(), Some(3));
+        write_nook_files(dir.path(), Some(SCHEMA_VERSION + 1));
         let before = fs::read(dir.path().join("structure.json")).unwrap();
         let s = store(&dir);
         let loaded = s.load(0.0);
