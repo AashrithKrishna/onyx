@@ -256,3 +256,15 @@ impl PageHost for TestHost {
             .push((path.to_path_buf(), result));
     }
 }
+
+/// Runs `start` with a callback and pumps the run loop until the callback fires.
+pub fn wait<T: 'static>(start: impl FnOnce(Box<dyn FnOnce(T)>)) -> T {
+    let slot: Rc<RefCell<Option<T>>> = Rc::default();
+    let s = slot.clone();
+    start(Box::new(move |v| *s.borrow_mut() = Some(v)));
+    assert!(
+        pump_until(15, || slot.borrow().is_some()),
+        "timed out waiting for a callback"
+    );
+    slot.borrow_mut().take().unwrap()
+}

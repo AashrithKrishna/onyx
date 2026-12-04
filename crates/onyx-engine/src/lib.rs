@@ -6,6 +6,7 @@ use std::rc::Rc;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+pub mod caps;
 mod web_fonts;
 pub use web_fonts::WebFonts;
 

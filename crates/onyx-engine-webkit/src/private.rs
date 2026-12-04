@@ -1,10 +1,16 @@
 //! The only place private WebKit selectors are called. Each call is guarded
 //! by `respondsToSelector:` and is a no-op (or `None`) when the selector is missing.
 
-use objc2::runtime::{NSObject, NSObjectProtocol};
+use std::ptr::NonNull;
+
+use block2::DynBlock;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{msg_send, sel};
-use objc2_foundation::NSString;
-use objc2_web_kit::{WKPreferences, WKWebView, WKWebpagePreferences};
+use objc2_foundation::{NSArray, NSSet, NSString};
+use objc2_web_kit::{
+    WKPreferences, WKWebView, WKWebpagePreferences, WKWebsiteDataRecord, WKWebsiteDataStore,
+};
 use onyx_engine::Autoplay;
 
 /// Starts the first web content process early so the first load is faster.
@@ -139,6 +145,57 @@ fn send_autoplay(obj: &NSObject, value: isize) {
         // and returns void.
         let () = unsafe { msg_send![obj, _setAutoplayPolicy: value] };
     }
+}
+
+/// What WebKit reports for a record's disk use, in bytes. `None` where this macOS lacks the
+/// private size selectors or answers with an unexpected type: shown as "Unknown", never zero.
+pub fn record_size(record: &WKWebsiteDataRecord) -> Option<u64> {
+    let data_size = sel!(_dataSize);
+    let total = sel!(totalSize);
+    if !record.respondsToSelector(data_size) {
+        return None;
+    }
+    // The selector must return an object ('@'); anything else is not the type we know.
+    let returns_object = record
+        .class()
+        .instance_method(data_size)
+        .is_some_and(|m| m.return_type().to_bytes().first() == Some(&b'@'));
+    if !returns_object {
+        return None;
+    }
+    // SAFETY: guarded by respondsToSelector and the return-type check; `_dataSize` takes no
+    // arguments and returns an object (or nil).
+    let size: Option<Retained<AnyObject>> = unsafe { msg_send![record, _dataSize] };
+    let size = size?;
+    size.class().instance_method(total)?;
+    // SAFETY: guarded by respondsToSelector; `totalSize` takes no arguments and returns an
+    // unsigned long long.
+    let bytes: u64 = unsafe { msg_send![&*size, totalSize] };
+    Some(bytes)
+}
+
+/// Whether the store can compute record sizes (the private fetch-with-options selector).
+pub fn can_fetch_sizes(store: &WKWebsiteDataStore) -> bool {
+    store.respondsToSelector(sel!(_fetchDataRecordsOfTypes:withOptions:completionHandler:))
+}
+
+/// `fetchDataRecordsOfTypes` that also asks WebKit to compute sizes (option bit 1,
+/// `_WKWebsiteDataStoreFetchOptionComputeSizes`). False, without calling anything, when the
+/// selector is missing; the caller then uses the public fetch and reports sizes as unknown.
+pub fn fetch_records_with_sizes(
+    store: &WKWebsiteDataStore,
+    types: &NSSet<NSString>,
+    handler: &DynBlock<dyn Fn(NonNull<NSArray<WKWebsiteDataRecord>>)>,
+) -> bool {
+    if !can_fetch_sizes(store) {
+        return false;
+    }
+    // SAFETY: guarded by respondsToSelector; the method takes an NSSet, an NSUInteger option
+    // mask and a completion block, and returns void.
+    let () = unsafe {
+        msg_send![store, _fetchDataRecordsOfTypes: types, withOptions: 1usize, completionHandler: handler]
+    };
+    true
 }
 
 #[cfg(test)]

@@ -1178,6 +1178,7 @@ dependencies = [
  "onyx-core",
  "onyx-engine",
  "onyx-onboarding",
+ "onyx-privacy",
  "percent-encoding",
  "serde_json",
  "tempfile",
