@@ -1313,6 +1313,7 @@ name = "onyx-tweaks"
 version = "0.0.1"
 dependencies = [
  "onyx-core",
+ "onyx-settings",
  "onyx-store",
  "serde",
  "serde_json",

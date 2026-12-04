@@ -2,6 +2,7 @@
 //! [`tweaks_for`] returns.
 pub mod boost;
 pub mod bundle;
+pub mod keys;
 pub mod resources;
 pub mod routing;
 pub mod sites;
