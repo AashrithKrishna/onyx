@@ -1045,6 +1045,7 @@ dependencies = [
 name = "onyx-app-mac"
 version = "0.0.1"
 dependencies = [
+ "block2",
  "dispatch2",
  "libc",
  "objc2",
@@ -1054,6 +1055,7 @@ dependencies = [
  "onyx-core",
  "onyx-engine",
  "onyx-engine-webkit",
+ "onyx-history",
  "onyx-settings",
  "onyx-store",
  "serde_json",
