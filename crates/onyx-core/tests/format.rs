@@ -88,8 +88,10 @@ fn normalize_field(key: &str, v: serde_json::Value) -> serde_json::Value {
             }
             Value::Array(items)
         }
+        // Themes are converted on load, so they don't round-trip byte for byte.
         Value::Object(map) => Value::Object(
             map.into_iter()
+                .filter(|(k, _)| k != "theme")
                 .map(|(k, v)| {
                     let v = normalize_field(&k, v);
                     (k, v)
@@ -117,14 +119,16 @@ fn dates_use_apple_epoch() {
 }
 
 #[test]
-fn unknown_theme_passes_through() {
-    let original: serde_json::Value = serde_json::from_str(STRUCTURE).unwrap();
+fn nook_theme_is_converted() {
     let file: StructureFile = serde_json::from_str(STRUCTURE).unwrap();
+    let theme = file.spaces[0].theme.as_ref().unwrap();
+    assert_eq!(theme.dots.len(), 2);
+    assert_eq!(theme.harmony, onyx_core::theme::Harmony::Complementary);
+    assert_eq!(theme.scheme, onyx_core::theme::Scheme::Dark);
+    assert_eq!(theme.texture_kind, onyx_core::theme::Texture::Sand);
+    assert!((theme.opacity - 0.55).abs() < 1e-9);
     let encoded = serde_json::to_value(&file).unwrap();
-    assert_eq!(
-        encoded["spaces"][0]["theme"],
-        original["spaces"][0]["theme"]
-    );
+    assert_eq!(encoded["spaces"][0]["theme"]["type"], "gradient");
     assert!(encoded["spaces"][1].get("theme").is_none());
 }
 
@@ -132,9 +136,9 @@ fn unknown_theme_passes_through() {
 fn writes_uppercase_uuids_and_schema_version() {
     let mut file: StructureFile =
         serde_json::from_str(&STRUCTURE.replace("AAAAAAAA", "aaaaaaaa")).unwrap();
-    file.schema_version = Some(1);
+    file.schema_version = Some(2);
     let encoded = serde_json::to_string(&file).unwrap();
-    assert!(encoded.contains("\"schemaVersion\":1"));
+    assert!(encoded.contains("\"schemaVersion\":2"));
     assert!(encoded.contains("AAAAAAAA-0000-4000-8000-000000000003"));
     assert!(!encoded.contains("aaaaaaaa-"));
 }

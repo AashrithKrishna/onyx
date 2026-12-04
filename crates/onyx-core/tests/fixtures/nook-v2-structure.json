@@ -10,15 +10,13 @@
       "order" : "V",
       "profileName" : "Personal",
       "theme" : {
-        "gradient" : {
-          "angle" : 135,
-          "stops" : [
-            { "hex" : "#FF8800", "location" : 0 },
-            { "hex" : "#2244CC", "location" : 1 }
-          ]
-        },
+        "colorCount" : 2,
         "grain" : 0.25,
-        "mode" : "dark"
+        "intensity" : 0.5,
+        "mode" : "dark",
+        "overlay" : "sand",
+        "points" : [ { "x" : 0.448, "y" : 0.205 } ],
+        "wheel" : "complementary"
       }
     },
     {

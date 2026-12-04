@@ -1,0 +1,422 @@
+[
+  {
+    "name": "one_blue",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 100,
+          "primary": true,
+          "rgb": [
+            130,
+            192,
+            255
+          ],
+          "x": 0.2798,
+          "y": 0.3716
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.6,
+      "scheme": "auto",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "one_green_dark_sand",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 79,
+          "primary": true,
+          "rgb": [
+            127,
+            201,
+            129
+          ],
+          "x": 0.3344,
+          "y": 0.769
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.75,
+      "scheme": "dark",
+      "texture": 0.5,
+      "texture_kind": "sand"
+    }
+  },
+  {
+    "name": "one_yellow_light_denim",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 81,
+          "primary": true,
+          "rgb": [
+            207,
+            195,
+            119
+          ],
+          "x": 0.6777,
+          "y": 0.7259
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.4,
+      "scheme": "light",
+      "texture": 0.3,
+      "texture_kind": "denim"
+    }
+  },
+  {
+    "name": "one_teal_tweed",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 87,
+          "primary": true,
+          "rgb": [
+            151,
+            221,
+            220
+          ],
+          "x": 0.1584,
+          "y": 0.5051
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.8,
+      "scheme": "auto",
+      "texture": 1.0,
+      "texture_kind": "tweed"
+    }
+  },
+  {
+    "name": "two_analogous",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 84,
+          "primary": true,
+          "rgb": [
+            78,
+            208,
+            215
+          ],
+          "x": 0.3189,
+          "y": 0.4903
+        },
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 84,
+          "primary": false,
+          "rgb": [
+            77,
+            214,
+            107
+          ],
+          "x": 0.3761,
+          "y": 0.6325
+        }
+      ],
+      "harmony": "singleAnalogous",
+      "opacity": 0.55,
+      "scheme": "auto",
+      "texture": 0.25,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "two_complementary",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 77,
+          "primary": true,
+          "rgb": [
+            197,
+            191,
+            101
+          ],
+          "x": 0.6424,
+          "y": 0.7131
+        },
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 77,
+          "primary": false,
+          "rgb": [
+            100,
+            106,
+            196
+          ],
+          "x": 0.3576,
+          "y": 0.2869
+        }
+      ],
+      "harmony": "complementary",
+      "opacity": 0.5,
+      "scheme": "dark",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "three_analogous",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 84,
+          "primary": true,
+          "rgb": [
+            78,
+            208,
+            215
+          ],
+          "x": 0.3189,
+          "y": 0.4903
+        },
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 84,
+          "primary": false,
+          "rgb": [
+            77,
+            93,
+            214
+          ],
+          "x": 0.391,
+          "y": 0.355
+        },
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 84,
+          "primary": false,
+          "rgb": [
+            77,
+            214,
+            107
+          ],
+          "x": 0.3761,
+          "y": 0.6325
+        }
+      ],
+      "harmony": "analogous",
+      "opacity": 0.65,
+      "scheme": "light",
+      "texture": 0.1,
+      "texture_kind": "sand"
+    }
+  },
+  {
+    "name": "three_complementary",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 78,
+          "primary": true,
+          "rgb": [
+            196,
+            199,
+            123
+          ],
+          "x": 0.6433,
+          "y": 0.7738
+        },
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 78,
+          "primary": false,
+          "rgb": [
+            123,
+            158,
+            199
+          ],
+          "x": 0.239,
+          "y": 0.3345
+        },
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 78,
+          "primary": false,
+          "rgb": [
+            164,
+            123,
+            199
+          ],
+          "x": 0.5128,
+          "y": 0.1912
+        }
+      ],
+      "harmony": "splitComplementary",
+      "opacity": 0.7,
+      "scheme": "auto",
+      "texture": 0.6,
+      "texture_kind": "denim"
+    }
+  },
+  {
+    "name": "grey_light_tone",
+    "theme": {
+      "dots": [
+        {
+          "kind": "BlackWhite",
+          "lightness": 90,
+          "primary": true,
+          "rgb": [
+            230,
+            230,
+            230
+          ],
+          "x": 0.9505,
+          "y": 0.5
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.6,
+      "scheme": "light",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "grey_dark_tone",
+    "theme": {
+      "dots": [
+        {
+          "kind": "BlackWhite",
+          "lightness": 20,
+          "primary": true,
+          "rgb": [
+            51,
+            51,
+            51
+          ],
+          "x": 0.6005,
+          "y": 0.5
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.6,
+      "scheme": "dark",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "only_points",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 85,
+          "primary": true,
+          "rgb": [
+            136,
+            218,
+            201
+          ],
+          "x": 0.1954,
+          "y": 0.5672
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.6,
+      "scheme": "auto",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "point_outside_canvas",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 73,
+          "primary": true,
+          "rgb": [
+            185,
+            179,
+            57
+          ],
+          "x": 0.5835,
+          "y": 0.6295
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.6,
+      "scheme": "auto",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "count_from_points",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 89,
+          "primary": true,
+          "rgb": [
+            108,
+            210,
+            228
+          ],
+          "x": 0.2661,
+          "y": 0.4629
+        },
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 89,
+          "primary": false,
+          "rgb": [
+            107,
+            227,
+            145
+          ],
+          "x": 0.3213,
+          "y": 0.6554
+        }
+      ],
+      "harmony": "singleAnalogous",
+      "opacity": 0.6,
+      "scheme": "auto",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  },
+  {
+    "name": "unknown_enums_take_defaults",
+    "theme": {
+      "dots": [
+        {
+          "kind": "ExplicitLightness",
+          "lightness": 85,
+          "primary": true,
+          "rgb": [
+            142,
+            217,
+            191
+          ],
+          "x": 0.1941,
+          "y": 0.6162
+        }
+      ],
+      "harmony": "floating",
+      "opacity": 0.55,
+      "scheme": "auto",
+      "texture": 0.0,
+      "texture_kind": "grain"
+    }
+  }
+]
