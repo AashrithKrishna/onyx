@@ -12,7 +12,7 @@ use crate::swift_codable::{uuid_upper, uuid_upper_opt};
 /// Nook's file format (`TabStore.formatVersion`).
 pub const FORMAT_VERSION: u32 = 2;
 /// Onyx's own schema on top of format 2. A missing `schemaVersion` means Nook v2.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// A space: one login context, one favourites grid, one pinned section and one tabs section.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,9 +37,13 @@ pub struct SpaceRecord {
     pub data_store_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile_name: Option<String>,
-    /// Nook's `SpaceTheme`, passed through unchanged until step 5a converts it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theme: Option<serde_json::Value>,
+    /// Zen-model theme. Nook's shape is converted on load; anything unreadable is `None`.
+    #[serde(
+        default,
+        deserialize_with = "crate::theme::nook::deserialize_theme",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub theme: Option<crate::theme::SpaceTheme>,
 }
 
 /// Where an item sits. Sections (favourites, pinned, tabs) are parent values with no record.

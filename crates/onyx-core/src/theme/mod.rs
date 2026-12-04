@@ -9,6 +9,7 @@ pub mod color;
 pub mod contrast;
 pub mod gradient;
 pub mod harmony;
+pub mod nook;
 pub mod presets;
 pub mod texture;
 

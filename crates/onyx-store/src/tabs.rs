@@ -110,7 +110,7 @@ impl TabStore {
             if let Some(schema) = loaded.migrated_from {
                 // Keep the Nook-shaped files apart from the daily backups, which would be
                 // overwritten with migrated data.
-                if let Err(e) = backups::copy_into(dir, "pre-migrate-v0") {
+                if let Err(e) = backups::copy_into(dir, &format!("pre-migrate-v{schema}")) {
                     eprintln!("onyx-store: pre-migrate backup failed: {e}");
                 }
                 loaded.out.outcome = LoadOutcome::Migrated {
@@ -372,7 +372,8 @@ fn decode_pair(structure: &Path, device: &Path) -> Option<Pair> {
 
 struct Finished {
     out: Loaded,
-    /// `Some(0)` when the structure file had no `schemaVersion`.
+    /// The structure file's schema (`0` when it had no `schemaVersion`) when it is below
+    /// `SCHEMA_VERSION`.
     migrated_from: Option<u32>,
 }
 
@@ -390,7 +391,7 @@ fn finish(pair: Pair, outcome: LoadOutcome, now: Date) -> Finished {
         tree.repair(now);
     }
     Finished {
-        migrated_from: (pair.structure_schema.is_none()).then_some(0),
+        migrated_from: Some(pair.structure_schema.unwrap_or(0)).filter(|&v| v < SCHEMA_VERSION),
         out: Loaded {
             tree,
             device,
@@ -516,9 +517,24 @@ mod tests {
     }
 
     #[test]
-    fn newer_schema_is_read_only_and_refuses_save() {
+    fn schema_1_file_migrates_to_2_with_pre_migrate_v1_backup() {
         let dir = tempfile::tempdir().unwrap();
-        write_nook_files(dir.path(), Some(2));
+        write_nook_files(dir.path(), Some(1));
+        let loaded = store(&dir).load(0.0);
+        assert_eq!(loaded.outcome, LoadOutcome::Migrated { from_schema: 1 });
+        assert!(!loaded.read_only);
+        let backup = backups::backups_dir(dir.path()).join("pre-migrate-v1");
+        assert!(backup.join("structure.json").exists() && backup.join("device.json").exists());
+        // A file already at the current schema is not migrated.
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(SCHEMA_VERSION));
+        assert_eq!(store(&dir).load(0.0).outcome, LoadOutcome::Loaded);
+    }
+
+    #[test]
+    fn schema_3_file_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(SCHEMA_VERSION + 1));
         let before = fs::read(dir.path().join("structure.json")).unwrap();
         let s = store(&dir);
         let loaded = s.load(0.0);

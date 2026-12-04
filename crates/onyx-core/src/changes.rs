@@ -363,6 +363,24 @@ impl TabTree {
         Ok(change)
     }
 
+    /// Sets or clears a space's theme.
+    pub fn set_space_theme(
+        &mut self,
+        id: Uuid,
+        theme: Option<crate::theme::SpaceTheme>,
+        now: Date,
+    ) -> Result<Change, TreeError> {
+        let mut target = self.space(id).cloned().ok_or(TreeError::MissingSpace)?;
+        if target.theme == theme {
+            return Ok(Change::default());
+        }
+        target.theme = theme;
+        target.modified_at = now;
+        let mut change = Change::default();
+        self.record_space(&mut change, target);
+        Ok(change)
+    }
+
     /// Reorders a space, placing it directly after `after` (`None` = first).
     pub fn move_space(
         &mut self,
@@ -1303,6 +1321,30 @@ mod tests {
             Err(Cycle)
         );
         check_invariants(&f.tree);
+    }
+
+    #[test]
+    fn set_space_theme_then_undo_restores_old_theme() {
+        let mut f = Fixture::new();
+        let before = f.tree.clone();
+        let theme = crate::theme::SpaceTheme::default();
+        let change = f
+            .tree
+            .set_space_theme(f.space_a, Some(theme.clone()), FIXED_NOW)
+            .unwrap();
+        assert_eq!(f.tree.space(f.space_a).unwrap().theme, Some(theme.clone()));
+        // Setting the same theme again changes nothing.
+        let same = f
+            .tree
+            .set_space_theme(f.space_a, Some(theme), FIXED_NOW)
+            .unwrap();
+        assert!(same.is_empty());
+        f.tree.apply(change);
+        assert!(f.tree == before);
+        assert_eq!(
+            f.tree.set_space_theme(Uuid::new_v4(), None, FIXED_NOW),
+            Err(MissingSpace)
+        );
     }
 
     // MARK: - Review focus 4: close, undo, reopen
