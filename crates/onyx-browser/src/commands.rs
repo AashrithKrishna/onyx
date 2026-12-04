@@ -365,7 +365,7 @@ const COMMANDS: &[Command] = &[
     cmd("open-history", "Open history", &["visited"], None, Nothing),
     cmd(
         "show-tour",
-        "Show the tour",
+        "Show welcome tour",
         &["welcome", "help"],
         None,
         Nothing,
