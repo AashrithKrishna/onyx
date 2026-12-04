@@ -1,0 +1,75 @@
+{
+  "formatVersion" : 2,
+  "spaces" : [
+    {
+      "accentHex" : "#5B8DEF",
+      "icon" : "person.fill",
+      "id" : "11111111-1111-4111-8111-111111111111",
+      "modifiedAt" : 817204415.99472,
+      "name" : "Personal",
+      "order" : "V",
+      "profileName" : "Personal",
+      "theme" : {
+        "gradient" : {
+          "angle" : 135,
+          "stops" : [
+            { "hex" : "#FF8800", "location" : 0 },
+            { "hex" : "#2244CC", "location" : 1 }
+          ]
+        },
+        "grain" : 0.25,
+        "mode" : "dark"
+      }
+    },
+    {
+      "accentHex" : "#E0A030",
+      "deletedAt" : 817300000.5,
+      "icon" : "briefcase.fill",
+      "id" : "22222222-2222-4222-8222-222222222222",
+      "modifiedAt" : 817300000.5,
+      "name" : "Old work",
+      "order" : "k",
+      "profileName" : "Work"
+    }
+  ],
+  "items" : [
+    {
+      "id" : "AAAAAAAA-0000-4000-8000-000000000001",
+      "kind" : { "tab" : { "pageTitle" : "Example Domain", "url" : "https:\/\/example.com\/" } },
+      "modifiedAt" : 817204000.25,
+      "order" : "V",
+      "parent" : { "favorites" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+    },
+    {
+      "customTitle" : "Reading",
+      "id" : "AAAAAAAA-0000-4000-8000-000000000002",
+      "kind" : { "tab" : { "pageTitle" : "Rust (programming language) - Wikipedia", "url" : "https:\/\/en.wikipedia.org\/wiki\/Rust_(programming_language)" } },
+      "modifiedAt" : 817204001,
+      "order" : "V",
+      "parent" : { "pinned" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+    },
+    {
+      "customTitle" : "Made-up folder",
+      "id" : "AAAAAAAA-0000-4000-8000-000000000003",
+      "kind" : { "folder" : {} },
+      "modifiedAt" : 817204002,
+      "order" : "k",
+      "parent" : { "pinned" : { "spaceID" : "11111111-1111-4111-8111-111111111111" } }
+    },
+    {
+      "id" : "AAAAAAAA-0000-4000-8000-000000000004",
+      "kind" : { "tab" : { "pageTitle" : "Example page one", "url" : "https:\/\/example.com\/one" } },
+      "modifiedAt" : 817204003,
+      "order" : "V",
+      "parent" : { "folder" : { "itemID" : "AAAAAAAA-0000-4000-8000-000000000003" } }
+    },
+    {
+      "deletedAt" : 817204100,
+      "id" : "AAAAAAAA-0000-4000-8000-000000000005",
+      "kind" : { "tab" : { "pageTitle" : "Example page two", "url" : "https:\/\/example.com\/two" } },
+      "modifiedAt" : 817204100,
+      "order" : "k",
+      "parent" : { "folder" : { "itemID" : "AAAAAAAA-0000-4000-8000-000000000003" } }
+    }
+  ]
+}
