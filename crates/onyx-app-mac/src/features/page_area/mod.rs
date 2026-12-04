@@ -120,7 +120,6 @@ impl Browser {
 
     /// Makes a live page that was made outside the page area (Peek's) tab `id`'s page: it
     /// reports to this window and gets the tab's host, with no reload.
-    #[allow(dead_code, reason = "used by Peek (step 9)")]
     pub(crate) fn adopt_page(&self, id: Uuid, page: Rc<WebKitPage>, url: Url) {
         let me = self.id;
         page.set_event_sink(Box::new(move |event| {
