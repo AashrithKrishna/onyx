@@ -1244,3 +1244,34 @@ mod convert_tests {
         );
     }
 }
+
+#[test]
+fn arc_rule_with_non_ascii_host_is_skipped_not_a_panic() {
+    let r = arc::parse_routing(&atc(json!([rule("www.例子.com", "sp1")])));
+    let names = [("sp1".to_owned(), "Work".to_owned())]
+        .into_iter()
+        .collect();
+    let (rules, skipped) = arc::site_rules(&r, &names);
+    assert!(rules.is_empty());
+    assert_eq!(skipped, 1);
+}
+
+#[test]
+fn bad_profile_does_not_hide_readable_ones() {
+    let h = chrome_home();
+    h.write("Google/Chrome/Profile 1/Bookmarks", "{not json");
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert_eq!(b.profiles.len(), 1);
+}
+
+#[test]
+fn safari_history_with_wrong_schema_is_an_error() {
+    let h = Home::new();
+    let p = h.path().join("Library/Safari/History.db");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    Connection::open(&p)
+        .unwrap()
+        .execute_batch("create table other(x)")
+        .unwrap();
+    assert!(safari::read(&h.env()).is_err());
+}

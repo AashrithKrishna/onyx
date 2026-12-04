@@ -20,7 +20,7 @@ pub fn read(env: &Env) -> Result<ImportBundle> {
     let dir = env.safari_dir();
     let bookmarks_bytes = guard::read_opt(&dir.join("Bookmarks.plist")).map_err(fda)?;
     let history = match guard::open_sqlite_copy(&dir.join("History.db")).map_err(fda)? {
-        Some(db) => history(&db.conn).unwrap_or_default(),
+        Some(db) => history(&db.conn)?,
         None => Vec::new(),
     };
     if bookmarks_bytes.is_none() && history.is_empty() && !dir.join("History.db").exists() {

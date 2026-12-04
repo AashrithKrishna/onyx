@@ -113,8 +113,13 @@ pub fn parse_sidebar(bytes: &[u8]) -> Result<ArcSidebar> {
         ids: &[String],
         items: &HashMap<&str, &Value>,
         visited: &mut HashSet<String>,
+        depth: usize,
     ) -> Vec<Node> {
         let mut out = Vec::new();
+        // Flat id chains can nest far deeper than JSON allows; stop before the stack does.
+        if depth > 64 {
+            return out;
+        }
         for id in ids {
             if !visited.insert(id.clone()) {
                 continue;
@@ -126,7 +131,7 @@ pub fn parse_sidebar(bytes: &[u8]) -> Result<ArcSidebar> {
                 continue;
             }
             let name = item["title"].as_str().filter(|s| !s.is_empty());
-            let children = nodes(&child_ids(item), items, visited);
+            let children = nodes(&child_ids(item), items, visited, depth + 1);
             let data = &item["data"];
             if let Some(tab) = data["tab"].as_object() {
                 let url = ["savedURL", "currentURL"].iter().find_map(|k| {
@@ -156,7 +161,7 @@ pub fn parse_sidebar(bytes: &[u8]) -> Result<ArcSidebar> {
         let Some(item) = container_id.and_then(|id| items.get(id.as_str())) else {
             return Vec::new();
         };
-        nodes(&child_ids(item), &items, &mut visited)
+        nodes(&child_ids(item), &items, &mut visited, 0)
     };
 
     let mut result = ArcSidebar::default();
@@ -248,7 +253,9 @@ pub fn site_rules(
     for (pattern, space_id) in &routing.routes {
         let mut text = pattern.trim();
         for scheme in ["https://", "http://"] {
-            if text.len() >= scheme.len() && text[..scheme.len()].eq_ignore_ascii_case(scheme) {
+            if let Some(head) = text.get(..scheme.len())
+                && head.eq_ignore_ascii_case(scheme)
+            {
                 text = &text[scheme.len()..];
             }
         }

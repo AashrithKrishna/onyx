@@ -13,19 +13,24 @@ const CHROME_EPOCH_OFFSET: i64 = 11_644_473_600;
 pub fn read(env: &Env, kind: BrowserKind) -> Result<ImportBundle> {
     let roots = env.data_dirs(kind);
     let mut bundle = ImportBundle::new(kind);
+    let mut first_error = None;
     for root in &roots {
         let base = user_data_dir(root);
         let names = profile_names(&base);
-        for (dir_name, dir) in profile_dirs(&base) {
+        for (dir_name, dir) in profile_dirs(&base)? {
             let name = names
                 .get(&dir_name)
                 .cloned()
                 .unwrap_or_else(|| dir_name.clone());
-            bundle.profiles.push(read_profile(&dir, &name)?);
+            // One unreadable profile must not hide the others.
+            match read_profile(&dir, &name) {
+                Ok(p) => bundle.profiles.push(p),
+                Err(e) => first_error = first_error.or(Some(e)),
+            }
         }
     }
     if bundle.profiles.is_empty() {
-        return Err(ImportError::NotFound(kind.name()));
+        return Err(first_error.unwrap_or(ImportError::NotFound(kind.name())));
     }
     Ok(bundle)
 }
@@ -42,8 +47,8 @@ fn has_profile_files(dir: &Path) -> bool {
         .any(|f| dir.join(f).is_file())
 }
 
-pub fn profile_dirs(base: &Path) -> Vec<(String, PathBuf)> {
-    let mut out: Vec<(String, PathBuf)> = guard::list_dir(base)
+pub fn profile_dirs(base: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let mut out: Vec<(String, PathBuf)> = guard::list_dir(base)?
         .into_iter()
         .filter(|p| p.is_dir())
         .filter_map(|p| {
@@ -55,7 +60,7 @@ pub fn profile_dirs(base: &Path) -> Vec<(String, PathBuf)> {
     if out.is_empty() && has_profile_files(base) {
         out.push(("Default".to_owned(), base.to_path_buf()));
     }
-    out
+    Ok(out)
 }
 
 /// Directory name -> the name the person gave the profile, from `Local State` (only that field is kept).
@@ -238,7 +243,9 @@ pub fn search_engine(prefs: &[u8]) -> Option<SearchEngine> {
 // MARK: - Session (SNSS)
 
 fn session_tabs(dir: &Path) -> Vec<Node> {
+    // Open tabs are optional, so an unreadable Sessions folder just means none.
     let mut files: Vec<PathBuf> = guard::list_dir(&dir.join("Sessions"))
+        .unwrap_or_default()
         .into_iter()
         .filter(|p| {
             p.file_name()

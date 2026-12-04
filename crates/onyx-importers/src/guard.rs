@@ -77,13 +77,19 @@ pub fn read_opt(path: &Path) -> Result<Option<Vec<u8>>> {
     }
 }
 
-/// Sorted entries of a directory; empty when it cannot be listed.
-pub fn list_dir(path: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(path)
-        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect())
-        .unwrap_or_default();
+/// Sorted entries of a directory; empty when it does not exist, an error for any other failure.
+pub fn list_dir(path: &Path) -> Result<Vec<PathBuf>> {
+    let rd = match std::fs::read_dir(path) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io(path, e)),
+    };
+    let mut v = Vec::new();
+    for e in rd {
+        v.push(e.map_err(|e| io(path, e))?.path());
+    }
     v.sort();
-    v
+    Ok(v)
 }
 
 /// A private copy of a SQLite database (with its WAL) opened for reading. The copy is deleted on drop.
@@ -106,8 +112,12 @@ pub fn open_sqlite_copy(path: &Path) -> Result<Option<SqliteCopy>> {
     let wal = path.with_file_name(&wal_name);
     if wal.is_file() {
         check(&wal)?;
-        // A WAL that vanishes mid-copy only costs the newest rows.
-        let _ = std::fs::copy(&wal, dir.path().join(&wal_name));
+        match std::fs::copy(&wal, dir.path().join(&wal_name)) {
+            Ok(_) => {}
+            // The browser checkpointed and removed it after the main file was copied.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(&wal, e)),
+        }
     }
     let conn = Connection::open(&target)?;
     Ok(Some(SqliteCopy { _dir: dir, conn }))

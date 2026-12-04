@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 pub fn read(env: &Env, kind: BrowserKind) -> Result<ImportBundle> {
     let mut bundle = ImportBundle::new(kind);
     for root in env.data_dirs(kind) {
-        for dir in guard::list_dir(&root.join("Profiles"))
+        for dir in guard::list_dir(&root.join("Profiles"))?
             .into_iter()
             .filter(|p| p.is_dir())
         {
