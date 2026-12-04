@@ -36,3 +36,20 @@ Nothing in the repo, in CI or in a release asset holds a private key. `cargo xta
 
 - If dyld refuses to load Sparkle with a library-validation error, add `com.apple.security.cs.disable-library-validation` to `Onyx.entitlements` and repeat the check.
 - The release profile strips symbols, so no dSYM is produced or attached.
+
+## Recorded results (builder run, 2026-12-05, before any identity or update key existed)
+
+| Check | Result |
+|---|---|
+| `cargo test` for xtask, onyx-diagnostics, onyx-store, onyx-browser, onyx-app-mac | pass |
+| `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --check` | pass |
+| Windows check for the CI crate list (stub C compiler and `scripts/stub-ar.sh`) | pass for all ten crates |
+| `cargo xtask sparkle` (Sparkle 2.10.1, pinned SHA-256) | verified |
+| `cargo xtask release` (dry run) | built, ad hoc signed, `codesign --verify --deep --strict` passes, DMG and zip packed, appcast written with a placeholder signature |
+| Release binary contains no home path | pass (`strings` finds none; two `CARGO_MANIFEST_DIR` fallbacks made relative in release) |
+| `cargo xtask secrets` | clean |
+| `onyx --ax-smoke` in a throwaway data folder | pass (30 elements, none unlabelled) |
+| `cargo deny check`, `cargo xtask notices` | not run: cargo-deny and cargo-about are not installed |
+| `signed_builds_share_one_designated_requirement` (`ONYX_TEST_SIGN=1`) | not run: it creates a temporary keychain |
+| `cargo xtask gate` | not run: it opens windows and idles for minutes; part (b) needs full Xcode |
+| Camera, Full Disk Access and Keychain probe surviving 1.0.0 to 1.0.1 on a second Mac | not run: needs the identity, the update key and a published release |
