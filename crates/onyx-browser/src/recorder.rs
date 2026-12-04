@@ -1,1 +1,382 @@
-//! recorder
+//! The history service (one connection on the main thread, one on a worker for page text and
+//! full-text reads) and the hooks that record visits and page text. A private tab records nothing.
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+use onyx_history::{HistoryDb, PAGE_TEXT_CAP, PageMatch, RETENTION_DAYS, Visit};
+use url::Url;
+
+const DAY: i64 = 86_400;
+/// Page-text matches fetched per search; the ranker shows fewer.
+const MATCH_LIMIT: usize = 5;
+
+type Done = Box<dyn FnOnce(u64, Vec<PageMatch>) + Send>;
+
+enum Job {
+    PageText {
+        url: String,
+        title: String,
+        text: String,
+        at: i64,
+    },
+    Search {
+        query: String,
+        token: u64,
+        done: Done,
+    },
+    Sync(Sender<()>),
+    #[cfg(test)]
+    Gate(mpsc::Receiver<()>),
+    Shutdown,
+}
+
+pub struct HistoryService {
+    db: RefCell<HistoryDb>,
+    jobs: Sender<Job>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+    latest_search: Arc<AtomicU64>,
+    queued: AtomicUsize,
+    dir: PathBuf,
+    /// Keeps a test database's directory alive.
+    _temp: Option<tempfile::TempDir>,
+}
+
+impl HistoryService {
+    pub fn open(path: &Path, profile: &str) -> onyx_history::Result<Self> {
+        Self::open_with(path, profile, None)
+    }
+
+    /// A throwaway database for tests. It lives in a temp directory, not in memory, because the
+    /// worker needs a second connection to the same file.
+    pub fn open_in_memory(profile: &str) -> onyx_history::Result<Self> {
+        let temp = tempfile::tempdir().map_err(onyx_history::Error::Io)?;
+        let path = temp.path().join("history.db");
+        Self::open_with(&path, profile, Some(temp))
+    }
+
+    fn open_with(
+        path: &Path,
+        profile: &str,
+        temp: Option<tempfile::TempDir>,
+    ) -> onyx_history::Result<Self> {
+        let main = HistoryDb::open(path, profile)?;
+        let worker_db = HistoryDb::open(path, profile)?;
+        let (jobs, rx) = mpsc::channel::<Job>();
+        let latest_search = Arc::new(AtomicU64::new(0));
+        let latest = latest_search.clone();
+        let worker = std::thread::Builder::new()
+            .name("onyx-history".into())
+            .spawn(move || {
+                let mut db = worker_db;
+                for job in rx {
+                    match job {
+                        // Best effort: a failed page-text write loses one page's words.
+                        Job::PageText {
+                            url,
+                            title,
+                            text,
+                            at,
+                        } => {
+                            let _ = db.record_page_text(&url, &title, &text, at, false);
+                        }
+                        Job::Search { query, token, done } => {
+                            // A newer query makes this one worthless: drop it silently.
+                            if token >= latest.load(Ordering::SeqCst) {
+                                done(
+                                    token,
+                                    db.search_page_text(&query, MATCH_LIMIT).unwrap_or_default(),
+                                );
+                            }
+                        }
+                        Job::Sync(ack) => {
+                            let _ = ack.send(());
+                        }
+                        #[cfg(test)]
+                        Job::Gate(open) => {
+                            let _ = open.recv();
+                        }
+                        Job::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(onyx_history::Error::Io)?;
+        Ok(Self {
+            db: RefCell::new(main),
+            jobs,
+            worker: Mutex::new(Some(worker)),
+            latest_search,
+            queued: AtomicUsize::new(0),
+            dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            _temp: temp,
+        })
+    }
+
+    /// The main-thread connection: the bar's synchronous path and visits.
+    pub fn db(&self) -> &RefCell<HistoryDb> {
+        &self.db
+    }
+
+    /// Full-text search of page text on the worker. `done` gets the answer unless a newer
+    /// `token` was queued first. Tokens must grow with each query.
+    pub fn search_text(&self, query: String, token: u64, done: Done) {
+        self.latest_search.fetch_max(token, Ordering::SeqCst);
+        self.send(Job::Search { query, token, done });
+    }
+
+    /// Jobs queued to the worker so far (a test hook for the private-mode invariant).
+    pub fn queued(&self) -> usize {
+        self.queued.load(Ordering::SeqCst)
+    }
+
+    /// Waits until the worker has finished everything queued before this call.
+    pub fn sync(&self) {
+        let (tx, rx) = mpsc::channel();
+        if self.jobs.send(Job::Sync(tx)).is_ok() {
+            let _ = rx.recv();
+        }
+    }
+
+    /// Finishes queued work and joins the worker (the app calls this on quit).
+    pub fn shutdown(self) {
+        let _ = self.jobs.send(Job::Shutdown);
+        if let Some(handle) = self.worker.lock().ok().and_then(|mut w| w.take()) {
+            let _ = handle.join();
+        }
+    }
+
+    fn send(&self, job: Job) {
+        self.queued.fetch_add(1, Ordering::SeqCst);
+        let _ = self.jobs.send(job);
+    }
+}
+
+fn is_web(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+pub struct PageRecorder {
+    service: Rc<HistoryService>,
+}
+
+impl PageRecorder {
+    pub fn new(service: Rc<HistoryService>) -> Self {
+        Self { service }
+    }
+
+    /// Records a visit. `false`, with nothing written or queued, for a private tab or a URL that
+    /// is not http(s) (`about:`, `onyx:`, `file:`, `javascript:`).
+    pub fn on_commit(&self, url: &Url, title: &str, at: i64, private: bool) -> bool {
+        if private || !is_web(url) {
+            return false;
+        }
+        let visit = Visit {
+            url: url.as_str(),
+            title,
+            at,
+        };
+        self.service
+            .db
+            .borrow_mut()
+            .record_visit(&visit, false)
+            .unwrap_or(false)
+    }
+
+    /// Queues a page's text for the full-text index, cut to `PAGE_TEXT_CAP` on a char boundary.
+    /// The page must already have a history row. `false` when private or not http(s).
+    pub fn on_page_text(
+        &self,
+        url: &Url,
+        title: &str,
+        text: String,
+        at: i64,
+        private: bool,
+    ) -> bool {
+        if private || !is_web(url) {
+            return false;
+        }
+        let mut text = text;
+        text.truncate(text.floor_char_boundary(PAGE_TEXT_CAP));
+        self.service.send(Job::PageText {
+            url: url.as_str().to_owned(),
+            title: title.to_owned(),
+            text,
+            at,
+        });
+        true
+    }
+
+    /// Prunes history older than `RETENTION_DAYS`, at most once a day (the stamp is the file
+    /// `last-prune` next to the database). Returns whether it ran.
+    pub fn prune_if_due(&self, now: i64) -> bool {
+        let stamp = self.service.dir.join("last-prune");
+        let last = std::fs::read_to_string(&stamp)
+            .ok()
+            .and_then(|s| s.trim().parse::<i64>().ok());
+        if last.is_some_and(|t| now - t < DAY) {
+            return false;
+        }
+        if self
+            .service
+            .db
+            .borrow_mut()
+            .prune(RETENTION_DAYS, now)
+            .is_err()
+        {
+            return false;
+        }
+        let _ = onyx_store::atomic::write(&stamp, now.to_string().as_bytes());
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    fn setup() -> (Rc<HistoryService>, PageRecorder) {
+        let s = Rc::new(HistoryService::open_in_memory("default").unwrap());
+        let r = PageRecorder::new(s.clone());
+        (s, r)
+    }
+
+    fn u(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    fn text_hits(s: &HistoryService, q: &str) -> Vec<PageMatch> {
+        s.sync();
+        s.db().borrow().search_page_text(q, 10).unwrap()
+    }
+
+    #[test]
+    fn commit_records_visit_and_repeat_increments() {
+        let (s, r) = setup();
+        assert!(r.on_commit(&u("https://a.test/x"), "A", 100, false));
+        assert!(r.on_commit(&u("https://a.test/x"), "A", 200, false));
+        let rows = s.db().borrow().recent(10, 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].visit_count, 2);
+    }
+
+    #[test]
+    fn private_commit_records_nothing_and_enqueues_nothing() {
+        let (s, r) = setup();
+        let url = u("https://secret.test/");
+        assert!(!r.on_commit(&url, "S", 1, true));
+        assert!(!r.on_page_text(&url, "S", "hidden words".into(), 1, true));
+        assert!(s.db().borrow().recent(10, 0).unwrap().is_empty());
+        assert!(text_hits(&s, "hidden").is_empty());
+        assert_eq!(s.queued(), 0);
+    }
+
+    #[test]
+    fn non_web_schemes_are_not_recorded() {
+        let (s, r) = setup();
+        for raw in [
+            "about:blank",
+            "onyx://x",
+            "file:///a",
+            "javascript:alert(1)",
+        ] {
+            assert!(!r.on_commit(&u(raw), "t", 1, false), "{raw}");
+            assert!(
+                !r.on_page_text(&u(raw), "t", "words".into(), 1, false),
+                "{raw}"
+            );
+        }
+        assert!(s.db().borrow().recent(10, 0).unwrap().is_empty());
+        assert_eq!(s.queued(), 0);
+    }
+
+    #[test]
+    fn page_text_truncated_to_cap_on_char_boundary() {
+        let (s, r) = setup();
+        let url = u("https://t.test/");
+        r.on_commit(&url, "T", 1, false);
+        let mut text = format!("alpha {}", "x ".repeat(26_000)); // 52 KB of filler, past the 51,200-byte cap
+        text.push_str("needle ");
+        text.push_str(&"y".repeat(10_000));
+        text.push('🦀'); // a 4-byte char at the very end
+        assert!(text.len() > 60_000);
+        assert!(r.on_page_text(&url, "T", text, 2, false));
+        assert_eq!(text_hits(&s, "alpha").len(), 1);
+        assert!(
+            text_hits(&s, "needle").is_empty(),
+            "text past the cap is not stored"
+        );
+
+        // A cut that would land inside a 4-byte char backs up instead of panicking.
+        let url2 = u("https://t.test/2");
+        r.on_commit(&url2, "T2", 1, false);
+        let edge = format!("{}🦀", "z".repeat(PAGE_TEXT_CAP - 2));
+        assert!(r.on_page_text(&url2, "T2", edge, 2, false));
+        s.sync();
+    }
+
+    #[test]
+    fn page_text_needs_a_history_row() {
+        let (s, r) = setup();
+        assert!(r.on_page_text(
+            &u("https://never.test/"),
+            "N",
+            "ghost words".into(),
+            1,
+            false
+        ));
+        assert!(text_hits(&s, "ghost").is_empty());
+    }
+
+    #[test]
+    fn newer_search_token_drops_older_job() {
+        let (s, r) = setup();
+        r.on_commit(&u("https://a.test/"), "A", 1, false);
+        let (open, gate) = channel();
+        s.send(Job::Gate(gate)); // hold the worker so both searches queue first
+        let (tx, rx) = channel();
+        for token in [1u64, 2] {
+            let tx = tx.clone();
+            s.search_text("a".into(), token, Box::new(move |t, _| tx.send(t).unwrap()));
+        }
+        open.send(()).unwrap();
+        s.sync();
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn worker_and_main_connections_do_not_deadlock() {
+        let (s, r) = setup();
+        let started = Instant::now();
+        for i in 0..200 {
+            let url = u(&format!("https://w.test/{i}"));
+            r.on_commit(&url, "W", i, false);
+            r.on_page_text(&url, "W", format!("word{i}"), i, false);
+        }
+        s.sync();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(s.db().borrow().recent(300, 0).unwrap().len(), 200);
+        assert_eq!(text_hits(&s, "word199").len(), 1);
+    }
+
+    #[test]
+    fn prune_runs_once_per_day() {
+        let (_s, r) = setup();
+        assert!(r.prune_if_due(1_000_000));
+        assert!(!r.prune_if_due(1_000_000 + 3_600));
+        assert!(r.prune_if_due(1_000_000 + DAY));
+    }
+
+    #[test]
+    fn shutdown_joins_the_worker() {
+        let (s, _r) = setup();
+        drop(_r);
+        let s = Rc::try_unwrap(s).ok().unwrap();
+        s.shutdown();
+    }
+}
