@@ -116,8 +116,8 @@ impl Feature for Themes {
         // SAFETY: the pasteboard type is an immutable extern static.
         let types = NSArray::from_slice(&[unsafe { NSPasteboardTypeFileURL }]);
         cx.window.registerForDraggedTypes(&types);
-        cx.window
-            .setDelegate(Some(ProtocolObject::from_ref(&*target)));
+        // The window's delegate stays `Actions` (it handles closing and key changes); it
+        // forwards `.theme` drops to `drag_entered` and `perform_drop` below.
         // SAFETY: `Target` implements `accessibilityChanged:` and lives for the app's life;
         // the notification name is an immutable extern static.
         unsafe {
@@ -371,27 +371,28 @@ define_class!(
             }
         }
 
-        #[unsafe(method(draggingEntered:))]
-        fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-            if store::theme_path(&dropped_paths(info)).is_some() {
-                NSDragOperation::Copy
-            } else {
-                NSDragOperation::None
-            }
-        }
-
-        #[unsafe(method(performDragOperation:))]
-        fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
-            let paths = dropped_paths(info);
-            let found = store::theme_path(&paths).zip(crate::context::context());
-            if let Some((path, cx)) = &found {
-                let space = cx.controller.borrow().current_space();
-                if let Some(e) = editor::current() {
-                    e.close();
-                }
-                editor::load_into(MainThreadMarker::from(self), space, path);
-            }
-            found.is_some()
-        }
     }
 );
+
+/// A drag over the window: copy when it carries a `.theme` file.
+pub(crate) fn drag_entered(info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+    if store::theme_path(&dropped_paths(info)).is_some() {
+        NSDragOperation::Copy
+    } else {
+        NSDragOperation::None
+    }
+}
+
+/// A drop on the window: a `.theme` file opens in the editor for the current space.
+pub(crate) fn perform_drop(mtm: MainThreadMarker, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
+    let paths = dropped_paths(info);
+    let found = store::theme_path(&paths).zip(crate::context::context());
+    if let Some((path, cx)) = &found {
+        let space = cx.controller.borrow().current_space();
+        if let Some(e) = editor::current() {
+            e.close();
+        }
+        editor::load_into(mtm, space, path);
+    }
+    found.is_some()
+}

@@ -63,8 +63,9 @@ pub static FEATURE: CommandBar = CommandBar;
 
 /// Step 4 adds private windows; until then no tab is private. Every recording call and the bar
 /// pass this, so a private tab will reach no history, page text, learner or suggestion request.
-fn is_private(_tab: Option<Uuid>) -> bool {
-    false
+/// Private windows never reach history, the page-text index or the learner.
+fn is_private(b: &Browser) -> bool {
+    matches!(b.kind, crate::features::window::WindowKind::Private(_))
 }
 
 /// Seconds a page settles before its text is indexed.
@@ -157,7 +158,7 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
     let Some((Some(url), title)) = b.pages.borrow().page_info(tab) else {
         return;
     };
-    let private = is_private(Some(tab));
+    let private = is_private(b);
     let timer = HISTORY.with(|h| {
         let (_, recorder) = h.get()?;
         TIMERS.with(|t| {
@@ -327,7 +328,7 @@ impl Bar {
                 command_ctx,
                 settings: &cx.settings,
                 suggestions_on,
-                private: is_private(b.controller.borrow().selected()),
+                private: is_private(b),
                 now,
             },
         );
@@ -1354,11 +1355,12 @@ impl Feature for CommandBar {
         browser().is_some_and(|b| handle_event(event, &b))
     }
 
-    fn on_page_event(&self, _cx: &AppContext, tab: Uuid, event: &PageEvent) {
+    fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
         match event {
             PageEvent::LoadStarted => on_load_started(tab),
             PageEvent::LoadFinished => {
-                if let Some(b) = browser() {
+                // The window that owns the page, not whichever window is key.
+                if let Some(b) = crate::features::window::for_context(cx) {
                     on_load_finished(&b, tab);
                 }
             }

@@ -36,6 +36,23 @@ define_class!(
     }
 
     impl Actions {
+        // The window forwards dragging to its delegate: `.theme` files go to the theme editor.
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(
+            &self,
+            info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>,
+        ) -> objc2_app_kit::NSDragOperation {
+            crate::features::themes::drag_entered(info)
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(
+            &self,
+            info: &objc2::runtime::ProtocolObject<dyn objc2_app_kit::NSDraggingInfo>,
+        ) -> bool {
+            crate::features::themes::perform_drop(MainThreadMarker::from(self), info)
+        }
+
         #[unsafe(method(windowDidBecomeKey:))]
         fn window_did_become_key(&self, notification: &NSNotification) {
             let window = notification.object();
