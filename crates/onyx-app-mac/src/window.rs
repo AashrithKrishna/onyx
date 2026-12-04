@@ -405,6 +405,7 @@ impl Browser {
                 self.sidebar.reload();
                 self.show_selected();
             }
+            // The save check hides the banner again once a write succeeds.
             Event::SaveFailed(e) => {
                 eprintln!("onyx: saving tabs failed: {e}");
                 self.banner.setHidden(false);
@@ -710,9 +711,21 @@ impl Actions {
         tabs: fn(&mut Controller) -> Result<(), onyx_core::model::TreeError>,
     ) {
         let Some(b) = browser() else { return };
-        if b.field.currentEditor().is_some() {
+        // The focused editor (address field or a text box in the page) has its own undo.
+        let editing = b.field.currentEditor().is_some()
+            || b.window
+                .firstResponder()
+                .and_then(|r| r.undoManager())
+                .is_some_and(|m| {
+                    if text == sel!(undo:) {
+                        m.canUndo()
+                    } else {
+                        m.canRedo()
+                    }
+                });
+        if editing {
             let app = objc2_app_kit::NSApplication::sharedApplication(self.mtm());
-            // SAFETY: a nil target sends the standard action to the field editor.
+            // SAFETY: a nil target sends the standard action to the first responder.
             unsafe { app.sendAction_to_from(text, None, None) };
         } else {
             let _ = tabs(&mut b.controller.borrow_mut());
@@ -725,7 +738,10 @@ fn schedule_save_check() {
     let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, || {
         if let Some(b) = browser() {
-            b.controller.borrow_mut().check_save();
+            let mut c = b.controller.borrow_mut();
+            c.check_save();
+            b.banner.setHidden(c.save_error().is_none());
+            drop(c);
             schedule_save_check();
         }
     });

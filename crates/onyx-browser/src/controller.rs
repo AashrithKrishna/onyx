@@ -360,6 +360,11 @@ impl Controller {
         self.check_save();
     }
 
+    /// The latest write's error, or `None` once a write succeeds.
+    pub fn save_error(&self) -> Option<String> {
+        self.store.last_error()
+    }
+
     /// Writes any pending save now; the app calls this on quit.
     pub fn flush(&self) {
         self.store.flush();
