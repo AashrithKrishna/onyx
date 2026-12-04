@@ -30,8 +30,13 @@ pub fn resource(bundled: &str, source: &str) -> PathBuf {
         .filter(|r| r.is_dir());
     match in_bundle {
         Some(r) => r.join(bundled),
-        None => PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("resources")
+        // Release binaries carry no build-machine path, so the fallback is relative there.
+        None => PathBuf::from(if cfg!(debug_assertions) {
+            env!("CARGO_MANIFEST_DIR")
+        } else {
+            "crates/onyx-app-mac"
+        })
+        .join("resources")
             .join(source),
     }
 }

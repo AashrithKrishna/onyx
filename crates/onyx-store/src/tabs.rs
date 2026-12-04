@@ -6,7 +6,7 @@ use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,43 @@ pub struct TabStore {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Like [`lock`], but gives up at `deadline` instead of waiting for a holder.
+fn lock_until<T>(m: &Mutex<T>, deadline: Instant) -> Option<MutexGuard<'_, T>> {
+    loop {
+        match m.try_lock() {
+            Ok(g) => return Some(g),
+            Err(TryLockError::Poisoned(p)) => return Some(p.into_inner()),
+            Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return None,
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(1)),
+        }
+    }
+}
+
+/// Flushes a [`TabStore`] from any thread. Made for a panic hook: the panic may have happened
+/// while the store's lock was held, so it waits only a bounded time.
+#[derive(Clone)]
+pub struct FlushHandle(Arc<Shared>);
+
+impl FlushHandle {
+    /// Writes any queued save now, as [`TabStore::flush`] does, but returns `false` (writing
+    /// nothing) when the store's locks are not free within `wait`.
+    pub fn flush(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        let Some(_io) = lock_until(&self.0.io, deadline) else {
+            return false;
+        };
+        let snapshot = {
+            let Some(mut p) = lock_until(&self.0.pending, deadline) else {
+                return false;
+            };
+            p.due = None;
+            p.snapshot.take()
+        };
+        self.0.write_snapshot(snapshot);
+        true
+    }
 }
 
 impl TabStore {
@@ -173,6 +210,11 @@ impl TabStore {
         self.shared.write_pending();
     }
 
+    /// A handle that can flush from another thread, such as a panic hook.
+    pub fn flush_handle(&self) -> FlushHandle {
+        FlushHandle(Arc::clone(&self.shared))
+    }
+
     /// The Library's archive (`archive.json`). A missing file is empty; an unreadable or newer
     /// one is kept aside as `archive.json.bad` and an empty archive used. Never an error.
     pub fn load_archive(&self, now: Date) -> Archive {
@@ -273,6 +315,11 @@ impl Shared {
             p.due = None;
             p.snapshot.take()
         };
+        self.write_snapshot(snapshot);
+    }
+
+    /// Writes `snapshot` (the caller holds `io`).
+    fn write_snapshot(&self, snapshot: Option<(TabTree, DeviceState)>) {
         let Some((tree, device)) = snapshot else {
             return;
         };
@@ -759,5 +806,33 @@ mod tests {
         if failed {
             assert_eq!(store(&dir).load(0.0).tree.items.len(), 2);
         }
+    }
+
+    #[test]
+    fn flush_handle_returns_false_when_lock_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        let handle = s.flush_handle();
+        let shared = Arc::clone(&s.shared);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let holder = std::thread::spawn(move || {
+            let _io = lock(&shared.io);
+            held_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(600));
+        });
+        held_rx.recv().unwrap();
+        let started = Instant::now();
+        assert!(!handle.flush(Duration::from_millis(50)));
+        assert!(started.elapsed() < Duration::from_millis(200));
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn flush_handle_writes_the_queued_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(&dir);
+        s.save(&tree_with(2), &DeviceState::default());
+        assert!(s.flush_handle().flush(Duration::from_secs(2)));
+        assert!(dir.path().join("structure.json").is_file());
     }
 }

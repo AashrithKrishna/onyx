@@ -4,6 +4,7 @@
 //! fake `HOME`), then checks (a) the main thread's display-link cadence while the fingers are
 //! down, the re-grab offsets and the "nothing happens mid-swipe" counters, and (b) with
 //! `--hitches`, the compositor hitches `xctrace` records during the settle springs.
+//! `--json <path>` also writes both verdicts for the release gate (see `gate.rs`).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -344,6 +345,15 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
     println!("(a) verdict      {:?}", report.verdict);
     if let Some(v) = &verdict_b {
         println!("(b) verdict      {v:?}");
+    }
+    if let Some(i) = args.iter().position(|a| a == "--json") {
+        let path = args.get(i + 1).context("--json needs a path")?;
+        let rec = crate::gate::FramesJson {
+            a: (&report.verdict).into(),
+            b: verdict_b.as_ref().map(Into::into),
+            hz: report.refresh_hz,
+        };
+        std::fs::write(path, serde_json::to_string_pretty(&rec)?)?;
     }
     let failed =
         matches!(report.verdict, Verdict::Fail(_)) || matches!(verdict_b, Some(Verdict::Fail(_)));

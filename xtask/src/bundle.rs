@@ -1,5 +1,7 @@
 //! Builds `onyx-app-mac` and wraps it in a signed `Onyx.app` bundle.
 
+use crate::version::PlistValue;
+use crate::{appcast, keys, notices, sign, sparkle, version};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -14,15 +16,63 @@ pub fn root() -> PathBuf {
         .to_path_buf()
 }
 
+/// Options a release adds to a plain bundle.
+#[derive(Default)]
+pub struct Opts {
+    /// Overrides `SUFeedURL` (a local test feed) and allows local-network HTTP, nothing more.
+    pub test_feed: Option<String>,
+    /// Builds as this version instead of the workspace's (a newer test build for the updater).
+    pub version: Option<version::Version>,
+}
+
 /// Builds the app binary and writes `<out>/Onyx.app`. Returns the bundle path.
 pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
+    bundle_with(release, out, &Opts::default())
+}
+
+/// The Sparkle keys for `Info.plist`: none at all without a real public key, so a dev
+/// bundle never tries to update. `allow_local` adds `NSAllowsLocalNetworking` (test feeds).
+pub fn sparkle_plist_keys(
+    feed: &str,
+    public_key: Option<&str>,
+    allow_local: bool,
+) -> Vec<(&'static str, PlistValue)> {
+    let Some(key) = public_key else {
+        return Vec::new();
+    };
+    let mut keys = vec![
+        ("SUFeedURL", PlistValue::Str(feed.to_string())),
+        ("SUPublicEDKey", PlistValue::Str(key.to_string())),
+        ("SUEnableAutomaticChecks", PlistValue::Bool(true)),
+        ("SUScheduledCheckInterval", PlistValue::Int(86400)),
+    ];
+    if allow_local {
+        keys.push((
+            "NSAppTransportSecurity",
+            PlistValue::Raw("<dict><key>NSAllowsLocalNetworking</key><true/></dict>".into()),
+        ));
+    }
+    keys
+}
+
+/// `https://<owner>.github.io/<repo>/appcast.xml` from `git remote get-url origin`.
+pub fn feed_from_git() -> Result<String> {
+    let remote = sign::tool(
+        Command::new("git")
+            .current_dir(root())
+            .args(["remote", "get-url", "origin"]),
+    )?;
+    Ok(appcast::pages_url(remote.trim())?.2)
+}
+
+pub fn bundle_with(release: bool, out: &Path, opts: &Opts) -> Result<PathBuf> {
     let root = root();
     let mut build = Command::new(env!("CARGO"));
     build
         .current_dir(&root)
         .args(["build", "-q", "-p", "onyx-app-mac", "-p", "onyx-docktile"]);
     if release {
-        build.arg("--release");
+        build.arg("--release").env("RUSTFLAGS", release_rustflags());
     }
     if !build.status().context("running cargo build")?.success() {
         bail!("cargo build -p onyx-app-mac -p onyx-docktile failed");
@@ -42,11 +92,32 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(contents.join("MacOS"))?;
     std::fs::create_dir_all(contents.join("Resources"))?;
     std::fs::copy(&bin, contents.join("MacOS/onyx")).context("copying binary")?;
-    std::fs::copy(
-        root.join("crates/onyx-app-mac/resources/Info.plist"),
+    let template = std::fs::read_to_string(root.join("crates/onyx-app-mac/resources/Info.plist"))
+        .context("reading Info.plist")?;
+    let v = match opts.version {
+        Some(v) => v,
+        None => version::workspace_version(&root)?,
+    };
+    // Sparkle: release bundles only (dev bundles never update), and only with a real key.
+    let key = keys::public_key(&root);
+    let mut extra = Vec::new();
+    if release {
+        match &key {
+            Ok(k) => {
+                let feed = match &opts.test_feed {
+                    Some(f) => f.clone(),
+                    None => feed_from_git()?,
+                };
+                extra = sparkle_plist_keys(&feed, Some(k), opts.test_feed.is_some());
+            }
+            Err(e) => println!("warning: no Sparkle update keys in this bundle: {e}"),
+        }
+    }
+    std::fs::write(
         contents.join("Info.plist"),
+        version::template_plist(&template, &v, &extra),
     )
-    .context("copying Info.plist")?;
+    .context("writing Info.plist")?;
     // Every other resource (the app icon, icon styles, the welcome tour), directories whole,
     // so later steps add resources without editing this file.
     for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources"))? {
@@ -65,39 +136,62 @@ pub fn bundle(release: bool, out: &Path) -> Result<PathBuf> {
     }
 
     // The Dock tile plug-in (step 10), signed before the app (inside-out).
-    let [plugin, plugin_bin, plugin_plist] = plugin_layout(&app);
+    let [_, plugin_bin, plugin_plist] = plugin_layout(&app);
     std::fs::create_dir_all(plugin_bin.parent().expect("a parent"))?;
     std::fs::copy(built.join("libonyx_docktile.dylib"), &plugin_bin)
         .context("copying the Dock tile plug-in")?;
     std::fs::copy(root.join("crates/onyx-docktile/Info.plist"), &plugin_plist)
         .context("copying the plug-in's Info.plist")?;
-    let signed = Command::new("codesign")
-        .args(["-s", "-", "--force", "--options", "runtime"])
-        .arg(&plugin)
-        .status()
-        .context("running codesign on the plug-in")?;
-    if !signed.success() {
-        bail!("codesign of the Dock tile plug-in failed");
+    if release {
+        std::fs::copy(root.join("LICENSE"), contents.join("Resources/LICENSE"))
+            .context("copying LICENSE")?;
+        // Generated by `cargo xtask notices` (needs cargo-about); a missing file is only a warning.
+        if !notices::copy_into(&app, &notices::dir(&root))? {
+            println!(
+                "warning: no THIRD_PARTY_NOTICES in this bundle (run `cargo xtask notices` first)"
+            );
+        }
+        let sparkle_root = sparkle::fetch(&root.join("target/sparkle"))?;
+        sparkle::embed(&app, &sparkle_root)?;
     }
 
-    // Ad-hoc signature with hardened runtime; a stable self-signed identity replaces this in step 14.
-    let signed = Command::new("codesign")
-        .args([
-            "-s",
-            "-",
-            "--force",
-            "--options",
-            "runtime",
-            "--entitlements",
-        ])
-        .arg(root.join("crates/onyx-app-mac/resources/Onyx.entitlements"))
-        .arg(&app)
-        .status()
-        .context("running codesign")?;
-    if !signed.success() {
-        bail!("codesign failed");
-    }
+    // Inside-out signing (plug-in, then the app). The stable `Onyx Signing` identity keeps an
+    // update's designated requirement; without it the bundle is ad hoc, as in dev builds.
+    let identity = match sign::find_identity(None) {
+        Ok(Some(name)) if release => name,
+        _ => "-".to_string(),
+    };
+    println!(
+        "signing with {}",
+        if identity == "-" {
+            "an ad hoc signature (no `Onyx Signing` identity, or a dev build)"
+        } else {
+            sign::IDENTITY
+        }
+    );
+    sign::sign_bundle(
+        &app,
+        &identity,
+        &root.join("crates/onyx-app-mac/resources/Onyx.entitlements"),
+        None,
+    )?;
     Ok(app)
+}
+
+/// `RUSTFLAGS` for a release build: Apple Silicon codegen, and no build-machine paths in the
+/// public binary (`--remap-path-prefix`; later mappings win, so the cargo home goes last).
+fn release_rustflags() -> String {
+    let home = std::env::home_dir().unwrap_or_default();
+    let cargo_home = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".cargo"));
+    let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
+    flags.push_str(&format!(
+        " -C target-cpu=apple-m1 --remap-path-prefix={}=/home --remap-path-prefix={}=/cargo",
+        home.display(),
+        cargo_home.display()
+    ));
+    flags.trim().to_string()
 }
 
 /// The Dock tile plug-in inside `app`: the bundle, its binary and its Info.plist.
@@ -170,10 +264,70 @@ mod tests {
             plist.get("CFBundleIdentifier").and_then(|v| v.as_string()),
             Some(BUNDLE_ID)
         );
+        let v = version::workspace_version(&root()).unwrap();
+        assert_eq!(
+            plist
+                .get("CFBundleShortVersionString")
+                .and_then(|v| v.as_string()),
+            Some(v.to_string().as_str())
+        );
+        assert_eq!(
+            plist.get("CFBundleVersion").and_then(|v| v.as_string()),
+            Some(v.build_number().to_string().as_str())
+        );
         assert_eq!(
             plist.get("NSDockTilePlugIn").and_then(|v| v.as_string()),
             Some("OnyxDock.docktileplugin")
         );
+    }
+
+    const KEY: &str = "Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYmE=";
+
+    #[test]
+    fn bundle_injects_https_feed_from_remote() {
+        let (_, _, feed) = appcast::pages_url("git@github.com:AashrithKrishna/onyx.git").unwrap();
+        let keys = sparkle_plist_keys(&feed, Some(KEY), false);
+        let get = |k: &str| {
+            keys.iter().find(|(n, _)| *n == k).map(|(_, v)| match v {
+                PlistValue::Str(s) => s.clone(),
+                _ => String::new(),
+            })
+        };
+        assert!(get("SUFeedURL").unwrap().starts_with("https://"));
+        assert_eq!(get("SUPublicEDKey").as_deref(), Some(KEY));
+        assert!(keys.iter().any(|(n, _)| *n == "SUScheduledCheckInterval"));
+    }
+
+    #[test]
+    fn bundle_without_public_key_has_no_sparkle_keys() {
+        assert!(sparkle_plist_keys("https://x/appcast.xml", None, false).is_empty());
+    }
+
+    #[test]
+    fn release_bundle_has_no_ats_exception_and_no_http_url() {
+        let template =
+            std::fs::read_to_string(root().join("crates/onyx-app-mac/resources/Info.plist"))
+                .unwrap();
+        let v = version::Version::parse("1.0.0").unwrap();
+        let keys = sparkle_plist_keys("https://o.github.io/r/appcast.xml", Some(KEY), false);
+        let plist = version::template_plist(&template, &v, &keys);
+        assert!(!plist.contains("NSAppTransportSecurity"));
+        assert!(
+            !plist.contains("<string>http://"),
+            "no plain-http URL in a release plist"
+        );
+        // Only a test feed may carry the local-network exception.
+        let test = sparkle_plist_keys("http://127.0.0.1:8000/appcast.xml", Some(KEY), true);
+        assert!(test.iter().any(|(n, _)| *n == "NSAppTransportSecurity"));
+    }
+
+    #[test]
+    fn release_bundle_order_embeds_before_signing() {
+        let src = include_str!("bundle.rs");
+        let prod = src.split("#[cfg(test)]").next().unwrap();
+        let embed = prod.find("sparkle::embed(").unwrap();
+        let sign_at = prod.find("sign::sign_bundle(").unwrap();
+        assert!(embed < sign_at);
     }
 
     #[test]

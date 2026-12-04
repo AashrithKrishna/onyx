@@ -1,0 +1,4 @@
+# PLACEHOLDER: not a real key. Updates are OFF in bundles until this holds the real public key.
+# Run scripts/make-update-key.sh (it stores the private key in your login Keychain and writes the
+# public key here), then commit this file. Lines starting with # are ignored.
+PLACEHOLDER-run-scripts-make-update-key-sh

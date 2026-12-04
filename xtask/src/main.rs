@@ -1,11 +1,22 @@
-//! Dev tasks: `cargo xtask bundle [--release]`, `cargo xtask run [--release] [-- args]`,
+//! Dev and release tasks: `cargo xtask bundle [--release]`, `cargo xtask run [--release] [-- args]`,
 //! `cargo xtask frames [--app <path.app>] [--hitches] [--allow-60hz]`,
-//! `cargo xtask bench --app <path.app> [--urls f] [--visible n] [--idle-secs s] [--runs n] [--cold]`.
+//! `cargo xtask bench --app <path.app> [--urls f] [--visible n] [--idle-secs s] [--runs n] [--cold]`,
+//! `cargo xtask release [--publish]`, `sign`, `verify-dr`, `signing-identity`, `sparkle`, `keys`,
+//! `secrets`, `gate`, `notices`.
 
+mod appcast;
 mod bench;
 mod bundle;
 mod frames;
+mod gate;
+mod keys;
+mod notices;
 mod procs;
+mod release;
+mod secrets;
+mod sign;
+mod sparkle;
+mod version;
 
 use anyhow::{Result, bail};
 use std::process::Command;
@@ -32,7 +43,34 @@ fn main() -> Result<()> {
         }
         Some("bench") => bench::run(&args[1..])?,
         Some("frames") => frames::run(&args[1..], || bundle::bundle(release, &out))?,
-        _ => bail!("usage: cargo xtask <bundle|run|bench|frames> [--release] [-- app args]"),
+        Some("signing-identity") => sign::report_identity()?,
+        Some("verify-dr") => match &args[1..] {
+            [old, new] => {
+                sign::verify_dr(old.as_ref(), new.as_ref())?;
+                println!("designated requirements match");
+            }
+            _ => bail!("usage: cargo xtask verify-dr <old.app> <new.app>"),
+        },
+        Some("sign") => match &args[1..] {
+            [app] => {
+                let root = bundle::root();
+                let id = sign::find_identity(None)?.unwrap_or_else(|| "-".into());
+                let ents = root.join("crates/onyx-app-mac/resources/Onyx.entitlements");
+                sign::sign_bundle(app.as_ref(), &id, &ents, None)?;
+                sign::verify(app.as_ref())?;
+                println!("signed {app} (identity: {id})");
+            }
+            _ => bail!("usage: cargo xtask sign <Onyx.app>"),
+        },
+        Some("secrets") => secrets::run()?,
+        Some("sparkle") => sparkle::run()?,
+        Some("keys") => keys::run(&args[1..])?,
+        Some("release") => release::cli(&args[1..])?,
+        Some("gate") => gate::run(&args[1..])?,
+        Some("notices") => notices::run()?,
+        _ => bail!(
+            "usage: cargo xtask <bundle|run|bench|frames|release|sign|verify-dr|signing-identity|sparkle|keys|secrets|gate|notices> [--release] [-- app args]"
+        ),
     }
     Ok(())
 }

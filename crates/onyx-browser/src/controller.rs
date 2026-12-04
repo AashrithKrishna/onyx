@@ -728,6 +728,11 @@ impl Controller {
         self.store.as_ref().and_then(TabStore::last_error)
     }
 
+    /// A handle that flushes the store from another thread (the crash hook); `None` without one.
+    pub fn flush_handle(&self) -> Option<onyx_store::tabs::FlushHandle> {
+        self.store.as_ref().map(TabStore::flush_handle)
+    }
+
     /// Writes any pending save now; the app calls this on quit.
     pub fn flush(&self) {
         if let Some(store) = &self.store {

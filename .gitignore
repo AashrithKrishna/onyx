@@ -1,3 +1,12 @@
 /target
 /dist
 .DS_Store
+*.p12
+*.pfx
+*.pem
+*.key
+*.keychain*
+ed25519*
+sparkle_private*
+target/sparkle/
+dist/

@@ -1,0 +1,12 @@
+[package]
+name = "onyx-diagnostics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+onyx-store = { path = "../onyx-store" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
