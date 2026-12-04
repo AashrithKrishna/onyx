@@ -448,7 +448,7 @@ pub fn register_unowned(reg: &mut Registry) {
     add(
         r,
         "session.restore_unsynced_windows",
-        true,
+        false,
         "Restore unsynced windows",
         &["windows", "restore", "session"],
         None,

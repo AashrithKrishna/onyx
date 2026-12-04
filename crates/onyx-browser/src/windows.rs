@@ -45,12 +45,17 @@ pub fn register(r: &mut Registry) -> SyncKeys {
             "Open links in a new window unsynced",
             &["window sync", "unsynced", "link", "new window"],
         ),
-        restore_unsynced: r.register(
-            "session.restore_unsynced_windows",
-            false,
-            "Restore unsynced windows",
-            &["windows", "restore", "session", "unsynced"],
-        ),
+        // Step 10 may have registered it already: share its key.
+        restore_unsynced: r
+            .existing_key("session.restore_unsynced_windows")
+            .unwrap_or_else(|| {
+                r.register(
+                    "session.restore_unsynced_windows",
+                    false,
+                    "Restore unsynced windows",
+                    &["windows", "restore", "session", "unsynced"],
+                )
+            }),
     }
 }
 
@@ -277,6 +282,23 @@ mod tests {
             "unsynced windows don't restore"
         );
         assert!(r.search("window sync").contains(&"sync.enabled"));
+    }
+
+    #[test]
+    fn restore_key_is_shared_when_already_registered() {
+        let mut r = Registry::default();
+        r.register(
+            "session.restore_unsynced_windows",
+            false,
+            "Restore unsynced windows",
+            &["x"],
+        );
+        let k = register(&mut r);
+        r.set(&k.restore_unsynced, true);
+        assert_eq!(
+            r.value_json("session.restore_unsynced_windows").unwrap(),
+            true
+        );
     }
 
     #[test]
