@@ -1,0 +1,330 @@
+//! `onyx --frame-test <out.json> [--swipes N]`: a hidden mode for `cargo xtask frames`.
+//!
+//! Makes three spaces, waits 2 s, then plays N trackpad swipes into Onyx's own event queue
+//! (`NSApp.postEvent`, never `CGEventPost`: no other app can receive them), records every
+//! display-link frame and what happened mid-swipe, writes the log and quits. It refuses to run
+//! unless `ONYX_DATA_DIR` points away from the user's data.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::rc::Retained;
+use objc2::{MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSEvent, NSScreen};
+use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
+use objc2_foundation::{NSObject, NSPoint, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes};
+use objc2_quartz_core::CADisplayLink;
+use serde::Serialize;
+
+use crate::context::AppContext;
+
+const STEP_MS: u64 = 8;
+const CHANGED: usize = 20;
+const MOMENTUM: usize = 10;
+const DX: f64 = 12.0;
+
+#[derive(Default, Serialize)]
+struct Counters {
+    layouts_during_motion: u32,
+    webviews_created_during_motion: u32,
+    webviews_attached_during_motion: u32,
+    decodes_during_motion: u32,
+}
+
+#[derive(Serialize)]
+struct Frame {
+    t: f64,
+    phase: &'static str,
+}
+
+#[derive(Serialize)]
+struct Regrab {
+    presented: f64,
+    first_tracked: f64,
+    delta: f64,
+}
+
+#[derive(Default, Serialize)]
+struct Log {
+    max_fps: u32,
+    low_power: bool,
+    started: f64,
+    frames: Vec<Frame>,
+    counters: Counters,
+    offsets: Vec<f64>,
+    regrabs: Vec<Regrab>,
+}
+
+/// What the motion started with: page count and shown tab, to see what changed mid-motion.
+struct Baseline {
+    pages: usize,
+    shown: Option<uuid::Uuid>,
+}
+
+#[derive(Default)]
+struct State {
+    out: PathBuf,
+    log: RefCell<Log>,
+    baseline: RefCell<Option<Baseline>>,
+    /// A re-grab's presented offset, waiting for its first tracked frame.
+    regrab: Cell<Option<f64>>,
+    /// The last finger delta, in strip points.
+    delta: Cell<f64>,
+}
+
+thread_local! {
+    static STATE: RefCell<Option<std::rc::Rc<State>>> = const { RefCell::new(None) };
+    static LINK: RefCell<Option<Retained<CADisplayLink>>> = const { RefCell::new(None) };
+}
+
+fn state() -> Option<std::rc::Rc<State>> {
+    STATE.with(|s| s.borrow().clone())
+}
+
+pub(super) fn active() -> bool {
+    state().is_some()
+}
+
+// MARK: - What the pager reports
+
+pub(super) fn on_regrab(presented: f64) {
+    if let Some(s) = state() {
+        s.regrab.set(Some(presented));
+    }
+}
+
+pub(super) fn on_finger(dx: f64) {
+    if let Some(s) = state() {
+        s.delta.set(dx * onyx_core::pager::FINGER_SCALE);
+    }
+}
+
+pub(super) fn on_track(shown: f64) {
+    if let Some(s) = state() {
+        s.log.borrow_mut().offsets.push(shown);
+        if let Some(presented) = s.regrab.take() {
+            s.log.borrow_mut().regrabs.push(Regrab {
+                presented,
+                first_tracked: shown,
+                delta: s.delta.get(),
+            });
+        }
+    }
+}
+
+pub(super) fn on_decode() {
+    if let Some(s) = state()
+        && super::is_moving()
+    {
+        s.log.borrow_mut().counters.decodes_during_motion += 1;
+    }
+}
+
+// MARK: - The display link
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; no ivars.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxFrameTicker"]
+    struct Ticker;
+
+    impl Ticker {
+        #[unsafe(method(tick:))]
+        fn tick(&self, link: &CADisplayLink) {
+            tick(link.timestamp());
+        }
+    }
+);
+
+/// One frame: its time, what the pager is doing, and what changed while it moved.
+fn tick(t: f64) {
+    let (Some(s), Some(p), Some(b)) = (state(), super::pager(), crate::features::window::normal())
+    else {
+        return;
+    };
+    let phase = if p.gesture.borrow().is_dragging() {
+        "track"
+    } else if p.is_settling() {
+        "settle"
+    } else {
+        "idle"
+    };
+    let mut log = s.log.borrow_mut();
+    log.frames.push(Frame { t, phase });
+    let pages = b.pages.borrow().ids().len();
+    let shown = b.shown();
+    if !p.is_moving() {
+        *s.baseline.borrow_mut() = Some(Baseline { pages, shown });
+        return;
+    }
+    if p.live_needs_layout() {
+        log.counters.layouts_during_motion += 1;
+    }
+    if let Some(base) = &mut *s.baseline.borrow_mut() {
+        if pages > base.pages {
+            log.counters.webviews_created_during_motion += 1;
+            base.pages = pages;
+        }
+        if shown != base.shown {
+            log.counters.webviews_attached_during_motion += 1;
+            base.shown = shown;
+        }
+    }
+}
+
+// MARK: - The run
+
+/// `--frame-test <out> [--swipes N]` from the command line, if given.
+fn args() -> Option<(PathBuf, usize)> {
+    let args: Vec<String> = std::env::args().collect();
+    let i = args.iter().position(|a| a == "--frame-test")?;
+    let out = PathBuf::from(args.get(i + 1)?);
+    let swipes = args
+        .iter()
+        .position(|a| a == "--swipes")
+        .and_then(|j| args.get(j + 1)?.parse().ok())
+        .unwrap_or(20);
+    Some((out, swipes))
+}
+
+fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
+    let when = DispatchTime::try_from(Duration::from_millis(ms)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, f);
+}
+
+pub(super) fn start(cx: &AppContext) {
+    let Some((out, swipes)) = args() else {
+        return;
+    };
+    if !crate::data_dir_overridden() {
+        eprintln!("onyx: --frame-test only runs with ONYX_DATA_DIR set, away from your own data");
+        std::process::exit(2);
+    }
+    let mtm = cx.mtm;
+    // Three spaces with a tab each.
+    {
+        let mut c = cx.controller.borrow_mut();
+        while c.tree().ordered_spaces().len() < 3 {
+            let n = c.tree().ordered_spaces().len();
+            let _ = c.new_space(&format!("Frame test {n}"), "dot", "#4A6FA5", false);
+        }
+        let spaces: Vec<_> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
+        for (i, id) in spaces.iter().enumerate() {
+            let _ = c.switch_space(*id);
+            if c.selected().is_none() {
+                let url = url::Url::parse(&format!("https://example.test/{i}")).expect("valid URL");
+                let _ = c.new_tab(url, "", onyx_core::model::SidebarSection::Tabs);
+            }
+        }
+        let _ = c.switch_space(spaces[0]);
+    }
+    let max_fps = NSScreen::mainScreen(mtm).map_or(60, |s| s.maximumFramesPerSecond() as u32);
+    let low_power = NSProcessInfo::processInfo().isLowPowerModeEnabled();
+    let s = State {
+        out,
+        ..Default::default()
+    };
+    {
+        let mut log = s.log.borrow_mut();
+        log.max_fps = max_fps;
+        log.low_power = low_power;
+    }
+    STATE.with(|slot| *slot.borrow_mut() = Some(std::rc::Rc::new(s)));
+
+    // SAFETY: NSObject's `init`.
+    let ticker: Retained<Ticker> = unsafe { msg_send![Ticker::alloc(mtm), init] };
+    if let Some(p) = super::pager() {
+        // SAFETY: `Ticker` implements `tick:`; the link retains its target.
+        let link = unsafe { p.view().displayLinkWithTarget_selector(&ticker, sel!(tick:)) };
+        // SAFETY: the main run loop, in the common modes, on the main thread.
+        unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
+        LINK.with(|l| *l.borrow_mut() = Some(link));
+    }
+    if let Some(st) = state() {
+        st.log.borrow_mut().started = objc2_quartz_core::CACurrentMediaTime();
+    }
+
+    // Plan the events: (ms from start, phase, momentum, dx).
+    let mut plan: Vec<(u64, i64, i64, f64)> = Vec::new();
+    let mut t = 2000;
+    for i in 0..swipes {
+        let dir = if i % 2 == 0 { -DX } else { DX };
+        plan.push((t, 1, 0, dir));
+        for _ in 0..CHANGED {
+            t += STEP_MS;
+            plan.push((t, 2, 0, dir));
+        }
+        t += STEP_MS;
+        plan.push((t, 4, 0, 0.0));
+        let release = t;
+        for m in 0..MOMENTUM {
+            t += STEP_MS;
+            let phase = match m {
+                0 => 1,
+                m if m == MOMENTUM - 1 => 3,
+                _ => 2,
+            };
+            plan.push((t, 0, phase, dir * 0.5));
+        }
+        // Every fourth swipe grabs the spring 100 ms after the release.
+        t = if (i + 1) % 4 == 0 { release + 100 } else { t + 600 };
+    }
+    for (ms, phase, momentum, dx) in plan {
+        after(ms, move || post(phase, momentum, dx));
+    }
+    after(t + 1000, finish);
+}
+
+/// Posts one trackpad scroll event over the sidebar into Onyx's own queue.
+fn post(phase: i64, momentum: i64, dx: f64) {
+    let (Some(cx), Some(p)) = (crate::context::context(), super::pager()) else {
+        return;
+    };
+    let mtm = cx.mtm;
+    let Some(event) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, dx as i32, 0)
+    else {
+        return;
+    };
+    let set = |f: CGEventField, v: i64| CGEvent::set_integer_value_field(Some(&event), f, v);
+    set(CGEventField::ScrollWheelEventIsContinuous, 1);
+    set(CGEventField::ScrollWheelEventScrollPhase, phase);
+    set(CGEventField::ScrollWheelEventMomentumPhase, momentum);
+    set(CGEventField::ScrollWheelEventPointDeltaAxis2, dx as i64);
+    CGEvent::set_double_value_field(Some(&event), CGEventField::ScrollWheelEventFixedPtDeltaAxis2, dx);
+    let number = cx.window.windowNumber() as i64;
+    set(CGEventField::MouseEventWindowUnderMousePointer, number);
+    set(CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent, number);
+    // Over the middle of the sidebar, in global (top-left origin) coordinates.
+    let view = p.view();
+    let b = view.bounds();
+    let in_window = view.convertPoint_toView(NSPoint::new(b.size.width / 2.0, b.size.height / 2.0), None);
+    let on_screen = cx.window.convertPointToScreen(in_window);
+    let top = NSScreen::screens(mtm)
+        .firstObject()
+        .map_or(0.0, |s| s.frame().size.height);
+    CGEvent::set_location(
+        Some(&event),
+        NSPoint::new(on_screen.x, top - on_screen.y),
+    );
+    if let Some(ns) = NSEvent::eventWithCGEvent(&event) {
+        NSApplication::sharedApplication(mtm).postEvent_atStart(&ns, false);
+    }
+}
+
+fn finish() {
+    let Some(s) = state() else { return };
+    LINK.with(|l| {
+        if let Some(link) = l.borrow_mut().take() {
+            link.invalidate();
+        }
+    });
+    let json = serde_json::to_string_pretty(&*s.log.borrow()).unwrap_or_default();
+    if let Err(e) = std::fs::write(&s.out, json) {
+        eprintln!("onyx: couldn't write the frame log: {e}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}

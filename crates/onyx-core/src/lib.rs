@@ -7,6 +7,7 @@ pub mod library;
 pub mod migrate;
 pub mod model;
 pub mod order_key;
+pub mod pager;
 pub mod profiles;
 mod repair;
 pub mod sections;

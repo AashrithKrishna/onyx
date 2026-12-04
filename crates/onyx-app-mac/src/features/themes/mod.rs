@@ -213,7 +213,7 @@ fn debug_hooks(cx: &AppContext) {
     }
 }
 
-fn env(cx: &AppContext) -> Env {
+pub(crate) fn env(cx: &AppContext) -> Env {
     let s = cx.settings.borrow();
     let k = keys();
     Env {
