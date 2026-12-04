@@ -1,6 +1,7 @@
 //! Items a host adds to a page's context menu: "Look it up" (with selected text) and
-//! "Translate page". The host sets one handler; this file only draws the items and reports the
-//! choice, so the engine knows nothing about what they do.
+//! "Translate page". Hosts add handlers; this file only draws the items and reports every choice
+//! to every handler (each ignores the choices that are not its own), so the engine knows nothing
+//! about what they do.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -34,16 +35,23 @@ pub enum MenuChoice {
 type Handler = Rc<dyn Fn(MenuChoice, &WKWebView)>;
 
 thread_local! {
-    static HANDLER: RefCell<Option<Handler>> = const { RefCell::new(None) };
+    static HANDLERS: RefCell<Vec<Handler>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Adds the items to every page's context menu and sends the choice to `handler`.
-pub fn set_handler(handler: Handler) {
-    HANDLER.with(|h| *h.borrow_mut() = Some(handler));
+/// Adds the items to every page's context menu and sends each choice to `handler`.
+pub fn add_handler(handler: Handler) {
+    HANDLERS.with(|h| h.borrow_mut().push(handler));
 }
 
-fn handler() -> Option<Handler> {
-    HANDLER.with(|h| h.borrow().clone())
+fn handlers() -> Vec<Handler> {
+    HANDLERS.with(|h| h.borrow().clone())
+}
+
+/// One handler that calls them all.
+fn announce(handlers: Vec<Handler>, choice: &MenuChoice, view: &WKWebView) {
+    for h in handlers {
+        h(choice.clone(), view);
+    }
 }
 
 fn item(view: &OnyxWebView, title: &str, tag: isize) -> Retained<NSMenuItem> {
@@ -64,7 +72,7 @@ fn item(view: &OnyxWebView, title: &str, tag: isize) -> Retained<NSMenuItem> {
 }
 
 pub(crate) fn add_items(view: &OnyxWebView, menu: &NSMenu) {
-    if handler().is_none() {
+    if handlers().is_empty() {
         return;
     }
     let search = menu
@@ -81,11 +89,12 @@ pub(crate) fn add_items(view: &OnyxWebView, menu: &NSMenu) {
 
 /// True when `tag` was one of ours (and so is handled).
 pub(crate) fn handle(view: &OnyxWebView, tag: isize) -> bool {
-    let Some(handler) = handler() else {
+    let handlers = handlers();
+    if handlers.is_empty() {
         return false;
-    };
+    }
     match tag {
-        TAG_TRANSLATE => handler(MenuChoice::TranslatePage, view),
+        TAG_TRANSLATE => announce(handlers, &MenuChoice::TranslatePage, view),
         TAG_LOOKUP => {
             let me = view.retain();
             let block = RcBlock::new(move |result: *mut AnyObject, _err: *mut NSError| {
@@ -94,7 +103,7 @@ pub(crate) fn handle(view: &OnyxWebView, tag: isize) -> bool {
                     .and_then(|o| o.downcast_ref::<NSString>())
                     .map(|s| s.to_string());
                 if let Some(t) = text.as_deref().and_then(search_text) {
-                    handler(MenuChoice::LookUp(t), &me);
+                    announce(handlers.clone(), &MenuChoice::LookUp(t), &me);
                 }
             });
             // SAFETY: the block is retained by WebKit until it runs on the main thread.

@@ -64,6 +64,14 @@ impl Pages {
         self.live.get(&id).map(|l| l.page.clone())
     }
 
+    /// The tab whose live page draws in `view`.
+    pub fn tab_of_view(&self, view: &objc2_web_kit::WKWebView) -> Option<Uuid> {
+        self.live
+            .iter()
+            .find(|(_, l)| std::ptr::eq(l.page.web_view(), view))
+            .map(|(id, _)| *id)
+    }
+
     pub fn ids(&self) -> Vec<Uuid> {
         self.live.keys().copied().collect()
     }
