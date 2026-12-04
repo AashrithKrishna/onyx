@@ -95,7 +95,7 @@ pub fn esc_closes(page_declined: bool) -> bool {
 }
 
 /// The regular window a Little window borrows its space and profile from.
-fn host_browser() -> Option<Rc<Browser>> {
+pub(crate) fn host_browser() -> Option<Rc<Browser>> {
     let all = browser_windows();
     let candidates: Vec<Candidate<usize>> = all
         .iter()

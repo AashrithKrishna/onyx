@@ -68,9 +68,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_browser_not_eligible_without_http_scheme() {
+    fn default_browser_eligible_only_with_http_scheme() {
         let ours = include_str!("../../../../resources/Info.plist");
-        assert!(!eligible(ours));
+        // Step 12 declared `http` and `https` in the bundle's URL types.
+        assert!(eligible(ours));
         let web = "<key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key>\
                    <array><string>http</string><string>https</string></array></dict></array>";
         assert!(eligible(web));

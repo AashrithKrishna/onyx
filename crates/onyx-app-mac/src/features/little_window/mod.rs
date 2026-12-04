@@ -2,6 +2,8 @@
 //! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-12.md`.
 
 mod bar;
+mod default_browser;
+mod external;
 mod focus;
 mod hotkey;
 mod panel;
@@ -14,7 +16,7 @@ use onyx_core::shortcuts::{Action, Registry as Shortcuts};
 use onyx_settings::Registry as Settings;
 
 use crate::context::AppContext;
-use crate::features::{Feature, MenuItem};
+use crate::features::{Feature, MenuItem, WindowEvent};
 
 pub use panel::{close, open, windows};
 
@@ -50,6 +52,12 @@ pub(crate) fn size(cx: &AppContext) -> (f64, f64) {
         Some(k) => k.size(&cx.settings.borrow()),
         None => (860.0, 620.0),
     }
+}
+
+/// Where links from other apps go; `None` before the keys are registered.
+pub(crate) fn external_target(cx: &AppContext) -> Option<little::ExternalTarget> {
+    KEYS.get()
+        .map(|k| little::external_target(k, &cx.settings.borrow()))
 }
 
 pub(crate) fn float_over_fullscreen(cx: &AppContext) -> bool {
@@ -103,19 +111,38 @@ impl Feature for LittleWindow {
         apply_hotkey(cx);
     }
 
+    fn on_external_urls(&self, cx: &AppContext, urls: &[url::Url]) -> bool {
+        external::on_external_urls(cx, urls)
+    }
+
+    fn on_window_event(&self, cx: &AppContext, event: WindowEvent) {
+        if event == WindowEvent::Opened {
+            external::on_window_opened(cx);
+        }
+    }
+
     fn on_quit(&self, _cx: &AppContext) {
         hotkey::clear();
     }
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
         let (key, modifiers) = menu_key(Action::NewLittleWindow);
-        vec![MenuItem {
-            menu: "File",
-            title: "New Little window".to_string(),
-            key,
-            modifiers,
-            action: "little.new",
-        }]
+        vec![
+            MenuItem {
+                menu: "File",
+                title: "New Little window".to_string(),
+                key,
+                modifiers,
+                action: "little.new",
+            },
+            MenuItem {
+                menu: "Onyx",
+                title: default_browser::menu_title(default_browser::is_default()).to_string(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: default_browser::ACTION,
+            },
+        ]
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
@@ -124,6 +151,7 @@ impl Feature for LittleWindow {
                 open(cx, None);
                 true
             }
+            a if default_browser::on_action(a, || default_browser::request(cx)) => true,
             a if a.starts_with("settings.changed:little.") => {
                 apply_hotkey(cx);
                 true

@@ -17,9 +17,23 @@
   <key>NSMicrophoneUsageDescription</key><string>Onyx needs access when a site you allow asks to use it.</string>
   <key>NSDockTilePlugIn</key><string>OnyxDock.docktileplugin</string>
   <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>Onyx command</string>
+      <key>CFBundleURLSchemes</key><array><string>onyx</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleURLName</key><string>Web address</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>CFBundleURLSchemes</key><array><string>http</string><string>https</string></array>
+    </dict>
+  </array>
+  <key>CFBundleDocumentTypes</key>
   <array><dict>
-    <key>CFBundleURLName</key><string>Onyx command</string>
-    <key>CFBundleURLSchemes</key><array><string>onyx</string></array>
+    <key>CFBundleTypeName</key><string>Web page</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>LSHandlerRank</key><string>Alternate</string>
+    <key>LSItemContentTypes</key><array><string>public.html</string><string>public.xhtml</string></array>
   </dict></array>
 </dict>
 </plist>
