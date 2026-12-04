@@ -105,7 +105,7 @@ fn stage(staging: &Path, zip: &[u8], id: &str, now: u64) -> Result<Installed, Ex
     if version.is_empty() || !version.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
         return Err(ExtensionError::Manifest(format!("bad version {version:?}")));
     }
-    let name = manifest["name"].as_str().unwrap_or(id).to_owned();
+    let name = localized(&manifest, staging, "name").unwrap_or_else(|| id.to_owned());
     if compat::patch(&mut manifest, staging) {
         let json = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| ExtensionError::Manifest(e.to_string()))?;
@@ -118,6 +118,35 @@ fn stage(staging: &Path, zip: &[u8], id: &str, now: u64) -> Result<Installed, Ex
         source: Source::Chrome,
         installed_at: now,
     })
+}
+
+/// Manifest string `key`, with a `__MSG_x__` placeholder looked up (case-insensitively, as
+/// Chrome does) in the default locale's `messages.json`.
+fn localized(manifest: &Value, root: &Path, key: &str) -> Option<String> {
+    let raw = manifest[key].as_str()?;
+    let Some(msg) = raw
+        .strip_prefix("__MSG_")
+        .and_then(|r| r.strip_suffix("__"))
+    else {
+        return Some(raw.to_owned());
+    };
+    let locale = manifest["default_locale"].as_str().unwrap_or("en");
+    // The locale names a folder; keep it from naming anything else.
+    if !locale
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    let path = root.join("_locales").join(locale).join("messages.json");
+    let messages: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    messages
+        .as_object()?
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(msg))?
+        .1["message"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 fn remove_other_versions(dir: &Path, keep: &str) {
@@ -150,18 +179,24 @@ mod tests {
     #[test]
     fn install_crx_puts_package_in_versioned_dir_and_registers_it() {
         let dir = tempfile::tempdir().unwrap();
-        let manifest = r#"{"name":"__MSG_extName__","version":"2026.11.0","background":{"service_worker":"background.js"}}"#;
+        let manifest = r#"{"name":"__MSG_extName__","default_locale":"en","version":"2026.11.0","background":{"service_worker":"background.js"}}"#;
+        let messages = r#"{"extname":{"message":"Bitwarden Password Manager"}}"#;
         let old = crx(&[
             ("manifest.json", &manifest.replace("2026.11.0", "1.0")),
             ("background.js", ""),
         ]);
         install_crx(dir.path(), ID, &old, 1).unwrap();
-        let new = crx(&[("manifest.json", manifest), ("background.js", "x")]);
+        let new = crx(&[
+            ("manifest.json", manifest),
+            ("background.js", "x"),
+            ("_locales/en/messages.json", messages),
+        ]);
         let got = install_crx(dir.path(), ID, &new, 2).unwrap();
         assert_eq!(
             (got.version.as_str(), got.source, got.installed_at),
             ("2026.11.0", Source::Chrome, 2)
         );
+        assert_eq!(got.name, "Bitwarden Password Manager");
         let pkg = dir.path().join("Extensions").join(ID).join("2026.11.0");
         assert!(pkg.join("onyx_compat.js").exists());
         let m: Value =
