@@ -50,12 +50,46 @@ use theme_look::Tone;
 pub(crate) const SEARCH_TEMPLATE: &str = "https://www.google.com/search?q={q}";
 
 thread_local! {
-    static BROWSER: RefCell<Option<Rc<Browser>>> = const { RefCell::new(None) };
+    /// Every open window: the one normal window (window sync is step 12) and any private ones.
+    static BROWSERS: RefCell<Vec<Rc<Browser>>> = const { RefCell::new(Vec::new()) };
+    static NEXT_ID: Cell<u64> = const { Cell::new(0) };
 }
 
-/// The open browser window, if any.
+/// Normal, or private with its window number (its throwaway data store).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    Normal,
+    Private(u64),
+}
+
+/// Whether a window's tabs, snapshots, favicons and history may touch the disk.
+pub fn persists(kind: WindowKind) -> bool {
+    kind == WindowKind::Normal
+}
+
+/// The open window numbered `id`, if it is still open.
+pub fn find(id: u64) -> Option<Rc<Browser>> {
+    windows().into_iter().find(|b| b.id == id)
+}
+
+/// Every open window.
+pub fn windows() -> Vec<Rc<Browser>> {
+    BROWSERS.with(|b| b.borrow().clone())
+}
+
+/// The front window: the key window, else the normal one. Menu actions and clicks go here.
 pub fn browser() -> Option<Rc<Browser>> {
-    BROWSER.with(|b| b.borrow().clone())
+    let all = windows();
+    all.iter()
+        .find(|b| b.window.isKeyWindow())
+        .or_else(|| all.iter().find(|b| b.kind == WindowKind::Normal))
+        .or_else(|| all.first())
+        .cloned()
+}
+
+/// The normal window: URLs from the system, favicons and the save check go here.
+pub fn normal() -> Option<Rc<Browser>> {
+    windows().into_iter().find(|b| b.kind == WindowKind::Normal)
 }
 
 /// What `Browser::open` needs besides the main-thread marker.
@@ -71,9 +105,13 @@ pub struct Launch {
     pub rules: Rules,
     pub favicons: Favicons,
     pub preview_delay_ms: u64,
+    pub kind: WindowKind,
 }
 
 pub struct Browser {
+    /// This window's number, for callbacks that must come back to it (see [`find`]).
+    pub(crate) id: u64,
+    pub(crate) kind: WindowKind,
     pub(crate) cx: Rc<AppContext>,
     pub(crate) window: Retained<NSWindow>,
     pub(crate) pages: RefCell<Pages>,
@@ -122,6 +160,7 @@ impl Browser {
             rules,
             favicons,
             preview_delay_ms,
+            kind,
         } = launch;
         let actions = Actions::new(mtm);
         let target: &AnyObject = &actions;
@@ -312,7 +351,13 @@ impl Browser {
         };
         // SAFETY: the browser keeps the window alive; AppKit must not release it on close.
         unsafe { window.setReleasedWhenClosed(false) };
-        window.setTitle(ns_string!("Onyx"));
+        window.setTitle(if persists(kind) {
+            ns_string!("Onyx")
+        } else {
+            ns_string!("Private")
+        });
+        // SAFETY: the delegate is weak; `Actions` lives as long as the browser.
+        window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*actions)));
         window.setTitleVisibility(NSWindowTitleVisibility::Hidden);
         window.setTitlebarAppearsTransparent(true);
         window.setMovableByWindowBackground(true);
@@ -329,9 +374,16 @@ impl Browser {
             window: window.clone(),
             content: content.clone(),
         });
-        set_context(cx.clone());
+        if persists(kind) {
+            set_context(cx.clone());
+        }
 
         let this = Rc::new(Browser {
+            id: NEXT_ID.with(|n| {
+                n.set(n.get() + 1);
+                n.get()
+            }),
+            kind,
             cx,
             window,
             pages: RefCell::new(Pages::new(cache, rules)),
@@ -361,22 +413,27 @@ impl Browser {
             failed: RefCell::new(None),
             warmed: Cell::new(false),
         });
-        BROWSER.with(|b| *b.borrow_mut() = Some(this.clone()));
+        BROWSERS.with(|b| b.borrow_mut().push(this.clone()));
         this.install_features();
 
         // Listeners run inside controller calls; defer so handlers can borrow the controller.
-        this.controller.borrow_mut().subscribe(Box::new(|event| {
-            let event = event.clone();
-            DispatchQueue::main().exec_async(move || {
-                if let Some(b) = browser() {
-                    b.on_controller(event);
-                }
-            });
-        }));
+        let me = this.id;
+        this.controller
+            .borrow_mut()
+            .subscribe(Box::new(move |event| {
+                let event = event.clone();
+                DispatchQueue::main().exec_async(move || {
+                    if let Some(b) = crate::features::window::find(me) {
+                        b.on_controller(event);
+                    }
+                });
+            }));
         this.reload_sidebar();
         // First frame: the snapshot only; the web view comes on the next runloop turn.
         this.show_selected(true);
-        toasts::schedule_save_check();
+        if persists(kind) {
+            toasts::schedule_save_check();
+        }
 
         this.window.makeKeyAndOrderFront(None);
         // The split only honours a position once it is laid out on screen; set the default width here.
@@ -410,6 +467,22 @@ impl Browser {
                 self.sidebar.add_nav_item(&view);
             }
         }
+    }
+
+    /// A private window closed: its pages, its tab tree and its data store go.
+    pub(crate) fn closed(&self) {
+        if persists(self.kind) {
+            return;
+        }
+        for id in self.pages.borrow().ids() {
+            if let Some(page) = self.pages.borrow_mut().drop_closed(id) {
+                page.ns_view().removeFromSuperview();
+            }
+        }
+        if let WindowKind::Private(n) = self.kind {
+            crate::features::spaces::data_stores().drop_private(n);
+        }
+        BROWSERS.with(|b| b.borrow_mut().retain(|w| !std::ptr::eq(&**w, self)));
     }
 
     pub fn actions(&self) -> &Actions {
@@ -473,9 +546,23 @@ impl Browser {
                 eprintln!("onyx: saving tabs failed: {e}");
                 self.banner.setHidden(false);
             }
-            Event::Notice(message) => eprintln!("onyx: {message}"),
-            // step 4 app session: rebuild the tab's view in its new store; open a new tab.
-            Event::StoreChanged { .. } | Event::LastTabClosed(_) => {}
+            Event::Notice(message) => self.toast(&message),
+            // The tab's page belongs to the old profile's store: drop it, and make it again
+            // (lazily, at its URL) in the new one.
+            Event::StoreChanged { item, .. } => {
+                let shown = self.shown() == Some(item);
+                if let Some(page) = self.pages.borrow_mut().discard(item) {
+                    page.ns_view().removeFromSuperview();
+                }
+                if shown {
+                    self.show_selected(false);
+                }
+            }
+            Event::LastTabClosed(space) => {
+                if self.controller.borrow().current_space() == space {
+                    self.begin_new_tab();
+                }
+            }
         }
     }
 
@@ -506,6 +593,19 @@ impl Browser {
     }
 
     pub(crate) fn close_tab(&self) {
+        let selected = self.controller.borrow().selected();
+        // Pinned tabs and favourites follow the pinned close behaviour (Zen's Cmd-W).
+        if let Some(id) = selected.filter(|&id| {
+            self.controller.borrow().tree().scope(id) == onyx_core::model::Scope::Synced
+        }) {
+            let unloaded = self.pages.borrow().get(id).is_none();
+            let outcomes = self
+                .controller
+                .borrow_mut()
+                .close_with_shortcut(id, unloaded);
+            self.perform_close_outcomes(outcomes);
+            return;
+        }
         let closed = self.controller.borrow_mut().close_selected();
         if closed.is_none() {
             self.window.performClose(None);

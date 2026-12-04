@@ -1,15 +1,207 @@
 //! Step 4: spaces, profiles, icons, favourites, pinned tabs, folders, private windows.
 //! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-4.md`.
 //!
-//! Stub: build this step here, inside `features/spaces/` only (see `features/mod.rs`).
+//! `bar` draws the sidebar's favourites grid, space header and bottom bar and runs their
+//! menus; `icons` and `picker` are the icons and their picker. Each profile's pages use its
+//! own website data store ([`store_for`]); private windows get a throwaway one each.
+
+pub mod bar;
+mod icons;
+mod picker;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use objc2::MainThreadMarker;
+use objc2::rc::Retained;
+use objc2_app_kit::NSEventModifierFlags;
+use onyx_browser::controller::spaces::stores_to_remove;
+use onyx_browser::prefs::{self, PrefKeys};
+use onyx_core::shortcuts::{Action, Binding, Registry};
+use onyx_engine_webkit::{DataStores, StoreChoice};
+use onyx_settings::Registry as Settings;
+use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::features::Feature;
+use crate::features::window::{Browser, WindowKind};
+use crate::features::{Feature, MenuItem};
 
 pub struct Spaces;
 
 pub static FEATURE: Spaces = Spaces;
 
+thread_local! {
+    static KEYS: RefCell<Option<PrefKeys>> = const { RefCell::new(None) };
+    static STORES: RefCell<Option<Rc<DataStores>>> = const { RefCell::new(None) };
+}
+
+/// The app's website data stores: one per profile, one per private window.
+pub fn data_stores() -> Rc<DataStores> {
+    STORES.with(|s| {
+        s.borrow_mut()
+            .get_or_insert_with(|| {
+                Rc::new(DataStores::new(MainThreadMarker::new().expect("main thread")))
+            })
+            .clone()
+    })
+}
+
+/// The data store tab `id`'s page uses: its window's own store when private, else the store
+/// of the profile its space belongs to.
+pub fn store_for(
+    b: &Browser,
+    id: Uuid,
+) -> Retained<objc2_web_kit::WKWebsiteDataStore> {
+    let choice = match b.kind {
+        WindowKind::Private(n) => StoreChoice::Private(n),
+        WindowKind::Normal => {
+            let c = b.controller.borrow();
+            let tree = c.tree();
+            let space = tree.space_id_of(id).unwrap_or_else(|| c.current_space());
+            StoreChoice::Profile(tree.store_of(space).unwrap_or(space))
+        }
+    };
+    data_stores().get(&choice)
+}
+
+/// A shortcut's key equivalent and modifiers for a menu item.
+fn menu_key(action: Action) -> (String, NSEventModifierFlags) {
+    let defaults = Registry::defaults();
+    let Some((_, b)) = defaults.bindings().iter().find(|(a, _)| *a == action) else {
+        return (String::new(), NSEventModifierFlags::empty());
+    };
+    let Binding { key, cmd, opt, ctrl, shift } = *b;
+    let mut mask = NSEventModifierFlags::empty();
+    for (on, flag) in [
+        (cmd, NSEventModifierFlags::Command),
+        (opt, NSEventModifierFlags::Option),
+        (ctrl, NSEventModifierFlags::Control),
+        (shift, NSEventModifierFlags::Shift),
+    ] {
+        if on {
+            mask |= flag;
+        }
+    }
+    (key.to_string(), mask)
+}
+
+/// After the first frame: delete the website data stores and icon pictures no space names.
+/// Never in a redirected data dir: WebKit's store list is shared by every Onyx data dir, so
+/// a sandbox would delete the real profiles' logins.
+fn clean_up(cx: &AppContext) {
+    let tree = cx.controller.borrow().tree().clone();
+    for path in icons::unused_pictures(&icons::icons_dir(&cx.data_dir), &icons::pictures_in_use(&tree)) {
+        let _ = std::fs::remove_file(path);
+    }
+    if crate::data_dir_overridden() {
+        return;
+    }
+    let stores = data_stores();
+    let keep = stores.clone();
+    stores.fetch_all(Box::new(move |existing| {
+        for id in stores_to_remove(&tree, &existing) {
+            keep.remove(
+                id,
+                Box::new(move |ok| {
+                    if !ok {
+                        eprintln!("onyx: couldn't delete an unused website data store");
+                    }
+                }),
+            );
+        }
+    }));
+}
+
 impl Feature for Spaces {
-    fn install(&self, _cx: &AppContext) {}
+    fn register_settings(&self, settings: &mut Settings) {
+        let keys = prefs::register(settings);
+        KEYS.with(|k| *k.borrow_mut() = Some(keys));
+    }
+
+    fn install(&self, cx: &AppContext) {
+        let prefs = KEYS.with(|k| k.borrow().as_ref().map(|k| k.read(&cx.settings.borrow())));
+        let mut c = cx.controller.borrow_mut();
+        if let Some(p) = prefs {
+            c.set_prefs(p);
+        }
+        if c.is_private() {
+            return;
+        }
+        c.restore_pinned_on_launch();
+        drop(c);
+        // On the next runloop turn, after the first frame.
+        dispatch2::DispatchQueue::main().exec_async(|| {
+            if let Some(cx) = crate::context::context() {
+                clean_up(&cx);
+            }
+        });
+    }
+
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        [
+            ("File", "New private window", Action::NewPrivateWindow, "window.new_private"),
+            ("File", "New space", Action::NewSpace, "spaces.new"),
+            ("Navigate", "Next space", Action::NextSpace, "spaces.next"),
+            ("Navigate", "Previous space", Action::PreviousSpace, "spaces.previous"),
+        ]
+        .into_iter()
+        .map(|(menu, title, action, id)| {
+            let (key, modifiers) = menu_key(action);
+            MenuItem { menu, title: title.to_string(), key, modifiers, action: id }
+        })
+        .collect()
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        let cmd = match action {
+            "window.new_private" => {
+                crate::features::shell::open_private_window(cx.mtm);
+                return true;
+            }
+            "spaces.new" => "new-space",
+            "spaces.next" => "next",
+            "spaces.previous" => "prev",
+            _ => return false,
+        };
+        if cx.controller.borrow().is_private() {
+            return true;
+        }
+        bar::run(cmd);
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::features::window::{WindowKind, persists};
+
+    #[test]
+    fn private_window_writes_nothing() {
+        assert!(persists(WindowKind::Normal));
+        assert!(!persists(WindowKind::Private(1)));
+        // A private window's snapshot cache keeps everything in RAM, and its favicons never
+        // fetch or store an icon: the data dir stays empty.
+        let dir = tempfile::tempdir().unwrap();
+        let cache = onyx_store::pages::PageCache::in_memory();
+        let id = uuid::Uuid::new_v4();
+        cache.put_snapshot(id, b"jpeg").unwrap();
+        cache.put_state(id, b"state").unwrap();
+        assert_eq!(cache.snapshot(id).as_deref(), Some(&b"jpeg"[..]));
+        let favicons = crate::features::favicons::Favicons::private(dir.path().join("Favicons"));
+        let page = url::Url::parse("https://private-marker.invalid/").unwrap();
+        favicons.refresh(&page, r#"[{"href":"/favicon.ico","rel":"icon"}]"#, || {});
+        let files: Vec<_> = walk(dir.path());
+        assert!(files.is_empty(), "private window wrote {files:?}");
+    }
+
+    fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+        let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+        entries
+            .flatten()
+            .flat_map(|e| {
+                let p = e.path();
+                if p.is_dir() { walk(&p) } else { vec![p] }
+            })
+            .collect()
+    }
 }

@@ -10,7 +10,7 @@ use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSTextField, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 
 use crate::context::Typography;
-use crate::features::window::{Browser, browser};
+use crate::features::window::Browser;
 
 pub struct Banners {
     pub notice: Retained<NSTextField>,
@@ -80,8 +80,9 @@ impl Browser {
         self.toast.sizeToFit();
         self.toast.setHidden(false);
         let when = DispatchTime::try_from(Duration::from_secs(6)).unwrap_or(DispatchTime::NOW);
-        let _ = DispatchQueue::main().after(when, || {
-            if let Some(b) = browser() {
+        let me = self.id;
+        let _ = DispatchQueue::main().after(when, move || {
+            if let Some(b) = crate::features::window::find(me) {
                 b.toast.setHidden(true);
             }
         });
@@ -92,7 +93,7 @@ impl Browser {
 pub fn schedule_save_check() {
     let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, || {
-        if let Some(b) = browser() {
+        if let Some(b) = crate::features::window::normal() {
             let mut c = b.controller.borrow_mut();
             c.check_save();
             b.banner.setHidden(c.save_error().is_none());

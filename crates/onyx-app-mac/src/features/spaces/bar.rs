@@ -1,0 +1,833 @@
+//! The sidebar's step 4 parts, as in mockup section 1: the favourites tile grid on top, the
+//! space header (icon tile, name, profile), the bottom bar (space buttons, downloads, new
+//! space), and the space, profile and row menus. Every control sends a command string to
+//! [`run`]: buttons carry it as their identifier, menu items as their represented object.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use block2::RcBlock;
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::AnyThread;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSAccessibility, NSAccessibilityCustomAction, NSAlert, NSAlertFirstButtonReturn,
+    NSButton, NSColor, NSDragOperation, NSDraggingInfo, NSFont, NSImage, NSImageScaling,
+    NSLayoutAttribute, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSStackView,
+    NSStackViewDistribution, NSStackViewGravity, NSTextField, NSUserInterfaceItemIdentification,
+    NSUserInterfaceLayoutOrientation, NSView, NSWorkspace,
+};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use onyx_browser::Controller;
+use onyx_browser::controller::sections::CloseOutcome;
+use onyx_core::icon::{Glyph, Icon, Rgb};
+use onyx_core::model::{Item, Parent};
+use uuid::Uuid;
+
+use super::icons;
+use super::picker::IconPicker;
+use crate::features::favicons::Favicons;
+use crate::features::sidebar::DRAG_TYPE;
+use crate::features::window::look::{color, rounded_box};
+use crate::features::window::theme_look::Tone;
+use crate::features::window::{Browser, browser, colored};
+
+const TILE_HEIGHT: f64 = 46.0;
+const TILE_GAP: f64 = 7.0;
+const COLUMNS: usize = 3;
+const SPACE_BUTTON: f64 = 28.0;
+
+/// The sidebar views step 4 fills on every reload.
+pub struct Parts<'a> {
+    pub favorites: &'a NSStackView,
+    pub header: &'a NSStackView,
+    pub bottom: &'a NSStackView,
+    pub name_font: &'a NSFont,
+    pub small_font: &'a NSFont,
+}
+
+fn icons_dir() -> PathBuf {
+    icons::icons_dir(&crate::data_dir())
+}
+
+/// VoiceOver label of a space button: "Work, space 2 of 3, current".
+pub fn space_label(name: &str, index: usize, count: usize, current: bool) -> String {
+    let base = format!("{name}, space {} of {count}", index + 1);
+    if current { format!("{base}, current") } else { base }
+}
+
+fn clear(stack: &NSStackView) {
+    for v in stack.arrangedSubviews().iter() {
+        v.removeFromSuperview();
+    }
+}
+
+/// A borderless button that runs `cmd`.
+fn command_button(mtm: MainThreadMarker, image: &NSImage, cmd: &str, label: &str) -> Retained<NSButton> {
+    // SAFETY: `Target` implements `run:` and lives for the whole app (thread-local).
+    let b = unsafe {
+        NSButton::buttonWithImage_target_action(image, Some(target(mtm).as_ref()), Some(sel!(run:)), mtm)
+    };
+    b.setBordered(false);
+    b.setIdentifier(Some(&NSString::from_str(cmd)));
+    b.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    b
+}
+
+/// The menu a right-click on `view` shows.
+fn set_menu(view: &NSView, menu: &NSMenu) {
+    // SAFETY: the view keeps the menu; its items target `Target`, which never goes away.
+    unsafe { view.setMenu(Some(menu)) };
+}
+
+fn symbol(name: &str, label: &str) -> Retained<NSImage> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(name),
+        Some(&NSString::from_str(label)),
+    )
+    .expect("SF Symbol exists")
+}
+
+/// Pins `inner` to `outer`'s edges.
+fn pin(inner: &NSView, outer: &NSView) {
+    inner.setTranslatesAutoresizingMaskIntoConstraints(false);
+    outer.addSubview(inner);
+    for (a, b) in [
+        (inner.leadingAnchor(), outer.leadingAnchor()),
+        (inner.trailingAnchor(), outer.trailingAnchor()),
+    ] {
+        a.constraintEqualToAnchor(&b).setActive(true);
+    }
+    for (a, b) in [(inner.topAnchor(), outer.topAnchor()), (inner.bottomAnchor(), outer.bottomAnchor())] {
+        a.constraintEqualToAnchor(&b).setActive(true);
+    }
+}
+
+/// Fills the favourites grid, the header and the bottom bar from the controller.
+pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &Favicons) {
+    let private = c.is_private();
+    let tree = c.tree();
+    let space = c.current_space();
+    let dir = icons_dir();
+
+    // Favourites: rows of three tiles.
+    clear(parts.favorites);
+    let (favorites, more) = if private { (Vec::new(), 0) } else { c.visible_favorites() };
+    if !favorites.is_empty() || more > 0 {
+        let grid = NSStackView::new(mtm);
+        grid.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        grid.setSpacing(TILE_GAP);
+        grid.setAccessibilityElement(true);
+        grid.setAccessibilityRole(Some(ns_string!("AXList")));
+        grid.setAccessibilityLabel(Some(ns_string!("Favourites")));
+        let mut tiles: Vec<Retained<NSView>> = favorites
+            .iter()
+            .map(|item| favorite_tile(mtm, item, c.selected() == Some(item.id), favicons))
+            .collect();
+        if more > 0 {
+            tiles.push(more_tile(mtm, more));
+        }
+        for chunk in tiles.chunks(COLUMNS) {
+            let row = NSStackView::new(mtm);
+            row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+            row.setDistribution(NSStackViewDistribution::FillEqually);
+            row.setSpacing(TILE_GAP);
+            for t in chunk {
+                row.addArrangedSubview(t);
+            }
+            // Empty cells keep the last row's tiles a third wide.
+            for _ in chunk.len()..COLUMNS {
+                row.addArrangedSubview(&NSView::new(mtm));
+            }
+            grid.addArrangedSubview(&row);
+            row.widthAnchor().constraintEqualToAnchor(&grid.widthAnchor()).setActive(true);
+        }
+        let drop = DropView::new(mtm, "fav-add:", "");
+        pin(&grid, &drop);
+        parts.favorites.addArrangedSubview(&drop);
+        drop.widthAnchor()
+            .constraintEqualToAnchor_constant(&parts.favorites.widthAnchor(), -8.0)
+            .setActive(true);
+    }
+    parts.favorites.setHidden(favorites.is_empty() && more == 0);
+
+    // Header: icon tile, space name, profile name.
+    clear(parts.header);
+    if let Some(record) = tree.space(space) {
+        let icon = record.icon_value();
+        let image = icons::image(&icon, 14.0, &dir, false);
+        let b = command_button(mtm, &image, &format!("space-menu:{space}"), &format!("{}, space options", record.name));
+        b.setContentTintColor(Some(&color(Tone::Ink)));
+        b.setImageScaling(NSImageScaling::ScaleNone);
+        let tile = rounded_box(mtm, &color(Tone::Glass2), 7.0, NSSize::ZERO);
+        tile.setContentView(Some(&b));
+        for a in [tile.widthAnchor(), tile.heightAnchor()] {
+            a.constraintEqualToConstant(22.0).setActive(true);
+        }
+        if private {
+            b.setEnabled(false);
+        } else {
+            set_menu(&b, &space_menu(mtm, c, space));
+        }
+        let name = NSTextField::labelWithString(&NSString::from_str(&record.name), mtm);
+        name.setFont(Some(parts.name_font));
+        name.setTextColor(Some(&color(Tone::Ink)));
+        name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        name.setContentCompressionResistancePriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        parts.header.setSpacing(8.0);
+        parts.header.addView_inGravity(&tile, NSStackViewGravity::Leading);
+        parts.header.addView_inGravity(&name, NSStackViewGravity::Leading);
+        if let Some(profile) = tree.profile_of_space(space).filter(|_| !private) {
+            // SAFETY: `Target` implements `run:` and lives for the whole app.
+            let p = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str(&profile.name),
+                    Some(target(mtm).as_ref()),
+                    Some(sel!(run:)),
+                    mtm,
+                )
+            };
+            p.setBordered(false);
+            // A long profile name truncates instead of widening the sidebar.
+            p.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            p.setContentCompressionResistancePriority_forOrientation(
+                250.0,
+                objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+            );
+            p.setAttributedTitle(&colored(&profile.name, parts.small_font, &color(Tone::Ink3)));
+            p.setIdentifier(Some(&NSString::from_str(&format!("profile-menu:{}", profile.id))));
+            p.setAccessibilityLabel(Some(&NSString::from_str(&format!("Profile {}, options", profile.name))));
+            set_menu(&p, &profile_menu(mtm, profile.id));
+            parts.header.addView_inGravity(&p, NSStackViewGravity::Trailing);
+        }
+    }
+
+    // Bottom bar: previous, the spaces, next; then downloads and new space on the right.
+    clear(parts.bottom);
+    let spaces = tree.ordered_spaces();
+    let bar_button = |name: &str, cmd: &str, label: &str| {
+        let b = command_button(mtm, &symbol(name, label), cmd, label);
+        b.setContentTintColor(Some(&color(Tone::Ink2)));
+        for a in [b.widthAnchor(), b.heightAnchor()] {
+            a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
+        }
+        b
+    };
+    if !private && spaces.len() > 1 {
+        parts.bottom.addView_inGravity(&bar_button("chevron.left", "prev", "Previous space"), NSStackViewGravity::Leading);
+        for (i, s) in spaces.iter().enumerate() {
+            let on = s.id == space;
+            let image = icons::image(&s.icon_value(), 15.0, &dir, false);
+            let b = command_button(mtm, &image, &format!("space:{}", s.id), &space_label(&s.name, i, spaces.len(), on));
+            b.setContentTintColor(Some(&color(if on { Tone::Ink } else { Tone::Ink2 })));
+            b.setToolTip(Some(&NSString::from_str(&s.name)));
+            set_menu(&b, &space_menu(mtm, c, s.id));
+            let fill = if on { color(Tone::Glass2) } else { NSColor::clearColor() };
+            let chip = rounded_box(mtm, &fill, 8.0, NSSize::ZERO);
+            chip.setContentView(Some(&b));
+            let drop = DropView::new(mtm, &format!("drop-space:{}:", s.id), &format!("space:{}", s.id));
+            pin(&chip, &drop);
+            for a in [drop.widthAnchor(), drop.heightAnchor()] {
+                a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
+            }
+            parts.bottom.addView_inGravity(&drop, NSStackViewGravity::Leading);
+        }
+        parts.bottom.addView_inGravity(&bar_button("chevron.right", "next", "Next space"), NSStackViewGravity::Leading);
+    }
+    parts.bottom.addView_inGravity(&bar_button("arrow.down.circle", "downloads", "Downloads"), NSStackViewGravity::Trailing);
+    if !private {
+        parts.bottom.addView_inGravity(&bar_button("plus", "new-space", "New space"), NSStackViewGravity::Trailing);
+    }
+}
+
+fn favorite_tile(mtm: MainThreadMarker, item: &Item, on: bool, favicons: &Favicons) -> Retained<NSView> {
+    let title = match item.display_title() {
+        "" => item.url().map_or("Untitled".to_string(), |u| u.to_string()),
+        t => t.to_string(),
+    };
+    let image = item
+        .url()
+        .and_then(|u| favicons.image(u))
+        .unwrap_or_else(|| symbol("globe", &title));
+    let b = command_button(mtm, &image, &format!("select:{}", item.id), &title);
+    b.setContentTintColor(Some(&color(Tone::Ink)));
+    b.setToolTip(Some(&NSString::from_str(&title)));
+    set_menu(&b, &row_menu(mtm, item.id));
+    let id = item.id;
+    let handler = RcBlock::new(move || -> objc2::runtime::Bool {
+        run(&format!("fav-remove:{id}"));
+        objc2::runtime::Bool::YES
+    });
+    let action = NSAccessibilityCustomAction::initWithName_handler(
+        NSAccessibilityCustomAction::alloc(),
+        ns_string!("Remove from favourites"),
+        Some(&handler),
+    );
+    b.setAccessibilityCustomActions(Some(&NSArray::from_retained_slice(&[action])));
+    let fill = color(if on { Tone::Glass2 } else { Tone::Glass });
+    let tile = rounded_box(mtm, &fill, 11.0, NSSize::ZERO);
+    tile.setContentView(Some(&b));
+    tile.heightAnchor().constraintEqualToConstant(TILE_HEIGHT).setActive(true);
+    Retained::into_super(tile)
+}
+
+/// "+N": the favourites past the limit, as a menu.
+fn more_tile(mtm: MainThreadMarker, more: usize) -> Retained<NSView> {
+    let label = format!("{more} more favourites");
+    // SAFETY: `Target` implements `run:` and lives for the whole app.
+    let b = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str(&format!("+{more}")),
+            Some(target(mtm).as_ref()),
+            Some(sel!(run:)),
+            mtm,
+        )
+    };
+    b.setBordered(false);
+    b.setIdentifier(Some(ns_string!("more-favorites")));
+    b.setAccessibilityLabel(Some(&NSString::from_str(&label)));
+    b.setContentTintColor(Some(&color(Tone::Ink2)));
+    let tile = rounded_box(mtm, &color(Tone::Glass), 11.0, NSSize::ZERO);
+    tile.setContentView(Some(&b));
+    tile.heightAnchor().constraintEqualToConstant(TILE_HEIGHT).setActive(true);
+    Retained::into_super(tile)
+}
+
+// MARK: - Menus
+
+fn item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, cmd: &str) -> Retained<NSMenuItem> {
+    // SAFETY: `Target` implements `run:`; it reads the represented object back as an NSString.
+    let i = unsafe {
+        NSMenuItem::initWithTitle_action_keyEquivalent(
+            NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            Some(sel!(run:)),
+            ns_string!(""),
+        )
+    };
+    // SAFETY: menu item targets are weak; `Target` lives for the whole app.
+    unsafe {
+        i.setTarget(Some(target(mtm).as_ref()));
+        i.setRepresentedObject(Some(&NSString::from_str(cmd) as &AnyObject));
+    }
+    menu.addItem(&i);
+    i
+}
+
+fn submenu(mtm: MainThreadMarker, menu: &NSMenu, title: &str) -> Retained<NSMenu> {
+    let sub = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
+    let i = NSMenuItem::new(mtm);
+    i.setTitle(&NSString::from_str(title));
+    i.setSubmenu(Some(&sub));
+    menu.addItem(&i);
+    sub
+}
+
+fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let m = NSMenu::new(mtm);
+    m.setAutoenablesItems(false);
+    m
+}
+
+/// "Move to space ▸": every other space, with its icon.
+fn move_to_space(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, id: Uuid) {
+    let here = c.tree().space_id_of(id);
+    let others: Vec<_> = c.tree().ordered_spaces().into_iter().filter(|s| Some(s.id) != here).collect();
+    if others.is_empty() {
+        return;
+    }
+    let sub = submenu(mtm, m, "Move to space");
+    for s in others {
+        let i = item(mtm, &sub, &s.name, &format!("move:{id}:{}", s.id));
+        i.setImage(Some(&icons::image(&s.icon_value(), 16.0, &icons_dir(), true)));
+    }
+}
+
+fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    item(mtm, &m, "Rename…", &format!("rename-space:{space}"));
+    item(mtm, &m, "Change icon…", &format!("space-icon:{space}"));
+    let sub = submenu(mtm, &m, "Profile");
+    let mine = c.tree().store_of(space);
+    for p in c.tree().profiles() {
+        let i = item(mtm, &sub, &p.name, &format!("profile:{space}:{}", p.id));
+        i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
+        i.setState(if Some(p.id) == mine { 1 } else { 0 });
+    }
+    sub.addItem(&NSMenuItem::separatorItem(mtm));
+    item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    let delete = item(mtm, &m, "Delete space", &format!("delete-space:{space}"));
+    delete.setEnabled(c.tree().ordered_spaces().len() > 1);
+    m
+}
+
+fn profile_menu(mtm: MainThreadMarker, store: Uuid) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    item(mtm, &m, "Rename profile…", &format!("rename-profile:{store}"));
+    item(mtm, &m, "Change profile icon…", &format!("profile-icon:{store}"));
+    m
+}
+
+/// The context menu of a sidebar row or favourite tile.
+pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    let Some(b) = browser() else { return m };
+    let c = b.controller.borrow();
+    let Some(it) = c.tree().item(id) else { return m };
+    let private = c.is_private();
+    let section = c.tree().section_of(id);
+    if it.is_folder() {
+        item(mtm, &m, "New subfolder", &format!("new-folder:{id}"));
+        item(mtm, &m, "Unpack folder", &format!("unpack:{id}"));
+        if !private {
+            item(mtm, &m, "Convert to space", &format!("to-space:{id}"));
+        }
+        item(mtm, &m, "Rename…", &format!("rename:{id}"));
+    } else {
+        match section {
+            Some(Parent::Favorites { .. } | Parent::Pinned { .. }) => {
+                item(mtm, &m, "Reset to pinned page", &format!("reset:{id}"));
+                item(mtm, &m, "Edit pinned URL…", &format!("edit-url:{id}"));
+                item(mtm, &m, "Replace with current URL", &format!("replace-home:{id}"));
+                item(mtm, &m, "Open in new tab", &format!("open-new:{id}"));
+                if matches!(section, Some(Parent::Favorites { .. })) {
+                    item(mtm, &m, "Remove from favourites", &format!("fav-remove:{id}"));
+                } else {
+                    item(mtm, &m, "Unpin", &format!("unpin:{id}"));
+                }
+            }
+            _ => {
+                if !private {
+                    item(mtm, &m, "Add to favourites", &format!("fav-add:{id}"));
+                }
+                item(mtm, &m, "Pin tab", &format!("pin:{id}"));
+            }
+        }
+    }
+    if !private {
+        move_to_space(mtm, &c, &m, id);
+    }
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    item(mtm, &m, "Close", &format!("close:{id}"));
+    m
+}
+
+// MARK: - Commands
+
+fn uuid(s: Option<&str>) -> Option<Uuid> {
+    s.and_then(|s| Uuid::parse_str(s).ok())
+}
+
+fn report<T>(what: &str, r: Result<T, onyx_core::model::TreeError>) {
+    if let Err(e) = r {
+        eprintln!("onyx: couldn't {what}: {e}");
+    }
+}
+
+/// Runs a sidebar command in the front window.
+pub fn run(cmd: &str) {
+    let Some(b) = browser() else { return };
+    let mtm = b.window.mtm();
+    let mut parts = cmd.split(':');
+    let verb = parts.next().unwrap_or_default();
+    let a = uuid(parts.next());
+    let second = uuid(parts.next());
+    let ctl = &b.controller;
+    match (verb, a) {
+        ("select", Some(id)) => report("select that favourite", ctl.borrow_mut().select(id)),
+        ("space", Some(id)) => report("switch space", ctl.borrow_mut().switch_space(id)),
+        ("prev", _) => report("switch space", ctl.borrow_mut().next_space(false)),
+        ("next", _) => report("switch space", ctl.borrow_mut().next_space(true)),
+        ("new-space", _) => new_space(&b),
+        ("downloads", _) => {
+            if let Some(home) = std::env::home_dir() {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&home.join("Downloads").to_string_lossy()));
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
+        }
+        ("more-favorites", _) => {
+            let m = menu(mtm);
+            let c = ctl.borrow();
+            let prefs = c.prefs();
+            if let Some(home) = c.tree().favorites_home(c.current_space(), prefs.favorites_shared) {
+                for f in c.tree().favorites(home).into_iter().skip(prefs.favorites_max) {
+                    item(mtm, &m, f.display_title(), &format!("select:{}", f.id));
+                }
+            }
+            drop(c);
+            pop_up(&m, &b.sidebar.favorites_view());
+        }
+        ("space-menu", Some(id)) => {
+            let m = space_menu(mtm, &ctl.borrow(), id);
+            pop_up(&m, &b.sidebar.header_view());
+        }
+        ("profile-menu", Some(store)) => pop_up(&profile_menu(mtm, store), &b.sidebar.header_view()),
+        ("rename-space", Some(id)) => {
+            let name = ctl.borrow().tree().space(id).map(|s| s.name.clone()).unwrap_or_default();
+            let c = ctl.clone();
+            ask_text(&b, "Rename space", &name, "Rename", Box::new(move |n| {
+                report("rename the space", c.borrow_mut().update_space(id, Some(&n), None, None));
+            }));
+        }
+        ("space-icon", Some(id)) => {
+            let Some(icon) = ctl.borrow().tree().space(id).map(|s| s.icon_value()) else { return };
+            let c = ctl.clone();
+            IconPicker::show(mtm, &b.sidebar.header_view(), icon, "Space icon", true, icons_dir(), Box::new(move |i| {
+                let (wire, hex) = (i.glyph.to_wire(), i.colour.to_hex());
+                report("change the icon", c.borrow_mut().update_space(id, None, Some(&wire), Some(&hex)));
+            }));
+        }
+        ("profile", Some(space)) => report("change profile", ctl.borrow_mut().set_profile(space, second, None)),
+        ("new-profile", Some(space)) => {
+            let c = ctl.clone();
+            ask_text(&b, "New profile with separate logins", "", "Create", Box::new(move |n| {
+                report("make a profile", c.borrow_mut().set_profile(space, None, Some(&n)));
+            }));
+        }
+        ("delete-space", Some(id)) => report("delete the space", ctl.borrow_mut().delete_space(id)),
+        ("rename-profile", Some(store)) => {
+            let name = ctl.borrow().tree().profiles().into_iter().find(|p| p.id == store).map(|p| p.name).unwrap_or_default();
+            let c = ctl.clone();
+            ask_text(&b, "Rename profile", &name, "Rename", Box::new(move |n| {
+                report("rename the profile", c.borrow_mut().update_profile(store, Some(&n), None));
+            }));
+        }
+        ("profile-icon", Some(store)) => {
+            let Some(p) = ctl.borrow().tree().profiles().into_iter().find(|p| p.id == store) else { return };
+            let c = ctl.clone();
+            IconPicker::show(mtm, &b.sidebar.header_view(), p.icon, "Profile icon", false, icons_dir(), Box::new(move |i| {
+                report("change the profile icon", c.borrow_mut().update_profile(store, None, Some(&i.glyph.to_wire())));
+            }));
+        }
+        ("move", Some(item)) | ("drop-space", Some(item)) => {
+            // "move:<item>:<space>" from menus, "drop-space:<space>:<item>" from drops.
+            let (item, space) = if verb == "move" { (Some(item), second) } else { (second, Some(item)) };
+            if let (Some(item), Some(space)) = (item, space) {
+                report("move it to that space", ctl.borrow_mut().move_to_space(item, space));
+            }
+        }
+        ("fav-add", Some(id)) => report("add a favourite", ctl.borrow_mut().make_favorite(id)),
+        ("fav-remove", Some(id)) => report("remove the favourite", ctl.borrow_mut().remove_favorite(id)),
+        ("pin", Some(id)) => {
+            let space = ctl.borrow().current_space();
+            report("pin the tab", ctl.borrow_mut().move_item(id, Parent::Pinned { space_id: space }, None));
+        }
+        ("unpin", Some(id)) => {
+            let space = ctl.borrow().current_space();
+            report("unpin the tab", ctl.borrow_mut().move_item(id, Parent::Tabs { space_id: space }, None));
+        }
+        ("reset", Some(id)) => {
+            let outcomes = ctl.borrow_mut().reset_pinned(id);
+            b.perform_close_outcomes(outcomes);
+        }
+        ("edit-url", Some(id)) => {
+            let url = ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())).unwrap_or_default();
+            let c = ctl.clone();
+            ask_text(&b, "Edit pinned URL", &url, "Save", Box::new(move |s| {
+                use onyx_core::url_input::{Navigation, interpret};
+                match interpret(&s, crate::features::window::SEARCH_TEMPLATE) {
+                    Navigation::Go(u) => report("change the pinned URL", c.borrow_mut().set_home_url(id, u)),
+                    _ => eprintln!("onyx: not a web address: {s:?}"),
+                }
+            }));
+        }
+        ("replace-home", Some(id)) => report("replace the pinned URL", ctl.borrow_mut().replace_home_with_current(id)),
+        ("open-new", Some(id)) => {
+            let made = ctl.borrow_mut().open_pinned_in_new_tab(id);
+            if let Ok(new) = made {
+                report("select the new tab", ctl.borrow_mut().select(new));
+            }
+        }
+        ("new-folder", Some(id)) => report("make a folder", ctl.borrow_mut().create_folder("New folder", Parent::Folder { item_id: id }).map(|_| ())),
+        ("unpack", Some(id)) => report("unpack the folder", ctl.borrow_mut().unpack_folder(id)),
+        ("to-space", Some(id)) => report("turn the folder into a space", ctl.borrow_mut().folder_to_space(id).map(|_| ())),
+        ("rename", Some(id)) => {
+            let title = ctl.borrow().tree().item(id).map(|i| i.display_title().to_string()).unwrap_or_default();
+            let c = ctl.clone();
+            ask_text(&b, "Rename folder", &title, "Rename", Box::new(move |t| {
+                report("rename", c.borrow_mut().rename(id, &t));
+            }));
+        }
+        ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
+        _ => eprintln!("onyx: unknown sidebar command {cmd}"),
+    }
+}
+
+fn pop_up(menu: &NSMenu, view: &NSView) {
+    menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, view.bounds().size.height + 4.0), Some(view));
+}
+
+/// A sheet with one text field; `on_ok` gets the trimmed, non-empty text.
+fn ask_text(b: &Browser, message: &str, initial: &str, ok: &str, on_ok: Box<dyn Fn(String)>) {
+    let mtm = b.window.mtm();
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(message));
+    alert.addButtonWithTitle(&NSString::from_str(ok));
+    alert.addButtonWithTitle(ns_string!("Cancel"));
+    let field = NSTextField::textFieldWithString(&NSString::from_str(initial), mtm);
+    field.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 24.0)));
+    field.setAccessibilityLabel(Some(&NSString::from_str(message)));
+    alert.setAccessoryView(Some(&field));
+    alert.window().setInitialFirstResponder(Some(&field));
+    let handler = RcBlock::new(move |response: isize| {
+        let text = field.stringValue().to_string().trim().to_string();
+        if response == NSAlertFirstButtonReturn && !text.is_empty() {
+            on_ok(text);
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+}
+
+/// The icon chosen so far, and the button that shows it.
+type NewSpace = (Rc<RefCell<Icon>>, Retained<NSButton>);
+
+thread_local! {
+    /// The new-space sheet's chosen icon and its button, while the sheet is open.
+    static NEW_SPACE: RefCell<Option<NewSpace>> = const { RefCell::new(None) };
+}
+
+/// The new-space sheet: name, icon, and which logins the space uses.
+fn new_space(b: &Browser) {
+    let mtm = b.window.mtm();
+    let (profile, accent) = {
+        let c = b.controller.borrow();
+        let space = c.current_space();
+        (
+            c.tree().profile_of_space(space).map(|p| p.name).unwrap_or_default(),
+            c.tree().space(space).map(|s| s.icon_value().colour),
+        )
+    };
+    let icon = Rc::new(RefCell::new(Icon {
+        glyph: Glyph::Dot,
+        colour: accent.or_else(|| Rgb::from_hex(onyx_core::icon::DEFAULT_HEX)).expect("default hex parses"),
+    }));
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(ns_string!("New space"));
+    alert.addButtonWithTitle(ns_string!("Create"));
+    alert.addButtonWithTitle(ns_string!("Cancel"));
+
+    let name = NSTextField::textFieldWithString(ns_string!(""), mtm);
+    name.setPlaceholderString(Some(ns_string!("Name")));
+    name.setAccessibilityLabel(Some(ns_string!("Space name")));
+    let choose = command_button(mtm, &icons::image(&icon.borrow(), 22.0, &icons_dir(), true), "new-space-icon", "Space icon");
+    choose.setTitle(ns_string!("  Choose icon…"));
+    choose.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+    let logins = NSPopUpButton::new(mtm);
+    logins.addItemWithTitle(&NSString::from_str(&format!("Same as {profile}")));
+    logins.addItemWithTitle(ns_string!("Separate logins"));
+    logins.setAccessibilityLabel(Some(ns_string!("Logins")));
+    let note = NSTextField::wrappingLabelWithString(
+        ns_string!("Separate logins keep cookies and sign-ins apart, and use more memory."),
+        mtm,
+    );
+    note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(NSLayoutAttribute::Leading);
+    stack.setSpacing(8.0);
+    for v in [&*name as &NSView, &choose, &logins, &note] {
+        stack.addArrangedSubview(v);
+        v.widthAnchor().constraintEqualToConstant(260.0).setActive(true);
+    }
+    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 130.0)));
+    alert.setAccessoryView(Some(&stack));
+    alert.window().setInitialFirstResponder(Some(&name));
+    NEW_SPACE.with(|n| *n.borrow_mut() = Some((icon.clone(), choose.clone())));
+
+    let controller = b.controller.clone();
+    let handler = RcBlock::new(move |response: isize| {
+        NEW_SPACE.with(|n| n.borrow_mut().take());
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        let typed = name.stringValue().to_string();
+        let title = match typed.trim() {
+            "" => "New space",
+            t => t,
+        };
+        let i = icon.borrow().clone();
+        let separate = logins.indexOfSelectedItem() == 1;
+        report(
+            "make a space",
+            controller.borrow_mut().new_space(title, &i.glyph.to_wire(), &i.colour.to_hex(), separate).map(|_| ()),
+        );
+    });
+    alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+}
+
+/// The new-space sheet's icon button.
+fn new_space_icon(mtm: MainThreadMarker) {
+    let Some((icon, button)) = NEW_SPACE.with(|n| n.borrow().clone()) else { return };
+    let current = icon.borrow().clone();
+    let anchor = button.clone();
+    IconPicker::show(mtm, &anchor, current, "Space icon", true, icons_dir(), Box::new(move |i| {
+        button.setImage(Some(&icons::image(&i, 22.0, &icons_dir(), true)));
+        *icon.borrow_mut() = i;
+    }));
+}
+
+impl Browser {
+    /// Carries out what a pinned close or reset decided: unload pages, reload home URLs.
+    pub(crate) fn perform_close_outcomes(&self, outcomes: Vec<CloseOutcome>) {
+        let id = self.id;
+        // After the controller's own events (queued first), so the selection has moved on.
+        DispatchQueue::main().exec_async(move || {
+            let Some(me) = crate::features::window::find(id) else { return };
+            for o in outcomes {
+                match o {
+                    CloseOutcome::Unload(id) => me.sleep(vec![id]),
+                    CloseOutcome::Reset(id) => {
+                        let home = me.controller.borrow().tree().item(id).and_then(|i| i.url().cloned());
+                        if let (Some(page), Some(url)) = (me.pages.borrow().get(id), home) {
+                            use onyx_engine::PageView;
+                            page.load(&url);
+                        }
+                    }
+                    CloseOutcome::Closed | CloseOutcome::Nothing => {}
+                }
+            }
+        });
+    }
+}
+
+// MARK: - Target and drop view
+
+define_class!(
+    /// Target of every step 4 sidebar button and menu item.
+    // SAFETY: NSObject has no subclassing requirements and this class has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxSpacesTarget"]
+    pub struct Target;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for Target {}
+
+    impl Target {
+        #[unsafe(method(run:))]
+        fn run_sender(&self, sender: Option<&AnyObject>) {
+            let cmd = sender.and_then(|s| {
+                if let Some(i) = s.downcast_ref::<NSMenuItem>() {
+                    i.representedObject().and_then(|o| o.downcast::<NSString>().ok()).map(|s| s.to_string())
+                } else {
+                    s.downcast_ref::<NSButton>().and_then(|b| b.identifier()).map(|s| s.to_string())
+                }
+            });
+            match cmd.as_deref() {
+                Some("new-space-icon") => new_space_icon(self.mtm()),
+                Some(cmd) => {
+                    let cmd = cmd.to_string();
+                    // Out of the click: commands borrow the controller, which the sidebar may hold.
+                    DispatchQueue::main().exec_async(move || run(&cmd));
+                }
+                None => {}
+            }
+        }
+    }
+);
+
+thread_local! {
+    static TARGET: RefCell<Option<Retained<Target>>> = const { RefCell::new(None) };
+    /// Bumped on every drag enter and exit, so only the latest hover switches space.
+    static HOVER: Cell<u64> = const { Cell::new(0) };
+}
+
+fn target(mtm: MainThreadMarker) -> Retained<Target> {
+    TARGET.with(|t| {
+        t.borrow_mut()
+            .get_or_insert_with(|| {
+                // SAFETY: NSObject's `init`.
+                unsafe { msg_send![Target::alloc(mtm), init] }
+            })
+            .clone()
+    })
+}
+
+pub struct DropIvars {
+    /// The command run on a drop, with the dragged item's id appended.
+    on_drop: String,
+    /// The command run when a drag rests here for the switch delay ("" for none).
+    on_hover: String,
+}
+
+define_class!(
+    /// Takes sidebar rows dropped on it (space buttons, the favourites grid).
+    // SAFETY: NSView may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDropView"]
+    #[ivars = DropIvars]
+    pub struct DropView;
+
+    impl DropView {
+        #[unsafe(method(draggingEntered:))]
+        fn dragging_entered(&self, _info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            let generation = HOVER.with(|h| {
+                h.set(h.get() + 1);
+                h.get()
+            });
+            let hover = self.ivars().on_hover.clone();
+            if !hover.is_empty() {
+                let delay = browser().map_or(500, |b| b.controller.borrow().prefs().drag_switch_delay_ms);
+                let when = DispatchTime::try_from(Duration::from_millis(delay)).unwrap_or(DispatchTime::NOW);
+                let _ = DispatchQueue::main().after(when, move || {
+                    if HOVER.with(Cell::get) == generation {
+                        run(&hover);
+                    }
+                });
+            }
+            NSDragOperation::Move
+        }
+
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            HOVER.with(|h| h.set(h.get() + 1));
+        }
+
+        #[unsafe(method(performDragOperation:))]
+        fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
+            HOVER.with(|h| h.set(h.get() + 1));
+            let id = info
+                .draggingPasteboard()
+                .stringForType(&NSString::from_str(DRAG_TYPE))
+                .and_then(|s| Uuid::parse_str(&s.to_string()).ok());
+            let Some(id) = id else { return Bool::NO };
+            let cmd = format!("{}{id}", self.ivars().on_drop);
+            DispatchQueue::main().exec_async(move || run(&cmd));
+            Bool::YES
+        }
+    }
+);
+
+impl DropView {
+    fn new(mtm: MainThreadMarker, on_drop: &str, on_hover: &str) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(DropIvars {
+            on_drop: on_drop.to_string(),
+            on_hover: on_hover.to_string(),
+        });
+        // SAFETY: NSView's `init`.
+        let this: Retained<Self> = unsafe { msg_send![super(this), init] };
+        this.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(DRAG_TYPE)]));
+        this
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::space_label;
+
+    #[test]
+    fn space_label_reads_position() {
+        assert_eq!(space_label("Work", 1, 3, true), "Work, space 2 of 3, current");
+        assert_eq!(space_label("Home", 0, 3, false), "Home, space 1 of 3");
+    }
+}

@@ -11,7 +11,7 @@ use dispatch2::{
 use onyx_browser::sleeper::Level;
 use uuid::Uuid;
 
-use crate::features::window::{Browser, browser};
+use crate::features::window::Browser;
 
 impl Browser {
     /// Puts to sleep what the sleeper says is due, then re-arms its timer.
@@ -21,7 +21,7 @@ impl Browser {
         self.arm_sleeper();
     }
 
-    fn sleep(&self, ids: Vec<Uuid>) {
+    pub(crate) fn sleep(&self, ids: Vec<Uuid>) {
         if !ids.is_empty() {
             eprintln!("onyx: putting {} tabs to sleep", ids.len());
         }
@@ -41,8 +41,11 @@ impl Browser {
         };
         let when =
             DispatchTime::try_from(Duration::from_secs_f64(wait)).unwrap_or(DispatchTime::NOW);
+        let me = self.id;
         let _ = DispatchQueue::main().after(when, move || {
-            if let Some(b) = browser().filter(|b| b.timer_gen.get() == generation) {
+            if let Some(b) =
+                crate::features::window::find(me).filter(|b| b.timer_gen.get() == generation)
+            {
                 b.run_sleeper();
             }
         });
@@ -95,7 +98,7 @@ extern "C" fn on_memory_pressure(_context: *mut std::ffi::c_void) {
     let critical = data
         & dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0 as usize
         != 0;
-    if let Some(b) = browser() {
+    for b in crate::features::window::windows() {
         b.on_memory_pressure(if critical {
             Level::Critical
         } else {

@@ -129,6 +129,18 @@ impl Pages {
         Some(live.page)
     }
 
+    /// Releases a page and forgets its history and snapshot: they belong to another data
+    /// store (the tab moved profile), so nothing of them is reused.
+    pub fn discard(&mut self, id: Uuid) -> Option<Rc<WebKitPage>> {
+        let live = self.live.remove(&id)?;
+        self.sleeper.forget(id);
+        if self.shown == Some(id) {
+            self.shown = None;
+        }
+        self.cache.remove(id);
+        Some(live.page)
+    }
+
     fn save_state(&self, id: Uuid, page: &WebKitPage, background: bool) {
         let Some(state) = page.interaction_state() else {
             return;

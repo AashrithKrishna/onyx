@@ -22,6 +22,8 @@ pub struct Favicons {
     pending: RefCell<HashSet<String>>,
     /// Keys with nothing on disk, so redraws don't re-read the disk for them.
     missing: RefCell<HashSet<String>>,
+    /// A private window's: reads stored icons but never fetches or writes one.
+    private: bool,
 }
 
 impl Favicons {
@@ -31,6 +33,15 @@ impl Favicons {
             lru: RefCell::new(Lru::new(favicons::LRU_CAP)),
             pending: RefCell::default(),
             missing: RefCell::default(),
+            private: false,
+        }
+    }
+
+    /// For a private window: nothing it visits is fetched or stored.
+    pub fn private(dir: PathBuf) -> Favicons {
+        Favicons {
+            private: true,
+            ..Favicons::new(dir)
         }
     }
 
@@ -58,7 +69,8 @@ impl Favicons {
         let Some(key) = favicons::key(page) else {
             return;
         };
-        if !matches!(page.scheme(), "http" | "https")
+        if self.private
+            || !matches!(page.scheme(), "http" | "https")
             || !self.disk.is_stale(&key, favicons::MAX_AGE)
             || !self.pending.borrow_mut().insert(key.clone())
         {
@@ -72,7 +84,7 @@ impl Favicons {
         std::thread::spawn(move || {
             let bytes = favicons::fetch(&icon);
             DispatchQueue::main().exec_async(move || {
-                if let Some(b) = crate::features::window::browser() {
+                if let Some(b) = crate::features::window::normal() {
                     b.favicons().store(key, bytes, done);
                 }
             });
