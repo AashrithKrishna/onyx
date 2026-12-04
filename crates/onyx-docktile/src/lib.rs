@@ -98,6 +98,8 @@ mod plugin {
         let _ = OnyxDockTilePlugIn::class();
     }
 
+    // SAFETY: `__mod_init_func` holds plain `extern "C" fn()` initialisers that dyld runs once
+    // at load; `register` takes no arguments and only registers an Objective-C class.
     #[used]
     #[unsafe(link_section = "__DATA,__mod_init_func")]
     static REGISTER: extern "C" fn() = register;

@@ -58,12 +58,15 @@ pub fn chosen(style: &str, follow: bool, space: Option<&'static str>) -> &'stati
     }
 }
 
+/// A finish's slug, its button and the frame drawn round it when chosen.
+type Tile = (&'static str, Retained<NSButton>, Retained<NSBox>);
+
 thread_local! {
     static IMAGES: RefCell<HashMap<&'static str, Retained<NSImage>>> = RefCell::new(HashMap::new());
     static SHOWN: Cell<Option<&'static str>> = const { Cell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     /// Each finish's button and the frame drawn round it when chosen.
-    static BUTTONS: RefCell<Vec<(&'static str, Retained<NSButton>, Retained<NSBox>)>> =
+    static BUTTONS: RefCell<Vec<Tile>> =
         const { RefCell::new(Vec::new()) };
     static TARGET: std::cell::OnceCell<Retained<Target>> = const { std::cell::OnceCell::new() };
 }

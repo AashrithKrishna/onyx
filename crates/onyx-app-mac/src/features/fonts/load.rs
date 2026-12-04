@@ -22,9 +22,12 @@ unsafe extern "C" {
     fn CTFontManagerCopyAvailableFontFamilyNames() -> *mut NSArray<NSString>;
 }
 
+/// What runs with the installed family list.
+type Done = Box<dyn FnOnce(Vec<String>)>;
+
 thread_local! {
     static REGISTERED: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
-    static WAITING: RefCell<HashMap<u64, Box<dyn FnOnce(Vec<String>)>>> =
+    static WAITING: RefCell<HashMap<u64, Done>> =
         RefCell::new(HashMap::new());
     static NEXT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
