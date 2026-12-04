@@ -8,6 +8,7 @@
 pub mod color;
 pub mod gradient;
 pub mod harmony;
+pub mod texture;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
