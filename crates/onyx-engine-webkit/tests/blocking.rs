@@ -76,6 +76,37 @@ fn load_waits_for_rule_lists() {
     assert!(!s.requested("/ads/first.js"));
 }
 
+fn failed_compile_with_no_lists_fails_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let lists = RuleLists::new(main_thread(), dir.path());
+    let s = server();
+    let page = page_with(&lists, TestHost::default());
+    let events = record(&page);
+    page.load(&s.url("/stuck"));
+    assert!(compile(&lists, "onyx.bad.0", "this is not json").is_err());
+    assert!(lists.is_ready());
+    assert!(pump_until(15, || count(
+        &events,
+        &onyx_engine::PageEvent::LoadFinished
+    ) > 0));
+    assert!(s.requested("/ads/stuck.js"), "nothing blocks without lists");
+}
+
+fn lists_that_never_arrive_release_held_navigations() {
+    let dir = tempfile::tempdir().unwrap();
+    let lists = RuleLists::new(main_thread(), dir.path());
+    lists.set_wait_limit(std::time::Duration::from_millis(500));
+    let s = server();
+    let page = page_with(&lists, TestHost::default());
+    let events = record(&page);
+    page.load(&s.url("/slow"));
+    assert!(pump_until(15, || count(
+        &events,
+        &onyx_engine::PageEvent::LoadFinished
+    ) > 0));
+    assert!(lists.is_ready());
+}
+
 fn second_open_reuses_store_entries() {
     let dir = tempfile::tempdir().unwrap();
     let first = RuleLists::new(main_thread(), dir.path());
@@ -156,6 +187,14 @@ fn main() {
         "blocking",
         &[
             ("load_waits_for_rule_lists", load_waits_for_rule_lists),
+            (
+                "failed_compile_with_no_lists_fails_open",
+                failed_compile_with_no_lists_fails_open,
+            ),
+            (
+                "lists_that_never_arrive_release_held_navigations",
+                lists_that_never_arrive_release_held_navigations,
+            ),
             (
                 "second_open_reuses_store_entries",
                 second_open_reuses_store_entries,
