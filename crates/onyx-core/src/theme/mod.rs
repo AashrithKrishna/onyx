@@ -6,8 +6,10 @@
 //! absent the JSON is Zen's own and dot positions are pixels on its 364 px pad.
 
 pub mod color;
+pub mod contrast;
 pub mod gradient;
 pub mod harmony;
+pub mod presets;
 pub mod texture;
 
 use serde::{Deserialize, Serialize};
