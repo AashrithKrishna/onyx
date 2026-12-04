@@ -131,6 +131,13 @@ pub trait Feature: Sync {
         false
     }
 
+    /// A page link or the system wants `url` in a new tab. Return true if this feature opened
+    /// it (in another space, say); the window then opens nothing. The first feature to say yes
+    /// wins.
+    fn on_new_tab_request(&self, _cx: &AppContext, _url: &url::Url) -> bool {
+        false
+    }
+
     /// The system says memory is short: drop caches that can be rebuilt.
     fn on_memory_pressure(&self, _cx: &AppContext) {}
 
@@ -172,6 +179,11 @@ features! {
     fonts,
     appicon,
     boosts,
+}
+
+/// Whether a feature opened `url` itself (see [`Feature::on_new_tab_request`]).
+pub fn new_tab_request(cx: &AppContext, url: &url::Url) -> bool {
+    FEATURES.iter().any(|f| f.on_new_tab_request(cx, url))
 }
 
 /// Sends `action` to the features until one handles it.

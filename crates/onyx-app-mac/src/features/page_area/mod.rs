@@ -441,6 +441,9 @@ impl Browser {
             PageEvent::CanGoBackChanged(_) | PageEvent::CanGoForwardChanged(_) => {}
             // Pages may only open ordinary web links in new tabs, never file:, data:, javascript: or app schemes.
             PageEvent::OpenRequested { url } if matches!(url.scheme(), "http" | "https") => {
+                if crate::features::new_tab_request(&self.cx, &url) {
+                    return;
+                }
                 let opened = self.controller.borrow_mut().open_from_link(id, url);
                 match opened {
                     Ok(new) => {
