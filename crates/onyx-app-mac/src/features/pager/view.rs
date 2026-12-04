@@ -136,6 +136,15 @@ impl SpacePager {
         })
     }
 
+    pub(super) fn center(&self) -> usize {
+        self.center.get()
+    }
+
+    /// The space at `index` in sidebar order.
+    pub(super) fn space_at(&self, index: usize) -> Option<Uuid> {
+        self.order.borrow().get(index).copied()
+    }
+
     pub fn is_moving(&self) -> bool {
         self.moving.get()
     }
@@ -258,7 +267,9 @@ impl SpacePager {
                 v.setAlphaValue(1.0);
             }
         }
-        super::after_settle();
+        if let Some(cx) = crate::context::context() {
+            super::fades::after_settle(&cx);
+        }
         self.schedule_idle();
     }
 
@@ -272,7 +283,7 @@ impl SpacePager {
                 let center = self.gesture.borrow().selected();
                 self.ensure_current_image(cx);
                 self.show(center);
-                super::on_begin(center);
+                super::fades::on_begin(center);
                 let upper = self.order.borrow().len().saturating_sub(1) as f64 * self.width();
                 self.place(onyx_core::pager::rubber_band(from, upper));
             }
@@ -282,7 +293,7 @@ impl SpacePager {
                 neighbour,
             } => {
                 self.place(shown);
-                super::on_progress(neighbour, progress);
+                super::fades::on_progress(neighbour, progress);
             }
             Command::Settle { to, from, velocity } => self.settle(cx, to, from, velocity),
             Command::LeadingPull { distance } => crate::features::library::drag(distance),
@@ -313,10 +324,9 @@ impl SpacePager {
         if !self.moving.get() || w <= 0.0 {
             return self.finish();
         }
-        let center = self.center.get();
         let goal = to as f64 * w;
-        self.animate(from, goal, velocity);
-        super::on_settle(to != center);
+        let duration = self.animate(from, goal, velocity);
+        super::fades::on_settle(to, duration);
         let id = self.order.borrow().get(to).copied();
         let current = cx.controller.borrow().current_space();
         if let Some(id) = id.filter(|&id| id != current) {
@@ -335,9 +345,11 @@ impl SpacePager {
 
     /// Moves the strip from raw `from` to raw `to`: a critically damped spring, or with Reduce
     /// Motion a short cross-fade. Calls [`Self::finish`] when it lands, unless grabbed first.
-    fn animate(&self, from: f64, to: f64, velocity: f64) {
+    /// Returns how long it takes.
+    fn animate(&self, from: f64, to: f64, velocity: f64) -> f64 {
         let Some(layer) = self.band.layer() else {
-            return self.finish();
+            self.finish();
+            return 0.0;
         };
         let id = self.motion.get() + 1;
         self.motion.set(id);
@@ -358,8 +370,10 @@ impl SpacePager {
         unsafe { CATransaction::setCompletionBlock(Some(&done)) };
         layer.setSublayerTransform(CATransform3D::new_translation(tx1, 0.0, 0.0));
         self.last_shown.set(to);
+        let duration;
         if NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() {
-            super::fade_strip(&layer);
+            super::fades::fade_strip(&layer);
+            duration = super::fades::REDUCED;
         } else {
             let distance = (tx1 - tx0).abs();
             let s = Spring::settle(distance, velocity);
@@ -373,10 +387,12 @@ impl SpacePager {
             a.setStiffness(s.stiffness);
             a.setDamping(s.damping);
             a.setInitialVelocity(s.initial_velocity);
-            a.setDuration(s.settling_duration());
+            duration = s.settling_duration();
+            a.setDuration(duration);
             layer.addAnimation_forKey(&a, Some(&NSString::from_str(SETTLE)));
         }
         CATransaction::commit();
+        duration
     }
 
     /// A switch someone else made (keys, a space button, a menu): slide there from the last
@@ -410,8 +426,8 @@ impl SpacePager {
         let image = self.images.borrow().get(&new).cloned();
         self.pages[slot].setImage(image.as_deref());
         let from = old_index as f64 * w;
-        self.animate(from, from + f64::from(dir) * w, 0.0);
-        super::on_keyboard(new, dir);
+        let duration = self.animate(from, from + f64::from(dir) * w, 0.0);
+        super::fades::on_keyboard(cx, new, dir, duration);
     }
 
     /// The current space's picture, taken now if there is none yet.
@@ -476,7 +492,7 @@ impl SpacePager {
                     .collect()
             };
             p.images.borrow_mut().retain(|id, _| keep.contains(id));
-            super::prepare_neighbours(&cx, &keep);
+            super::fades::prepare(&cx, &keep);
         });
     }
 }

@@ -1,0 +1,285 @@
+//! What follows the swipe besides the sidebar: the page area cross-fades to the neighbour
+//! space's last picture, and the theme behind everything cross-fades to the neighbour's.
+//!
+//! Everything shown mid-swipe is made beforehand, while nothing moves: the neighbours'
+//! themes are painted into their own backdrops and their page pictures decoded. During the
+//! gesture only opacities change.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::AnyThread;
+use objc2_app_kit::{
+    NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
+    NSAccessibilityPostNotificationWithUserInfo, NSAnimatablePropertyContainer,
+    NSAnimationContext, NSAutoresizingMaskOptions, NSBitmapImageRep, NSBox, NSColor, NSImage,
+    NSImageScaling, NSImageView, NSView, NSWindowOrderingMode,
+};
+use objc2_foundation::{NSData, NSDictionary, NSSize, NSString};
+use objc2_quartz_core::{CALayer, CAMediaTiming, CATransition, kCATransitionFade};
+use uuid::Uuid;
+
+use crate::context::AppContext;
+use crate::features::window::look::{Backdrop, rounded_box};
+
+/// Reduce Motion's settle: the pages cross-fade this long instead of sliding.
+pub(super) const REDUCED: f64 = 0.15;
+/// The page picture fades out this long after the live page is back.
+const SHADE_OUT: f64 = 0.2;
+
+struct Fades {
+    shade: Retained<NSBox>,
+    picture: Retained<NSImageView>,
+    /// The previous and next spaces' themes, above the current one's.
+    themes: [Retained<Backdrop>; 2],
+    /// Which space each backdrop is painted for.
+    painted: [Cell<Option<Uuid>>; 2],
+    /// Decoded page pictures of the neighbours' selected tabs, by space.
+    pictures: RefCell<HashMap<Uuid, Retained<NSImage>>>,
+    /// The middle slot's index and the neighbour the shade shows now.
+    center: Cell<usize>,
+    showing: Cell<Option<usize>>,
+    /// The space a settle is heading for, for the announcement.
+    landing: Cell<Option<Uuid>>,
+}
+
+thread_local! {
+    static FADES: RefCell<Option<std::rc::Rc<Fades>>> = const { RefCell::new(None) };
+}
+
+fn fades() -> Option<std::rc::Rc<Fades>> {
+    FADES.with(|f| f.borrow().clone())
+}
+
+pub(super) fn install(cx: &AppContext) {
+    let Some(b) = crate::features::window::normal() else {
+        return;
+    };
+    let mtm = cx.mtm;
+    let fill =
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
+    let shade = rounded_box(mtm, &NSColor::textBackgroundColor(), 0.0, NSSize::ZERO);
+    let picture = NSImageView::new(mtm);
+    picture.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+    shade.setContentView(Some(&picture));
+    shade.setFrame(cx.content.bounds());
+    shade.setAutoresizingMask(fill);
+    shade.setHidden(true);
+    cx.content.addSubview(&shade);
+    let backdrop = |_| {
+        let v = Backdrop::new(mtm, b.backdrop.frame());
+        v.setAutoresizingMask(fill);
+        v.setAlphaValue(0.0);
+        // SAFETY: the backdrop is in the window's view tree, read on the main thread.
+        if let Some(root) = unsafe { b.backdrop.superview() } {
+            root.addSubview_positioned_relativeTo(&v, NSWindowOrderingMode::Above, Some(&b.backdrop));
+        }
+        v
+    };
+    let f = Fades {
+        shade,
+        picture,
+        themes: [0, 1].map(backdrop),
+        painted: Default::default(),
+        pictures: RefCell::default(),
+        center: Cell::new(0),
+        showing: Cell::new(None),
+        landing: Cell::new(None),
+    };
+    FADES.with(|s| *s.borrow_mut() = Some(std::rc::Rc::new(f)));
+}
+
+/// Animates each view's alpha over `duration`, then runs `then`.
+fn fade(views: &[(&NSView, f64)], duration: f64, then: impl Fn() + 'static) {
+    let targets: Vec<(Retained<NSView>, f64)> =
+        views.iter().map(|(v, a)| (Retained::from(*v), *a)).collect();
+    let changes = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
+        // SAFETY: AppKit passes a live context for the duration of the block.
+        unsafe { ctx.as_ref() }.setDuration(duration);
+        for (v, a) in &targets {
+            v.animator().setAlphaValue(*a);
+        }
+    });
+    let done = RcBlock::new(then);
+    NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
+}
+
+fn space_theme(cx: &AppContext, space: Uuid) -> Option<onyx_core::theme::SpaceTheme> {
+    let c = cx.controller.borrow();
+    c.tree().space(space).map(onyx_browser::tint::space_theme)
+}
+
+/// While still: paints the neighbours' themes and decodes their page pictures. `keep` is the
+/// current space and its neighbours.
+pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
+    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+        return;
+    };
+    let center = p.center();
+    f.center.set(center);
+    for (slot, index) in [center.checked_sub(1), Some(center + 1)].into_iter().enumerate() {
+        let Some(space) = index.and_then(|i| p.space_at(i)) else {
+            continue;
+        };
+        paint(cx, &f, slot, space);
+        if !f.pictures.borrow().contains_key(&space)
+            && let Some(image) = decode(cx, space)
+        {
+            f.pictures.borrow_mut().insert(space, image);
+        }
+    }
+    f.pictures.borrow_mut().retain(|id, _| keep.contains(id));
+}
+
+fn paint(cx: &AppContext, f: &Fades, slot: usize, space: Uuid) {
+    if f.painted[slot].get() != Some(space)
+        && let Some(theme) = space_theme(cx, space)
+    {
+        f.themes[slot].set_theme(theme, crate::features::themes::env(cx));
+        f.painted[slot].set(Some(space));
+    }
+}
+
+/// The last picture of `space`'s selected tab, decoded now.
+fn decode(cx: &AppContext, space: Uuid) -> Option<Retained<NSImage>> {
+    let b = crate::features::window::normal()?;
+    let tab = {
+        let c = cx.controller.borrow();
+        c.device()
+            .windows
+            .first()?
+            .selected_item_by_space
+            .get(&space)
+            .copied()?
+    };
+    let jpeg = b.pages.borrow().cache().snapshot(tab)?;
+    let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&jpeg))?;
+    // Touching the pixels decodes the JPEG now, not on the first frame that draws it.
+    let _ = rep.bitmapData();
+    let image = NSImage::initWithSize(NSImage::alloc(), rep.size());
+    image.addRepresentation(&rep);
+    Some(image)
+}
+
+pub(super) fn on_begin(center: usize) {
+    let Some(f) = fades() else { return };
+    f.center.set(center);
+    f.showing.set(None);
+    f.landing.set(None);
+    for t in &f.themes {
+        if let Some(l) = t.layer() {
+            l.removeAllAnimations();
+        }
+        t.setAlphaValue(0.0);
+    }
+    if let Some(l) = f.shade.layer() {
+            l.removeAllAnimations();
+        }
+    f.shade.setAlphaValue(0.0);
+    f.shade.setHidden(false);
+}
+
+pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
+    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+        return;
+    };
+    let center = f.center.get();
+    let slot = neighbour.map(|n| usize::from(n > center));
+    for (i, t) in f.themes.iter().enumerate() {
+        t.setAlphaValue(if slot == Some(i) { progress } else { 0.0 });
+    }
+    if f.showing.replace(neighbour) != neighbour {
+        let space = neighbour.and_then(|n| p.space_at(n));
+        let image = space.and_then(|s| f.pictures.borrow().get(&s).cloned());
+        // No picture: the blank page colour, never a decode mid-gesture.
+        f.picture.setImage(image.as_deref());
+    }
+    f.shade
+        .setAlphaValue(if neighbour.is_some() { progress } else { 0.0 });
+}
+
+/// At lift: the fades finish toward the page the strip lands on.
+pub(super) fn on_settle(to: usize, duration: f64) {
+    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+        return;
+    };
+    let center = f.center.get();
+    let changes = to != center;
+    f.landing.set(changes.then(|| p.space_at(to)).flatten());
+    let slot = usize::from(to > center);
+    let level = if changes { 1.0 } else { 0.0 };
+    fade(
+        &[
+            (&f.themes[slot], level),
+            (&f.themes[1 - slot], 0.0),
+            (&f.shade, level),
+        ],
+        duration,
+        || {},
+    );
+}
+
+/// A switch by keys or a click: the theme fades to the new space's while the strip slides.
+pub(super) fn on_keyboard(cx: &AppContext, new: Uuid, dir: i32, duration: f64) {
+    let Some(f) = fades() else { return };
+    let slot = usize::from(dir > 0);
+    paint(cx, &f, slot, new);
+    f.landing.set(Some(new));
+    fade(&[(&f.themes[slot], 1.0)], duration, || {});
+}
+
+/// The strip landed: the window's own backdrop now paints the new space, and its live page is
+/// attached, so the stand-ins go.
+pub(super) fn after_settle(cx: &AppContext) {
+    let Some(f) = fades() else { return };
+    for (t, painted) in f.themes.iter().zip(&f.painted) {
+        if let Some(l) = t.layer() {
+            l.removeAllAnimations();
+        }
+        t.setAlphaValue(0.0);
+        // The slots now mean different spaces.
+        painted.set(None);
+    }
+    if !f.shade.isHidden() {
+        let shade = f.shade.clone();
+        fade(&[(&f.shade, 0.0)], SHADE_OUT, move || shade.setHidden(true));
+    }
+    if let Some(space) = f.landing.take() {
+        announce(cx, space);
+    }
+}
+
+/// VoiceOver: "Space 2 of 3, School".
+fn announce(cx: &AppContext, space: Uuid) {
+    let order = super::view::order(cx);
+    let Some(index) = order.iter().position(|&s| s == space) else {
+        return;
+    };
+    let name = {
+        let c = cx.controller.borrow();
+        c.tree().space(space).map(|s| s.name.clone()).unwrap_or_default()
+    };
+    let text = NSString::from_str(&format!("Space {} of {}, {name}", index + 1, order.len()));
+    let value: &AnyObject = &text;
+    // SAFETY: immutable extern statics; the dictionary maps the announcement key to a string.
+    unsafe {
+        let info = NSDictionary::from_slices(&[NSAccessibilityAnnouncementKey], &[value]);
+        NSAccessibilityPostNotificationWithUserInfo(
+            &cx.window,
+            NSAccessibilityAnnouncementRequestedNotification,
+            Some(&info),
+        );
+    }
+}
+
+/// Reduce Motion: the strip's jump to its target cross-fades instead of sliding.
+pub(super) fn fade_strip(layer: &CALayer) {
+    let t = CATransition::animation();
+    // SAFETY: an immutable extern static.
+    t.setType(unsafe { kCATransitionFade });
+    t.setDuration(REDUCED);
+    layer.addAnimation_forKey(&t, Some(&NSString::from_str("fade")));
+}

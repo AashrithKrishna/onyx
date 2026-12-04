@@ -6,18 +6,16 @@
 //! wherever the pointer goes. Past the first space the Library comes out (5c's `drag` and
 //! `release`); far past the last one a new space is offered.
 
+mod fades;
 mod view;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSEvent, NSEventPhase, NSEventType};
-use objc2_quartz_core::CALayer;
 use onyx_browser::Event;
 use onyx_core::pager::{Phase, ScrollInput};
 use onyx_settings::{Key, Registry as Settings};
-use uuid::Uuid;
 
 use crate::context::AppContext;
 use crate::features::Feature;
@@ -84,22 +82,6 @@ fn input_of(event: &NSEvent) -> ScrollInput {
     }
 }
 
-// MARK: - What the view calls back (Task 3 fills these in)
-
-fn on_begin(_center: usize) {}
-
-fn on_progress(_neighbour: Option<usize>, _progress: f64) {}
-
-fn on_settle(_changes: bool) {}
-
-fn on_keyboard(_new: Uuid, _dir: i32) {}
-
-fn after_settle() {}
-
-fn prepare_neighbours(_cx: &AppContext, _spaces: &[Uuid]) {}
-
-fn fade_strip(_layer: &Retained<CALayer>) {}
-
 // MARK: - The feature
 
 impl Feature for Pager {
@@ -125,6 +107,7 @@ impl Feature for Pager {
         let Some(b) = crate::features::window::normal() else {
             return;
         };
+        fades::install(cx);
         let p = SpacePager::new(cx, &b);
         p.gesture.borrow_mut().set_leading(true);
         p.schedule_idle();
