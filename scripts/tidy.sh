@@ -38,7 +38,11 @@ if (( low )); then
   echo "tidy: disk was low (${free_gb} GB free), deep clean done"
 fi
 
-# 3. Leftover bundles and Homebrew's download cache.
-rm -rf "$WT"/*/dist(N)
+# 3. Leftover bundles (not ones built in the last hour: a helper may be using it) and
+# Homebrew's download cache.
+for d in "$WT"/*/dist(N); do
+  [[ -n $(find "$d" -maxdepth 0 -mmin -60 -print -quit 2>/dev/null) ]] && continue
+  rm -rf "$d"
+done
 command -v brew >/dev/null && brew cleanup -q >/dev/null 2>&1
 exit 0
