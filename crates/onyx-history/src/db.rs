@@ -229,7 +229,7 @@ impl HistoryDb {
 }
 
 /// Page text never outlives its history row. Runs in the caller's transaction.
-fn drop_orphans(tx: &Connection, profile: &str) -> Result<()> {
+pub(crate) fn drop_orphans(tx: &Connection, profile: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM pages WHERE profile=?1 AND url NOT IN (SELECT url FROM history WHERE profile=?1)",
         params![profile],
@@ -239,7 +239,7 @@ fn drop_orphans(tx: &Connection, profile: &str) -> Result<()> {
 
 /// Case-insensitive substring test for an already lowercased `needle`. ASCII pairs take an
 /// allocation-free path; anything else lowercases (Unicode) first.
-fn contains_ci(hay: &str, needle: &str) -> bool {
+pub(crate) fn contains_ci(hay: &str, needle: &str) -> bool {
     if hay.is_ascii() && needle.is_ascii() {
         let (h, n) = (hay.as_bytes(), needle.as_bytes());
         return n.is_empty() || h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n));
@@ -259,7 +259,7 @@ fn str_col<'a>(r: &'a rusqlite::Row, i: usize) -> rusqlite::Result<&'a str> {
     })
 }
 
-fn row(r: &rusqlite::Row) -> rusqlite::Result<HistoryRow> {
+pub(crate) fn row(r: &rusqlite::Row) -> rusqlite::Result<HistoryRow> {
     Ok(HistoryRow {
         id: r.get(0)?,
         url: r.get(1)?,

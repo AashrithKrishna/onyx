@@ -10,6 +10,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use onyx_core::archive::Archive;
 use onyx_core::device::{DeviceFile, DeviceState};
 use onyx_core::migrate::{migrate_device, migrate_structure};
 use onyx_core::model::{FORMAT_VERSION, Item, Parent, SCHEMA_VERSION, StructureFile};
@@ -21,6 +22,8 @@ use uuid::Uuid;
 use crate::{atomic, backups};
 
 pub const COALESCE: Duration = Duration::from_millis(500);
+const ARCHIVE_FILE: &str = "archive.json";
+const ARCHIVE_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadOutcome {
@@ -168,6 +171,53 @@ impl TabStore {
     /// Writes any queued save now.
     pub fn flush(&self) {
         self.shared.write_pending();
+    }
+
+    /// The Library's archive (`archive.json`). A missing file is empty; an unreadable or newer
+    /// one is kept aside as `archive.json.bad` and an empty archive used. Never an error.
+    pub fn load_archive(&self, now: Date) -> Archive {
+        let path = self.shared.dir.join(ARCHIVE_FILE);
+        let Ok(bytes) = fs::read(&path) else {
+            return Archive::default();
+        };
+        let parsed = serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .filter(|v| v["formatVersion"].as_u64().unwrap_or(1) <= u64::from(ARCHIVE_VERSION))
+            .and_then(|v| serde_json::from_value::<Archive>(v).ok());
+        match parsed {
+            Some(mut archive) => {
+                archive.trim(now);
+                archive
+            }
+            None => {
+                let _ = fs::rename(&path, self.shared.dir.join(format!("{ARCHIVE_FILE}.bad")));
+                Archive::default()
+            }
+        }
+    }
+
+    /// Writes `archive.json` at once, crash-safely; refused when the store is read-only.
+    // shortcut: written synchronously, not coalesced; it changes only on close and restore, so
+    // move it onto the store thread if a profile shows it.
+    pub fn save_archive(&self, archive: &Archive) {
+        if self.refuse_if_read_only() {
+            return;
+        }
+        let file = serde_json::json!({
+            "formatVersion": ARCHIVE_VERSION,
+            "schemaVersion": ARCHIVE_VERSION,
+            "entries": archive.entries,
+        });
+        let result = serde_json::to_vec(&file)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                let _io = lock(&self.shared.io);
+                fs::create_dir_all(&self.shared.dir)?;
+                atomic::write(&self.shared.dir.join(ARCHIVE_FILE), &bytes)
+            });
+        if let Err(e) = result {
+            *lock(&self.shared.last_error) = Some(format!("saving the archive failed: {e}"));
+        }
     }
 
     fn refuse_if_read_only(&self) -> bool {
@@ -532,6 +582,65 @@ mod tests {
         assert!(!loaded.read_only);
         let backup = backups::backups_dir(dir.path()).join("pre-migrate-v0");
         assert!(backup.join("structure.json").exists() && backup.join("device.json").exists());
+    }
+
+    fn archive_with_one() -> Archive {
+        let tree = tree_with(1);
+        let item = tree
+            .items
+            .iter()
+            .find(|i| matches!(i.parent, Parent::Tabs { .. }) && !i.is_folder())
+            .unwrap()
+            .clone();
+        let closed = onyx_core::device::ClosedEntry {
+            section: item.parent.clone(),
+            items: vec![item],
+            closed_at: 0.0,
+            ended_page: None,
+            guarded: None,
+        };
+        let entry = onyx_core::archive::ArchiveEntry::from_closed(
+            &closed,
+            onyx_core::archive::ArchiveReason::Closed,
+            0.0,
+        )
+        .expect("a tab in a tabs section");
+        Archive {
+            entries: vec![entry],
+        }
+    }
+
+    #[test]
+    fn archive_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = archive_with_one();
+        store(&dir).save_archive(&archive);
+        assert_eq!(store(&dir).load_archive(0.0), archive);
+    }
+
+    #[test]
+    fn corrupt_archive_loads_empty_and_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("archive.json"), b"{not json").unwrap();
+        assert!(store(&dir).load_archive(0.0).entries.is_empty());
+        assert!(dir.path().join("archive.json.bad").exists());
+        fs::write(
+            dir.path().join("archive.json"),
+            br#"{"formatVersion":99,"entries":[]}"#,
+        )
+        .unwrap();
+        assert!(store(&dir).load_archive(0.0).entries.is_empty());
+        assert!(!dir.path().join("archive.json").exists());
+    }
+
+    #[test]
+    fn read_only_store_refuses_archive_save() {
+        let dir = tempfile::tempdir().unwrap();
+        write_nook_files(dir.path(), Some(2));
+        let s = store(&dir);
+        assert!(s.load(0.0).read_only);
+        s.save_archive(&archive_with_one());
+        assert!(!dir.path().join("archive.json").exists());
     }
 
     #[test]
