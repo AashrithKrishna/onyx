@@ -170,15 +170,45 @@ pub fn undo(done: &[Move]) -> Vec<Move> {
     }))
 }
 
+/// Whether anything, even a dangling symlink, sits at `p`.
+fn taken(p: &Path) -> bool {
+    p.symlink_metadata().is_ok()
+}
+
+/// Moves `from` to `to`, failing instead of replacing whatever appears at `to` meanwhile.
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &Path| CString::new(p.as_os_str().as_bytes());
+        if let (Ok(f), Ok(t)) = (c(from), c(to)) {
+            // SAFETY: both are valid NUL-terminated paths that outlive the call.
+            let rc = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+            if rc == 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            // Some volumes can't do an exclusive rename; every other failure is final.
+            if err.raw_os_error() != Some(libc::ENOTSUP) {
+                return Err(err);
+            }
+        }
+    }
+    // A hard link fails if `to` exists, so it can't overwrite either.
+    std::fs::hard_link(from, to)?;
+    std::fs::remove_file(from)
+}
+
 fn run(moves: impl Iterator<Item = Move>) -> Vec<Move> {
     moves
         .filter(|m| {
-            m.from.exists()
-                && !m.to.exists()
+            taken(&m.from)
+                && !taken(&m.to)
                 && m.to
                     .parent()
                     .is_some_and(|d| std::fs::create_dir_all(d).is_ok())
-                && std::fs::rename(&m.from, &m.to).is_ok()
+                && rename_no_replace(&m.from, &m.to).is_ok()
         })
         .collect()
 }
@@ -186,6 +216,30 @@ fn run(moves: impl Iterator<Item = Move>) -> Vec<Move> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_never_replaces_even_a_dangling_symlink() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("a"), d.path().join("b"));
+        std::fs::write(&from, "new").unwrap();
+        std::fs::write(&to, "old").unwrap();
+        assert!(rename_no_replace(&from, &to).is_err());
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "old");
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "new");
+        std::fs::remove_file(&to).unwrap();
+        std::os::unix::fs::symlink(d.path().join("nowhere"), &to).unwrap();
+        assert!(taken(&to) && !to.exists());
+        let moved = run([Move {
+            id: Uuid::new_v4(),
+            from: from.clone(),
+            to: to.clone(),
+        }]
+        .into_iter());
+        assert!(moved.is_empty() && from.exists());
+        std::fs::remove_file(&to).unwrap();
+        rename_no_replace(&from, &to).unwrap();
+        assert!(!from.exists() && to.exists());
+    }
 
     fn cand(p: &str) -> Candidate {
         Candidate {

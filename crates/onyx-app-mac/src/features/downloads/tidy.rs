@@ -51,7 +51,7 @@ pub fn run(cx: &AppContext) {
         .filter(|i| i.state == State::Done && !i.private)
         .filter_map(|i| i.path.map(|path| Candidate { id: i.id, path }))
         .collect();
-    let moves = tidy::plan(&dir, &candidates, &|p| p.exists());
+    let moves = tidy::plan(&dir, &candidates, &|p| p.symlink_metadata().is_ok());
     if moves.is_empty() {
         alert(cx, "Nothing to tidy", "Your downloads from Onyx are already in order.", &["OK"]).runModal();
         return;
