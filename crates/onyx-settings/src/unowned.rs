@@ -480,11 +480,11 @@ pub fn register_unowned(reg: &mut Registry) {
     add(
         r,
         "developer.web_inspector",
-        true,
+        false,
         "Allow Web Inspector",
         &["inspector", "devtools", "developer"],
         None,
-        "Lets Safari's Develop menu inspect pages.",
-        false,
+        "Lets \"Show developer tools\" and Safari's Develop menu inspect pages. Off unless you turn it on.",
+        true,
     );
 }
