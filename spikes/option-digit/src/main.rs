@@ -66,11 +66,16 @@ fn later(secs: f64, f: impl FnOnce() + 'static) {
 }
 
 fn eval(web: &Retained<WKWebView>, js: &str, cb: impl Fn(String) + 'static) {
-    let h = RcBlock::new(move |res: *mut AnyObject, _e: *mut NSError| {
-        let s = unsafe { res.as_ref() }
-            .and_then(|o| o.downcast_ref::<NSString>())
-            .map(|s| s.to_string())
-            .unwrap_or_default();
+    let h = RcBlock::new(move |res: *mut AnyObject, e: *mut NSError| {
+        // A failed evaluation must not look like an empty input.
+        let s = if !e.is_null() {
+            "<js error>".to_string()
+        } else {
+            unsafe { res.as_ref() }
+                .and_then(|o| o.downcast_ref::<NSString>())
+                .map(|s| s.to_string())
+                .unwrap_or_default()
+        };
         cb(s);
     });
     unsafe { web.evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&h)) };
@@ -182,7 +187,11 @@ fn main() {
                                 eval(&w7, "document.getElementById('i').value", move |v2| {
                                     let seen2 = SEEN.load(Ordering::SeqCst);
                                     println!("phase 2 input value: {v2:?}");
-                                    let pass = seen1 >= 1 && seen2 > seen1 && v2.is_empty();
+                                    // v1 must hold the character: it is the positive control that the input had focus.
+                                    let pass = seen1 >= 1
+                                        && seen2 > seen1
+                                        && v1.contains('™')
+                                        && v2.is_empty();
                                     println!(
                                         "RESULT: {} keyCode19+option seen {seen2}x; unswallowed input={v1:?}; swallowed input={v2:?}",
                                         if pass { "PASS" } else { "FAIL" }

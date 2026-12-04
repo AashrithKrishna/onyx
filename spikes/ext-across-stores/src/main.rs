@@ -153,7 +153,10 @@ fn main() {
                             later(4.0, move || {
                                 eval(&wb4, READ, move |b| {
                                     println!("B saw: {b}");
-                                    let ran = a != "none" && b != "none";
+                                    let ran = a != "none"
+                                        && b != "none"
+                                        && a.contains("\"err\":null")
+                                        && b.contains("\"err\":null");
                                     let own = a.contains("\"cookie\":\"store=A\"")
                                         && b.contains("\"cookie\":\"store=B\"");
                                     // B's `prev` holds A's marker only if chrome.storage is shared.

@@ -45,6 +45,7 @@ fn main() {
     let out_dir = std::env::args()
         .nth(1)
         .unwrap_or_else(|| "docs/spikes".into());
+    std::fs::create_dir_all(&out_dir).expect("create output dir");
     let mtm = MainThreadMarker::new().unwrap();
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
@@ -87,25 +88,33 @@ fn main() {
                 let bounds = root.bounds();
                 if let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(bounds) {
                     root.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
-                    if let Some(d) = png(&rep) {
+                    let ok = png(&rep).is_some_and(|d| {
                         d.writeToFile_atomically(
                             &NSString::from_str(&format!("{out_dir}/safe-browsing.png")),
                             true,
-                        );
+                        )
+                    });
+                    if !ok {
+                        println!("RESULT: FAIL could not write {out_dir}/safe-browsing.png");
+                        exit(1);
                     }
                 }
                 // The plan's takeSnapshot, kept for comparison (it may not include the overlay).
                 let out2 = format!("{out_dir}/safe-browsing-takesnapshot.png");
                 let h = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
+                    let mut wrote2 = false;
                     if let Some(img) = unsafe { img.as_ref() } {
                         if let Some(t) = unsafe { img.TIFFRepresentation() } {
                             if let Some(rep) = unsafe { NSBitmapImageRep::imageRepWithData(&t) } {
                                 if let Some(d) = png(&rep) {
-                                    d.writeToFile_atomically(&NSString::from_str(&out2), true);
+                                    wrote2 =
+                                        d.writeToFile_atomically(&NSString::from_str(&out2), true);
                                 }
                             }
                         }
                     }
+                    // The takeSnapshot image is only comparison evidence; a failed write is reported, not fatal.
+                    println!("takeSnapshot png written: {wrote2}");
                     let pass = !warn.is_empty();
                     println!(
                         "RESULT: {} warning_views={:?} load_failures={:?}",

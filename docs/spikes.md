@@ -26,7 +26,7 @@ Throwaway binaries in `spikes/`. Run each with `cargo run -p spike-<name>`. Resu
 
 - WebKit showed its "Deceptive Website Warning" page. The title changed to "Deceptive Website Warning" and the view tree held `_WKWarningView` and `_WKWarningViewBox`.
 - No `LoadFailed` event fires. The warning is an overlay on a committed navigation, so the error panel in Task 6 won't show for it.
-- Evidence: `docs/spikes/safe-browsing.png` (whole-view capture, shows the warning). `WKWebView.takeSnapshot` returns a **blank** image (`docs/spikes/safe-browsing-takesnapshot.png`) because the warning is a native subview that it doesn't capture. Use view capture (`cacheDisplayInRect:`) for any test that needs to see it.
+- Evidence: `docs/spikes/safe-browsing.png` (whole-view capture via `cacheDisplayInRect:`, shows the warning). `WKWebView.takeSnapshot` (`docs/spikes/safe-browsing-takesnapshot.png`) captures the phishing page *behind* the warning, not the warning, because the warning is a native subview that it doesn't include. It is also blank if taken before the page paints. A test that must see the interstitial has to capture the view, not call `takeSnapshot`.
 
 **Decision:** leave the setting on and add no custom UI. Tests that need to detect the interstitial should look for `_WKWarningView` or the page title, not for a load failure.
 
