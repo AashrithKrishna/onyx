@@ -1,1 +1,107 @@
-//! onyx-settings
+//! onyx-settings: typed settings keys with search metadata.
+use serde::{Serialize, de::DeserializeOwned};
+use serde_json::Value;
+use std::{collections::HashMap, marker::PhantomData};
+
+pub struct Key<T> {
+    name: &'static str,
+    _t: PhantomData<fn() -> T>,
+}
+
+struct Meta {
+    key: &'static str,
+    label: &'static str,
+    keywords: &'static [&'static str],
+}
+
+#[derive(Default)]
+pub struct Registry {
+    defaults: HashMap<&'static str, Value>,
+    values: HashMap<&'static str, Value>,
+    meta: Vec<Meta>,
+}
+
+impl Registry {
+    pub fn register<T: Serialize + DeserializeOwned + Clone>(
+        &mut self,
+        key: &'static str,
+        default: T,
+        label: &'static str,
+        keywords: &'static [&'static str],
+    ) -> Key<T> {
+        let v = serde_json::to_value(&default).expect("settings default must serialise");
+        self.defaults.insert(key, v);
+        self.meta.push(Meta {
+            key,
+            label,
+            keywords,
+        });
+        Key {
+            name: key,
+            _t: PhantomData,
+        }
+    }
+
+    pub fn get<T: Serialize + DeserializeOwned + Clone>(&self, k: &Key<T>) -> T {
+        let default = &self.defaults[k.name];
+        self.values
+            .get(k.name)
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_else(|| {
+                serde_json::from_value(default.clone()).expect("default round-trips")
+            })
+    }
+
+    pub fn set<T: Serialize + DeserializeOwned + Clone>(&mut self, k: &Key<T>, v: T) {
+        if let Ok(v) = serde_json::to_value(v) {
+            self.values.insert(k.name, v);
+        }
+    }
+
+    /// Keys whose label or keywords contain `q` (case-insensitive), in registration order.
+    pub fn search(&self, q: &str) -> Vec<&'static str> {
+        let q = q.to_lowercase();
+        self.meta
+            .iter()
+            .filter(|m| {
+                m.label.to_lowercase().contains(&q)
+                    || m.keywords.iter().any(|k| k.to_lowercase().contains(&q))
+            })
+            .map(|m| m.key)
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn get_returns_default() {
+        let mut r = Registry::default();
+        let k = r.register("ui.font", "Inter".to_string(), "Interface font", &[]);
+        assert_eq!(r.get(&k), "Inter");
+    }
+
+    #[test]
+    fn set_then_get() {
+        let mut r = Registry::default();
+        let k = r.register("ui.font", "Inter".to_string(), "Interface font", &[]);
+        r.set(&k, "Menlo".to_string());
+        assert_eq!(r.get(&k), "Menlo");
+    }
+
+    #[test]
+    fn search_matches_label_and_keywords() {
+        let mut r = Registry::default();
+        r.register(
+            "ui.font",
+            "Inter".to_string(),
+            "Interface font",
+            &["typeface"],
+        );
+        r.register("a.b", 1u8, "Other", &[]);
+        assert_eq!(r.search("type"), vec!["ui.font"]);
+        assert_eq!(r.search("OTHER"), vec!["a.b"]);
+    }
+}
