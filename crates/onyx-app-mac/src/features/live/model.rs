@@ -28,6 +28,21 @@ pub fn token_for(kind: &LiveKind) -> Option<(&'static str, &'static str)> {
     }
 }
 
+/// The credentials a fetch of `kind` gets: only the token its service needs is read (`get` is
+/// the Keychain lookup), so a feed never touches the Keychain.
+pub fn credentials_for(kind: &LiveKind, get: impl Fn(&str) -> Option<String>) -> onyx_live::Credentials {
+    let mut creds = onyx_live::Credentials {
+        github: None,
+        asana: None,
+    };
+    match token_for(kind) {
+        Some(("live.github", _)) => creds.github = get("live.github"),
+        Some(("live.asana", _)) => creds.asana = get("live.asana"),
+        _ => {}
+    }
+    creds
+}
+
 /// A typed feed address as a source raw value: `https://` is assumed when no scheme is given;
 /// only http(s) URLs with a host pass.
 pub fn feed_source(input: &str) -> Option<String> {
@@ -108,6 +123,22 @@ pub fn feed_title_to_apply(current: &str, kind: &LiveKind, fetched: Option<&str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_needed_token_is_read() {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let get = |a: &str| {
+            asked.borrow_mut().push(a.to_string());
+            Some(format!("token-{a}"))
+        };
+        let feed = LiveKind::Feed("https://example.com/rss".parse().unwrap());
+        credentials_for(&feed, get);
+        assert!(asked.borrow().is_empty());
+        let c = credentials_for(&LiveKind::AsanaTasks, get);
+        assert_eq!(c.asana.as_deref(), Some("token-live.asana"));
+        assert!(c.github.is_none());
+        assert_eq!(*asked.borrow(), ["live.asana"]);
+    }
 
     #[test]
     fn every_builtin_source_parses_and_needs_a_token() {
