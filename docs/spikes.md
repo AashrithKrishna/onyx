@@ -38,3 +38,24 @@ Throwaway binaries in `spikes/`. Run each with `cargo run -p spike-<name>`. Resu
 - The synthesised event was posted with `CGEventPostToPid` on our own pid. `AXIsProcessTrusted` was already true, so no permission dialog was needed. Posting to the HID tap (frontmost app) did not arrive, because the app could not become active from a terminal-launched process. Use `--manual` to press Option+2 by hand instead.
 
 **Decision:** Option+digit shortcuts can be handled in `OnyxApplication::sendEvent:`. Match on `keyCode` plus modifiers, not on the character, because the character is already `™`.
+
+## 5. Bitwarden from the Chrome Web Store in two stores: PASS (native messaging not tried)
+
+`cargo run -p onyx-extensions-mac --example bitwarden_probe`, run 2026-12-05 with `ONYX_DATA_DIR` set to a temp dir. Windowless: web views load offscreen.
+
+```
+PASS installed from the Chrome Web Store (__MSG_extName__ 2026.11.0)
+PASS loaded in both
+PASS background started
+PASS content injected (https://onyx-probe.example/login)
+PASS chrome.storage per store (writes [Ok("ok"), Ok("ok")], reads [Ok("A"), Ok("B")])
+FAIL host manifest found (no host manifest installed)
+FAIL handshake started
+ok removed both test stores
+```
+
+- Bitwarden 2026.11.0 (MV3, through the compat shim) loads in two controllers at once. Each store's `chrome.storage.local` keeps its own value.
+- The two FAILs are expected on this Mac: Bitwarden.app isn't installed, so there's no `com.8bit.bitwarden` host manifest, and the extension isn't signed in, so it never calls `connectNative`. They need the user (step 8 exit check).
+- The registry stored the raw `__MSG_extName__`; fixed right after by reading the default locale's messages.
+
+**Decision:** keep one controller per store. Bitwarden needs nothing beyond the granted permissions and the shim.
