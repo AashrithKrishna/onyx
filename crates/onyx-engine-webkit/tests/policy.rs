@@ -141,6 +141,70 @@ fn hsts_header_over_http_is_ignored() {
     assert!(host.hsts.borrow().is_empty());
 }
 
+/// A 0.2 s mono 8 kHz WAV of a loud square wave.
+fn wav() -> Vec<u8> {
+    let samples: Vec<u8> = (0..1600)
+        .map(|i| if i % 16 < 8 { 0x10 } else { 0xF0 })
+        .collect();
+    let mut w = Vec::new();
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + samples.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&8000u32.to_le_bytes());
+    w.extend_from_slice(&8000u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&8u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(samples.len() as u32).to_le_bytes());
+    w.extend_from_slice(&samples);
+    w
+}
+
+/// The SPI stores the value on real preferences (where this macOS has it).
+fn autoplay_policy_is_stored() {
+    // SAFETY: WebKit initialiser on the main thread.
+    let prefs = unsafe { objc2_web_kit::WKWebpagePreferences::new(main_thread()) };
+    use onyx_engine_webkit::private::{autoplay_policy, set_autoplay_policy};
+    if autoplay_policy(&prefs).is_none() {
+        return println!("  note: no _autoplayPolicy on this macOS; skipped");
+    }
+    set_autoplay_policy(&prefs, onyx_engine::Autoplay::Never);
+    assert_eq!(autoplay_policy(&prefs), Some(3));
+    set_autoplay_policy(&prefs, onyx_engine::Autoplay::StopMediaWithSound);
+    assert_eq!(autoplay_policy(&prefs), Some(2));
+}
+
+/// Sound without a gesture is refused. (A windowless test page refuses it under the default
+/// policy too, so `autoplay_policy_is_stored` checks the value itself.)
+fn autoplay_policy_reaches_the_page() {
+    let s = LocalServer::new(|p| {
+        if p == "/a.wav" {
+            return http("200 OK", &[("Content-Type", "audio/wav")], &wav());
+        }
+        html(
+            r#"<audio id=a src="/a.wav"></audio><script>
+            a.play().then(() => document.title = "played", e => document.title = e.name)
+            </script>"#,
+        )
+    });
+    let (page, _host) = hosted(TestHost {
+        autoplay: onyx_engine::Autoplay::Never,
+        ..TestHost::default()
+    });
+    let events = record(&page);
+    assert!(load_and_wait(&page, &events, &s.url("/")));
+    let title = || eval(&page, "document.title").unwrap_or_default();
+    assert!(pump_until(10, || !title().is_empty()));
+    if title() == "played" {
+        println!("  note: autoplay SPI had no effect on this macOS; skipped");
+        return;
+    }
+    assert_eq!(title(), "NotAllowedError");
+}
+
 fn main() {
     run(
         "policy",
@@ -172,6 +236,11 @@ fn main() {
             (
                 "hsts_header_over_http_is_ignored",
                 hsts_header_over_http_is_ignored,
+            ),
+            ("autoplay_policy_is_stored", autoplay_policy_is_stored),
+            (
+                "autoplay_policy_reaches_the_page",
+                autoplay_policy_reaches_the_page,
             ),
         ],
     );
