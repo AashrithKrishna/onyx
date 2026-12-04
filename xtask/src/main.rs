@@ -66,9 +66,8 @@ fn main() -> Result<()> {
             }
             _ => bail!("usage: cargo xtask sign <Onyx.app>"),
         },
-        Some(name @ ("release" | "sparkle" | "keys" | "secrets" | "gate" | "notices")) => {
-            not_yet(name)?
-        }
+        Some("secrets") => secrets::run()?,
+        Some(name @ ("release" | "sparkle" | "keys" | "gate" | "notices")) => not_yet(name)?,
         _ => bail!(
             "usage: cargo xtask <bundle|run|bench|frames|release|sign|verify-dr|signing-identity|sparkle|keys|secrets|gate|notices> [--release] [-- app args]"
         ),
