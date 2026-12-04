@@ -1,0 +1,19 @@
+[package]
+name = "onyx-docktile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# Loaded by the Dock to draw Onyx's chosen icon while Onyx is closed. It stays tiny and links
+# no Onyx crate.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSString", "NSObject", "NSGeometry"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSDockTile", "NSImage", "NSImageView", "NSView", "NSResponder", "NSControl", "NSImageCell", "NSCell"] }
+
+[dev-dependencies]
+tempfile = "3"
+plist = "1"

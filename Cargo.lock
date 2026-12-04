@@ -1098,6 +1098,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "onyx-docktile"
+version = "0.0.1"
+dependencies = [
+ "objc2",
+ "objc2-app-kit",
+ "objc2-foundation",
+ "plist",
+ "tempfile",
+]
+
+[[package]]
 name = "onyx-engine"
 version = "0.0.1"
 dependencies = [
