@@ -9,3 +9,17 @@ name = "onyx"
 path = "src/main.rs"
 
 [dependencies]
+onyx-core = { path = "../onyx-core" }
+onyx-engine = { path = "../onyx-engine" }
+onyx-engine-webkit = { path = "../onyx-engine-webkit" }
+onyx-settings = { path = "../onyx-settings" }
+url = "2"
+libc = "0.2"
+serde_json = "1"
+dispatch2 = "0.3"
+objc2 = "=0.6.5"
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "block2", "NSArray", "NSAttributedString", "NSDictionary", "NSEnumerator", "NSGeometry", "NSNotification", "NSObject", "NSString", "NSURL"] }
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "NSAccessibilityProtocols", "NSApplication", "NSAttributedString", "NSButton", "NSButtonCell", "NSCell", "NSControl", "NSEvent", "NSFont", "NSFontManager", "NSImage", "NSLayoutAnchor", "NSLayoutConstraint", "NSMenu", "NSMenuItem", "NSResponder", "NSRunningApplication", "NSStackView", "NSText", "NSTextField", "NSToolbar", "NSToolbarItem", "NSUserInterfaceLayout", "NSView", "NSWindow", "NSGraphics", "NSColor"] }
+
+[dev-dependencies]
+tempfile = "3"
