@@ -405,6 +405,9 @@ impl Browser {
                 eprintln!("onyx: saving tabs failed: {e}");
                 self.banner.setHidden(false);
             }
+            Event::Notice(message) => eprintln!("onyx: {message}"),
+            // step 4 app session: rebuild the tab's view in its new store; open a new tab.
+            Event::StoreChanged { .. } | Event::LastTabClosed(_) => {}
         }
     }
 

@@ -13,8 +13,9 @@ use objc2_foundation::{
     ns_string,
 };
 use objc2_web_kit::{
-    WKNavigation, WKNavigationDelegate, WKScriptMessage, WKScriptMessageHandler,
-    WKUserContentController, WKWebView,
+    WKNavigation, WKNavigationAction, WKNavigationDelegate, WKScriptMessage,
+    WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
 };
 use onyx_engine::PageEvent;
 
@@ -83,6 +84,27 @@ define_class!(
             if let Some(event) = script_event(&text.to_string()) {
                 self.emit(event);
             }
+        }
+    }
+
+    // SAFETY: the method signature matches the WKUIDelegate protocol.
+    unsafe impl WKUIDelegate for NavigationDelegate {
+        /// Links with `target=_blank` and `window.open`. The host opens the tab, so no web view
+        /// is returned and WebKit drops the request.
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn create_web_view(
+            &self,
+            _web_view: &WKWebView,
+            _configuration: &WKWebViewConfiguration,
+            action: &WKNavigationAction,
+            _features: &WKWindowFeatures,
+        ) -> *mut WKWebView {
+            // SAFETY: property getters on a live navigation action, on the main thread.
+            let url = unsafe { action.request().URL() }.and_then(|u| to_url(&u));
+            if let Some(url) = url {
+                self.emit(PageEvent::OpenRequested { url });
+            }
+            std::ptr::null_mut()
         }
     }
 

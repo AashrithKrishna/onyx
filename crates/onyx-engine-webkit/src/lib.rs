@@ -6,6 +6,8 @@ pub mod image;
 pub mod memory;
 pub mod private;
 mod script;
+mod stores;
 mod view;
 
+pub use stores::{DataStores, StoreChoice};
 pub use view::{InactivePolicy, Media, WebKitPage};

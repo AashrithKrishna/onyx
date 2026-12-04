@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 onyx-core = { path = "../onyx-core" }
+serde = "1"
 serde_json = "1"
 url = "2"
 uuid = { version = "1", features = ["v4"] }

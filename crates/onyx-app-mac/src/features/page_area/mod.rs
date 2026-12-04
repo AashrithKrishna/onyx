@@ -328,6 +328,7 @@ impl Browser {
                 }
             }
             PageEvent::CanGoBackChanged(_) | PageEvent::CanGoForwardChanged(_) => {}
+            PageEvent::OpenRequested { url } => self.open_tab(url),
         }
     }
 }
