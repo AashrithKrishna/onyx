@@ -108,7 +108,7 @@ crates/onyx-tweaks/
 
 ### Task 6: TweakSet (`tweakset.rs`)
 
-**Interfaces:** `Injection { id: String, kind: Kind {Script, Style}, world: World {Page, Isolated(&'static str)}, time: Time {DocumentStart, DocumentEnd}, main_frame_only, source }`, `TweakSettings { youtube, sponsorblock_enabled, reddit_sort_hot, facebook_hide_reels, facebook_hide_suggested, media_download_sites, boosts }` (Default; serde), `TweakSet { injections, redirect: Option<Url>, zap_lines }`, `tweaks_for(&Url, &TweakSettings, private: bool) -> TweakSet`.
+**Interfaces:** `Injection { id: String, kind: Kind {Script, Style}, world: World {Page, Isolated(&'static str)}, time: Time {DocumentStart, DocumentEnd}, main_frame_only, source }`, `TweakSettings { youtube, sponsorblock_enabled, reddit_sort_hot, facebook_hide_reels, facebook_hide_suggested, media_download_sites, boosts }` (Default; serde), `TweakSet { injections, redirect: Option<Url> }` (zap lines come from `boost::zap_filter_lines`), `tweaks_for(&Url, &TweakSettings, private: bool) -> TweakSet`.
 
 - [ ] **Step 1:** Failing tests: `youtube_page_gets_youtube_and_sponsorblock_not_reddit`; `sponsorblock_off_means_no_injection`; `reddit_page_gets_script_and_redirect`; `unrelated_site_gets_only_matching_boost_style`; `boost_script_only_when_enabled_in_own_world_at_end`; `private_window_skips_anonymous_disabled_boost`; `ids_are_unique_and_stable`; `non_http_url_gets_nothing`.
 - [ ] **Step 2-4:** PASS plus fmt, clippy `-D warnings`, Windows check. **Step 5:** Commit `feat(tweaks): TweakSet`.
