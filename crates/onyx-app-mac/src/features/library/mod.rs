@@ -12,6 +12,7 @@
 //! TODO(step 4): when private windows get their own controller in the app, never pass it here.
 
 mod archive;
+mod boosts;
 mod history;
 mod spaces;
 mod style;
@@ -389,6 +390,7 @@ impl Panel {
                 LibraryTab::Spaces => spaces.view.clone(),
                 LibraryTab::History => history.view.clone(),
                 LibraryTab::Archive => archive.view.clone(),
+                LibraryTab::Boosts => boosts::body(cx),
                 _ => archive::placeholder(cx, &target, tab),
             };
             body.addSubview(&view);
@@ -525,6 +527,7 @@ impl Panel {
             LibraryTab::Spaces => self.spaces.reload(&cx, &self.target, false),
             LibraryTab::History => self.history.reload(&cx),
             LibraryTab::Archive => self.archive.reload(&cx),
+            LibraryTab::Boosts => boosts::reload(&cx),
             _ => {}
         }
     }

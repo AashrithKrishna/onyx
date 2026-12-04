@@ -5,13 +5,21 @@
 //! `boosts` stays after `security` in `features!`). A main-frame navigation installs the user
 //! scripts for its URL before it commits.
 
+pub mod editor;
+pub mod editor_controls;
+pub mod fn_target;
 pub mod injector;
+pub mod picker;
+pub mod share_file;
+pub mod zap;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use objc2::rc::Retained;
+use objc2_app_kit::{NSEventModifierFlags, NSView};
 use onyx_engine::PageView;
 use onyx_engine_webkit::{TweakScripts, WebKitPage};
 use onyx_settings::Registry as Settings;
@@ -21,8 +29,17 @@ use onyx_tweaks::tweakset::TweakSettings;
 use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::features::Feature;
+use crate::features::{Feature, MenuItem};
 use crate::features::window::{find, for_context, windows};
+
+/// The content world the picker and its message handler live in. Boost scripts run in another
+/// world with no handlers.
+pub const PICKER_WORLD: &str = "OnyxBoostPicker";
+/// The one message handler Boost code talks to the app through.
+pub const HANDLER: &str = "onyxTweaks";
+
+const NEW: &str = "boosts.new";
+const ZAP: &str = "boosts.zap";
 
 pub struct Boosts;
 
@@ -106,6 +123,13 @@ impl Feature for Boosts {
             t.retain(|id, _| windows().iter().any(|w| w.pages.borrow().get(*id).is_some()));
             t.insert(tab, scripts.clone());
         });
+        let window = b.id;
+        page.install_message_handler(
+            HANDLER,
+            PICKER_WORLD,
+            Rc::new(move |host| picker::host_ok(window, tab, host)),
+            Rc::new(move |body| picker::on_message(window, tab, &body)),
+        );
         page.set_host(Rc::new(injector::TweakHost {
             inner: page.current_host(),
             scripts,
@@ -114,10 +138,44 @@ impl Feature for Boosts {
         }));
     }
 
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        let item = |title: &str, key: &str, mods: NSEventModifierFlags, action| MenuItem {
+            menu: "Navigate",
+            title: title.into(),
+            key: key.into(),
+            modifiers: mods,
+            action,
+        };
+        vec![
+            item(
+                "New Boost for this site",
+                "b",
+                NSEventModifierFlags::Command | NSEventModifierFlags::Option,
+                NEW,
+            ),
+            item("Zap elements", "", NSEventModifierFlags::empty(), ZAP),
+        ]
+    }
+
+    fn overlays(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
+        for_context(cx)
+            .map(|b| vec![picker::bar_view(b.id, cx.mtm)])
+            .unwrap_or_default()
+    }
+
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
-        if injector::is_tweak_change(action) {
-            reinject(cx);
+        match action {
+            NEW => editor::new_for_page(cx),
+            ZAP => {
+                // Zap needs a Boost to hold the zaps: open the editor on the page's, then pick.
+                editor::new_for_page(cx);
+                if let (Some(b), Some(ed)) = (for_context(cx), editor::current()) {
+                    picker::start(b.id, ed.boost(), zap::Kind::Zap);
+                }
+            }
+            a if injector::is_tweak_change(a) => reinject(cx),
+            _ => return false,
         }
-        false
+        true
     }
 }
