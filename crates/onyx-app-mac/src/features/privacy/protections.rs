@@ -18,6 +18,17 @@ pub const WARN_TITLE: &str = "This page isn't encrypted.";
 pub const WARN_DETAIL: &str = "Anything you send or read on it can be seen by others on the network. Continue?";
 pub const WARN_BUTTONS: [&str; 2] = ["Go back", "Continue"];
 
+pub const FALLBACK_TITLE: &str = "This site doesn't support a secure connection.";
+pub const FALLBACK_BUTTONS: [&str; 2] = ["Go back", "Continue over http"];
+
+/// What the interstitial says after the https try for `host` failed.
+pub fn fallback_detail(host: &str) -> String {
+    format!(
+        "Onyx tried a secure connection to {host} first and it didn't load. If you continue, \
+         anything you send or read on it can be seen by others on the network."
+    )
+}
+
 pub type Shared = Rc<RefCell<HttpsFirst>>;
 
 pub struct HttpsHost {
@@ -107,11 +118,10 @@ impl PageHost for HttpsHost {
     }
 }
 
-/// An upgraded load failed: retries the original http URL once, through `load`. True when it
-/// did (the failure is not the user's to see yet).
-pub fn fallback_on_failure(state: &Shared, failed: &Url, load: &mut dyn FnMut(&Url)) -> bool {
-    let retry = state.borrow_mut().take_fallback(failed);
-    retry.map(|url| load(&url)).is_some()
+/// An upgraded load failed: the original http URL, once, for the interstitial that asks the
+/// person whether to continue over plain http. `None` when we did not upgrade it.
+pub fn failed_upgrade(state: &Shared, failed: &Url) -> Option<Url> {
+    state.borrow_mut().take_fallback(failed)
 }
 
 #[cfg(test)]
@@ -168,34 +178,37 @@ mod tests {
     }
 
     #[test]
-    fn plain_http_links_are_upgraded_but_typed_ones_are_not() {
+    fn plain_http_links_and_typed_addresses_are_upgraded() {
         let (h, _) = host(None, false);
-        assert_eq!(
-            h.decide_navigation(&req("http://example.com/a", NavKind::LinkClicked, true)),
-            NavDecision::Load(u("https://example.com/a"))
-        );
-        assert_eq!(h.decide_navigation(&req("http://example.com/a", NavKind::Other, true)), NavDecision::Allow);
+        for kind in [NavKind::LinkClicked, NavKind::Other] {
+            assert_eq!(
+                h.decide_navigation(&req("http://example.com/a", kind, true)),
+                NavDecision::Load(u("https://example.com/a"))
+            );
+        }
     }
 
     #[test]
-    fn typed_http_warns_when_enabled() {
+    fn http_warns_after_a_failed_upgrade_when_enabled() {
         let (h, warned) = host(None, true);
+        let NavDecision::Load(https) = h.decide_navigation(&req("http://example.com/", NavKind::Other, true)) else {
+            panic!()
+        };
+        assert_eq!(warned.get(), 0);
+        failed_upgrade(&h.state, &https);
         assert_eq!(h.decide_navigation(&req("http://example.com/", NavKind::Other, true)), NavDecision::Cancel);
         assert_eq!(warned.get(), 1);
     }
 
     #[test]
-    fn upgrade_failure_retries_http_once() {
+    fn upgrade_failure_offers_http_once_and_the_choice_is_not_upgraded_again() {
         let (h, _) = host(None, false);
-        let NavDecision::Load(https) = h.decide_navigation(&req("http://example.com/", NavKind::LinkClicked, true)) else {
+        let NavDecision::Load(https) = h.decide_navigation(&req("http://example.com/", NavKind::Other, true)) else {
             panic!()
         };
-        let loads = RefCell::new(Vec::new());
-        for _ in 0..2 {
-            fallback_on_failure(&h.state, &https, &mut |u| loads.borrow_mut().push(u.to_string()));
-        }
-        assert_eq!(*loads.borrow(), ["http://example.com/"]);
-        // And the retry itself is not upgraded again.
+        assert_eq!(failed_upgrade(&h.state, &https), Some(u("http://example.com/")));
+        assert_eq!(failed_upgrade(&h.state, &https), None);
+        // Continuing over http is not upgraded again.
         assert_eq!(h.decide_navigation(&req("http://example.com/", NavKind::Other, true)), NavDecision::Allow);
     }
 
