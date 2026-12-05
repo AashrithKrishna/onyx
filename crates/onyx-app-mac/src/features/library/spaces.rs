@@ -294,7 +294,9 @@ fn column_view(
     header.setContentTintColor(Some(&ink(1.0)));
     // The space's own icon, as the sidebar header draws it (a coloured dot when it has none).
     let dir = crate::features::spaces::icons::icons_dir(&crate::data_dir());
-    header.setImage(Some(&crate::features::spaces::icons::image(&look.icon, 16.0, &dir, false)));
+    // The default dot sits on a tile in its colour, so it reads on the column's dark fill.
+    let tile = matches!(look.icon.glyph, onyx_core::icon::Glyph::Dot);
+    header.setImage(Some(&crate::features::spaces::icons::image(&look.icon, 16.0, &dir, tile)));
     header.setImagePosition(NSCellImagePosition::ImageLeading);
     header.setImageHugsTitle(true);
     header.setAccessibilityLabel(Some(&NSString::from_str(&format!("Switch to {}", look.name))));

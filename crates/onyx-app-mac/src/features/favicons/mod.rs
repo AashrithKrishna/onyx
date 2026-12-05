@@ -162,10 +162,15 @@ pub fn monogram(url: &Url, side: f64) -> Retained<NSImage> {
         .unwrap_or("")
         .trim_start_matches("www.")
         .to_owned();
-    let letter = host
-        .chars()
-        .find(|c| c.is_alphanumeric())
-        .map_or("?".to_owned(), |c| c.to_uppercase().to_string());
+    // An address of numbers has no letter worth showing: a hash sign stands for "this machine
+    // or network".
+    let letter = if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
+        "#".to_owned()
+    } else {
+        host.chars()
+            .find(|c| c.is_alphanumeric())
+            .map_or("?".to_owned(), |c| c.to_uppercase().to_string())
+    };
     let hash = host
         .bytes()
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
