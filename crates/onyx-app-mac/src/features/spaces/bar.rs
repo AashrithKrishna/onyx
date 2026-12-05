@@ -274,8 +274,47 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
     let tree = c.tree();
     let space = c.current_space();
     let dir = icons_dir();
-    clear(parts.bottom);
     let spaces = tree.ordered_spaces();
+    // The same spaces as last time (a switch only moves the highlight): keep the buttons and
+    // change which one is lit, rather than building them all again (9 ms of a swipe's switch).
+    let key = format!(
+        "{private}|{}",
+        spaces
+            .iter()
+            // (The profile is in it too: each button's menu is built from it.)
+            .map(|s| format!("{}={}={}={:?}", s.id, s.name, s.icon, tree.store_of(s.id)))
+            .collect::<Vec<_>>().join("|")
+    );
+    let reuse = BOTTOM.with(|b| {
+        b.borrow().as_ref().is_some_and(|(k, entries)| {
+            *k == key
+                && parts.bottom.views().count() > 0
+                // SAFETY: a getter on the main thread.
+                && entries.iter().all(|e| unsafe { e.chip.superview() }.is_some())
+        })
+    });
+    if reuse {
+        BOTTOM.with(|b| {
+            let b = b.borrow();
+            let Some((_, entries)) = b.as_ref() else { return };
+            for (i, e) in entries.iter().enumerate() {
+                let on = e.id == space;
+                let fill = if on { color(Tone::Glass2) } else { NSColor::clearColor() };
+                e.chip.setFillColor(&fill);
+                e.button.setContentTintColor(Some(&color(if on { Tone::Ink } else { Tone::Ink2 })));
+                e.button.setAccessibilityLabel(Some(&NSString::from_str(&space_label(&e.name, i, entries.len(), on))));
+            }
+        });
+        let at = spaces.iter().position(|s| s.id == space).map_or(0, |i| i + 1);
+        DispatchQueue::main().exec_async(move || {
+            if let Some(b) = browser() {
+                scroll_into_view(&b.sidebar.bottom_row(), at);
+            }
+        });
+        return;
+    }
+    clear(parts.bottom);
+    let mut built: Vec<BottomEntry> = Vec::new();
     let bar_button = |name: &str, cmd: &str, label: &str| {
         let b = command_button(mtm, &symbol(name, label), cmd, label);
         b.setContentTintColor(Some(&color(Tone::Ink2)));
@@ -309,6 +348,7 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
                 a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
             }
             strip.addView_inGravity(&drop, NSStackViewGravity::Leading);
+            built.push(BottomEntry { id: s.id, name: s.name.clone(), chip, button: b });
         }
         strip.addView_inGravity(&bar_button("chevron.right", "next", "Next space"), NSStackViewGravity::Leading);
         let scroll = NSScrollView::new(mtm);
@@ -348,6 +388,20 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
     if !private {
         parts.bottom.addView_inGravity(&bar_button("plus", "new-space", "New space"), NSStackViewGravity::Trailing);
     }
+    BOTTOM.with(|b| *b.borrow_mut() = Some((key, built)));
+}
+
+/// One space's button in the bottom bar, kept to move the highlight without a rebuild.
+struct BottomEntry {
+    id: Uuid,
+    name: String,
+    chip: Retained<objc2_app_kit::NSBox>,
+    button: Retained<NSButton>,
+}
+
+thread_local! {
+    /// What the bottom bar was last built from, and its space buttons.
+    static BOTTOM: RefCell<Option<(String, Vec<BottomEntry>)>> = const { RefCell::new(None) };
 }
 
 fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, favicons: &Favicons) -> Retained<NSView> {
