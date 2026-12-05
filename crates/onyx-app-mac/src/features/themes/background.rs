@@ -107,6 +107,36 @@ pub fn blur_radius(blur: f64, width: u32) -> usize {
     (blur.clamp(0.0, BLUR_MAX) / BLUR_MAX * 0.06 * f64::from(width)).round() as usize
 }
 
+/// Deletes the stored images no theme names (`referenced`) that were last written more than
+/// `min_age` ago (a just-chosen image is not yet in any theme). Returns how many went.
+pub fn prune(
+    data_dir: &Path,
+    referenced: &std::collections::HashSet<String>,
+    min_age: std::time::Duration,
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(data_dir.join(DIR)) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if referenced.contains(&name) || !onyx_core::theme::overrides::safe_file_name(&name) {
+            continue;
+        }
+        let old_enough = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age >= min_age);
+        if old_enough && std::fs::remove_file(e.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 /// What the backdrop draws.
 #[derive(Clone)]
 pub struct Paint {
@@ -218,6 +248,23 @@ mod tests {
         assert!(store(dir.path(), &png(5000, 10)).is_err());
         assert!(store(dir.path(), b"hello").is_err());
         assert!(path(dir.path(), "../x.png").is_none());
+    }
+
+    #[test]
+    fn prune_keeps_what_is_named_and_what_is_new() {
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let keep = store(dir.path(), &png(10, 10)).unwrap();
+        let drop = store(dir.path(), &png(11, 10)).unwrap();
+        std::fs::write(dir.path().join(DIR).join("notes.txt"), "x").unwrap();
+        let named: std::collections::HashSet<String> = [keep.clone()].into();
+        // Both are fresh: a long grace keeps them.
+        assert_eq!(prune(dir.path(), &named, Duration::from_secs(60)), 0);
+        assert_eq!(prune(dir.path(), &named, Duration::ZERO), 1);
+        assert!(read(dir.path(), &keep).is_some());
+        assert!(read(dir.path(), &drop).is_none());
+        // A file that is not a stored image is left alone.
+        assert!(dir.path().join(DIR).join("notes.txt").exists());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use objc2_app_kit::{
 use onyx_core::theme::schedule::{Mode, Schedule};
 use onyx_core::theme::{Rgb, SpaceTheme};
 
-use super::steps::{b, cx, ctl, space};
+use super::steps::{b, cx, ctl, got, space};
 use super::*;
 use crate::features::themes::{advanced, background, dev, preview, schedule};
 use crate::features::window::theme_look::look;
@@ -86,6 +86,14 @@ fn outline_rows(root: &NSView) -> Vec<f64> {
     let mut out = Vec::new();
     walk(root, &mut out);
     out
+}
+
+/// Some PNG bytes unlike any stored image (the preview, once more with a new pixel size).
+fn preview_png_bytes(a: &advanced::Adv) -> Result<Vec<u8>, String> {
+    let mut b = a.preview_png().ok_or("no preview png")?;
+    // Trailing bytes change the name without changing what the image is.
+    b.extend_from_slice(b"stray");
+    Ok(b)
 }
 
 fn png_ok(bytes: &[u8]) -> bool {
@@ -263,6 +271,18 @@ pub fn steps() -> Vec<Step> {
                 )
             })
         }),
+        step(f, "the New tab button is the new row height too", 100, || {
+            let want = look().row_height;
+            let root = b().sidebar.view();
+            root.layoutSubtreeIfNeeded();
+            let button = ui::controls(&root).into_iter().find(|(l, _)| l == "New tab").map(|(_, c)| c);
+            let h = button.map(|c| c.frame().size.height);
+            expect(
+                h.is_some_and(|h| (h - want).abs() < 0.6),
+                format!("New tab is {h:?} pt, the row height is {want}"),
+                format!("New tab is {h:?} pt, the row height is {want}"),
+            )
+        }),
         step(f, "sidebar rows are the new height", 400, || {
             let want = look().row_height;
             let heights = outline_rows(&b().sidebar.view());
@@ -287,6 +307,21 @@ pub fn steps() -> Vec<Step> {
                     ui_font.family() == Some(picked.as_str()) && theme().overrides.font.as_deref() == Some(picked.as_str()),
                     format!("interface font is {picked}"),
                     format!("picked {picked}, settings {ui_font:?}"),
+                )
+            })
+        }),
+        step(f, "the command bar and the toast take the new interface font", 100, || {
+            run(|| {
+                let picked = crate::context::Typography.settings().ui;
+                let family = picked.family().ok_or("no interface font set")?.to_owned();
+                let (field, row) = crate::features::command_bar::test_bar_fonts().ok_or("no bar")?;
+                b().toast("Font check");
+                let toast = b().toast.font().and_then(|f| f.familyName()).map(|n| n.to_string()).unwrap_or_default();
+                b().toast.setHidden(true);
+                check(
+                    field == family && row == family && toast == family,
+                    format!("field, rows and toast are {family}"),
+                    format!("wanted {family}; field {field}, rows {row}, toast {toast}"),
                 )
             })
         }),
@@ -340,19 +375,41 @@ pub fn steps() -> Vec<Step> {
                 check(png_ok(&png), "pictures written", "preview png is empty")
             })
         }),
-        step(f, "theme folder: a valid save applies live, a broken one shows line and column", 100, || {
+        step(f, "Edit as text asks to open theme.json (recorded, nothing opens) and the file is valid", 100, || {
             run(|| {
                 let a = adv().ok_or("no editor")?;
-                let c = cx();
-                let sp = a.space;
-                let folder = dev::write_dev_folder(&c.data_dir, sp, "Test", &theme()).map_err(|e| e.to_string())?;
-                dev::watch(&folder, move || advanced::test_reload(sp));
+                a.edit_as_text();
+                let (action, path) = dev::recorded().last().cloned().ok_or("nothing was requested")?;
+                let valid = dev::read_dev_folder(&cx().data_dir, a.space).is_ok();
+                check(
+                    action == "open" && path.ends_with("theme.json") && path.is_file() && valid && dev::is_watching(),
+                    format!("asked to open {} (exists, valid, watched)", path.display()),
+                    format!("{action} {} valid={valid}", path.display()),
+                )
+            })
+        }),
+        step(f, "Reveal theme file asks Finder to select the same file (recorded)", 100, || {
+            run(|| {
+                let a = adv().ok_or("no editor")?;
+                a.reveal();
+                let (action, path) = dev::recorded().last().cloned().ok_or("nothing was requested")?;
+                let open = dev::recorded().iter().rev().find(|r| r.0 == "open").map(|r| r.1.clone());
+                check(
+                    action == "reveal" && path.is_file() && Some(path.clone()) == open,
+                    format!("asked Finder to select {}", path.display()),
+                    format!("{action} {} (open was {open:?})", path.display()),
+                )
+            })
+        }),
+        step(f, "the user's editor saves a valid theme.json", 100, || {
+            run(|| {
+                let a = adv().ok_or("no editor")?;
+                let file = dev::recorded().last().map(|r| r.1.clone()).ok_or("no file")?;
                 let mut json: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(folder.join("theme.json")).map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?;
+                    serde_json::from_slice(&std::fs::read(&file).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                 json["accent"] = "#112233".into();
-                std::fs::write(folder.join("theme.json"), serde_json::to_vec_pretty(&json).unwrap_or_default())
-                    .map_err(|e| e.to_string())?;
+                std::fs::write(&file, serde_json::to_vec_pretty(&json).unwrap_or_default()).map_err(|e| e.to_string())?;
+                let _ = a;
                 pass_msg("saved a valid theme.json")
             })
         }),
@@ -461,6 +518,31 @@ pub fn steps() -> Vec<Step> {
                 )
             })
         }),
+        step(f, "unused background images are cleaned out, used ones stay", 100, || {
+            run(|| {
+                let a = adv().ok_or("no editor")?;
+                let c = cx();
+                let used = theme().overrides.background.map(|b| b.image).ok_or("no background")?;
+                let stray = background::store(&c.data_dir, &preview_png_bytes(&a)?)?;
+                let before = background::read(&c.data_dir, &stray).is_some();
+                let removed = crate::features::themes::prune_images(&c, std::time::Duration::ZERO);
+                let gone = background::read(&c.data_dir, &stray).is_none();
+                let kept = background::read(&c.data_dir, &used).is_some();
+                with(|r| r.strs.insert("bg_used", used.clone()));
+                a.set(|t| {
+                    let mut n = t.clone();
+                    n.overrides.background = None;
+                    n
+                });
+                // The editor still holds the image through "Revert"; once it closes and the
+                // theme is saved without it, nothing names it.
+                check(
+                    before && gone && kept && removed >= 1,
+                    format!("{removed} unused image(s) removed, the one in use stayed"),
+                    format!("before={before} gone={gone} kept={kept} removed={removed}"),
+                )
+            })
+        }),
         step(f, "editor closes and the theme is stored on the space", 100, || {
             if let Some(a) = adv() {
                 a.window.close();
@@ -474,6 +556,18 @@ pub fn steps() -> Vec<Step> {
                 t.overrides.corner_radius.is_some() || t.overrides.font.is_some() || t.overrides.background.is_some(),
                 format!("stored overrides: {:?}", t.overrides),
                 "the overrides were not stored on the space",
+            )
+        }),
+        step(f, "an image the saved themes no longer name is cleaned out at the next prune", 100, || {
+            let c = cx();
+            let used = got("bg_used");
+            let before = background::read(&c.data_dir, &used).is_some();
+            let removed = crate::features::themes::prune_images(&c, std::time::Duration::ZERO);
+            let after = background::read(&c.data_dir, &used).is_some();
+            expect(
+                before && !after && removed >= 1,
+                format!("{used} removed once no theme named it"),
+                format!("before={before} after={after} removed={removed}"),
             )
         }),
         step(f, "schedule: system mode switches the space with the appearance", 100, || {
