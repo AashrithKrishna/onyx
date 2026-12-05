@@ -8,6 +8,7 @@ mod address;
 pub(crate) mod handoff;
 pub(crate) mod layout;
 pub(crate) mod look;
+pub(crate) mod sheet;
 pub(crate) mod theme_look;
 
 use std::cell::{Cell, RefCell};

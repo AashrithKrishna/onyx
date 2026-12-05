@@ -290,6 +290,11 @@ fn find_action(cx: &AppContext, action: &str) {
     }
 }
 
+/// Self-test hook: treat loopback as an ordinary site for HTTPS-first (see `HttpsFirst`).
+pub(crate) fn test_https_loopback(on: bool) {
+    https().borrow_mut().set_loopback_for_test(on);
+}
+
 fn https() -> Shared {
     HTTPS.with(|h| h.clone())
 }
@@ -346,7 +351,10 @@ fn http_sheet(window_id: u64, tab: Uuid, url: &Url, title: &str, detail: &str, b
         if let Some(host) = url.host_str() {
             https().borrow_mut().trust_http(host);
         }
-        if let Some(page) = b.pages.borrow().get(tab) {
+        // Not inside the `if let`: its borrow of the pages would last through `load`, whose
+        // events borrow them again.
+        let page = b.pages.borrow().get(tab);
+        if let Some(page) = page {
             page.load(&url);
         }
     });

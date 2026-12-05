@@ -17,7 +17,7 @@ use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua,
     NSBackingStoreType, NSButton, NSColor, NSColorSpace, NSColorWell, NSColorWellStyle,
-    NSControlSize, NSFont, NSFontManager, NSLayoutAttribute, NSModalResponseOK, NSOpenPanel,
+    NSControlSize, NSFont, NSFontManager, NSLayoutAttribute, NSOpenPanel,
     NSPopUpButton, NSSavePanel, NSScrollView, NSSegmentSwitchTracking, NSSegmentedControl,
     NSSlider, NSStackView, NSStackViewGravity, NSSwitch, NSTextAlignment, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
@@ -1142,12 +1142,12 @@ fn choose_image(mtm: MainThreadMarker) {
     let types: Vec<_> = ["png", "jpg", "jpeg", "heic"].iter().map(|s| NSString::from_str(s)).collect();
     #[allow(deprecated)]
     panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
-    if panel.runModal() != NSModalResponseOK {
-        return;
-    }
-    let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
-    let Some(a) = current() else { return };
-    a.use_image(std::path::Path::new(&path.to_string()));
+    let shown = panel.clone();
+    crate::features::window::sheet::panel(&panel, mtm, move |chosen| {
+        let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else { return };
+        let Some(a) = current() else { return };
+        a.use_image(std::path::Path::new(&path.to_string()));
+    });
 }
 
 // MARK: - Behaviour
@@ -1537,16 +1537,16 @@ impl Adv {
         let panel = NSSavePanel::savePanel(mtm);
         panel.setNameFieldStringValue(&NSString::from_str(&format!("{}.onyxtheme", self.name)));
         panel.setMessage(Some(&NSString::from_str("Export this theme as an onyxtheme file")));
-        if panel.runModal() != NSModalResponseOK {
-            return;
-        }
-        let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
-        let theme = self.theme.borrow().clone();
-        let pkg = dev::package_of(&cx.data_dir, &self.name, &theme, self.preview.png());
-        match onyx_core::theme::package::write_zip(&pkg).and_then(|z| std::fs::write(path.to_string(), z)) {
-            Ok(()) => self.set_status("Exported."),
-            Err(e) => self.set_errors(&format!("Onyx couldn't export the theme: {e}")),
-        }
+        let (this, shown) = (self.clone(), panel.clone());
+        crate::features::window::sheet::panel(&panel, mtm, move |chosen| {
+            let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else { return };
+            let theme = this.theme.borrow().clone();
+            let pkg = dev::package_of(&cx.data_dir, &this.name, &theme, this.preview.png());
+            match onyx_core::theme::package::write_zip(&pkg).and_then(|z| std::fs::write(path.to_string(), z)) {
+                Ok(()) => this.set_status("Exported."),
+                Err(e) => this.set_errors(&format!("Onyx couldn't export the theme: {e}")),
+            }
+        });
     }
 
     fn import(self: &Rc<Self>, mtm: MainThreadMarker) {
@@ -1555,11 +1555,11 @@ impl Adv {
         panel.setCanChooseFiles(true);
         panel.setAllowsMultipleSelection(false);
         panel.setMessage(Some(&NSString::from_str("Choose an onyxtheme file or folder, or an older .theme file")));
-        if panel.runModal() != NSModalResponseOK {
-            return;
-        }
-        let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
-        self.import_path(std::path::Path::new(&path.to_string()));
+        let (this, shown) = (self.clone(), panel.clone());
+        crate::features::window::sheet::panel(&panel, mtm, move |chosen| {
+            let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else { return };
+            this.import_path(std::path::Path::new(&path.to_string()));
+        });
     }
 
     /// Applies the theme in `path`, or shows what is wrong with it.

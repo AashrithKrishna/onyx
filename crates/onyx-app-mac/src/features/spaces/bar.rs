@@ -17,7 +17,7 @@ use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_se
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityCustomAction, NSAlert, NSAlertFirstButtonReturn,
     NSButton, NSColor, NSDragOperation, NSDraggingInfo, NSFont, NSImage, NSImageScaling,
-    NSLayoutAttribute, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSStackView,
+    NSLayoutAttribute, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSScrollView, NSStackView,
     NSStackViewDistribution, NSStackViewGravity, NSTextField, NSUserInterfaceItemIdentification,
     NSUserInterfaceLayoutOrientation, NSView, NSWorkspace,
 };
@@ -256,6 +256,17 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
 
 }
 
+/// Scrolls the spaces strip in `row` (the bottom bar) so its `index`th item is visible.
+pub(crate) fn scroll_into_view(row: &NSStackView, index: usize) {
+    for v in row.arrangedSubviews().iter() {
+        let Some(scroll) = v.downcast_ref::<NSScrollView>() else { continue };
+        let Some(strip) = scroll.documentView() else { continue };
+        if let Some(item) = strip.subviews().iter().nth(index) {
+            item.scrollRectToVisible(item.bounds());
+        }
+    }
+}
+
 /// The bottom bar of [`render`] alone: previous, the spaces, next; then downloads and new
 /// space on the right. A space switch redraws it in a turn after the rest.
 pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
@@ -274,7 +285,14 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
         b
     };
     if !private && spaces.len() > 1 {
-        parts.bottom.addView_inGravity(&bar_button("chevron.left", "prev", "Previous space"), NSStackViewGravity::Leading);
+        // Previous, the spaces and next sit in a strip that scrolls sideways when they do not
+        // fit, so the bar never clips and never widens the sidebar; downloads and new space
+        // stay in view beside it.
+        let strip = NSStackView::new(mtm);
+        strip.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        strip.setSpacing(2.0);
+        strip.setTranslatesAutoresizingMaskIntoConstraints(false);
+        strip.addView_inGravity(&bar_button("chevron.left", "prev", "Previous space"), NSStackViewGravity::Leading);
         for (i, s) in spaces.iter().enumerate() {
             let on = s.id == space;
             let image = icons::image(&s.icon_value(), 15.0, &dir, false);
@@ -290,9 +308,41 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
             for a in [drop.widthAnchor(), drop.heightAnchor()] {
                 a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
             }
-            parts.bottom.addView_inGravity(&drop, NSStackViewGravity::Leading);
+            strip.addView_inGravity(&drop, NSStackViewGravity::Leading);
         }
-        parts.bottom.addView_inGravity(&bar_button("chevron.right", "next", "Next space"), NSStackViewGravity::Leading);
+        strip.addView_inGravity(&bar_button("chevron.right", "next", "Next space"), NSStackViewGravity::Leading);
+        let scroll = NSScrollView::new(mtm);
+        scroll.setHasHorizontalScroller(false);
+        scroll.setHasVerticalScroller(false);
+        scroll.setDrawsBackground(false);
+        scroll.setAutomaticallyAdjustsContentInsets(false);
+        scroll.setDocumentView(Some(&strip));
+        scroll.setAccessibilityLabel(Some(ns_string!("Spaces")));
+        let clip = scroll.contentView();
+        strip.leadingAnchor().constraintEqualToAnchor(&clip.leadingAnchor()).setActive(true);
+        strip.topAnchor().constraintEqualToAnchor(&clip.topAnchor()).setActive(true);
+        strip.bottomAnchor().constraintEqualToAnchor(&clip.bottomAnchor()).setActive(true);
+        scroll.heightAnchor().constraintEqualToConstant(SPACE_BUTTON).setActive(true);
+        // Wants the strip's whole width, gives it up before anything else does.
+        let want = scroll.widthAnchor().constraintEqualToAnchor(&strip.widthAnchor());
+        want.setPriority(49.0);
+        want.setActive(true);
+        scroll.setContentCompressionResistancePriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        scroll.setContentHuggingPriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        parts.bottom.addView_inGravity(&scroll, NSStackViewGravity::Leading);
+        // The current space is always in view: scrolled to after the first layout.
+        let at = spaces.iter().position(|s| s.id == space).map_or(0, |i| i + 1);
+        DispatchQueue::main().exec_async(move || {
+            if let Some(b) = browser() {
+                scroll_into_view(&b.sidebar.bottom_row(), at);
+            }
+        });
     }
     parts.bottom.addView_inGravity(&bar_button("arrow.down.circle", "downloads", "Downloads"), NSStackViewGravity::Trailing);
     if !private {

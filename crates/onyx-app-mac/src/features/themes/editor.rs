@@ -14,8 +14,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSButton, NSColor, NSColorWell, NSColorWellStyle,
-    NSControlSize, NSLayoutAttribute, NSMenu, NSMenuItem, NSModalResponseOK, NSOpenPanel,
+    NSAccessibility, NSButton, NSColor, NSColorWell, NSColorWellStyle,
+    NSControlSize, NSLayoutAttribute, NSMenu, NSMenuItem, NSOpenPanel,
     NSPopUpButton, NSPopover, NSPopoverBehavior, NSPopoverDelegate, NSSavePanel,
     NSSegmentSwitchTracking, NSSegmentedControl, NSSlider, NSStackView, NSStackViewGravity,
     NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
@@ -980,9 +980,7 @@ impl Editor {
 }
 
 fn alert(mtm: MainThreadMarker, text: &str) {
-    let a = NSAlert::new(mtm);
-    a.setMessageText(&NSString::from_str(text));
-    a.runModal();
+    crate::features::window::sheet::notice(mtm, text, None);
 }
 
 fn export(mtm: MainThreadMarker, space: Uuid, theme: SpaceTheme) {
@@ -992,17 +990,17 @@ fn export(mtm: MainThreadMarker, space: Uuid, theme: SpaceTheme) {
     let panel = NSSavePanel::savePanel(mtm);
     panel.setNameFieldStringValue(&NSString::from_str(&format!("{name}.theme")));
     panel.setMessage(Some(&NSString::from_str("Save this space's theme as a file")));
-    if panel.runModal() != NSModalResponseOK {
-        return;
-    }
-    let Some(path) = panel.URL().and_then(|u| u.path()) else {
-        return;
-    };
-    let bytes = store::theme_file(&name, theme).to_bytes();
-    if let Err(err) = std::fs::write(path.to_string(), bytes) {
-        eprintln!("onyx: couldn't save the theme: {err}");
-        alert(mtm, "Onyx couldn't save the theme there.");
-    }
+    let shown = panel.clone();
+    crate::features::window::sheet::panel(&panel, mtm, move |chosen| {
+        let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else {
+            return;
+        };
+        let bytes = store::theme_file(&name, theme).to_bytes();
+        if let Err(err) = std::fs::write(path.to_string(), bytes) {
+            eprintln!("onyx: couldn't save the theme: {err}");
+            alert(mtm, "Onyx couldn't save the theme there.");
+        }
+    });
 }
 
 fn import(mtm: MainThreadMarker, space: Uuid) {
@@ -1010,13 +1008,13 @@ fn import(mtm: MainThreadMarker, space: Uuid) {
     panel.setAllowsMultipleSelection(false);
     panel.setMessage(Some(&NSString::from_str("Choose a .theme file or an .onyxtheme file")));
     panel.setCanChooseDirectories(true);
-    if panel.runModal() != NSModalResponseOK {
-        return;
-    }
-    let Some(path) = panel.URL().and_then(|u| u.path()) else {
-        return;
-    };
-    load_into(mtm, space, std::path::Path::new(&path.to_string()));
+    let shown = panel.clone();
+    crate::features::window::sheet::panel(&panel, mtm, move |chosen| {
+        let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else {
+            return;
+        };
+        load_into(mtm, space, std::path::Path::new(&path.to_string()));
+    });
 }
 
 /// Reads a theme file (`.onyxtheme` folder or zip, or an older `.theme`) onto `space`; an

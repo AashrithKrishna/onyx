@@ -624,10 +624,13 @@ impl Editor {
         let enabled = if !on {
             self.boost.borrow_mut().script_enabled = false;
             false
+        } else if self.gate.borrow().needs_warning() {
+            // A sheet on the editor: the switch follows the answer (`script_answered`).
+            self.ask_script_warning();
+            return;
         } else {
-            let accepted = self.gate.borrow().needs_warning().then(|| self.ask_script_warning());
             let b = &mut *self.boost.borrow_mut();
-            self.gate.borrow_mut().enable(b, accepted == Some(true))
+            self.gate.borrow_mut().enable(b, false)
         };
         self.w.script.setEditable(enabled);
         self.w.script_on.setState(if enabled { NSControlStateValueOn } else { NSControlStateValueOff });
@@ -636,14 +639,32 @@ impl Editor {
         }
     }
 
-    fn ask_script_warning(&self) -> bool {
+    /// The sheet's answer: enable the script only when it was accepted.
+    fn script_answered(&self, accepted: bool) {
+        let before = self.boost();
+        let enabled = {
+            let b = &mut *self.boost.borrow_mut();
+            self.gate.borrow_mut().enable(b, accepted)
+        };
+        self.w.script.setEditable(enabled);
+        self.w.script_on.setState(if enabled { NSControlStateValueOn } else { NSControlStateValueOff });
+        if self.boost() != before {
+            self.record(before);
+        }
+    }
+
+    fn ask_script_warning(&self) {
         let mtm = self.panel.mtm();
         let alert = objc2_app_kit::NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str("Turn on this script?"));
         alert.setInformativeText(&NSString::from_str(SCRIPT_WARNING));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
         alert.addButtonWithTitle(&NSString::from_str("Turn on"));
-        alert.runModal() == objc2_app_kit::NSAlertSecondButtonReturn
+        crate::features::window::sheet::alert_on(&alert, &self.panel, |response| {
+            if let Some(e) = current() {
+                e.script_answered(response == objc2_app_kit::NSAlertSecondButtonReturn);
+            }
+        });
     }
 
     /// Puts the model's values back in the controls (after undo, shuffle, reset).

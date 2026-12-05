@@ -53,7 +53,11 @@ pub fn run(cx: &AppContext) {
         .collect();
     let moves = tidy::plan(&dir, &candidates, &|p| p.symlink_metadata().is_ok());
     if moves.is_empty() {
-        alert(cx, "Nothing to tidy", "Your downloads from Onyx are already in order.", &["OK"]).runModal();
+        crate::features::window::sheet::alert(
+            &alert(cx, "Nothing to tidy", "Your downloads from Onyx are already in order.", &["OK"]),
+            cx.mtm,
+            |_| {},
+        );
         return;
     }
     let a = alert(
@@ -72,21 +76,30 @@ pub fn run(cx: &AppContext) {
     text.setString(&NSString::from_str(&body.join("\n")));
     text.setAccessibilityLabel(Some(&NSString::from_str("Changes to make")));
     a.setAccessoryView(Some(&text));
-    if a.runModal() != NSAlertFirstButtonReturn {
-        return;
-    }
-    let done = tidy::apply(&moves);
-    record(&done, false);
-    let n = done.len();
-    let u = alert(
-        cx,
-        &format!("Moved {n} {}", if n == 1 { "file" } else { "files" }),
-        "Undo puts them back where they were.",
-        &["Done", "Undo"],
-    );
-    if u.runModal() != NSAlertFirstButtonReturn {
-        record(&tidy::undo(&done).iter().map(|m| Move { id: m.id, from: m.to.clone(), to: m.from.clone() }).collect::<Vec<_>>(), true);
-    }
+    let mtm = cx.mtm;
+    crate::features::window::sheet::alert(&a, mtm, move |response| {
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        let Some(cx) = crate::context::context() else { return };
+        let done = tidy::apply(&moves);
+        record(&done, false);
+        let n = done.len();
+        let u = alert(
+            &cx,
+            &format!("Moved {n} {}", if n == 1 { "file" } else { "files" }),
+            "Undo puts them back where they were.",
+            &["Done", "Undo"],
+        );
+        crate::features::window::sheet::alert(&u, mtm, move |response| {
+            if response != NSAlertFirstButtonReturn {
+                record(
+                    &tidy::undo(&done).iter().map(|m| Move { id: m.id, from: m.to.clone(), to: m.from.clone() }).collect::<Vec<_>>(),
+                    true,
+                );
+            }
+        });
+    });
 }
 
 #[cfg(test)]

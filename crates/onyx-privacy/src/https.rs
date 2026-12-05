@@ -21,6 +21,9 @@ pub struct HttpsFirst {
     trusted: HashSet<String>,
     /// Upgrades in flight: host to the http URL it came from.
     pending: HashMap<String, Url>,
+    /// Test hook: loopback addresses (and their ports) are upgraded like any site, so a local
+    /// server that speaks only http can stand in for one that refuses https.
+    loopback_for_test: bool,
 }
 
 fn exempt(url: &Url) -> bool {
@@ -46,7 +49,14 @@ impl HttpsFirst {
             failed: HashSet::new(),
             trusted: HashSet::new(),
             pending: HashMap::new(),
+            loopback_for_test: false,
         }
+    }
+
+    /// Test hook: see the field. Also forgets the session's failures and trusts.
+    pub fn set_loopback_for_test(&mut self, on: bool) {
+        self.loopback_for_test = on;
+        self.reset_session();
     }
 
     pub fn set_options(&mut self, enabled: bool, warn_http: bool) {
@@ -57,12 +67,15 @@ impl HttpsFirst {
     /// What to do with a navigation to `url`. `now` is unused today (kept for a future expiry
     /// of the per-session failure list).
     pub fn decide(&mut self, url: &Url, _user_typed_scheme: bool, _now: f64) -> Decision {
-        if url.scheme() != "http" || exempt(url) {
+        let loopback =
+            self.loopback_for_test && matches!(url.host(), Some(Host::Ipv4(a)) if a.is_loopback());
+        if url.scheme() != "http" || (exempt(url) && !loopback) {
             return Decision::Keep;
         }
         let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
         // Only the default port is upgraded: another port has no known https twin.
-        let upgradable = self.enabled && url.port().is_none() && !self.failed.contains(&host);
+        let upgradable =
+            self.enabled && (url.port().is_none() || loopback) && !self.failed.contains(&host);
         if upgradable {
             let mut https = url.clone();
             if https.set_scheme("https").is_ok() {
@@ -183,6 +196,22 @@ mod tests {
         };
         h.upgrade_ok("example.com");
         assert_eq!(h.take_fallback(&https), None);
+    }
+
+    #[test]
+    fn loopback_test_hook_upgrades_a_local_server_and_keeps_its_port() {
+        let mut h = HttpsFirst::new(true, false);
+        let url = u("http://127.0.0.1:8080/p");
+        assert_eq!(h.decide(&url, true, 0.0), Decision::Keep);
+        h.set_loopback_for_test(true);
+        let Decision::Upgrade(https) = h.decide(&url, true, 0.0) else {
+            panic!()
+        };
+        assert_eq!(https, u("https://127.0.0.1:8080/p"));
+        assert_eq!(h.take_fallback(&https), Some(url.clone()));
+        assert_eq!(h.decide(&url, true, 0.0), Decision::Keep);
+        h.set_loopback_for_test(false);
+        assert_eq!(h.decide(&url, true, 0.0), Decision::Keep);
     }
 
     #[test]

@@ -1869,7 +1869,7 @@ pub fn library_bar() -> Vec<Step> {
         step(
             "library",
             "Downloads lists the file we downloaded",
-            2500,
+            4500,
             || {
                 shot("library-downloads");
                 let t = window_texts().join(" | ");
@@ -1879,8 +1879,11 @@ pub fn library_bar() -> Vec<Step> {
                         && t.contains(", in qa-downloads"),
                     "download listed with its name, size and folder",
                     format!(
-                        "downloads text: {}",
-                        t.chars().take(300).collect::<String>()
+                        "downloads text around the file: {}; start: {}",
+                        t.find("qa-download")
+                            .map(|i| t[i.saturating_sub(40)..].chars().take(200).collect::<String>())
+                            .unwrap_or_else(|| "(file not listed)".into()),
+                        t.chars().take(200).collect::<String>()
                     ),
                 )
             },

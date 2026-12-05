@@ -336,16 +336,17 @@ impl History {
     }
 
     pub fn forget_site(&self, cx: &AppContext, host: &str) {
-        let asked = ask(
+        let host = host.to_owned();
+        ask(
             cx.mtm,
             &format!("Forget about {host}?"),
             "Every page from this site and its subdomains is removed from history and search. Open tabs stay open.",
             "Forget",
+            Box::new(move |history, cx| {
+                history.with_db(cx, |db| db.delete_host(&host));
+                history.reload(cx);
+            }),
         );
-        if asked {
-            self.with_db(cx, |db| db.delete_host(host));
-            self.reload(cx);
-        }
     }
 
     /// `index` counts the pull-down's items; 0 is its "Clear" title.
@@ -354,30 +355,39 @@ impl History {
         else {
             return;
         };
-        let asked = ask(
+        ask(
             cx.mtm,
             &alert_title(range),
             "Pages you visited in this time are removed from history and search. Open tabs stay open.",
             "Clear",
+            Box::new(move |history, cx| {
+                let (now, off) = (now(), utc_offset());
+                if let Some(Err(e)) = history.with_db(cx, |db| db.clear(range, now, off)) {
+                    eprintln!("onyx: clearing history failed: {e}");
+                }
+                history.reload(cx);
+            }),
         );
-        if asked {
-            let (now, off) = (now(), utc_offset());
-            if let Some(Err(e)) = self.with_db(cx, |db| db.clear(range, now, off)) {
-                eprintln!("onyx: clearing history failed: {e}");
-            }
-            self.reload(cx);
-        }
     }
 }
 
-/// A warning alert with `confirm` and "Cancel"; true when confirmed.
-fn ask(mtm: MainThreadMarker, title: &str, message: &str, confirm: &str) -> bool {
+/// A warning sheet with `confirm` and "Cancel"; `then` runs on the history list when confirmed.
+type Confirmed = Box<dyn FnOnce(&History, &AppContext)>;
+
+fn ask(mtm: MainThreadMarker, title: &str, message: &str, confirm: &str, then: Confirmed) {
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(message));
     alert.addButtonWithTitle(&NSString::from_str(confirm));
     alert.addButtonWithTitle(&NSString::from_str("Cancel"));
-    // NSAlertFirstButtonReturn.
-    alert.runModal() == 1000
+    crate::features::window::sheet::alert(&alert, mtm, move |response| {
+        // NSAlertFirstButtonReturn.
+        if response != 1000 {
+            return;
+        }
+        if let (Some(cx), Some(panel)) = (crate::context::context(), super::panel()) {
+            then(&panel.history, &cx);
+        }
+    });
 }

@@ -214,6 +214,12 @@ impl Card {
         for b in [&prev, &play, &next, &mute, &goto] {
             controls.addArrangedSubview(b);
         }
+        // In a narrow sidebar "Go to tab" drops out before the card widens the sidebar.
+        controls.setClippingResistancePriority_forOrientation(
+            250.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        controls.setVisibilityPriority_forView(500.0, &goto);
         let stack = NSStackView::new(mtm);
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         stack.setAlignment(NSLayoutAttribute::Leading);

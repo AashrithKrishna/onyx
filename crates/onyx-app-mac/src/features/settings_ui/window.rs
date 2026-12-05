@@ -1418,15 +1418,16 @@ fn choose_folder(key: &str) {
     panel.setAllowsMultipleSelection(false);
     panel.setPrompt(Some(&NSString::from_str("Choose")));
     panel.setMessage(Some(&NSString::from_str("Choose a folder")));
-    if panel.runModal() != objc2_app_kit::NSModalResponseOK {
-        return;
-    }
-    let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
-    if super::set(&cx, key, Value::from(path.to_string()))
-        && let Some(ui) = ui()
-    {
-        show_tab(ui.tab.get(), None);
-    }
+    let (shown, key) = (panel.clone(), key.to_owned());
+    crate::features::window::sheet::panel(&panel, cx.mtm, move |chosen| {
+        let Some(cx) = context() else { return };
+        let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else { return };
+        if super::set(&cx, &key, Value::from(path.to_string()))
+            && let Some(ui) = ui()
+        {
+            show_tab(ui.tab.get(), None);
+        }
+    });
 }
 
 fn value_text(e: &Entry, v: &Value) -> String {
@@ -1627,9 +1628,7 @@ fn control_changed(key: &str, sender: &NSControl) {
         }
     };
     if let Err(msg) = model::validate(key, &value) {
-        let a = objc2_app_kit::NSAlert::new(cx.mtm);
-        a.setMessageText(&NSString::from_str(msg));
-        a.runModal();
+        crate::features::window::sheet::notice(cx.mtm, msg, None);
         refresh_now();
         return;
     }

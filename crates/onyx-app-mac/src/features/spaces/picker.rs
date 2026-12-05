@@ -9,7 +9,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSButton, NSColor, NSColorSpace, NSColorWell,
-    NSColorWellStyle, NSFont, NSLayoutAttribute, NSModalResponseOK, NSOpenPanel, NSPopover,
+    NSColorWellStyle, NSFont, NSLayoutAttribute, NSOpenPanel, NSPopover,
     NSPopoverBehavior, NSScrollView, NSSearchField, NSSegmentSwitchTracking,
     NSSegmentedControl, NSStackView, NSStackViewGravity, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSViewController,
@@ -100,20 +100,20 @@ define_class!(
                 .collect();
             #[allow(deprecated, reason = "allowedContentTypes needs the UniformTypeIdentifiers crate")]
             panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&types)));
-            if panel.runModal() != NSModalResponseOK {
-                return;
-            }
-            let Some(path) = panel.URLs().firstObject().and_then(|u| u.path()) else {
-                return;
-            };
-            match icons::import_picture(std::path::Path::new(&path.to_string()), &self.ivars().icons_dir) {
-                Ok(id) => self.pick(Glyph::Image(id), true),
-                Err(e) => {
-                    if let Some(b) = crate::features::window::browser() {
-                        b.toast(&e);
+            let (shown, this) = (panel.clone(), objc2::Message::retain(self));
+            crate::features::window::sheet::panel(&panel, self.mtm(), move |chosen| {
+                let Some(path) = chosen.then(|| shown.URLs().firstObject().and_then(|u| u.path())).flatten() else {
+                    return;
+                };
+                match icons::import_picture(std::path::Path::new(&path.to_string()), &this.ivars().icons_dir) {
+                    Ok(id) => this.pick(Glyph::Image(id), true),
+                    Err(e) => {
+                        if let Some(b) = crate::features::window::browser() {
+                            b.toast(&e);
+                        }
                     }
                 }
-            }
+            });
         }
 
         #[unsafe(method(colourChanged:))]

@@ -161,14 +161,18 @@ fn delete(cx: &AppContext, id: Uuid) {
     a.setInformativeText(&NSString::from_str("This can't be undone. Share it as a file first to keep a copy."));
     a.addButtonWithTitle(&NSString::from_str("Delete"));
     a.addButtonWithTitle(&NSString::from_str("Cancel"));
-    if a.runModal() != NSAlertFirstButtonReturn {
-        return;
-    }
-    st.borrow_mut().remove(id);
-    if let Err(e) = st.borrow().save() {
-        eprintln!("onyx: couldn't save Boosts: {e}");
-    }
-    crate::features::settings_ui::broadcast(cx, "boosts.changed");
+    crate::features::window::sheet::alert(&a, cx.mtm, move |response| {
+        let Some(cx) = crate::context::context() else { return };
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        let st = boosts::store(&cx);
+        st.borrow_mut().remove(id);
+        if let Err(e) = st.borrow().save() {
+            eprintln!("onyx: couldn't save Boosts: {e}");
+        }
+        crate::features::settings_ui::broadcast(&cx, "boosts.changed");
+    });
 }
 
 #[cfg(test)]

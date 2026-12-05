@@ -155,12 +155,15 @@ fn delete(cx: &AppContext, id: Uuid, domain: &str) {
     a.setInformativeText(&NSString::from_str("Links to this site open in the current space again."));
     a.addButtonWithTitle(&NSString::from_str("Delete"));
     a.addButtonWithTitle(&NSString::from_str("Cancel"));
-    if a.runModal() != NSAlertFirstButtonReturn {
-        return;
-    }
-    let mut table = routing::load(&cx.data_dir);
-    routing::delete_rule(&mut table, id);
-    save(cx, &table);
+    crate::features::window::sheet::alert(&a, cx.mtm, move |response| {
+        let Some(cx) = crate::context::context() else { return };
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        let mut table = routing::load(&cx.data_dir);
+        routing::delete_rule(&mut table, id);
+        save(&cx, &table);
+    });
 }
 
 /// Asks for a site and a space, then adds the rule (or edits rule `id`).
@@ -196,24 +199,23 @@ fn edit_dialog(cx: &AppContext, id: Option<Uuid>) {
     stack.addArrangedSubview(&space);
     stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(300.0, 56.0)));
     a.setAccessoryView(Some(&stack));
-    if a.runModal() != NSAlertFirstButtonReturn {
-        return;
-    }
-    let target = usize::try_from(space.indexOfSelectedItem()).ok().and_then(|i| known.get(i)).map(|(s, _)| *s);
-    let (domain, Some(target)) = (site.stringValue().to_string(), target) else { return };
-    let ok = match id {
-        Some(id) => routing::edit_rule(&mut table, id, &domain, target),
-        None => routing::add_rule(&mut table, &domain, target),
-    };
-    if ok.is_none() {
-        let n = NSAlert::new(mtm);
-        n.setMessageText(&NSString::from_str("That isn't a site"));
-        n.setInformativeText(&NSString::from_str("Enter a site name such as example.com."));
-        n.addButtonWithTitle(&NSString::from_str("OK"));
-        n.runModal();
-        return;
-    }
-    save(cx, &table);
+    crate::features::window::sheet::alert(&a, mtm, move |response| {
+        let Some(cx) = crate::context::context() else { return };
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        let target = usize::try_from(space.indexOfSelectedItem()).ok().and_then(|i| known.get(i)).map(|(s, _)| *s);
+        let (domain, Some(target)) = (site.stringValue().to_string(), target) else { return };
+        let ok = match id {
+            Some(id) => routing::edit_rule(&mut table, id, &domain, target),
+            None => routing::add_rule(&mut table, &domain, target),
+        };
+        if ok.is_none() {
+            crate::features::window::sheet::notice(mtm, "That isn't a site", Some("Enter a site name such as example.com."));
+            return;
+        }
+        save(&cx, &table);
+    });
 }
 
 #[cfg(test)]

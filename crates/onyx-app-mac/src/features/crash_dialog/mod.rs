@@ -94,19 +94,23 @@ pub fn show_if_pending(mtm: MainThreadMarker, data_dir: &Path, home: &Path) {
     };
     // Marked first: even a crash while the dialog is open does not bring it back.
     report::mark_seen(data_dir, p.when_unix);
-    loop {
-        let alert = NSAlert::new(mtm);
-        alert.setMessageText(&NSString::from_str(TITLE));
-        alert.setInformativeText(&NSString::from_str(BODY));
-        for (title, label) in [
-            (REVEAL, "Reveal the crash log in Finder"),
-            (COPY, "Copy a short crash summary"),
-            (CLOSE, "Close this message"),
-        ] {
-            let b = alert.addButtonWithTitle(&NSString::from_str(title));
-            b.setAccessibilityLabel(Some(&NSString::from_str(label)));
-        }
-        let response = alert.runModal();
+    ask(mtm, std::rc::Rc::new(p));
+}
+
+/// One round of the dialog, as a sheet when a window exists; Reveal and Copy ask again.
+fn ask(mtm: MainThreadMarker, p: std::rc::Rc<Pending>) {
+    let alert = NSAlert::new(mtm);
+    alert.setMessageText(&NSString::from_str(TITLE));
+    alert.setInformativeText(&NSString::from_str(BODY));
+    for (title, label) in [
+        (REVEAL, "Reveal the crash log in Finder"),
+        (COPY, "Copy a short crash summary"),
+        (CLOSE, "Close this message"),
+    ] {
+        let b = alert.addButtonWithTitle(&NSString::from_str(title));
+        b.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    }
+    crate::features::window::sheet::alert(&alert, mtm, move |response| {
         if response == NSAlertFirstButtonReturn {
             if let Some(path) = reveal_target(&p) {
                 reveal(path);
@@ -116,7 +120,8 @@ pub fn show_if_pending(mtm: MainThreadMarker, data_dir: &Path, home: &Path) {
         } else {
             return;
         }
-    }
+        ask(mtm, p);
+    });
 }
 
 fn reveal(path: &Path) {
