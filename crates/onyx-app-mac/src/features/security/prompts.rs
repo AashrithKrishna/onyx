@@ -104,8 +104,8 @@ pub fn allow_more_downloads(window: &NSWindow, host: &str, reply: Box<dyn FnOnce
 }
 
 /// "Ask where to save each file": a save sheet starting in `dir` with `file`'s name. `reply`
-/// gets the chosen path, or `None` on cancel. A file the user agrees to replace is removed
-/// first, because a download needs a free path.
+/// gets the chosen path, or `None` on cancel. A file the user agrees to replace is left alone
+/// here: the host moves it aside and keeps it until the download has worked.
 pub fn choose_destination(
     window: &NSWindow,
     file: &str,
@@ -125,8 +125,7 @@ pub fn choose_destination(
         let path = (response == NSModalResponseOK)
             .then(|| shown.URL().and_then(|u| u.path()))
             .flatten()
-            .map(|p| PathBuf::from(p.to_string()))
-            .filter(|p| !p.exists() || std::fs::remove_file(p).is_ok());
+            .map(|p| PathBuf::from(p.to_string()));
         if let Some(r) = reply.take() {
             r(path);
         }

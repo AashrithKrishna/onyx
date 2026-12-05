@@ -64,6 +64,8 @@ pub struct Shield {
     limiter: RefCell<PromptLimiter>,
     queue: RefCell<PromptQueue<Pending>>,
     gates: RefCell<HashMap<Uuid, DownloadGate>>,
+    /// Files a download is replacing: the path, and where the old file waits meanwhile.
+    backups: RefCell<HashMap<PathBuf, PathBuf>>,
     nav: RefCell<NavPolicy>,
 }
 
@@ -76,12 +78,49 @@ impl Shield {
             limiter: RefCell::new(PromptLimiter::new()),
             queue: RefCell::new(PromptQueue::new()),
             gates: RefCell::default(),
+            backups: RefCell::default(),
             nav: RefCell::new(NavPolicy::new(nav)),
         }
     }
 
     pub fn set_nav(&self, nav: NavSettings) {
         *self.nav.borrow_mut() = NavPolicy::new(nav);
+    }
+
+    /// Before a download writes to `path`: an existing file there moves aside (a download needs a
+    /// free path) and is kept until [`Shield::settle`] says how the download ended. `Err` when it
+    /// can't be moved, and the download should not start.
+    pub fn reserve(&self, path: &Path) -> std::io::Result<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let backup = (0..)
+            .map(|n| match n {
+                0 => path.with_file_name(format!(".{name}.onyx-old")),
+                n => path.with_file_name(format!(".{name}.onyx-old-{n}")),
+            })
+            .find(|b| !b.exists())
+            .expect("an unbounded range has a free name");
+        std::fs::rename(path, &backup)?;
+        self.backups.borrow_mut().insert(path.to_path_buf(), backup);
+        Ok(())
+    }
+
+    /// A download to `path` ended. A file it replaced is deleted when the download worked; when
+    /// it failed or was cancelled, the partial file goes and the original comes back.
+    pub fn settle(&self, path: &Path, ok: bool) {
+        let Some(backup) = self.backups.borrow_mut().remove(path) else {
+            return;
+        };
+        if ok {
+            let _ = std::fs::remove_file(backup);
+        } else {
+            let _ = std::fs::remove_file(path);
+            if let Err(e) = std::fs::rename(&backup, path) {
+                eprintln!("onyx: couldn't put back {}: {e}", path.display());
+            }
+        }
     }
 
     /// Whether the interstitial may offer "Proceed" for `host` (never for HSTS hosts).
@@ -242,6 +281,7 @@ impl PageHost for TabHost {
         let danger = classify(&name, req.mime.as_deref());
         let dir = self.env.downloads_dir();
         let env = self.env.clone();
+        let shield_for_reserve = self.shield.clone();
         // After the gate: warn for a dangerous type, then pick a free name.
         let save = move |ok: bool| {
             if !ok {
@@ -249,14 +289,18 @@ impl PageHost for TabHost {
             }
             let file = name.clone();
             let chooser = env.clone();
+            let reserve_in = shield_for_reserve.clone();
             let go = move |yes: bool| {
                 if !yes {
                     return reply(DownloadAnswer::Cancel);
                 }
+                let shield = reserve_in.clone();
                 chooser.choose_destination(
                     &file,
                     &dir,
                     Box::new(move |path| {
+                        // A file the user chose to replace waits until the download ends.
+                        let path = path.filter(|p| shield.reserve(p).is_ok());
                         reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
                     }),
                 );
@@ -293,6 +337,7 @@ impl PageHost for TabHost {
     }
 
     fn download_finished(&self, path: &Path, result: Result<(), String>) {
+        self.shield.settle(path, result.is_ok());
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -584,6 +629,32 @@ mod tests {
         *r.env.chosen.borrow_mut() = Some(None);
         let got = download(&h, "notes.pdf", true);
         assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
+    }
+
+    #[test]
+    fn a_replaced_file_survives_until_the_download_works() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let target = r.env.dir.join("report.pdf");
+        std::fs::write(&target, b"precious").unwrap();
+        *r.env.chosen.borrow_mut() = Some(Some(target.clone()));
+        let got = download(&h, "report.pdf", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Save(target.clone())));
+        // The path is free for WebKit, and the old file is not gone: it waits beside it.
+        assert!(!target.exists());
+        let backup = r.env.dir.join(".report.pdf.onyx-old");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"precious");
+        // The connection drops: the partial file goes and the original returns.
+        std::fs::write(&target, b"half").unwrap();
+        h.download_finished(&target, Err("network".into()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"precious");
+        assert!(!backup.exists());
+        // Next time it works: the new file stays and the old one is deleted.
+        let _ = download(&h, "report.pdf", true);
+        std::fs::write(&target, b"new").unwrap();
+        h.download_finished(&target, Ok(()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!backup.exists());
     }
 
     #[test]

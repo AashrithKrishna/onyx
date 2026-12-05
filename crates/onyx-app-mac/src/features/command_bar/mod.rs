@@ -10,7 +10,7 @@ mod glue;
 mod panel;
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -22,7 +22,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSApplication, NSBeep, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSAppearance, NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSImage, NSPasteboard, NSPasteboardTypeString,
 };
 use objc2_foundation::{NSData, NSString};
@@ -77,32 +77,25 @@ static RANKER: LazyLock<Ranker> = LazyLock::new(Ranker::default);
 type SearchSets = (EngineList, SiteSearchRegistry);
 
 thread_local! {
-    /// The engines for the `search.custom_engines` value they were built from.
-    static SEARCH: RefCell<Option<(String, &'static SearchSets)>> = const { RefCell::new(None) };
+    /// Every engine set built so far, by the usable engines it was built from.
+    static SEARCH: RefCell<HashMap<String, &'static SearchSets>> = RefCell::default();
 }
 
-/// The built-in and user search engines for the setting as it is now. Built again (and the
-/// old set left behind, a few hundred bytes) only when the setting changed, because the bar
-/// session borrows it for `'static`.
+/// The built-in and user search engines for the setting as it is now. The bar session borrows
+/// them for `'static`, so a set is kept for good, but only one per distinct list of usable
+/// engines: editing a row that isn't usable yet, or reopening the bar, builds nothing new.
 fn search_sets(cx: &AppContext) -> &'static SearchSets {
     let raw = cx
         .settings
         .borrow()
         .value_json("search.custom_engines")
         .unwrap_or_default();
-    let key = raw.to_string();
+    let usable = onyx_history::UserEngine::parse_list(&raw);
+    let key = serde_json::to_string(&usable).unwrap_or_default();
     SEARCH.with(|s| {
-        let mut s = s.borrow_mut();
-        if let Some((k, sets)) = &*s
-            && *k == key
-        {
-            return *sets;
-        }
-        let sets: &'static SearchSets = Box::leak(Box::new(onyx_history::search_sets(
-            &onyx_history::UserEngine::parse_list(&raw),
-        )));
-        *s = Some((key, sets));
-        sets
+        *s.borrow_mut()
+            .entry(key)
+            .or_insert_with(|| Box::leak(Box::new(onyx_history::search_sets(&usable))))
     })
 }
 static COMMANDS: CommandRegistry = CommandRegistry;
@@ -898,7 +891,7 @@ fn on_suggestions(token: u64, list: Vec<String>) {
 fn finish(b: &Browser, after: After) {
     match after {
         After::Nothing => {}
-        After::Beep => NSBeep(),
+        After::Beep => crate::features::options::beep(),
         After::Toast(t) => b.toast(&t),
         After::Copy(s) => copy(b, &s),
         After::Outcome(o) => match o {
@@ -937,7 +930,7 @@ fn run_command(b: &Browser, id: &'static str) {
         RunOutcome::Done => return,
         RunOutcome::Failed(e) => {
             eprintln!("onyx: command {id} failed: {e:?}");
-            return NSBeep();
+            return crate::features::options::beep();
         }
         RunOutcome::NeedsUi(id) => ui_command(id),
     };
@@ -959,7 +952,7 @@ fn run_command(b: &Browser, id: &'static str) {
             let url = b.current.borrow().as_ref().map(Url::to_string);
             match url {
                 Some(u) => copy(b, &u),
-                None => NSBeep(),
+                None => crate::features::options::beep(),
             }
         }
         Some(UiCommand::Settings) => {
@@ -988,7 +981,7 @@ fn toggle_setting(b: &Browser, key: &'static str) {
         (flipped, s.search_hits("").into_iter().find(|h| h.key == key))
     };
     if !flipped {
-        return NSBeep();
+        return crate::features::options::beep();
     }
     let path = onyx_store::settings_file(&cx.data_dir);
     let saved = std::fs::read(&path)

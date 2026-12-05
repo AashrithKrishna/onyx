@@ -1230,7 +1230,7 @@ fn control_changed(key: &str, sender: &NSControl) {
     });
     if !ok {
         // Refused: the old value stays and the row shows it again.
-        objc2_app_kit::NSBeep();
+        crate::features::options::beep();
         if let Some(ui) = ui() {
             show_tab(ui.tab.get(), None);
         }

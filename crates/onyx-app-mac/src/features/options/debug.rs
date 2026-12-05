@@ -1,7 +1,7 @@
 //! Debug builds only: `ONYX_DEBUG_SCRIPT="2:act settings.open:session.startup;3:snap a"` runs
 //! steps on the main thread (seconds after launch), so options can be exercised and photographed
 //! in a test instance without sending input to the screen. `ONYX_DEBUG_SNAP_DIR` is where
-//! `snap` writes a PNG of each of the app's windows. Verbs: `act <action>`, `intent` (a new
+//! `snap` writes a PNG of each of the app's windows. Verbs: `act <action>`, `private` (opens a private window and logs its id), `front <id>` (the window menu actions use), `intent` (a new
 //! tab, as Cmd-T), `cmd <sidebar command>` (`$sel` is the selected tab, `$0`, `$1`… tabs in
 //! sidebar order), `menu <$sel>` (logs the tab menu's items), `url <address>` (opens a tab),
 //! `snap <name>`, `alert <button title>` and `sheet ok|cancel` (answer a dialog or save sheet),
@@ -36,7 +36,7 @@ fn keep_hidden() {
             &RcBlock::new(move |_: NonNull<NSTimer>| {
                 let Some(mtm) = objc2::MainThreadMarker::new() else { return };
                 for w in NSApplication::sharedApplication(mtm).windows().iter() {
-                    if !w.isSheet() && (w.alphaValue() > 0.0 || w.frame().origin.x > -19000.0) {
+                    if !w.isSheet() && (w.alphaValue() > 0.0 || w.frame().origin.x > -29000.0) {
                         super::hide_if_headless(&w);
                     }
                 }
@@ -167,8 +167,16 @@ fn run(step: &str) {
         "act" => {
             crate::features::dispatch_action(&cx, &arg);
         }
+        "private" => {
+            let b = crate::features::shell::open_private_window(mtm);
+            say!("private window is {}", b.id);
+        }
+        "front" => crate::features::window::debug_set_front(arg.parse().ok()),
         "intent" => {
-            if !crate::features::new_tab_intent(&cx) {
+            // The front window's context, as Cmd-T uses.
+            let front = browser().map(|b| b.cx.clone());
+            let cx = front.as_deref().unwrap_or(&cx);
+            if !crate::features::new_tab_intent(cx) {
                 crate::features::command_bar::open_bar();
             }
         }
@@ -238,9 +246,8 @@ fn run(step: &str) {
         "state" => state(),
         "get" => say!("{arg} = {}", cx.settings.borrow().value_json(&arg).unwrap_or_default()),
         "searchurl" => {
-            use onyx_core::url_input::{Navigation, interpret};
-            let template = crate::features::window::search_template();
-            match interpret(&arg, &template) {
+            use onyx_core::url_input::Navigation;
+            match crate::features::window::interpret_typed(&arg) {
                 Navigation::Go(u) => say!("{arg:?} opens {u}"),
                 Navigation::Search(u) => say!("{arg:?} searches {u}"),
                 Navigation::Refused(r) => say!("{arg:?} refused {r:?}"),
@@ -409,7 +416,14 @@ fn state() {
                         "{}{}@{url}{}",
                         if c.selected() == Some(i.id) { "*" } else { "" },
                         i.display_title(),
-                        if b.is_awake(i.id) { " [live]" } else { "" }
+                        match b.pages.borrow().get(i.id) {
+                            Some(p) => format!(
+                                " [live muted={:?} playing={:?}]",
+                                onyx_engine_webkit::private::is_audio_muted(p.web_view()),
+                                onyx_engine_webkit::private::is_playing_audio(p.web_view())
+                            ),
+                            None => String::new(),
+                        }
                     )
                 })
                 .collect()
@@ -450,4 +464,36 @@ fn main_menu(mtm: objc2::MainThreadMarker) {
         })
         .collect();
     say!("Navigate menu: {}", items.join(" | "));
+}
+
+/// Headless: every window is made transparent and moved offscreen as it is ordered in, so none
+/// is ever visible, even for a frame. Swizzles `-[NSWindow orderWindow:relativeTo:]`, which
+/// `orderFront:`, `makeKeyAndOrderFront:` and modal panels all go through.
+pub fn hide_windows_when_ordered() {
+    use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+    use std::sync::OnceLock;
+
+    static ORIGINAL: OnceLock<usize> = OnceLock::new();
+    type Order = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, isize, isize);
+
+    unsafe extern "C-unwind" fn hidden(this: *mut AnyObject, cmd: Sel, mode: isize, other: isize) {
+        // SAFETY: `this` is the NSWindow receiving the message.
+        let window = unsafe { &*(this as *const NSWindow) };
+        window.setAlphaValue(0.0);
+        if !window.isSheet() {
+            window.setFrameOrigin(objc2_foundation::NSPoint::new(-30000.0, 100.0));
+        }
+        if let Some(&original) = ORIGINAL.get() {
+            // SAFETY: the original implementation has this signature.
+            let original: Order = unsafe { std::mem::transmute(original) };
+            // SAFETY: forwards the same receiver and arguments.
+            unsafe { original(this, cmd, mode, other) };
+        }
+    }
+
+    let Some(class) = AnyClass::get(c"NSWindow") else { return };
+    let Some(method) = class.instance_method(objc2::sel!(orderWindow:relativeTo:)) else { return };
+    // SAFETY: the replacement has the same signature as the method it replaces.
+    let old: Imp = unsafe { method.set_implementation(std::mem::transmute::<Order, Imp>(hidden)) };
+    let _ = ORIGINAL.set(old as usize);
 }

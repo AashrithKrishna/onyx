@@ -165,11 +165,6 @@ pub fn markdown_to_html(md: &str) -> String {
     out
 }
 
-/// `search` is the user's search template with `{q}`, for the always-there "Search the web".
-pub fn search_url(template: &str, query: &str) -> String {
-    let q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
-    template.replace("{q}", &q)
-}
 
 /// What the answer area holds.
 pub enum Body<'a> {
@@ -326,13 +321,6 @@ mod tests {
         assert!(!js.contains('\n'));
     }
 
-    #[test]
-    fn search_url_encodes_the_query() {
-        assert_eq!(
-            search_url("https://www.google.com/search?q={q}", "a b&c"),
-            "https://www.google.com/search?q=a+b%26c"
-        );
-    }
 
     #[test]
     fn prompt_wraps_the_query_and_never_mentions_acting() {

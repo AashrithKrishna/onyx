@@ -11,7 +11,6 @@ use onyx_browser::click::{Activation, ClickAction, ClickContext, LinkKeys, Mods,
 use onyx_core::model::Parent;
 use onyx_engine::link::{ContextAction, LinkClick, LinkDecision, LinkRouter};
 use onyx_settings::Registry as Settings;
-use url::Url;
 use uuid::Uuid;
 
 use crate::context::AppContext;
@@ -154,12 +153,6 @@ impl LinkRouter for TabRouter {
     }
 }
 
-/// `template`'s `{q}` filled with `text`, form-encoded.
-pub(crate) fn search_url(template: &str, text: &str) -> Option<Url> {
-    let q: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
-    Url::parse(&template.replace("{q}", &q)).ok()
-}
-
 fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
     let handlers = CONTEXT.with(|c| c.borrow().clone());
     if handlers.iter().any(|h| h(cx, action, tab)) {
@@ -169,7 +162,7 @@ fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
         ContextAction::OpenInPeek(url) => super::peek::open(cx, url.clone(), tab),
         ContextAction::OpenInSplit(url) => super::split::open_in_split(cx, url.clone(), tab),
         ContextAction::SearchInPeek(text) => {
-            if let Some(url) = search_url(&crate::features::window::search_template(), text) {
+            if let Some(url) = crate::features::window::typed_search_url(text) {
                 super::peek::open(cx, url, tab);
             }
         }
@@ -208,9 +201,4 @@ mod tests {
         assert!(handler(ClickAction::LittleWindow).is_some());
     }
 
-    #[test]
-    fn search_in_peek_builds_engine_url() {
-        let u = search_url("https://www.google.com/search?q={q}", "rust & swift").unwrap();
-        assert_eq!(u.as_str(), "https://www.google.com/search?q=rust+%26+swift");
-    }
 }

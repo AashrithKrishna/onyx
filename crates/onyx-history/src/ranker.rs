@@ -61,6 +61,8 @@ pub enum GroupKind {
     History,
     PageText,
     Suggestions,
+    /// "keyword text": search that site, after the plain search.
+    SiteSearch,
 }
 
 #[derive(Clone, Debug, PartialEq)]

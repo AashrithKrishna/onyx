@@ -45,17 +45,37 @@ fn field_of(row: &Value, name: &str) -> String {
     row.get(name).and_then(Value::as_str).unwrap_or("").to_string()
 }
 
-fn engine_of(row: &Value) -> UserEngine {
-    UserEngine {
-        name: field_of(row, "name"),
-        keyword: field_of(row, "keyword"),
-        url: field_of(row, "url"),
-    }
+/// What to tell the user about each row; empty for a usable one. A keyword or name an earlier
+/// row already uses is a problem too.
+pub fn problems(rows: &[Value]) -> Vec<&'static str> {
+    let engines: Vec<UserEngine> = rows
+        .iter()
+        .map(|r| UserEngine {
+            id: field_of(r, "id"),
+            name: field_of(r, "name"),
+            keyword: field_of(r, "keyword"),
+            url: field_of(r, "url"),
+        })
+        .collect();
+    UserEngine::problems(&engines)
 }
 
-/// What to tell the user about a row that isn't usable yet; empty for a usable one.
-pub fn problem(row: &Value) -> &'static str {
-    engine_of(row).check().err().unwrap_or("")
+/// A new, empty row with an id that stays the same through every later edit.
+pub fn new_row() -> Value {
+    json!({"id": uuid::Uuid::new_v4().simple().to_string()[..8], "name": "", "keyword": "", "url": ""})
+}
+
+/// The Search engine setting after row `removed` goes: a removed default goes back to Google,
+/// so it never silently points at nothing.
+pub fn default_after_removal(current: &str, removed: &Value) -> String {
+    let id = UserEngine {
+        id: field_of(removed, "id"),
+        name: String::new(),
+        keyword: field_of(removed, "keyword"),
+        url: String::new(),
+    }
+    .setting_id();
+    if current == id { "google".to_string() } else { current.to_string() }
 }
 
 /// Rows after `edit` sets `field` of row `i` to `text` (trimmed). Out-of-range or unknown
@@ -94,7 +114,7 @@ fn push_button(mtm: MainThreadMarker, title: &str) -> Retained<NSButton> {
     unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), None, None, mtm) }
 }
 
-fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
+fn row_view(cx: &AppContext, i: usize, row: &Value, note_text: &'static str) -> Retained<NSView> {
     let mtm = cx.mtm;
     let t = target(mtm);
     let mut fields = Vec::new();
@@ -108,11 +128,11 @@ fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
             let Some(cx) = context() else { return };
             let text = c.stringValue().to_string();
             let updated = edited(rows(&cx), i, name, &text);
-            let note = updated.get(i).map(problem).unwrap_or("");
+            let notes = problems(&updated);
             if save(&cx, updated) {
                 super::window::refresh_engine_popup();
                 NOTES.with(|n| {
-                    if let Some(l) = n.borrow().get(i) {
+                    for (l, note) in n.borrow().iter().zip(&notes) {
                         l.setStringValue(&NSString::from_str(note));
                         l.setHidden(note.is_empty());
                     }
@@ -126,8 +146,18 @@ fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
     t.bind(&remove, move |_| {
         let Some(cx) = context() else { return };
         let mut list = rows(&cx);
-        if i < list.len() {
-            list.remove(i);
+        let removed = (i < list.len()).then(|| list.remove(i));
+        if let Some(removed) = removed {
+            let current = cx
+                .settings
+                .borrow()
+                .value_json("bar.search_engine")
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default();
+            let next = default_after_removal(&current, &removed);
+            if next != current {
+                super::set(&cx, "bar.search_engine", Value::from(next));
+            }
         }
         if save(&cx, list) {
             super::window::refresh_now();
@@ -143,8 +173,8 @@ fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
     first.addArrangedSubview(&fields[2]);
     first.addArrangedSubview(&remove);
 
-    let note = super::window::secondary(mtm, problem(row), 11.0);
-    note.setHidden(problem(row).is_empty());
+    let note = super::window::secondary(mtm, note_text, 11.0);
+    note.setHidden(note_text.is_empty());
     NOTES.with(|n| n.borrow_mut().push(note.clone()));
 
     let stack = NSStackView::new(mtm);
@@ -162,14 +192,18 @@ pub(super) fn card(cx: &AppContext) -> Retained<NSView> {
     target(mtm).reset();
     NOTES.with(|n| n.borrow_mut().clear());
     let list = rows(cx);
-    let mut views: Vec<Retained<NSView>> =
-        list.iter().enumerate().map(|(i, r)| row_view(cx, i, r)).collect();
+    let notes = problems(&list);
+    let mut views: Vec<Retained<NSView>> = list
+        .iter()
+        .enumerate()
+        .map(|(i, r)| row_view(cx, i, r, notes[i]))
+        .collect();
     let add = push_button(mtm, "Add search engine");
     add.setAccessibilityLabel(Some(&NSString::from_str("Add search engine")));
     target(mtm).bind(&add, |_| {
         let Some(cx) = context() else { return };
         let mut list = rows(&cx);
-        list.push(json!({"name": "", "keyword": "", "url": ""}));
+        list.push(new_row());
         if save(&cx, list) {
             super::window::refresh_now();
         }
@@ -200,12 +234,35 @@ mod tests {
 
     #[test]
     fn a_row_says_what_is_missing_until_it_is_usable() {
-        let mut r = vec![json!({"name": "", "keyword": "", "url": ""})];
-        assert_eq!(problem(&r[0]), "Give the search engine a name.");
+        let mut r = vec![new_row()];
+        assert_eq!(problems(&r), ["Give the search engine a name."]);
         r = edited(r, 0, "name", "Wikipedia");
         r = edited(r, 0, "keyword", "w");
-        assert_eq!(problem(&r[0]), "The address needs %s where the search goes.");
+        assert_eq!(problems(&r), ["The address needs %s where the search goes."]);
         r = edited(r, 0, "url", "https://en.wikipedia.org/?search=%s");
-        assert_eq!(problem(&r[0]), "");
+        assert_eq!(problems(&r), [""]);
+    }
+
+    #[test]
+    fn duplicate_rows_are_flagged_and_ids_are_stable_across_edits() {
+        let mut r = vec![new_row(), new_row()];
+        let id = r[0]["id"].clone();
+        for (i, kw) in [(0, "w"), (1, "W")] {
+            r = edited(r, i, "name", &format!("Engine {i}"));
+            r = edited(r, i, "keyword", kw);
+            r = edited(r, i, "url", "https://e.test/?q=%s");
+        }
+        assert_eq!(problems(&r), ["", "Another search engine already uses this keyword."]);
+        r = edited(r, 0, "keyword", "wiki");
+        assert_eq!(r[0]["id"], id, "an edit never changes the id");
+        assert_eq!(problems(&r), ["", ""]);
+    }
+
+    #[test]
+    fn removing_the_default_engine_resets_the_default_to_google() {
+        let row = edited(vec![new_row()], 0, "keyword", "w").remove(0);
+        let id = format!("custom:{}", row["id"].as_str().unwrap());
+        assert_eq!(default_after_removal(&id, &row), "google");
+        assert_eq!(default_after_removal("kagi", &row), "kagi");
     }
 }
