@@ -471,6 +471,7 @@ pub fn run(mtm: MainThreadMarker, mode: Mode) {
         }
         Mode::Primary(_) => NSApplicationActivationPolicy::Regular,
     };
+    crate::features::options::block_window_ordering();
     app.setActivationPolicy(policy);
     #[cfg(debug_assertions)]
     if crate::features::options::headless() {

@@ -27,6 +27,32 @@ pub struct Log {
     pub offsets: Vec<f64>,
     #[serde(default)]
     pub regrabs: Vec<Regrab>,
+    #[serde(default)]
+    pub landings: Vec<Landing>,
+    #[serde(default)]
+    pub visible_windows: u32,
+    #[serde(default)]
+    pub switch_work_ms: Vec<f64>,
+    #[serde(default)]
+    pub handoffs: u32,
+    #[serde(default)]
+    pub handoff_ended: u32,
+}
+
+/// The settle phase's budget: the main thread builds the new space while the spring runs on
+/// the render server, so no one frame there may be stalled longer than this (ms) ...
+pub const SETTLE_GAP_BUDGET_MS: f64 = 80.0;
+/// ... and no single piece of switch work (one event's sidebar rebuild or page adoption) may take
+/// longer than this (ms).
+pub const SWITCH_WORK_BUDGET_MS: f64 = 50.0;
+
+/// Where a settle ended: was the new space's theme fully in place?
+#[derive(Debug, Clone, Deserialize)]
+pub struct Landing {
+    pub settle_s: f64,
+    pub switched: bool,
+    pub backdrop_ready: bool,
+    pub standin_alpha: f64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,6 +67,8 @@ pub struct Counters {
     pub webviews_created_during_motion: u32,
     pub webviews_attached_during_motion: u32,
     pub decodes_during_motion: u32,
+    #[serde(default)]
+    pub blank_neighbours: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +93,16 @@ pub struct FrameReport {
     pub worst_ms: f64,
     pub offset_jumps: usize,
     pub counters_ok: bool,
+    /// Frames over the limit between lift and landing (the settle's own pace; info only).
+    pub settle_late_frames: usize,
+    /// Settles that landed on another space without its theme fully in place.
+    pub theme_late: usize,
+    /// The longest gap between two frames while settling, in ms.
+    pub worst_settle_gap_ms: f64,
+    /// The longest piece of switch work (ms).
+    pub worst_switch_work_ms: f64,
+    /// The longest lift-to-landing time, in ms.
+    pub worst_settle_ms: f64,
     pub verdict: Verdict,
 }
 
@@ -75,14 +113,22 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
     let mut track_frames = 0;
     let mut late = 0;
     let mut worst: f64 = 0.0;
+    let mut settle_late = 0;
+    let mut worst_settle: f64 = 0.0;
     for pair in log.frames.windows(2) {
-        // Only gaps between two frames with the fingers down count.
-        if pair[0].phase == "track" && pair[1].phase == "track" {
+        let gap = pair[1].t - pair[0].t;
+        // The frames with the fingers down count, and the first one after a lift (a swipe that
+        // starts while the last one is still settling must track cleanly from its first frame).
+        if pair[1].phase == "track" && matches!(pair[0].phase.as_str(), "track" | "settle") {
             track_frames += 1;
-            let gap = pair[1].t - pair[0].t;
             worst = worst.max(gap);
             if gap > limit {
                 late += 1;
+            }
+        } else if pair[0].phase == "settle" && pair[1].phase == "settle" {
+            worst_settle = worst_settle.max(gap);
+            if gap > limit {
+                settle_late += 1;
             }
         }
     }
@@ -91,17 +137,31 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
         .iter()
         .filter(|r| (r.first_tracked - r.presented).abs() > r.delta.abs() + 1.0)
         .count();
+    let theme_late = log
+        .landings
+        .iter()
+        .filter(|l| !l.backdrop_ready || (l.switched && l.standin_alpha < 0.98))
+        .count();
+    let worst_settle_ms = log.landings.iter().map(|l| l.settle_s).fold(0.0, f64::max) * 1000.0;
     let c = &log.counters;
     let counters_ok = c.layouts_during_motion == 0
         && c.webviews_created_during_motion == 0
         && c.webviews_attached_during_motion == 0
-        && c.decodes_during_motion == 0;
+        && c.decodes_during_motion == 0
+        && c.blank_neighbours == 0;
     let verdict = if log.low_power {
         Verdict::Skipped("Low Power Mode is on, which caps the frame rate".into())
     } else if hz < 120 && !allow_60hz {
         Verdict::Skipped(format!(
             "the screen runs at {hz} Hz; pass --allow-60hz for a provisional run"
         ))
+    } else if log.handoffs != log.handoff_ended {
+        Verdict::Fail(format!(
+            "{} swipe(s) taken over after the page saw them, but the scroll view got {} Ended",
+            log.handoffs, log.handoff_ended
+        ))
+    } else if log.visible_windows > 0 {
+        Verdict::Fail(format!("{} window(s) were on screen", log.visible_windows))
     } else if track_frames == 0 {
         Verdict::Fail("no frames were recorded while the fingers were down".into())
     } else if late > 0 {
@@ -113,6 +173,23 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
         Verdict::Fail(format!("{jumps} re-grab(s) jumped"))
     } else if !counters_ok {
         Verdict::Fail(format!("work happened mid-swipe: {c:?}"))
+    } else if worst_settle * 1000.0 > SETTLE_GAP_BUDGET_MS {
+        Verdict::Fail(format!(
+            "a frame was stalled {:.0} ms while settling (budget {SETTLE_GAP_BUDGET_MS} ms)",
+            worst_settle * 1000.0
+        ))
+    } else if log
+        .switch_work_ms
+        .iter()
+        .any(|&w| w > SWITCH_WORK_BUDGET_MS)
+    {
+        Verdict::Fail(format!(
+            "switch work took over {SWITCH_WORK_BUDGET_MS} ms in one piece"
+        ))
+    } else if theme_late > 0 {
+        Verdict::Fail(format!(
+            "{theme_late} landing(s) without the new theme in place"
+        ))
     } else {
         Verdict::Pass
     };
@@ -123,6 +200,11 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
         worst_ms: worst * 1000.0,
         offset_jumps: jumps,
         counters_ok,
+        settle_late_frames: settle_late,
+        worst_settle_gap_ms: worst_settle * 1000.0,
+        worst_switch_work_ms: log.switch_work_ms.iter().copied().fold(0.0, f64::max),
+        theme_late,
+        worst_settle_ms,
         verdict,
     }
 }
@@ -334,12 +416,23 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
         log.regrabs.len()
     );
     println!(
-        "counters         {} - layouts {} / web views made {} / attached {} / decodes {}",
+        "counters         {} - layouts {} / web views made {} / attached {} / decodes {} / blank neighbours {}",
         if report.counters_ok { "ok" } else { "NOT ZERO" },
         c.layouts_during_motion,
         c.webviews_created_during_motion,
         c.webviews_attached_during_motion,
-        c.decodes_during_motion
+        c.decodes_during_motion,
+        c.blank_neighbours
+    );
+    println!(
+        "settles          {} landed / {} theme not in place / worst lift-to-landing {:.0} ms",
+        log.landings.len(),
+        report.theme_late,
+        report.worst_settle_ms,
+    );
+    println!(
+        "settle budget    worst settle gap {:.0} ms (budget {SETTLE_GAP_BUDGET_MS}) / {} late settle frames / worst switch work {:.1} ms (budget {SWITCH_WORK_BUDGET_MS})",
+        report.worst_settle_gap_ms, report.settle_late_frames, report.worst_switch_work_ms
     );
     println!("(b) hitches      {hitches_line}");
     println!("(a) verdict      {:?}", report.verdict);
@@ -392,6 +485,11 @@ mod tests {
             counters: Counters::default(),
             offsets: Vec::new(),
             regrabs: Vec::new(),
+            landings: Vec::new(),
+            visible_windows: 0,
+            switch_work_ms: Vec::new(),
+            handoffs: 0,
+            handoff_ended: 0,
         }
     }
 
@@ -418,6 +516,54 @@ mod tests {
         let mut f = frames("track", 0.0, 10, HZ120);
         f.extend(frames("settle", 1.0, 5, 0.05));
         assert_eq!(analyse(&log(f), false).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn a_handoff_without_its_ended_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.handoffs = 1;
+        assert!(matches!(analyse(&l, false).verdict, Verdict::Fail(_)));
+        l.handoff_ended = 1;
+        assert_eq!(analyse(&l, false).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn a_window_on_screen_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.visible_windows = 1;
+        assert!(matches!(analyse(&l, false).verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn a_long_stall_while_settling_fails_the_settle_budget() {
+        let mut f = frames("track", 0.0, 10, HZ120);
+        f.extend(frames("settle", 1.0, 5, 0.1));
+        let r = analyse(&log(f), false);
+        assert!(r.worst_settle_gap_ms > SETTLE_GAP_BUDGET_MS);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn heavy_switch_work_fails_its_budget() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.switch_work_ms = vec![12.0, SWITCH_WORK_BUDGET_MS + 1.0];
+        let r = analyse(&l, false);
+        assert!(r.worst_switch_work_ms > SWITCH_WORK_BUDGET_MS);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn a_landing_without_its_theme_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.landings.push(Landing {
+            settle_s: 0.2,
+            switched: true,
+            backdrop_ready: true,
+            standin_alpha: 0.5,
+        });
+        let r = analyse(&l, false);
+        assert_eq!(r.theme_late, 1);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
     }
 
     #[test]

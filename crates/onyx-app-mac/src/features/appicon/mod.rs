@@ -14,7 +14,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSBox, NSBoxType, NSButton, NSButtonType, NSColor, NSImage,
-    NSImageScaling, NSTextField, NSTitlePosition,
+    NSImageScaling, NSTitlePosition,
     NSLayoutAttribute, NSStackView, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::NSString;
@@ -232,10 +232,8 @@ fn picker(cx: &AppContext) -> Retained<NSView> {
     let grid = NSStackView::new(mtm);
     grid.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     grid.setAlignment(NSLayoutAttribute::Leading);
-    grid.setAccessibilityLabel(Some(&NSString::from_str("App icon")));
-    let title = NSTextField::labelWithString(&NSString::from_str("App icon"), mtm);
-    title.setFont(Some(&crate::context::Typography.font(13.0, true)));
-    grid.addArrangedSubview(&title);
+    grid.setSpacing(6.0);
+    grid.setAccessibilityLabel(Some(&NSString::from_str("App icon choices")));
     let mut buttons = Vec::new();
     for (row_i, row_finishes) in FINISHES.chunks(PER_ROW).enumerate() {
         let row = NSStackView::new(mtm);
@@ -263,7 +261,7 @@ fn picker(cx: &AppContext) -> Retained<NSView> {
             frame.setBoxType(NSBoxType::Custom);
             frame.setTitlePosition(NSTitlePosition::NoTitle);
             frame.setCornerRadius(16.0);
-            frame.setBorderColor(&NSColor::controlAccentColor());
+            frame.setBorderColor(&crate::features::settings_ui::style::highlight());
             frame.setFillColor(&NSColor::clearColor());
             frame.setContentViewMargins(objc2_foundation::NSSize::new(4.0, 4.0));
             frame.setContentView(Some(&b));
@@ -274,7 +272,10 @@ fn picker(cx: &AppContext) -> Retained<NSView> {
     }
     BUTTONS.with(|b| *b.borrow_mut() = buttons);
     refresh_buttons(cx);
-    Retained::into_super(grid)
+    use crate::features::settings_ui::window as sw;
+    let hint = sw::secondary(mtm, "The icon in the Dock and the app switcher.", 11.0);
+    grid.addArrangedSubview(&hint);
+    sw::titled_card(mtm, "Choose an app icon", &[sw::wide_row(mtm, &grid, 14.0, 14.0)])
 }
 
 impl Feature for AppIcon {

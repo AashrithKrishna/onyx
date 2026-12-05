@@ -1,6 +1,7 @@
 //! Page bodies the Settings window adds itself: the light or dark appearance (applied live),
 //! "Make Onyx the default browser" on General, and theme files on Appearance.
 
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
@@ -329,6 +330,45 @@ fn section(
     super::window::titled_card(mtm, title, &[super::window::simple_row(mtm, row_title, note, views)])
 }
 
+thread_local! {
+    /// The default-browser row and its button, so the note can follow macOS's own dialog.
+    static DEFAULT_ROW: std::cell::RefCell<Option<(Retained<NSView>, Retained<NSButton>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn default_browser_text() -> String {
+    if is_default_browser() {
+        "Onyx is your default browser."
+    } else {
+        "Onyx isn't your default browser. macOS asks you to confirm."
+    }
+    .to_string()
+}
+
+fn first_text(view: &NSView) -> Option<Retained<objc2_app_kit::NSTextField>> {
+    for v in view.subviews().iter() {
+        if let Some(t) = v.downcast_ref::<objc2_app_kit::NSTextField>() {
+            return Some(t.retain());
+        }
+        if let Some(t) = first_text(&v) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+/// Re-reads whether Onyx is the default browser (called when the Settings window becomes key,
+/// which is where the user lands after confirming in macOS).
+pub fn refresh_default_browser() {
+    DEFAULT_ROW.with(|d| {
+        let Some((row, button)) = &*d.borrow() else { return };
+        if let Some(t) = first_text(row) {
+            t.setStringValue(&NSString::from_str(&default_browser_text()));
+        }
+        button.setEnabled(!is_default_browser());
+    });
+}
+
 /// Keys with a saved value that differs from the default.
 pub fn changed_keys(reg: &Registry) -> Vec<&'static str> {
     reg.entries()
@@ -344,12 +384,9 @@ pub fn contribute_all() {
         Tab::General,
         Box::new(|cx| {
             let b = button(cx.mtm, "Make Onyx the default browser", sel!(makeDefault:));
-            let note = if is_default_browser() {
-                "Onyx is your default browser."
-            } else {
-                "Onyx isn't your default browser. macOS asks you to confirm."
-            };
-            section(cx.mtm, "Default browser", note, "", &[&b])
+            let row = super::window::simple_row(cx.mtm, &default_browser_text(), "", &[&b]);
+            DEFAULT_ROW.with(|d| *d.borrow_mut() = Some((row.clone(), b)));
+            super::window::titled_card(cx.mtm, "Default browser", &[row])
         }),
     );
     super::contribute(Tab::Shortcuts, Box::new(super::shortcuts::body));

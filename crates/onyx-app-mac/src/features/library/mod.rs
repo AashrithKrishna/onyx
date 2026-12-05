@@ -120,12 +120,23 @@ pub fn select(tab: LibraryTab) {
     }
 }
 
+/// Builds the Library's content now, while the fingers are up, so the first pull past the
+/// first space (which shows it) does not stall the swipe. A no-op while it is open or moving.
+pub fn prewarm() {
+    if let Some(p) = panel().filter(|p| {
+        !p.open.get() && !p.dragging.get() && !p.warm.get() && !crate::features::pager::is_moving()
+    }) {
+        p.reload();
+        p.warm.set(true);
+    }
+}
+
 #[allow(dead_code, reason = "step 5b's pager calls this")]
 /// A swipe in progress: `distance` is how far out the Library is (0 shut, the window's width
 /// open), measured from shut. The Library follows the fingers, rubber-banding past open.
 pub fn drag(distance: f64) {
     if let Some(p) = panel() {
-        if !p.dragging.replace(true) {
+        if !p.dragging.replace(true) && !p.warm.replace(false) {
             p.reload();
         }
         p.place(shown(Some(distance), p.open.get(), p.width()));
@@ -191,10 +202,22 @@ impl Feature for Library {
     }
 
     fn on_controller_event(&self, _cx: &AppContext, event: &Event) {
-        if !matches!(event, Event::SaveFailed(_))
-            && let Some(p) = panel().filter(|p| p.open.get())
-        {
-            p.reload();
+        if matches!(event, Event::SaveFailed(_)) {
+            return;
+        }
+        let Some(p) = panel() else { return };
+        // What was built ahead for a pull is out of date now.
+        p.warm.set(false);
+        if p.open.get() {
+            // Open, it follows the model, but not inside the turn of a swipe's switch: events
+            // that come close together rebuild it once, a moment later.
+            let generation = p.reload_gen.get() + 1;
+            p.reload_gen.set(generation);
+            crate::later(30, move || {
+                if let Some(p) = panel().filter(|p| p.reload_gen.get() == generation && p.open.get()) {
+                    p.reload();
+                }
+            });
         }
     }
 }
@@ -280,6 +303,10 @@ struct Panel {
     tab: Cell<LibraryTab>,
     open: Cell<bool>,
     dragging: Cell<bool>,
+    /// Its content was built ahead of a pull past the first space and nothing has changed since.
+    warm: Cell<bool>,
+    /// Bumped by every model event, so only the newest delayed reload runs.
+    reload_gen: Cell<u64>,
     /// Bumped on every settle, so only the newest animation's end hides the panel.
     generation: Cell<u64>,
 }
@@ -448,6 +475,8 @@ impl Panel {
             tab: Cell::new(LibraryTab::Spaces),
             open: Cell::new(false),
             dragging: Cell::new(false),
+            warm: Cell::new(false),
+            reload_gen: Cell::new(0),
             generation: Cell::new(0),
         });
         p.show_tab(LibraryTab::Spaces);

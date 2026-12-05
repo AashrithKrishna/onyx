@@ -2,11 +2,7 @@
 //! SponsorBlock's ten categories, each with its colour swatch and a three-way choice.
 
 use objc2::rc::Retained;
-use objc2_app_kit::{
-    NSAccessibility, NSBox, NSBoxType, NSButton, NSColor, NSControlStateValueOff,
-    NSControlStateValueOn, NSLayoutAttribute, NSPopUpButton, NSStackView, NSTextField,
-    NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView,
-};
+use objc2_app_kit::{NSAccessibility, NSBox, NSBoxType, NSColor, NSPopUpButton, NSTitlePosition, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_tweaks::sites::HomeSection;
 use onyx_tweaks::sponsorblock::Category;
@@ -84,19 +80,6 @@ pub fn home_sections_value(current: &Value, section: &str, hidden: bool) -> Valu
     Value::from(list)
 }
 
-fn heading(cx: &AppContext, text: &str) -> Retained<NSTextField> {
-    let t = NSTextField::labelWithString(&NSString::from_str(text), cx.mtm);
-    t.setFont(Some(&cx.typography.font(13.0, true)));
-    t
-}
-
-fn note(cx: &AppContext, text: &str) -> Retained<NSTextField> {
-    let n = NSTextField::wrappingLabelWithString(&NSString::from_str(text), cx.mtm);
-    n.setFont(Some(&cx.typography.font(11.0, false)));
-    n.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    n
-}
-
 fn swatch(cx: &AppContext, color: &str) -> Retained<NSBox> {
     let v = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0x808080);
     let c = |s: u32| f64::from((v >> s) & 0xff) / 255.0;
@@ -114,42 +97,31 @@ fn swatch(cx: &AppContext, color: &str) -> Retained<NSBox> {
     b
 }
 
-/// The body for the Tweaks tab. The target lives as long as the page, held by the closures'
-/// owner (the views), so it is kept in a leaked-for-session box: the Settings window rebuilds
-/// pages, and a rebuilt page makes its own.
+/// The body for the Tweaks tab: a card of YouTube's home sections to hide and one of
+/// SponsorBlock's categories, side by side on a wide window. The target lives as long as the
+/// page, held by the closures' owner (the views), so it is kept in a leaked-for-session box:
+/// the Settings window rebuilds pages, and a rebuilt page makes its own.
 pub fn body(cx: &AppContext) -> Retained<NSView> {
+    use crate::features::settings_ui::style::Toggle;
+    use crate::features::settings_ui::window as sw;
     let mtm = cx.mtm;
     let target = FnTarget::new(mtm);
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(NSLayoutAttribute::Leading);
-    stack.setSpacing(8.0);
-    stack.addArrangedSubview(&heading(cx, "YouTube home sections to hide"));
     let current = cx.settings.borrow().value_json(HOME_SECTIONS_KEY).unwrap_or_default();
+    let mut home = Vec::new();
     for (_, key, label) in SECTIONS {
-        // SAFETY: a plain checkbox; the target is bound below.
-        let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(label), None, None, mtm) };
-        b.setAccessibilityLabel(Some(&NSString::from_str(&format!("Hide {label} on YouTube home"))));
         let on = current.as_array().is_some_and(|a| a.iter().any(|v| v.as_str() == Some(key)));
-        b.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
-        target.bind(&b, move |c| {
+        let t = Toggle::new(mtm, on);
+        t.setAccessibilityLabel(Some(&NSString::from_str(&format!("Hide {label} on YouTube home"))));
+        target.bind(&t, move |c| {
             let Some(cx) = crate::context::context() else { return };
             let now = cx.settings.borrow().value_json(HOME_SECTIONS_KEY).unwrap_or_default();
-            let v = home_sections_value(&now, key, c.integerValue() == NSControlStateValueOn);
+            let v = home_sections_value(&now, key, c.integerValue() == 1);
             crate::features::settings_ui::set(&cx, HOME_SECTIONS_KEY, v);
         });
-        stack.addArrangedSubview(&b);
+        home.push(sw::simple_row(mtm, label, "", &[&t]));
     }
-    stack.setCustomSpacing_afterView(16.0, &stack.arrangedSubviews().objectAtIndex(SECTIONS.len()));
-    stack.addArrangedSubview(&heading(cx, "SponsorBlock categories"));
-    stack.addArrangedSubview(&note(cx, HASH_NOTE));
+    let mut blocks = vec![sw::wide_row(mtm, &sw::secondary(mtm, HASH_NOTE, 11.0), 10.0, 10.0)];
     for r in category_rows() {
-        let row = NSStackView::new(mtm);
-        row.setSpacing(8.0);
-        row.addArrangedSubview(&swatch(cx, r.color));
-        let l = NSTextField::labelWithString(&NSString::from_str(r.label), mtm);
-        l.setFont(Some(&cx.typography.font(13.0, false)));
-        row.addArrangedSubview(&l);
         let pop = NSPopUpButton::new(mtm);
         for (_, title) in CHOICES {
             pop.addItemWithTitle(&NSString::from_str(title));
@@ -158,18 +130,21 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
         let index = CHOICES.iter().position(|(v, _)| Some(*v) == value.as_deref()).unwrap_or(0);
         pop.selectItemAtIndex(index as isize);
         pop.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} action", r.label))));
+        pop.widthAnchor().constraintEqualToConstant(170.0).setActive(true);
         let key = r.key.clone();
         target.bind(&pop, move |c| {
             let Some(cx) = crate::context::context() else { return };
             let i = usize::try_from(c.integerValue()).unwrap_or(0).min(CHOICES.len() - 1);
             crate::features::settings_ui::set(&cx, &key, Value::from(CHOICES[i].0));
         });
-        row.addArrangedSubview(&pop);
-        stack.addArrangedSubview(&row);
+        let sw_ = swatch(cx, r.color);
+        blocks.push(sw::row_with(mtm, &[&sw_], r.label, "", &[&pop]));
     }
     // The target must outlive the page: AppKit holds controls' targets weakly.
     std::mem::forget(target);
-    Retained::into_super(stack)
+    let a = sw::titled_card(mtm, "YouTube home sections to hide", &home);
+    let b = sw::titled_card(mtm, "SponsorBlock categories", &blocks);
+    sw::side_by_side(mtm, &a, &b)
 }
 
 #[cfg(test)]

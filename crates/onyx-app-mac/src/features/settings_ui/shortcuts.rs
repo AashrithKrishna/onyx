@@ -10,14 +10,14 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSButton, NSEvent,
-    NSEventModifierFlags, NSEventType, NSLayoutAttribute, NSMenu, NSMenuItem, NSStackView, NSTextField,
+    NSEventModifierFlags, NSEventType, NSLayoutAttribute, NSMenu, NSMenuItem, NSStackView,
     NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::NSString;
 use onyx_core::shortcuts::{Action, Binding, LEFT_ARROW, RIGHT_ARROW, Registry};
 use serde_json::{Map, Value};
 
-use crate::context::{AppContext, Typography};
+use crate::context::AppContext;
 
 /// No key: the action has no shortcut.
 pub const NONE: Binding = Binding {
@@ -440,26 +440,15 @@ pub fn on_event(cx: &AppContext, e: &NSEvent) -> bool {
     true
 }
 
-/// The page body.
+/// The page body: one card of every action with its recorder button, split in two cards side by
+/// side on a wide window, then a card with the reset button.
 pub fn body(cx: &AppContext) -> Retained<NSView> {
+    use super::window as sw;
     let mtm = cx.mtm;
     let t = target(mtm);
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(NSLayoutAttribute::Leading);
-    let note = NSTextField::wrappingLabelWithString(
-        &NSString::from_str("Click a shortcut, then press the new keys."),
-        mtm,
-    );
-    note.setFont(Some(&Typography.font(11.0, false)));
-    stack.addArrangedSubview(&note);
     let mut buttons = Vec::new();
+    let mut rows = Vec::new();
     for (i, a) in all_actions().into_iter().enumerate() {
-        let row = NSStackView::new(mtm);
-        row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        let l = NSTextField::labelWithString(&NSString::from_str(label(a)), mtm);
-        l.setFont(Some(&Typography.font(13.0, false)));
-        l.widthAnchor().constraintEqualToConstant(240.0).setActive(true);
         // SAFETY: `Target` implements `record:` and lives for the whole session.
         let b = unsafe {
             NSButton::buttonWithTitle_target_action(
@@ -470,14 +459,36 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
             )
         };
         b.setTag(i as isize);
-        b.widthAnchor().constraintEqualToConstant(200.0).setActive(true);
-        row.addArrangedSubview(&l);
-        row.addArrangedSubview(&b);
-        stack.addArrangedSubview(&row);
+        b.widthAnchor().constraintEqualToConstant(176.0).setActive(true);
+        rows.push(sw::simple_row(mtm, label(a), "", &[&b]));
         buttons.push((a, b));
     }
     BUTTONS.with(|b| *b.borrow_mut() = buttons);
     refresh_buttons(cx);
+    let note = sw::secondary(mtm, "Click a shortcut, then press the new keys. Escape cancels and Delete removes it.", 11.0);
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(NSLayoutAttribute::Leading);
+    stack.setSpacing(20.0);
+    stack.addArrangedSubview(&note);
+    stack.setCustomSpacing_afterView(10.0, &note);
+    let groups: Vec<Retained<NSView>> = if sw::columns() == 2 {
+        let tail = rows.split_off(rows.len().div_ceil(2));
+        vec![
+            sw::titled_card(mtm, "Keyboard shortcuts", &rows),
+            sw::titled_card(mtm, "More shortcuts", &tail),
+        ]
+    } else {
+        vec![sw::titled_card(mtm, "Keyboard shortcuts", &rows)]
+    };
+    if let [a, b] = &groups[..] {
+        let pair = sw::pair_view(mtm, a, b);
+        stack.addArrangedSubview(&pair);
+        pair.widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
+    } else {
+        stack.addArrangedSubview(&groups[0]);
+        groups[0].widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
+    }
     // SAFETY: `Target` implements `resetAll:` and lives for the whole session.
     let reset = unsafe {
         NSButton::buttonWithTitle_target_action(
@@ -488,7 +499,13 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
         )
     };
     reset.setAccessibilityLabel(Some(&NSString::from_str("Reset all shortcuts")));
-    stack.addArrangedSubview(&reset);
+    let card = sw::titled_card(
+        mtm,
+        "Reset",
+        &[sw::simple_row(mtm, "Put every shortcut back to its default", "", &[&reset])],
+    );
+    stack.addArrangedSubview(&card);
+    card.widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
     Retained::into_super(stack)
 }
 

@@ -11,26 +11,36 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSAppearanceCustomization, NSBackingStoreType, NSBezelStyle, NSBox, NSBoxType,
-    NSButton, NSColor, NSControl, NSEvent, NSFont, NSImage, NSImageScaling, NSImageView,
-    NSLayoutAttribute, NSLayoutConstraintOrientation, NSPopUpButton, NSScrollView, NSSearchField,
-    NSSlider, NSStackView, NSStepper, NSSwitch, NSTextAlignment, NSTextField,
+    NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSAppearanceCustomization,
+    NSBackingStoreType, NSBezelStyle, NSBezierPath, NSBox, NSBoxType, NSButton, NSColor, NSControl,
+    NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation, NSPopUpButton, NSScrollView,
+    NSSearchField, NSSlider, NSStackView, NSStepper, NSTextAlignment, NSTextField,
     NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
 };
-use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSEdgeInsets, NSNotification, NSPoint, NSRect, NSSize, NSString};
 use onyx_core::fonts::Role;
 use onyx_settings::{Entry, Tab, Widget};
 use serde_json::Value;
 
 use super::model::{self, Coalescer};
 use super::present;
+use super::style::{self, Toggle, TileView, glass, hex, highlight, ink};
 use crate::context::{AppContext, Typography, context};
 
-const WIDTH: f64 = 970.0;
-const HEIGHT: f64 = 640.0;
+const WIDTH: f64 = 1160.0;
+const HEIGHT: f64 = 720.0;
+const MIN_WIDTH: f64 = 720.0;
+const MIN_HEIGHT: f64 = 460.0;
 const SIDEBAR: f64 = 232.0;
 const PAGE_MAX: f64 = 680.0;
+/// The widest the page grows, in two columns.
+const PAGE_WIDE: f64 = 1040.0;
+const PAGE_MARGIN: f64 = 28.0;
+const GAP: f64 = 20.0;
+/// Under a new name: the redesign's window is a different size from the one saved as
+/// "OnyxSettings".
+const AUTOSAVE: &str = "OnyxSettingsWindow.v2";
 const LABEL: f64 = 13.0;
 const HELP: f64 = 11.0;
 const ROW_HEIGHT: f64 = 44.0;
@@ -97,9 +107,20 @@ define_class!(
             inside.then_some(me)
         }
 
+        // Only the selected row is in the Tab order, like a radio group; arrows move within it.
         #[unsafe(method(acceptsFirstResponder))]
         fn accepts_first_responder(&self) -> bool {
-            true
+            self.index() == ui().map(|u| u.tab_index())
+        }
+
+        #[unsafe(method(drawFocusRingMask))]
+        fn draw_focus_ring_mask(&self) {
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), 7.0, 7.0).fill();
+        }
+
+        #[unsafe(method(focusRingMaskBounds))]
+        fn focus_ring_mask_bounds(&self) -> NSRect {
+            self.bounds()
         }
 
         #[unsafe(method(mouseDown:))]
@@ -121,10 +142,10 @@ define_class!(
                 _ => return,
             };
             let Some(ui) = ui() else { return };
-            let n = Tab::ALL.len() as isize;
-            let i = Tab::ALL.iter().position(|t| *t == ui.tab.get()).unwrap_or(0) as isize;
+            let n = ui.tabs.len() as isize;
+            let i = ui.tab_index() as isize;
             let next = (i + step).clamp(0, n - 1) as usize;
-            show_tab(Tab::ALL[next], None);
+            show_tab(ui.tabs[next], None);
             if let Some(row) = ui.side.get(next) {
                 ui.window.makeFirstResponder(Some(&row.view));
             }
@@ -133,15 +154,16 @@ define_class!(
 );
 
 impl SidebarRow {
+    fn index(&self) -> Option<usize> {
+        self.identifier().and_then(|s| s.to_string().parse::<usize>().ok())
+    }
+
     fn select(&self) {
-        let i = self
-            .identifier()
-            .and_then(|s| s.to_string().parse::<usize>().ok())
-            .unwrap_or(0);
-        if let Some(ui) = ui() {
-            ui.search.setStringValue(&NSString::from_str(""));
-        }
-        show_tab(Tab::ALL[i.min(Tab::ALL.len() - 1)], None);
+        let Some(ui) = ui() else { return };
+        let i = self.index().unwrap_or(0).min(ui.tabs.len() - 1);
+        ui.search.setStringValue(&NSString::from_str(""));
+        show_tab(ui.tabs[i], None);
+        ui.window.makeFirstResponder(Some(&ui.side[i].view));
     }
 }
 
@@ -155,7 +177,17 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Target {}
 
-    unsafe impl NSWindowDelegate for Target {}
+    unsafe impl NSWindowDelegate for Target {
+        #[unsafe(method(windowDidResize:))]
+        fn window_did_resize(&self, _n: &NSNotification) {
+            relayout_for_width();
+        }
+
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn window_did_become_key(&self, _n: &NSNotification) {
+            became_key();
+        }
+    }
 
     impl Target {
         #[unsafe(method(valueChanged:))]
@@ -197,6 +229,12 @@ define_class!(
     }
 );
 
+impl Ui {
+    fn tab_index(&self) -> usize {
+        self.tabs.iter().position(|t| *t == self.tab.get()).unwrap_or(0)
+    }
+}
+
 type NumberPair = (Retained<NSTextField>, Retained<NSStepper>);
 
 struct SideRow {
@@ -208,11 +246,24 @@ struct SideRow {
 struct Ui {
     window: Retained<NSWindow>,
     target: Retained<Target>,
+    /// The tabs that have something to show, in sidebar order.
+    tabs: Vec<Tab>,
     side: Vec<SideRow>,
     search: Retained<NSSearchField>,
     page: Retained<NSStackView>,
+    /// The page column's width: one column, or two on a wide window.
+    page_width: Retained<objc2_app_kit::NSLayoutConstraint>,
+    columns: Cell<usize>,
+    /// Whether Increase Contrast was on when the page was built.
+    contrast: Cell<bool>,
+    /// Whether the window came back at its saved frame (else it is centred once).
+    restored: bool,
     scroll: Retained<NSScrollView>,
     tab: Cell<Tab>,
+    /// Each row's Reset button, by key (hidden while the value is the default).
+    resets: RefCell<HashMap<String, Retained<NSButton>>>,
+    /// Each row's grey note, with its normal text, by key: a bad entry shows a red message there.
+    helps: RefCell<HashMap<String, (Retained<NSTextField>, String)>>,
     /// Each row's box, by key.
     rows: RefCell<HashMap<String, Retained<NSBox>>>,
     /// A stepper or slider's value label, by key.
@@ -233,31 +284,123 @@ fn ui() -> Option<std::rc::Rc<Ui>> {
     UI.with(|u| u.borrow().clone())
 }
 
-fn hex(rgb: u32, alpha: f64) -> Retained<NSColor> {
-    let c = |shift: u32| f64::from((rgb >> shift) & 0xff) / 255.0;
-    NSColor::colorWithSRGBRed_green_blue_alpha(c(16), c(8), c(0), alpha)
-}
-
-fn ink(alpha: f64) -> Retained<NSColor> {
-    hex(present::INK, alpha)
-}
-
-fn glass(alpha: f64) -> Retained<NSColor> {
-    hex(0xffffff, alpha)
-}
-
-pub(super) fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+pub(crate) fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&Typography.font(size, false)));
     l.setTextColor(Some(&ink(0.95)));
     l
 }
 
-pub(super) fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+pub(crate) fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&Typography.font(size, false)));
-    l.setTextColor(Some(&ink(0.6)));
-    l.setPreferredMaxLayoutWidth(PAGE_MAX - 160.0);
+    l.setTextColor(Some(&ink(0.62)));
+    // The column decides the width; a long note wraps instead of widening its row.
+    l.setContentCompressionResistancePriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
+    l.setContentHuggingPriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
+    l
+}
+
+/// A row's text column: its labels at the column's full width, taking whatever width the row's
+/// controls leave (so wrapping text wraps there instead of collapsing or widening the row).
+fn text_column(mtm: MainThreadMarker, views: &[&NSView]) -> Retained<NSStackView> {
+    let text = NSStackView::new(mtm);
+    text.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    text.setAlignment(NSLayoutAttribute::Leading);
+    text.setSpacing(2.0);
+    for v in views {
+        text.addArrangedSubview(v);
+        v.widthAnchor().constraintEqualToAnchor(&text.widthAnchor()).setActive(true);
+    }
+    text.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+    text.setContentCompressionResistancePriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
+    text
+}
+
+/// A row laid out with constraints, not a stack: `leading` views, then `text` taking all the
+/// width the `trailing` views (right-aligned, each at its own size) leave, centred vertically.
+/// A long note wraps in that width; the row grows with it and is never under ROW_HEIGHT.
+/// `reset`, when given, sits just left of the trailing views in space always kept free for it
+/// (it is hidden until the value differs from the default).
+fn row_container(
+    mtm: MainThreadMarker,
+    leading: &[&NSView],
+    text: &NSView,
+    trailing: &[&NSView],
+    reset: Option<&NSView>,
+    pad: f64,
+) -> Retained<NSView> {
+    let row = NSView::new(mtm);
+    let mut cs: Vec<Retained<objc2_app_kit::NSLayoutConstraint>> = Vec::new();
+    // Trailing views, chained from the right edge.
+    let mut right = row.trailingAnchor();
+    let mut right_gap = -pad;
+    let mut first: Option<&NSView> = None;
+    for c in trailing.iter().rev() {
+        row.addSubview(c);
+        c.setTranslatesAutoresizingMaskIntoConstraints(false);
+        c.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Horizontal);
+        c.setContentCompressionResistancePriority_forOrientation(900.0, NSLayoutConstraintOrientation::Horizontal);
+        cs.push(c.trailingAnchor().constraintEqualToAnchor_constant(&right, right_gap));
+        cs.push(c.centerYAnchor().constraintEqualToAnchor(&row.centerYAnchor()));
+        right = c.leadingAnchor();
+        right_gap = -12.0;
+        first = Some(c);
+    }
+    let mut gap = 12.0;
+    if let Some(r) = reset {
+        row.addSubview(r);
+        r.setTranslatesAutoresizingMaskIntoConstraints(false);
+        cs.push(r.trailingAnchor().constraintEqualToAnchor_constant(&right, -8.0));
+        cs.push(r.centerYAnchor().constraintEqualToAnchor(&row.centerYAnchor()));
+        // The button's width plus its gaps stay free for it.
+        gap = 12.0 + 8.0 + 18.0;
+    }
+    let mut prev: Option<&NSView> = None;
+    for l in leading {
+        row.addSubview(l);
+        l.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let x = match prev {
+            Some(p) => l.leadingAnchor().constraintEqualToAnchor_constant(&p.trailingAnchor(), 10.0),
+            None => l.leadingAnchor().constraintEqualToAnchor_constant(&row.leadingAnchor(), pad),
+        };
+        cs.push(x);
+        cs.push(l.centerYAnchor().constraintEqualToAnchor(&row.centerYAnchor()));
+        prev = Some(l);
+    }
+    row.addSubview(text);
+    text.setTranslatesAutoresizingMaskIntoConstraints(false);
+    cs.push(match prev {
+        Some(p) => text.leadingAnchor().constraintEqualToAnchor_constant(&p.trailingAnchor(), 10.0),
+        None => text.leadingAnchor().constraintEqualToAnchor_constant(&row.leadingAnchor(), pad),
+    });
+    cs.push(match first {
+        Some(f) => text.trailingAnchor().constraintLessThanOrEqualToAnchor_constant(&f.leadingAnchor(), -gap),
+        None => text.trailingAnchor().constraintLessThanOrEqualToAnchor_constant(&row.trailingAnchor(), -pad),
+    });
+    // The text takes all the width left, so a wrapping note is as wide as it may be.
+    let fill = match first {
+        Some(f) => text.trailingAnchor().constraintEqualToAnchor_constant(&f.leadingAnchor(), -gap),
+        None => text.trailingAnchor().constraintEqualToAnchor_constant(&row.trailingAnchor(), -pad),
+    };
+    fill.setPriority(700.0);
+    cs.push(fill);
+    cs.push(row.heightAnchor().constraintGreaterThanOrEqualToConstant(ROW_HEIGHT));
+    // Centred in the row; the row is at least as tall as the text plus its margins.
+    cs.push(text.centerYAnchor().constraintEqualToAnchor(&row.centerYAnchor()));
+    cs.push(text.topAnchor().constraintGreaterThanOrEqualToAnchor_constant(&row.topAnchor(), 8.0));
+    cs.push(text.bottomAnchor().constraintLessThanOrEqualToAnchor_constant(&row.bottomAnchor(), -8.0));
+    activate(&cs);
+    row
+}
+
+/// A row's title: wraps rather than truncating when the column is narrow.
+pub(crate) fn title_label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
+    let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
+    l.setFont(Some(&Typography.font(LABEL, false)));
+    l.setTextColor(Some(&ink(0.95)));
+    l.setContentCompressionResistancePriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
+    l.setContentHuggingPriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
     l
 }
 
@@ -277,51 +420,8 @@ fn pin(view: &NSView, to: &NSView, top: f64, side: f64, bottom: f64) {
     ]);
 }
 
-fn symbol(name: &str) -> Option<Retained<NSImage>> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
-}
-
-fn srgb(c: (f64, f64, f64)) -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(c.0, c.1, c.2, 1.0)
-}
-
-/// `name` drawn with a three-colour palette (white, then softer whites), so layered symbols
-/// show their layers instead of one flat glyph. Falls back to the plain symbol.
-fn rich_symbol(name: &str) -> Option<Retained<NSImage>> {
-    let img = symbol(name)?;
-    let colors = [glass(1.0), glass(0.72), glass(0.45)];
-    let palette = objc2_foundation::NSArray::from_retained_slice(&colors);
-    // SAFETY: `NSImageSymbolConfiguration` is AppKit's (macOS 12+); these class and instance
-    // methods take and return the objects typed here, or nil.
-    unsafe {
-        let cls = objc2::class!(NSImageSymbolConfiguration);
-        let cfg: Option<Retained<AnyObject>> = msg_send![cls, configurationWithPaletteColors: &*palette];
-        let styled: Option<Retained<NSImage>> =
-            msg_send![&*img, imageWithSymbolConfiguration: cfg.as_deref()?];
-        Some(styled.unwrap_or(img))
-    }
-}
-
-/// A coloured rounded square holding a white symbol, like System Settings' sidebar icons.
-fn tile(mtm: MainThreadMarker, tab: Tab) -> Retained<NSBox> {
-    let t = present::tile(tab);
-    let b = NSBox::new(mtm);
-    b.setBoxType(NSBoxType::Custom);
-    b.setBorderWidth(0.0);
-    b.setCornerRadius(5.5);
-    b.setFillColor(&srgb(t.rgb));
-    b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
-    b.setContentViewMargins(NSSize::new(0.0, 0.0));
-    if let Some(img) = rich_symbol(t.symbol) {
-        let v = NSImageView::imageViewWithImage(&img, mtm);
-        v.setImageScaling(NSImageScaling::ScaleProportionallyDown);
-        v.setAccessibilityElement(false);
-        b.setContentView(Some(&v));
-    }
-    b.widthAnchor().constraintEqualToConstant(22.0).setActive(true);
-    b.heightAnchor().constraintEqualToConstant(22.0).setActive(true);
-    b.setAccessibilityElement(false);
-    b
+fn symbol(name: &str) -> Option<Retained<objc2_app_kit::NSImage>> {
+    objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
 }
 
 fn sidebar_row(mtm: MainThreadMarker, i: usize, tab: Tab) -> SideRow {
@@ -349,7 +449,8 @@ fn sidebar_row(mtm: MainThreadMarker, i: usize, tab: Tab) -> SideRow {
     line.setAlignment(NSLayoutAttribute::CenterY);
     line.setSpacing(8.0);
     line.setEdgeInsets(NSEdgeInsets { top: 4.0, left: 8.0, bottom: 4.0, right: 8.0 });
-    line.addArrangedSubview(&tile(mtm, tab));
+    let at = Tab::ALL.iter().position(|t| *t == tab).unwrap_or(0);
+    line.addArrangedSubview(&TileView::new(mtm, at, 22.0));
     line.addArrangedSubview(&text);
     bg.setContentView(Some(&line));
 
@@ -383,7 +484,11 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     window.setBackgroundColor(Some(&hex(present::GRADIENT[0], 1.0)));
     // The teal backdrop is dark, so controls draw in their dark style whatever the system is.
     window.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str("NSAppearanceNameDarkAqua")).as_deref());
-    window.setMinSize(NSSize::new(720.0, 460.0));
+    window.setMinSize(NSSize::new(MIN_WIDTH, MIN_HEIGHT));
+    // The saved frame comes back when there is one; else the window is centred on first open.
+    // A headless debug run never saves: its windows sit offscreen.
+    let restored = !crate::features::options::headless() && window.setFrameAutosaveName(&NSString::from_str(AUTOSAVE));
+    let tabs = visible_tabs(cx);
 
     // Sidebar: a search field, then one row per tab.
     let search = NSSearchField::new(mtm);
@@ -400,7 +505,7 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     list.setAlignment(NSLayoutAttribute::Leading);
     list.setSpacing(1.0);
     list.setAccessibilityLabel(Some(&NSString::from_str("Settings sections")));
-    let side: Vec<SideRow> = Tab::ALL
+    let side: Vec<SideRow> = tabs
         .iter()
         .enumerate()
         .map(|(i, t)| {
@@ -415,7 +520,7 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
         .collect();
 
     // Gaps split the list into related runs.
-    for (i, t) in Tab::ALL.iter().enumerate().skip(1) {
+    for (i, t) in tabs.iter().enumerate().skip(1) {
         if present::gap_before(*t) {
             list.setCustomSpacing_afterView(14.0, &side[i - 1].view);
         }
@@ -431,16 +536,37 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     effect.setContentView(Some(&side_content));
     let effect: Retained<NSBox> = effect;
     side_content.addSubview(&search);
-    side_content.addSubview(&list);
     search.setTranslatesAutoresizingMaskIntoConstraints(false);
+    // The list scrolls, so every tab stays reachable in a short window.
+    let list_doc: Retained<Flipped> =
+        // SAFETY: NSView's `init`.
+        unsafe { msg_send![Flipped::alloc(mtm), init] };
+    list_doc.addSubview(&list);
     list.setTranslatesAutoresizingMaskIntoConstraints(false);
+    let list_scroll = NSScrollView::new(mtm);
+    list_scroll.setHasVerticalScroller(true);
+    list_scroll.setAutohidesScrollers(true);
+    list_scroll.setDrawsBackground(false);
+    list_scroll.setDocumentView(Some(&list_doc));
+    list_scroll.setTranslatesAutoresizingMaskIntoConstraints(false);
+    list_doc.setTranslatesAutoresizingMaskIntoConstraints(false);
+    side_content.addSubview(&list_scroll);
+    let list_clip = list_scroll.contentView();
     activate(&[
+        list_doc.leadingAnchor().constraintEqualToAnchor(&list_clip.leadingAnchor()),
+        list_doc.trailingAnchor().constraintEqualToAnchor(&list_clip.trailingAnchor()),
+        list_doc.topAnchor().constraintEqualToAnchor(&list_clip.topAnchor()),
+        list.leadingAnchor().constraintEqualToAnchor_constant(&list_doc.leadingAnchor(), 10.0),
+        list.trailingAnchor().constraintEqualToAnchor_constant(&list_doc.trailingAnchor(), -10.0),
+        list.topAnchor().constraintEqualToAnchor_constant(&list_doc.topAnchor(), 4.0),
+        list.bottomAnchor().constraintEqualToAnchor_constant(&list_doc.bottomAnchor(), -12.0),
         search.leadingAnchor().constraintEqualToAnchor_constant(&side_content.leadingAnchor(), 12.0),
         search.trailingAnchor().constraintEqualToAnchor_constant(&side_content.trailingAnchor(), -12.0),
         search.topAnchor().constraintEqualToAnchor_constant(&side_content.topAnchor(), 14.0),
-        list.leadingAnchor().constraintEqualToAnchor_constant(&side_content.leadingAnchor(), 10.0),
-        list.trailingAnchor().constraintEqualToAnchor_constant(&side_content.trailingAnchor(), -10.0),
-        list.topAnchor().constraintEqualToAnchor_constant(&search.bottomAnchor(), 12.0),
+        list_scroll.leadingAnchor().constraintEqualToAnchor(&side_content.leadingAnchor()),
+        list_scroll.trailingAnchor().constraintEqualToAnchor(&side_content.trailingAnchor()),
+        list_scroll.topAnchor().constraintEqualToAnchor_constant(&search.bottomAnchor(), 8.0),
+        list_scroll.bottomAnchor().constraintEqualToAnchor(&side_content.bottomAnchor()),
     ]);
 
     // Page: a flipped document view holding one centred column.
@@ -456,10 +582,10 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     let width = page.widthAnchor().constraintEqualToConstant(PAGE_MAX);
     width.setPriority(750.0);
     activate(&[
-        width,
+        width.clone(),
         page.centerXAnchor().constraintEqualToAnchor(&doc.centerXAnchor()),
-        page.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant(&doc.leadingAnchor(), 28.0),
-        page.trailingAnchor().constraintLessThanOrEqualToAnchor_constant(&doc.trailingAnchor(), -28.0),
+        page.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant(&doc.leadingAnchor(), PAGE_MARGIN),
+        page.trailingAnchor().constraintLessThanOrEqualToAnchor_constant(&doc.trailingAnchor(), -PAGE_MARGIN),
         page.topAnchor().constraintEqualToAnchor_constant(&doc.topAnchor(), 24.0),
         page.bottomAnchor().constraintEqualToAnchor_constant(&doc.bottomAnchor(), -32.0),
     ]);
@@ -503,31 +629,31 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
         scroll.topAnchor().constraintEqualToAnchor(&root.topAnchor()),
         scroll.bottomAnchor().constraintEqualToAnchor(&root.bottomAnchor()),
     ]);
-    // The window's size comes from these (a preference, then hard minimums), not the page.
+    // The window's size is its frame (saved or the default); these are only the minimums.
     root.setTranslatesAutoresizingMaskIntoConstraints(false);
-    let wanted = [
-        root.widthAnchor().constraintEqualToConstant(WIDTH),
-        root.heightAnchor().constraintEqualToConstant(HEIGHT),
-    ];
-    for c in &wanted {
-        c.setPriority(250.0);
-    }
-    activate(&wanted);
     activate(&[
-        root.widthAnchor().constraintGreaterThanOrEqualToConstant(720.0),
-        root.heightAnchor().constraintGreaterThanOrEqualToConstant(460.0),
+        root.widthAnchor().constraintGreaterThanOrEqualToConstant(MIN_WIDTH),
+        root.heightAnchor().constraintGreaterThanOrEqualToConstant(MIN_HEIGHT),
     ]);
     window.setContentView(Some(&root));
     window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*target)));
 
+    window.setInitialFirstResponder(Some(&search));
     std::rc::Rc::new(Ui {
         window,
         target,
+        tab: Cell::new(tabs[0]),
+        tabs,
         side,
         search,
         page,
+        page_width: width,
+        columns: Cell::new(1),
+        contrast: Cell::new(style::high_contrast()),
+        restored,
         scroll,
-        tab: Cell::new(Tab::General),
+        resets: RefCell::new(HashMap::new()),
+        helps: RefCell::new(HashMap::new()),
         rows: RefCell::new(HashMap::new()),
         values: RefCell::new(HashMap::new()),
         numbers: RefCell::new(HashMap::new()),
@@ -541,8 +667,10 @@ pub fn open(cx: &AppContext) {
         None => {
             let u = build(cx);
             UI.with(|s| *s.borrow_mut() = Some(u.clone()));
-            show_tab(Tab::General, None);
-            u.window.center();
+            show_tab(u.tabs[0], None);
+            if !u.restored {
+                u.window.center();
+            }
             u
         }
     };
@@ -592,8 +720,32 @@ fn clear(ui: &Ui) {
     ui.rows.borrow_mut().clear();
     ui.values.borrow_mut().clear();
     ui.numbers.borrow_mut().clear();
-    // A new page starts at the top.
-    ui.scroll.contentView().scrollToPoint(NSPoint::ZERO);
+    ui.resets.borrow_mut().clear();
+    ui.helps.borrow_mut().clear();
+}
+
+/// Scrolls the page to `y` (a flipped document: 0 is the top) and tells the scroller.
+fn scroll_to(ui: &Ui, y: f64) {
+    let clip = ui.scroll.contentView();
+    clip.scrollToPoint(NSPoint::new(0.0, y.max(0.0)));
+    ui.scroll.reflectScrolledClipView(&clip);
+}
+
+fn scroll_y(ui: &Ui) -> f64 {
+    ui.scroll.contentView().bounds().origin.y
+}
+
+/// The width the page area has: the window less the sidebar and its divider.
+fn page_area_width(ui: &Ui) -> f64 {
+    ui.window.contentLayoutRect().size.width - SIDEBAR - 1.0
+}
+
+/// Sets one or two columns for the current window width; true when that changed.
+fn set_columns(ui: &Ui) -> bool {
+    let w = page_area_width(ui);
+    let cols = present::columns_for(w);
+    ui.page_width.setConstant(if cols == 2 { PAGE_WIDE.min(w - 2.0 * PAGE_MARGIN) } else { PAGE_MAX });
+    ui.columns.replace(cols) != cols
 }
 
 fn heading(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
@@ -606,7 +758,7 @@ fn heading(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
 fn section_header(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let h = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     h.setFont(Some(&Typography.font(12.0, true)));
-    h.setTextColor(Some(&hex(present::HIGHLIGHT, 1.0)));
+    h.setTextColor(Some(&highlight()));
     h.setAccessibilityRoleDescription(Some(&NSString::from_str("heading")));
     h
 }
@@ -624,11 +776,11 @@ fn space_after(ui: &Ui, v: &NSView, points: f64) {
 }
 
 /// A rounded card holding `rows`, with a hairline between each.
-fn card(mtm: MainThreadMarker, rows: &[Retained<NSView>]) -> Retained<NSBox> {
+pub(crate) fn card(mtm: MainThreadMarker, rows: &[Retained<NSView>]) -> Retained<NSBox> {
     let b = NSBox::new(mtm);
     b.setBoxType(NSBoxType::Custom);
     b.setCornerRadius(10.0);
-    b.setBorderWidth(0.5);
+    b.setBorderWidth(if style::high_contrast() { 1.0 } else { 0.5 });
     b.setBorderColor(&glass(0.13));
     b.setFillColor(&glass(0.07));
     b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
@@ -665,38 +817,47 @@ fn card(mtm: MainThreadMarker, rows: &[Retained<NSView>]) -> Retained<NSBox> {
 }
 
 /// A row for a page body: a title, an optional grey note, and controls on the right.
-pub(super) fn simple_row(
+pub(crate) fn simple_row(
     mtm: MainThreadMarker,
     title: &str,
     note: &str,
     controls: &[&NSView],
 ) -> Retained<NSView> {
-    let text = NSStackView::new(mtm);
-    text.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    text.setAlignment(NSLayoutAttribute::Leading);
-    text.setSpacing(2.0);
-    text.addArrangedSubview(&label(mtm, title, LABEL));
-    if !note.is_empty() {
-        text.addArrangedSubview(&secondary(mtm, note, HELP));
+    row_with(mtm, &[], title, note, controls)
+}
+
+/// `simple_row` with views (a colour swatch) before the title.
+pub(crate) fn row_with(
+    mtm: MainThreadMarker,
+    leading: &[&NSView],
+    title: &str,
+    note: &str,
+    controls: &[&NSView],
+) -> Retained<NSView> {
+    let title = title_label(mtm, title);
+    let note = (!note.is_empty()).then(|| secondary(mtm, note, HELP));
+    let mut views: Vec<&NSView> = vec![&title];
+    if let Some(n) = &note {
+        views.push(n);
     }
-    let line = NSStackView::new(mtm);
-    line.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-    line.setAlignment(NSLayoutAttribute::CenterY);
-    line.setSpacing(12.0);
-    line.setEdgeInsets(NSEdgeInsets { top: 8.0, left: PAD, bottom: 8.0, right: PAD });
-    line.addArrangedSubview(&text);
-    let spacer = NSView::new(mtm);
-    spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-    line.addArrangedSubview(&spacer);
+    let text = text_column(mtm, &views);
     for c in controls {
-        line.addArrangedSubview(c);
+        c.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Horizontal);
     }
-    line.heightAnchor().constraintGreaterThanOrEqualToConstant(ROW_HEIGHT).setActive(true);
-    Retained::into_super(line)
+    row_container(mtm, leading, &text, controls, None, PAD)
+}
+
+/// A row holding one full-width view (a table, a grid of choices) inside a card, inset like
+/// the other rows.
+pub(crate) fn wide_row(mtm: MainThreadMarker, content: &NSView, top: f64, bottom: f64) -> Retained<NSView> {
+    let wrap = NSView::new(mtm);
+    wrap.addSubview(content);
+    pin(content, &wrap, top, PAD, bottom);
+    wrap
 }
 
 /// A section header over a card of `rows`, for a page body.
-pub(super) fn titled_card(
+pub(crate) fn titled_card(
     mtm: MainThreadMarker,
     title: &str,
     rows: &[Retained<NSView>],
@@ -712,24 +873,85 @@ pub(super) fn titled_card(
     Retained::into_super(stack)
 }
 
+/// Two group views side by side, equal width, tops aligned.
+pub(crate) fn pair_view(mtm: MainThreadMarker, a: &NSView, b: &NSView) -> Retained<NSView> {
+    let row = NSStackView::new(mtm);
+    row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+    row.setAlignment(NSLayoutAttribute::Top);
+    row.setDistribution(objc2_app_kit::NSStackViewDistribution::FillEqually);
+    row.setSpacing(GAP);
+    row.addArrangedSubview(a);
+    row.addArrangedSubview(b);
+    Retained::into_super(row)
+}
+
+/// `a` and `b` side by side on a wide window, else one above the other.
+pub(crate) fn side_by_side(mtm: MainThreadMarker, a: &NSView, b: &NSView) -> Retained<NSView> {
+    if columns() == 2 {
+        return pair_view(mtm, a, b);
+    }
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(NSLayoutAttribute::Leading);
+    stack.setSpacing(GAP);
+    for v in [a, b] {
+        stack.addArrangedSubview(v);
+        v.widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
+    }
+    Retained::into_super(stack)
+}
+
+/// 1, or 2 on a window wide enough for two columns: contributed pages may split their cards.
+pub(crate) fn columns() -> usize {
+    ui().map_or(1, |u| u.columns.get())
+}
+
+/// The tabs that have something to show: a tab with neither rows nor a contributed page is not
+/// listed.
+fn visible_tabs(cx: &AppContext) -> Vec<Tab> {
+    let reg = cx.settings.borrow();
+    let tabs: Vec<Tab> = Tab::ALL
+        .into_iter()
+        .filter(|t| !model::visible_entries(&reg, *t).is_empty() || !model::contributions(*t).is_empty())
+        .collect();
+    if tabs.is_empty() { vec![Tab::General] } else { tabs }
+}
+
+/// Shows `tab`. A new tab starts at the top; the same tab rebuilt keeps its scroll position.
 fn show_tab(tab: Tab, focus: Option<&str>) {
-    let (Some(ui), Some(cx)) = (ui(), context()) else {
-        return;
-    };
+    let Some(ui) = ui() else { return };
+    let keep = ui.tab.get() == tab && focus.is_none() && ui.search.stringValue().is_empty();
+    let y = scroll_y(&ui);
+    build_tab(&ui, tab, focus);
+    ui.window.layoutIfNeeded();
+    scroll_to(&ui, if keep { y } else { 0.0 });
+    if let Some(key) = focus {
+        point_at(&ui, key);
+    }
+    ui.window.recalculateKeyViewLoop();
+}
+
+fn build_tab(ui: &Ui, tab: Tab, _focus: Option<&str>) {
+    let Some(cx) = context() else { return };
     let mtm = cx.mtm;
     ui.tab.set(tab);
-    for (r, t) in ui.side.iter().zip(Tab::ALL) {
-        let on = t == tab;
+    ui.contrast.set(style::high_contrast());
+    set_columns(ui);
+    for (r, t) in ui.side.iter().zip(&ui.tabs) {
+        let on = *t == tab;
         let fill = if on { glass(0.14) } else { NSColor::clearColor() };
         r.bg.setFillColor(&fill);
-        let text = if on { ink(1.0) } else { ink(0.78) };
+        let text = if on { ink(1.0) } else { ink(0.8) };
         r.text.setTextColor(Some(&text));
         r.view.setAccessibilitySelected(on);
+        if on {
+            r.view.scrollRectToVisible(r.view.bounds());
+        }
     }
-    clear(&ui);
+    clear(ui);
     let title = heading(mtm, tab.title());
     ui.page.addArrangedSubview(&title);
-    space_after(&ui, &title, 14.0);
+    space_after(ui, &title, 14.0);
     let (entries, mode) = {
         let reg = cx.settings.borrow();
         let mode = reg
@@ -746,44 +968,89 @@ fn show_tab(tab: Tab, focus: Option<&str>) {
         let changed = entries.iter().filter(|e| e.modified).count();
         let count = secondary(mtm, &format!("{} options, {changed} changed", entries.len()), HELP);
         ui.page.addArrangedSubview(&count);
-        space_after(&ui, &count, 10.0);
+        space_after(ui, &count, 10.0);
     }
-    let has_rows = !entries.is_empty();
-    for g in present::groups(tab, entries) {
-        let header = section_header(mtm, g.title);
-        ui.page.addArrangedSubview(&header);
-        let rows: Vec<Retained<NSView>> = g
-            .entries
-            .iter()
-            .map(|e| {
-                let r = row(mtm, &ui, e, tab == Tab::Advanced);
-                ui.rows.borrow_mut().insert(e.key.to_string(), r.clone());
-                Retained::into_super(r)
-            })
-            .collect();
-        let c = card(mtm, &rows);
-        add_wide(&ui, &c);
-        space_after(&ui, &c, 20.0);
-        // The custom engines editor sits right under the Search card.
-        if tab == Tab::General && g.title == "Search" {
-            let v = super::engines::card(&cx);
-            add_wide(&ui, &v);
-            space_after(&ui, &v, 20.0);
+    let two = ui.columns.get() == 2;
+    let groups = present::groups(tab, entries);
+    // (view, may sit beside another) for each card, in order.
+    let views: Vec<(Retained<NSView>, bool, bool)> = groups
+        .iter()
+        .map(|g| {
+            let rows: Vec<Retained<NSView>> = g
+                .entries
+                .iter()
+                .map(|e| {
+                    let r = row(mtm, ui, e, tab == Tab::Advanced);
+                    ui.rows.borrow_mut().insert(e.key.to_string(), r.clone());
+                    Retained::into_super(r)
+                })
+                .collect();
+            let v = titled_card(mtm, g.title, &rows);
+            let engines = tab == Tab::General && g.title == "Search";
+            (v, two && !engines && present::is_compact(&g.entries), engines)
+        })
+        .collect();
+    let mut i = 0;
+    while i < views.len() {
+        let (v, compact, engines) = &views[i];
+        if *compact && let Some((w, true, _)) = views.get(i + 1) {
+            let p = pair_view(mtm, v, w);
+            add_wide(ui, &p);
+            space_after(ui, &p, GAP);
+            i += 2;
+            continue;
         }
+        add_wide(ui, v);
+        space_after(ui, v, GAP);
+        // The custom engines editor sits right under the Search card.
+        if *engines {
+            let e = super::engines::card(&cx);
+            add_wide(ui, &e);
+            space_after(ui, &e, GAP);
+        }
+        i += 1;
     }
-    let contributions = model::contributions(tab);
-    let has_contributions = !contributions.is_empty();
-    for make in contributions {
+    for make in model::contributions(tab) {
         let v = make(&cx);
-        add_wide(&ui, &v);
-        space_after(&ui, &v, 20.0);
+        add_wide(ui, &v);
+        space_after(ui, &v, GAP);
     }
-    if !has_rows && !has_contributions {
-        ui.page.addArrangedSubview(&secondary(mtm, "Nothing to set here yet.", LABEL));
+}
+
+/// The window got a new width: switch between one and two columns when it crosses the line.
+fn relayout_for_width() {
+    let Some(ui) = ui() else { return };
+    let before = ui.columns.get();
+    let w = page_area_width(&ui);
+    if present::columns_for(w) != before {
+        rebuild(&ui);
+    } else {
+        ui.page_width.setConstant(if before == 2 { PAGE_WIDE.min(w - 2.0 * PAGE_MARGIN) } else { PAGE_MAX });
     }
-    if let Some(key) = focus {
-        point_at(&ui, key);
+}
+
+/// Builds the current page or search again in place, keeping the scroll position.
+fn rebuild(ui: &Ui) {
+    let y = scroll_y(ui);
+    let q = ui.search.stringValue().to_string();
+    if q.trim().is_empty() {
+        build_tab(ui, ui.tab.get(), None);
+    } else {
+        build_search(ui, &q);
     }
+    ui.window.layoutIfNeeded();
+    scroll_to(ui, y);
+    ui.window.recalculateKeyViewLoop();
+}
+
+/// The window became key: Increase Contrast may have changed, and the default browser may
+/// have been changed in macOS's own dialog.
+fn became_key() {
+    let Some(ui) = ui() else { return };
+    if ui.contrast.get() != style::high_contrast() {
+        rebuild(&ui);
+    }
+    super::pages::refresh_default_browser();
 }
 
 /// Scrolls to `key`'s row and outlines it for a second (with Reduce Motion, focuses it).
@@ -867,8 +1134,17 @@ fn set_target(c: &NSControl, target: &Target, key: &str) {
     }
 }
 
+/// Keeps a composite control (a stack of field, stepper and unit) at the width of its contents
+/// instead of stretching along a wide row.
+fn rigid(v: Retained<NSStackView>) -> Retained<NSView> {
+    let c = v.widthAnchor().constraintEqualToConstant(v.fittingSize().width);
+    c.setPriority(800.0);
+    c.setActive(true);
+    Retained::into_super(v)
+}
+
 fn field_view(f: Retained<NSTextField>) -> Retained<NSView> {
-    Retained::into_super(Retained::into_super(f))
+    style::well(f.mtm(), &f)
 }
 
 fn text_field(mtm: MainThreadMarker, ui: &Ui, e: &Entry, text: &str, mono: bool, width: Option<f64>) -> Retained<NSTextField> {
@@ -887,6 +1163,7 @@ fn text_field(mtm: MainThreadMarker, ui: &Ui, e: &Entry, text: &str, mono: bool,
     }
     set_target(&f, &ui.target, e.key);
     f.setAccessibilityLabel(Some(&NSString::from_str(present::display_label(e.label))));
+    style::style_field(&f);
     f
 }
 
@@ -927,7 +1204,7 @@ fn number_control(
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
     stack.setAlignment(NSLayoutAttribute::CenterY);
     stack.setSpacing(4.0);
-    stack.addArrangedSubview(&field);
+    stack.addArrangedSubview(&style::well(mtm, &field));
     stack.addArrangedSubview(&s);
     let unit = present::unit(e.key);
     if !unit.is_empty() {
@@ -937,7 +1214,7 @@ fn number_control(
         u.widthAnchor().constraintGreaterThanOrEqualToConstant(28.0).setActive(true);
         stack.addArrangedSubview(&u);
     }
-    Retained::into_super(stack)
+    rigid(stack)
 }
 
 /// The control for `e`'s widget.
@@ -947,8 +1224,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
     let v = &e.value;
     match present::widget_for(e) {
         Widget::Switch => {
-            let s = NSSwitch::new(mtm);
-            s.setState(isize::from(v.as_bool() == Some(true)));
+            let s = Toggle::new(mtm, v.as_bool() == Some(true));
             set_target(&s, &ui.target, key);
             s.setAccessibilityLabel(Some(&ax));
             Retained::into_super(Retained::into_super(s))
@@ -967,6 +1243,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
                 )
             };
             s.setIdentifier(Some(&NSString::from_str(key)));
+            s.setTrackFillColor(Some(&highlight()));
             s.widthAnchor().constraintEqualToConstant(180.0).setActive(true);
             s.setAccessibilityLabel(Some(&ax));
             let value = label(mtm, &value_text(e, v), LABEL);
@@ -980,7 +1257,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             stack.setAlignment(NSLayoutAttribute::CenterY);
             stack.addArrangedSubview(&s);
             stack.addArrangedSubview(&value);
-            Retained::into_super(stack)
+            rigid(stack)
         }
         Widget::Popup(items) => {
             let p = NSPopUpButton::initWithFrame_pullsDown(
@@ -998,7 +1275,11 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             p.setAccessibilityLabel(Some(&ax));
             Retained::into_super(Retained::into_super(Retained::into_super(p)))
         }
-        Widget::Text | Widget::Custom if v.is_string() => {
+        // A custom string sits under its label, the row's width (see `present::stacked`).
+        Widget::Custom if v.is_string() => {
+            field_view(text_field(mtm, ui, e, v.as_str().unwrap_or(""), false, None))
+        }
+        Widget::Text if v.is_string() => {
             field_view(text_field(mtm, ui, e, v.as_str().unwrap_or(""), false, Some(220.0)))
         }
         Widget::Text => field_view(text_field(mtm, ui, e, "", false, Some(220.0))),
@@ -1036,7 +1317,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             stack.setSpacing(8.0);
             stack.addArrangedSubview(&path);
             stack.addArrangedSubview(&b);
-            Retained::into_super(stack)
+            rigid(stack)
         }
     }
 }
@@ -1078,116 +1359,126 @@ fn row(mtm: MainThreadMarker, ui: &Ui, e: &Entry, show_key: bool) -> Retained<NS
     b.setContentViewMargins(NSSize::new(0.0, 0.0));
 
     let widget = present::widget_for(e);
-    let text = NSStackView::new(mtm);
-    text.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    text.setAlignment(NSLayoutAttribute::Leading);
-    text.setSpacing(2.0);
-    text.addArrangedSubview(&label(mtm, present::display_label(e.label), LABEL));
+    let title = title_label(mtm, present::display_label(e.label));
     let help = if show_key { e.key } else { present::help_for(e.key, e.info.help) };
-    if !help.is_empty() {
-        text.addArrangedSubview(&secondary(mtm, help, HELP));
+    // Always present: a bad entry puts its message here. Empty means hidden.
+    let note = secondary(mtm, help, HELP);
+    note.setHidden(help.is_empty());
+    let text = text_column(mtm, &[&title, &note]);
+    ui.helps.borrow_mut().insert(e.key.to_string(), (note, help.to_string()));
+
+    // Always present too, shown only while the value differs from the default.
+    // SAFETY: `Target` implements `resetKey:` and lives as long as the window.
+    let r = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("Reset"),
+            Some(&*ui.target as &AnyObject),
+            Some(sel!(resetKey:)),
+            mtm,
+        )
+    };
+    if let Some(img) = symbol("arrow.counterclockwise") {
+        r.setImage(Some(&img));
+        r.setTitle(&NSString::from_str(""));
     }
+    r.setBezelStyle(NSBezelStyle::AccessoryBarAction);
+    r.setBordered(false);
+    r.setContentTintColor(Some(&ink(0.8)));
+    r.setToolTip(Some(&NSString::from_str("Reset to default")));
+    r.setIdentifier(Some(&NSString::from_str(&format!("reset:{}", e.key))));
+    r.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+        "Reset {}",
+        present::display_label(e.label)
+    ))));
+    r.setHidden(!e.modified);
+    ui.resets.borrow_mut().insert(e.key.to_string(), r.clone());
+    let reset = r;
 
-    let reset = e.modified.then(|| {
-        // SAFETY: `Target` implements `resetKey:` and lives as long as the window.
-        let r = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Reset"),
-                Some(&*ui.target as &AnyObject),
-                Some(sel!(resetKey:)),
-                mtm,
-            )
-        };
-        if let Some(img) = symbol("arrow.counterclockwise") {
-            r.setImage(Some(&img));
-            r.setTitle(&NSString::from_str(""));
-        }
-        r.setBezelStyle(NSBezelStyle::AccessoryBarAction);
-        r.setBordered(false);
-        r.setToolTip(Some(&NSString::from_str("Reset to default")));
-        r.setIdentifier(Some(&NSString::from_str(&format!("reset:{}", e.key))));
-        r.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-            "Reset {}",
-            present::display_label(e.label)
-        ))));
-        r
-    });
-
-    let line = NSStackView::new(mtm);
-    line.setAlignment(NSLayoutAttribute::CenterY);
-    line.setSpacing(12.0);
-    line.setEdgeInsets(NSEdgeInsets { top: 8.0, left: PAD, bottom: 8.0, right: PAD });
-    if present::stacked(&widget) {
-        line.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-        line.setAlignment(NSLayoutAttribute::Leading);
-        let head = NSStackView::new(mtm);
-        head.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        head.setAlignment(NSLayoutAttribute::CenterY);
-        head.addArrangedSubview(&text);
-        if let Some(r) = &reset {
-            let spacer = NSView::new(mtm);
-            spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-            head.addArrangedSubview(&spacer);
-            head.addArrangedSubview(r);
-        }
-        line.addArrangedSubview(&head);
-        head.widthAnchor()
-            .constraintEqualToAnchor_constant(&line.widthAnchor(), -2.0 * PAD)
-            .setActive(true);
+    // The optional number is JSON to the registry but sits beside its label like the others.
+    let line: Retained<NSView> = if present::stacked(&widget) && e.key != "tabs.sleep.max_awake" {
+        // The field goes under the title, the width of the row.
+        let stack = NSStackView::new(mtm);
+        stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        stack.setAlignment(NSLayoutAttribute::Leading);
+        stack.setSpacing(8.0);
+        stack.setEdgeInsets(NSEdgeInsets { top: 8.0, left: PAD, bottom: 10.0, right: PAD });
+        let head = row_container(mtm, &[], &text, &[&reset], None, 0.0);
+        stack.addArrangedSubview(&head);
         let c = control(mtm, ui, e);
-        line.addArrangedSubview(&c);
-        c.widthAnchor()
-            .constraintEqualToAnchor_constant(&line.widthAnchor(), -2.0 * PAD)
-            .setActive(true);
-    } else {
-        line.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        line.addArrangedSubview(&text);
-        let spacer = NSView::new(mtm);
-        spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-        line.addArrangedSubview(&spacer);
-        if let Some(r) = &reset {
-            line.addArrangedSubview(r);
+        stack.addArrangedSubview(&c);
+        for v in [&*head, &*c] {
+            v.widthAnchor().constraintEqualToAnchor_constant(&stack.widthAnchor(), -2.0 * PAD).setActive(true);
         }
+        Retained::into_super(stack)
+    } else {
         let c = control(mtm, ui, e);
         c.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Horizontal);
-        line.addArrangedSubview(&c);
-    }
-    line.heightAnchor()
-        .constraintGreaterThanOrEqualToConstant(ROW_HEIGHT)
-        .setActive(true);
+        row_container(mtm, &[], &text, &[&c], Some(&reset), PAD)
+    };
+    line.heightAnchor().constraintGreaterThanOrEqualToConstant(ROW_HEIGHT).setActive(true);
     b.setContentView(Some(&line));
     b
 }
 
+/// What a control holds: a value to store, text saying why its entry is refused, or nothing
+/// (the control writes the key itself).
+enum Read {
+    Value(Value),
+    Bad(String),
+    Nothing,
+}
+
 /// The value a control shows, shaped like `e`'s default.
-fn read(e: &Entry, sender: &NSControl) -> Option<Value> {
-    Some(match present::widget_for(e) {
-        Widget::Switch => Value::Bool(sender.downcast_ref::<NSSwitch>()?.state() == 1),
-        Widget::Stepper { min, max, .. } => {
-            model::number_value(&e.default, sender.doubleValue().clamp(min, max))
-        }
-        Widget::Slider { .. } => model::number_value(&e.default, sender.doubleValue()),
+fn read(e: &Entry, sender: &NSControl) -> Read {
+    let number = |min: f64, max: f64, optional: bool| {
+        // A typed entry is parsed strictly; the stepper's own value is always a number.
+        let text = if sender.downcast_ref::<NSTextField>().is_some() {
+            sender.stringValue().to_string()
+        } else {
+            present::fmt_number(sender.doubleValue())
+        };
+        present::parse_number(&text, min, max, optional)
+    };
+    match present::widget_for(e) {
+        Widget::Switch => match sender.downcast_ref::<Toggle>() {
+            Some(t) => Read::Value(Value::Bool(t.is_on())),
+            None => Read::Nothing,
+        },
+        Widget::Stepper { min, max, .. } => match number(min, max, false) {
+            Ok(Some(x)) => Read::Value(model::number_value(&e.default, x)),
+            Ok(None) => Read::Nothing,
+            Err(m) => Read::Bad(m),
+        },
+        Widget::Slider { .. } => Read::Value(model::number_value(&e.default, sender.doubleValue())),
         Widget::Popup(items) => {
-            let i = usize::try_from(sender.downcast_ref::<NSPopUpButton>()?.indexOfSelectedItem()).ok()?;
+            let i = sender
+                .downcast_ref::<NSPopUpButton>()
+                .and_then(|p| usize::try_from(p.indexOfSelectedItem()).ok());
             // The extra "Other" item (an unlisted value) writes nothing.
-            Value::from(choices(e.key, items).get(i)?.0.clone())
-        }
-        Widget::Text => Value::from(sender.stringValue().to_string()),
-        Widget::Custom if e.default.is_string() => Value::from(sender.stringValue().to_string()),
-        Widget::Json if e.key == "tabs.sleep.max_awake" => {
-            let s = sender.stringValue().to_string();
-            match s.trim().parse::<f64>() {
-                Ok(x) if x >= 1.0 => Value::from(x.round() as u64),
-                _ => Value::Null,
+            match i.and_then(|i| choices(e.key, items).get(i).map(|c| c.0.clone())) {
+                Some(v) => Read::Value(Value::from(v)),
+                None => Read::Nothing,
             }
         }
-        Widget::Custom | Widget::Json => {
-            serde_json::from_str(&sender.stringValue().to_string()).ok()?
+        Widget::Text => Read::Value(Value::from(sender.stringValue().to_string())),
+        Widget::Custom if e.default.is_string() => Read::Value(Value::from(sender.stringValue().to_string())),
+        // The one optional number: blank means no limit.
+        Widget::Json if e.key == "tabs.sleep.max_awake" => {
+            let (min, max, _) = present::range_for(e.key, false);
+            match number(min, max, true) {
+                Ok(Some(x)) => Read::Value(Value::from(x.round() as u64)),
+                Ok(None) => Read::Value(Value::Null),
+                Err(m) => Read::Bad(m),
+            }
         }
-        Widget::List => model::list_value(&sender.stringValue().to_string()),
+        Widget::Custom | Widget::Json => match serde_json::from_str(&sender.stringValue().to_string()) {
+            Ok(v) => Read::Value(v),
+            Err(_) => Read::Bad("That isn't valid JSON.".to_string()),
+        },
+        Widget::List => Read::Value(model::list_value(&sender.stringValue().to_string())),
         // The Choose button sets the key itself (`choose_folder`).
-        Widget::Folder => return None,
-    })
+        Widget::Folder => Read::Nothing,
+    }
 }
 
 /// Shows `v` in a number's field and stepper (after either one changed it, or a clamp).
@@ -1203,48 +1494,77 @@ fn sync_number(ui: &Ui, key: &str, v: &Value) {
     }
 }
 
+/// Puts `message` in red on `key`'s row (an entry that was refused), or with `None` puts the
+/// row's normal note back. No sound: the message and the stored value shown again say it.
+fn show_note(ui: &Ui, key: &str, message: Option<&str>) {
+    let helps = ui.helps.borrow();
+    let Some((label, normal)) = helps.get(key) else { return };
+    match message {
+        Some(m) => {
+            label.setStringValue(&NSString::from_str(m));
+            label.setTextColor(Some(&hex(0xff8f70, 1.0)));
+            label.setHidden(false);
+        }
+        None => {
+            label.setStringValue(&NSString::from_str(normal));
+            label.setTextColor(Some(&ink(0.62)));
+            label.setHidden(normal.is_empty());
+        }
+    }
+}
+
+/// After a refused entry: the control shows what is stored again.
+fn redisplay(ui: &Ui, e: &Entry) {
+    let stored = context().and_then(|cx| cx.settings.borrow().value_json(e.key)).unwrap_or(Value::Null);
+    if ui.numbers.borrow().contains_key(e.key) {
+        sync_number(ui, e.key, &stored);
+    } else {
+        refresh_now();
+    }
+}
+
 fn control_changed(key: &str, sender: &NSControl) {
-    let Some(cx) = context() else { return };
+    let (Some(cx), Some(ui)) = (context(), ui()) else { return };
     let Some(e) = cx.settings.borrow().entries().into_iter().find(|e| e.key == key) else {
         return;
     };
-    let value = read(&e, sender);
-    if let Some(Err(msg)) = value.as_ref().map(|v| model::validate(key, v)) {
+    let value = match read(&e, sender) {
+        Read::Value(v) => v,
+        Read::Nothing => return,
+        Read::Bad(msg) => {
+            show_note(&ui, key, Some(&msg));
+            redisplay(&ui, &e);
+            return;
+        }
+    };
+    if let Err(msg) = model::validate(key, &value) {
         let a = objc2_app_kit::NSAlert::new(cx.mtm);
         a.setMessageText(&NSString::from_str(msg));
         a.runModal();
-        if let Some(ui) = ui() {
-            show_tab(ui.tab.get(), None);
-        }
+        refresh_now();
         return;
     }
-    let ok = value.is_some_and(|v| {
-        let ok = model::apply_change(&mut cx.settings.borrow_mut(), key, v.clone()).is_ok();
-        if ok && let Some(ui) = ui() {
-            sync_number(&ui, key, &v);
-            if let Some(l) = ui.values.borrow().get(key) {
-                l.setStringValue(&NSString::from_str(&value_text(&e, &v)));
-            }
-        }
-        ok
-    });
+    let ok = model::apply_change(&mut cx.settings.borrow_mut(), key, value.clone()).is_ok();
     if !ok {
-        // Refused: the old value stays and the row shows it again.
-        crate::features::options::beep();
-        if let Some(ui) = ui() {
-            show_tab(ui.tab.get(), None);
-        }
+        // Refused: the old value stays, shown again with a note.
+        show_note(&ui, key, Some("That value isn't allowed."));
+        redisplay(&ui, &e);
         return;
+    }
+    show_note(&ui, key, None);
+    sync_number(&ui, key, &value);
+    if let Some(l) = ui.values.borrow().get(key) {
+        l.setStringValue(&NSString::from_str(&value_text(&e, &value)));
+    }
+    // The Reset button follows the value, in place.
+    let modified = cx.settings.borrow().entries().into_iter().find(|x| x.key == key).is_some_and(|x| x.modified);
+    if let Some(r) = ui.resets.borrow().get(key) {
+        r.setHidden(!modified);
     }
     changed(&cx, key);
-    // The Reset button and the custom sleep rules depend on values: redraw once the action ends.
-    let rebuild = key == "tabs.sleep.mode" || !e.modified;
-    if rebuild {
-        DispatchQueue::main().exec_async(|| {
-            if let Some(ui) = ui() {
-                show_tab(ui.tab.get(), None);
-            }
-        });
+    // Only rows that depend on this value are rebuilt, once the action has ended.
+    if present::needs_rebuild(key) {
+        refresh_now();
     }
 }
 
@@ -1253,7 +1573,7 @@ fn reset(key: &str) {
     cx.settings.borrow_mut().reset(key);
     changed(&cx, key);
     if let Some(ui) = ui() {
-        show_tab(ui.tab.get(), None);
+        rebuild(&ui);
     }
 }
 
@@ -1300,58 +1620,177 @@ pub fn save_now() {
 
 /// Search results replace the page; an empty query brings the tab back.
 fn show_search(q: &str) {
-    let (Some(ui), Some(cx)) = (ui(), context()) else {
-        return;
-    };
+    let Some(ui) = ui() else { return };
     if q.trim().is_empty() {
         return show_tab(ui.tab.get(), None);
     }
+    build_search(&ui, q);
+    ui.window.layoutIfNeeded();
+    scroll_to(&ui, 0.0);
+    ui.window.recalculateKeyViewLoop();
+}
+
+/// The results page: one card per tab holding matches, each with a Show button.
+fn build_search(ui: &Ui, q: &str) {
+    let Some(cx) = context() else { return };
     let mtm = cx.mtm;
-    clear(&ui);
+    clear(ui);
+    ui.contrast.set(style::high_contrast());
+    set_columns(ui);
+    for r in &ui.side {
+        r.bg.setFillColor(&NSColor::clearColor());
+        r.text.setTextColor(Some(&ink(0.8)));
+        r.view.setAccessibilitySelected(false);
+    }
     let hits = model::search(&cx.settings.borrow(), q);
     let title = heading(mtm, "Search results");
     ui.page.addArrangedSubview(&title);
-    space_after(&ui, &title, 14.0);
+    space_after(ui, &title, 14.0);
     if hits.is_empty() {
-        ui.page.addArrangedSubview(&secondary(mtm, "No settings match.", LABEL));
+        let none = title_label(mtm, "No settings match.");
+        none.setTextColor(Some(&ink(0.62)));
+        ui.page.addArrangedSubview(&none);
         return;
     }
-    let rows: Vec<Retained<NSView>> = hits
-        .iter()
-        .map(|h| {
-            let text = NSStackView::new(mtm);
-            text.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-            text.setAlignment(NSLayoutAttribute::Leading);
-            text.setSpacing(2.0);
-            text.addArrangedSubview(&label(mtm, present::display_label(h.label), LABEL));
-            text.addArrangedSubview(&secondary(mtm, h.tab, HELP));
-            // SAFETY: `Target` implements `jumpTo:` and lives as long as the window.
-            let b = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str("Show"),
-                    Some(&*ui.target as &AnyObject),
-                    Some(sel!(jumpTo:)),
-                    mtm,
-                )
-            };
-            b.setIdentifier(Some(&NSString::from_str(h.key)));
-            b.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-                "Show {}, in {}",
-                present::display_label(h.label),
-                h.tab
-            ))));
-            let line = NSStackView::new(mtm);
-            line.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-            line.setAlignment(NSLayoutAttribute::CenterY);
-            line.setEdgeInsets(NSEdgeInsets { top: 8.0, left: PAD, bottom: 8.0, right: PAD });
-            line.addArrangedSubview(&text);
-            let spacer = NSView::new(mtm);
-            spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-            line.addArrangedSubview(&spacer);
-            line.addArrangedSubview(&b);
-            line.heightAnchor().constraintGreaterThanOrEqualToConstant(ROW_HEIGHT).setActive(true);
-            Retained::into_super(line)
-        })
-        .collect();
-    add_wide(&ui, &card(mtm, &rows));
+    let count = secondary(
+        mtm,
+        &format!("{} {}", hits.len(), if hits.len() == 1 { "setting" } else { "settings" }),
+        HELP,
+    );
+    ui.page.addArrangedSubview(&count);
+    space_after(ui, &count, 10.0);
+    let mut tabs: Vec<&str> = Vec::new();
+    for h in &hits {
+        if !tabs.contains(&h.tab) {
+            tabs.push(h.tab);
+        }
+    }
+    for tab in tabs {
+        let rows: Vec<Retained<NSView>> = hits
+            .iter()
+            .filter(|h| h.tab == tab)
+            .map(|h| {
+                // SAFETY: `Target` implements `jumpTo:` and lives as long as the window.
+                let b = unsafe {
+                    NSButton::buttonWithTitle_target_action(
+                        &NSString::from_str("Show"),
+                        Some(&*ui.target as &AnyObject),
+                        Some(sel!(jumpTo:)),
+                        mtm,
+                    )
+                };
+                b.setIdentifier(Some(&NSString::from_str(h.key)));
+                b.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+                    "Show {}, in {}",
+                    present::display_label(h.label),
+                    h.tab
+                ))));
+                simple_row(mtm, present::display_label(h.label), "", &[&b])
+            })
+            .collect();
+        let v = titled_card(mtm, tab, &rows);
+        add_wide(ui, &v);
+        space_after(ui, &v, GAP);
+    }
+}
+
+/// Debug runner: shows tab number `arg` (opening the window first).
+pub fn debug_tab(arg: &str) {
+    let Some(cx) = context() else { return };
+    open(&cx);
+    let Some(ui) = ui() else { return };
+    ui.search.setStringValue(&NSString::from_str(""));
+    let i = arg.trim().parse::<usize>().unwrap_or(0).min(ui.tabs.len() - 1);
+    show_tab(ui.tabs[i], None);
+}
+
+/// Debug runner: resizes the window's content to "<width> <height>".
+pub fn debug_size(arg: &str) {
+    let mut n = arg.split_whitespace().filter_map(|s| s.parse::<f64>().ok());
+    if let (Some(w), Some(h), Some(ui)) = (n.next(), n.next(), ui()) {
+        ui.window.setContentSize(NSSize::new(w, h));
+        ui.window.layoutIfNeeded();
+        relayout_for_width();
+    }
+}
+
+/// Debug runner: types `q` into the search field.
+pub fn debug_search(q: &str) {
+    let Some(cx) = context() else { return };
+    open(&cx);
+    if let Some(ui) = ui() {
+        ui.search.setStringValue(&NSString::from_str(q));
+    }
+    show_search(q);
+}
+
+/// Debug runner: logs every control on every tab (and the search page) that has no
+/// VoiceOver label, and how many controls it checked.
+pub fn debug_audit() {
+    fn walk(v: &NSView, bad: &mut Vec<String>, n: &mut usize) {
+        if let Some(c) = v.downcast_ref::<NSControl>() {
+            let labelled = v.accessibilityLabel().is_some_and(|l| !l.to_string().is_empty())
+                || v.downcast_ref::<NSButton>().is_some_and(|b| !b.title().to_string().is_empty());
+            let is_text_label = v.downcast_ref::<NSTextField>().is_some_and(|t| !t.isEditable());
+            if !is_text_label {
+                *n += 1;
+                if !labelled {
+                    bad.push(format!("{} id={:?}", v.class().name().to_string_lossy(), c.identifier().map(|i| i.to_string())));
+                }
+            }
+        }
+        if let Some(t) = v.downcast_ref::<objc2_app_kit::NSTableView>() {
+            *n += 1;
+            if t.accessibilityLabel().is_none() {
+                bad.push("NSTableView".to_string());
+            }
+        }
+        for sub in v.subviews().iter() {
+            walk(&sub, bad, n);
+        }
+    }
+    let Some(cx) = context() else { return };
+    open(&cx);
+    let Some(ui) = ui() else { return };
+    let (mut bad, mut n) = (Vec::new(), 0);
+    for t in ui.tabs.clone() {
+        show_tab(t, None);
+        ui.window.layoutIfNeeded();
+        let before = bad.len();
+        if let Some(c) = ui.window.contentView() {
+            walk(&c, &mut bad, &mut n);
+        }
+        for b in &mut bad[before..] {
+            *b = format!("{}: {b}", t.title());
+        }
+    }
+    eprintln!("onyx-debug: audit checked {n} controls, {} without a label: {bad:?}", bad.len());
+}
+
+/// Debug runner: logs the frames of the first row's views, to find layout problems.
+pub fn debug_dump() {
+    fn walk(v: &NSView, depth: usize) {
+        let f = v.frame();
+        eprintln!(
+            "onyx-debug: {}{} x={:.0} y={:.0} w={:.0} h={:.0}",
+            "  ".repeat(depth),
+            v.class().name().to_string_lossy(),
+            f.origin.x, f.origin.y, f.size.width, f.size.height
+        );
+        if depth < 5 {
+            for sub in v.subviews().iter() {
+                walk(&sub, depth + 1);
+            }
+        }
+    }
+    let Some(ui) = ui() else { return };
+    let rows = ui.rows.borrow();
+    let mut keys: Vec<_> = rows.keys().cloned().collect();
+    keys.sort();
+    if let Some(k) = keys.first() {
+        eprintln!("onyx-debug: row {k}");
+        walk(&rows[k], 0);
+    }
+    eprintln!("onyx-debug: page width constant {}", ui.page_width.constant());
+    walk(&ui.page, 0);
 }
