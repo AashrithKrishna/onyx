@@ -123,6 +123,22 @@ impl WebKitPage {
         }
     }
 
+    /// Starts the web content process now (an empty script, so no history entry is made), so a
+    /// page made ahead of time pays the launch before anyone waits for it.
+    pub fn warm_up(&self) {
+        let done = RcBlock::new(|_result: *mut AnyObject, _err: *mut NSError| {});
+        // SAFETY: the block is retained by WebKit until it runs on the main thread.
+        unsafe {
+            self.view
+                .evaluateJavaScript_completionHandler(&NSString::from_str("0"), Some(&done))
+        };
+    }
+
+    /// Silences the page for good (the hidden frame test uses this).
+    pub fn mute(&self) {
+        private::set_audio_muted(&self.view, true);
+    }
+
     pub fn ns_view(&self) -> Retained<NSView> {
         Retained::into_super(self.view.clone())
     }

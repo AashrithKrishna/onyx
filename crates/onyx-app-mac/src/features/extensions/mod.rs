@@ -21,7 +21,7 @@ use objc2::runtime::ProtocolObject;
 use objc2_app_kit::NSView;
 use objc2_web_kit::{
     WKWebExtensionAction, WKWebExtensionController, WKWebExtensionTabChangedProperties,
-    WKWebExtensionWindow, WKWebViewConfiguration,
+    WKWebExtensionWindow, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use onyx_browser::Event;
 use onyx_engine::PageEvent;
@@ -151,20 +151,29 @@ impl Feature for Extensions {
     }
 
     fn configure_page(&self, b: &Browser, tab: Uuid, config: &WKWebViewConfiguration) {
-        let c = controllers(&b.cx);
         // SAFETY: getter on the main thread; the page area set the store first.
         let store = unsafe { config.websiteDataStore() };
-        let controller = match b.kind {
-            WindowKind::Normal => c.controller_for(&store),
-            WindowKind::Private(n) if private_allowed(&b.cx) => {
-                PRIVATE.with(|p| p.borrow_mut().insert(n));
-                c.controller_for_private(n, &store)
-            }
-            WindowKind::Private(_) => return,
+        let Some(controller) = controller_of(b, &store) else {
+            return;
         };
         // SAFETY: setter on the main thread, before the web view is made.
         unsafe { config.setWebExtensionController(Some(&controller)) };
         tabs::opened(b, tab, &controller);
+    }
+
+    fn configure_spare(&self, b: &Browser, config: &WKWebViewConfiguration) {
+        // SAFETY: getter on the main thread; the page area set the store first.
+        let store = unsafe { config.websiteDataStore() };
+        if let Some(controller) = controller_of(b, &store) {
+            // SAFETY: setter on the main thread, before the web view is made.
+            unsafe { config.setWebExtensionController(Some(&controller)) };
+        }
+    }
+
+    fn spare_adopted(&self, b: &Browser, tab: Uuid, store: &WKWebsiteDataStore) {
+        if let Some(controller) = controller_of(b, store) {
+            tabs::opened(b, tab, &controller);
+        }
     }
 
     fn on_page_event(&self, _cx: &AppContext, tab: Uuid, event: &PageEvent) {
@@ -193,5 +202,19 @@ impl Feature for Extensions {
             Event::TreeChanged | Event::StoreChanged { .. } => prune(),
             _ => {}
         }
+    }
+}
+
+/// The extension controller a page of window `b` in `store` belongs to (none for a private
+/// window that may not use extensions).
+fn controller_of(b: &Browser, store: &WKWebsiteDataStore) -> Option<Retained<WKWebExtensionController>> {
+    let c = controllers(&b.cx);
+    match b.kind {
+        WindowKind::Normal => Some(c.controller_for(store)),
+        WindowKind::Private(n) if private_allowed(&b.cx) => {
+            PRIVATE.with(|p| p.borrow_mut().insert(n));
+            Some(c.controller_for_private(n, store))
+        }
+        WindowKind::Private(_) => None,
     }
 }

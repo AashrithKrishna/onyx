@@ -1,9 +1,11 @@
 //! `onyx --frame-test <out.json> [--swipes N]`: a hidden mode for `cargo xtask frames`.
 //!
-//! Makes three spaces, waits 2 s, then plays N trackpad swipes into Onyx's own event queue
-//! (`NSApp.postEvent`, never `CGEventPost`: no other app can receive them), records every
-//! display-link frame and what happened mid-swipe, writes the log and quits. It refuses to run
-//! unless `ONYX_DATA_DIR` points away from the user's data.
+//! Makes three spaces, waits 2 s, then plays N trackpad swipes straight into the pager (no
+//! system event is ever posted, so no other app can receive them), records every display-link
+//! frame and what happened mid-swipe, writes the log and quits. It refuses to run unless
+//! `ONYX_DATA_DIR` points away from the user's data. It is silent (web views muted, no beep),
+//! never activates the app, and keeps its window at x = -30000 behind everything; 1.5 s in it
+//! asks the window server (`CGWindowListCopyWindowInfo`) and stops if any window shows.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -11,11 +13,10 @@ use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
-use objc2::{MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSApplication, NSEvent, NSScreen};
-use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
-use objc2_foundation::{NSObject, NSPoint, NSProcessInfo, NSRunLoop, NSRunLoopCommonModes};
-use objc2_quartz_core::CADisplayLink;
+use objc2::{MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSEvent, NSEventPhase, NSScreen, NSScrollView};
+use objc2_foundation::NSProcessInfo;
+use onyx_core::pager::{Phase, ScrollInput};
 use serde::Serialize;
 
 use crate::context::AppContext;
@@ -23,7 +24,46 @@ use crate::context::AppContext;
 const STEP_MS: u64 = 8;
 const CHANGED: usize = 20;
 const MOMENTUM: usize = 10;
-const DX: f64 = 12.0;
+/// Enough per event (20 events) to carry past half a page, so swipes change space.
+const DX: f64 = 24.0;
+
+define_class!(
+    /// A scroll view that counts the `Ended` phases it is given, standing in the sidebar's own
+    /// for the check that a swipe the pager takes over closes the scroll sequence it had begun.
+    // SAFETY: NSScrollView may be subclassed; the class has no ivars or Drop.
+    #[unsafe(super(NSScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxProbeScrollView"]
+    struct ProbeScroll;
+
+    impl ProbeScroll {
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            if event.phase() == NSEventPhase::Ended {
+                HANDOFF_ENDED.with(|c| c.set(c.get() + 1));
+            }
+        }
+    }
+);
+
+thread_local! {
+    static PROBE: RefCell<Option<Retained<ProbeScroll>>> = const { RefCell::new(None) };
+    static HANDOFF_ENDED: Cell<u32> = const { Cell::new(0) };
+    static HANDOFFS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The frame test's stand-in scroll view, which gets the synthetic `Ended` in place of the
+/// sidebar's own while the test runs.
+pub(super) fn probe_scroll() -> Option<Retained<NSScrollView>> {
+    PROBE.with(|p| p.borrow().as_ref().map(|p| Retained::into_super(p.clone())))
+}
+
+/// The pager took over a swipe whose first events had gone to the page under it.
+pub(super) fn on_handoff() {
+    if state().is_some() {
+        HANDOFFS.with(|c| c.set(c.get() + 1));
+    }
+}
 
 #[derive(Default, Serialize)]
 struct Counters {
@@ -31,6 +71,9 @@ struct Counters {
     webviews_created_during_motion: u32,
     webviews_attached_during_motion: u32,
     decodes_during_motion: u32,
+    /// Swipes that showed a neighbour space with nothing to draw for its page area or its
+    /// sidebar (no saved picture and no stand-in).
+    blank_neighbours: u32,
 }
 
 #[derive(Serialize)]
@@ -46,6 +89,20 @@ struct Regrab {
     delta: f64,
 }
 
+/// The moment a swipe's strip landed: was the new space's theme already fully in place?
+#[derive(Serialize)]
+struct Landing {
+    /// Seconds from the lift to the landing.
+    settle_s: f64,
+    /// The window's own backdrop holds the new space's theme and has drawn it.
+    backdrop_ready: bool,
+    /// The strip landed on another space (so its theme must be fully in).
+    switched: bool,
+    /// The cross-fading stand-in theme's opacity on screen at that moment (1 when it is the
+    /// new theme in full).
+    standin_alpha: f64,
+}
+
 #[derive(Default, Serialize)]
 struct Log {
     max_fps: u32,
@@ -55,6 +112,15 @@ struct Log {
     counters: Counters,
     offsets: Vec<f64>,
     regrabs: Vec<Regrab>,
+    landings: Vec<Landing>,
+    /// Windows of this process the window server lists on screen (must be 0).
+    visible_windows: u32,
+    /// Swipes the pager took over after the page had seen their first events, and how many
+    /// `Ended` phases the (stand-in) scroll view was then given: they must match.
+    handoffs: u32,
+    handoff_ended: u32,
+    /// Main-thread time each switch made at lift took to build (sidebar, page, theme), ms.
+    switch_work_ms: Vec<f64>,
 }
 
 /// What the motion started with: page count and shown tab, to see what changed mid-motion.
@@ -72,11 +138,13 @@ struct State {
     regrab: Cell<Option<f64>>,
     /// The last finger delta, in strip points.
     delta: Cell<f64>,
+    /// When the settle that is running began (display-link media time).
+    lifted: Cell<f64>,
 }
 
 thread_local! {
     static STATE: RefCell<Option<std::rc::Rc<State>>> = const { RefCell::new(None) };
-    static LINK: RefCell<Option<Retained<CADisplayLink>>> = const { RefCell::new(None) };
+    static ENDED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn state() -> Option<std::rc::Rc<State>> {
@@ -114,6 +182,47 @@ pub(super) fn on_track(shown: f64) {
     }
 }
 
+/// A settle began (the fingers lifted).
+pub(super) fn on_lift() {
+    if let Some(s) = state() {
+        s.lifted.set(objc2_quartz_core::CACurrentMediaTime());
+    }
+}
+
+/// The strip landed, just before the live sidebar comes back.
+pub(super) fn on_landing(cx: &AppContext) {
+    let (Some(s), Some(b)) = (state(), crate::features::window::normal()) else {
+        return;
+    };
+    let expected = {
+        let c = cx.controller.borrow();
+        c.tree()
+            .space(c.current_space())
+            .map(onyx_browser::tint::space_theme)
+    };
+    let backdrop_ready = b.backdrop.theme() == expected && !b.backdrop.needsDisplay();
+    s.log.borrow_mut().landings.push(Landing {
+        settle_s: objc2_quartz_core::CACurrentMediaTime() - s.lifted.get(),
+        backdrop_ready,
+        switched: super::fades::is_landing_elsewhere(),
+        standin_alpha: super::fades::standin_alpha(),
+    });
+}
+
+/// The window spent `ms` of main-thread time building a switch made at lift.
+pub(super) fn on_switch_work(ms: f64) {
+    if let Some(s) = state() {
+        s.log.borrow_mut().switch_work_ms.push(ms);
+    }
+}
+
+/// A neighbour was shown with no picture and no stand-in.
+pub(super) fn on_blank() {
+    if let Some(s) = state() {
+        s.log.borrow_mut().counters.blank_neighbours += 1;
+    }
+}
+
 pub(super) fn on_decode() {
     if let Some(s) = state()
         && super::is_moving()
@@ -124,20 +233,21 @@ pub(super) fn on_decode() {
 
 // MARK: - The display link
 
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements; no ivars.
-    #[unsafe(super(NSObject))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "OnyxFrameTicker"]
-    struct Ticker;
-
-    impl Ticker {
-        #[unsafe(method(tick:))]
-        fn tick(&self, link: &CADisplayLink) {
-            tick(link.timestamp());
+/// Ticks at `period` seconds from `started`, skipping the ticks a stall swallowed, until the
+/// run ends.
+fn schedule_tick(started: f64, period: f64) {
+    let now = objc2_quartz_core::CACurrentMediaTime();
+    let next = ((now - started) / period).floor() + 1.0;
+    let delay = (started + next * period - now).max(0.0);
+    let when = DispatchTime::try_from(Duration::from_secs_f64(delay)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, move || {
+        if state().is_none() || ENDED.with(Cell::get) {
+            return;
         }
-    }
-);
+        tick(objc2_quartz_core::CACurrentMediaTime());
+        schedule_tick(started, period);
+    });
+}
 
 /// One frame: its time, what the pager is doing, and what changed while it moved.
 fn tick(t: f64) {
@@ -160,16 +270,21 @@ fn tick(t: f64) {
         *s.baseline.borrow_mut() = Some(Baseline { pages, shown });
         return;
     }
-    if p.live_needs_layout() {
+    // A space switched at lift reloads the live sidebar under the strip while it settles.
+    if p.live_needs_layout() && !p.is_committing() {
         log.counters.layouts_during_motion += 1;
     }
     if let Some(base) = &mut *s.baseline.borrow_mut() {
+        // The space switches at lift, so its page is made and attached during the settle
+        // spring (which runs on the render server); only the fingers-down phase must be free
+        // of it.
+        let tracking = phase == "track" && !p.is_committing();
         if pages > base.pages {
-            log.counters.webviews_created_during_motion += 1;
+            log.counters.webviews_created_during_motion += u32::from(tracking);
             base.pages = pages;
         }
         if shown != base.shown {
-            log.counters.webviews_attached_during_motion += 1;
+            log.counters.webviews_attached_during_motion += u32::from(tracking);
             base.shown = shown;
         }
     }
@@ -188,6 +303,59 @@ fn args() -> Option<(PathBuf, usize)> {
         .and_then(|j| args.get(j + 1)?.parse().ok())
         .unwrap_or(20);
     Some((out, swipes))
+}
+
+/// How many of this process's windows the window server lists on screen *and* placed where a
+/// display shows them (none may be: the test must never show anything). Asked of CoreGraphics,
+/// not of AppKit.
+fn windows_on_screen(mtm: objc2::MainThreadMarker) -> usize {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
+    unsafe extern "C" {
+        // kCGWindowListOptionOnScreenOnly = 1; kCGNullWindowID = 0.
+        fn CGWindowListCopyWindowInfo(option: u32, relative_to: u32) -> *mut NSArray<AnyObject>;
+    }
+    // SAFETY: a CoreFoundation "Copy" call returning an owned, toll-free bridged array (or null).
+    let list = unsafe { Retained::from_raw(CGWindowListCopyWindowInfo(1, 0)) };
+    let Some(list) = list else {
+        return 0;
+    };
+    // Displays in CoreGraphics' space (origin top left of the main display).
+    let screens = NSScreen::screens(mtm);
+    let top = screens.firstObject().map_or(0.0, |s| s.frame().size.height);
+    let displays: Vec<(f64, f64, f64, f64)> = screens
+        .iter()
+        .map(|s| {
+            let f = s.frame();
+            (f.origin.x, top - f.origin.y - f.size.height, f.size.width, f.size.height)
+        })
+        .collect();
+    let pid = i64::from(std::process::id());
+    let number = |d: &NSDictionary<NSString, AnyObject>, key: &str| -> Option<f64> {
+        d.objectForKey(&NSString::from_str(key))?
+            .downcast_ref::<NSNumber>()
+            .map(|n| n.doubleValue())
+    };
+    list.iter()
+        .filter_map(|w| {
+            let d = w.downcast_ref::<NSDictionary>()?;
+            // SAFETY: the window server's dictionaries are keyed by strings.
+            let d: &NSDictionary<NSString, AnyObject> = unsafe { d.cast_unchecked() };
+            (number(d, "kCGWindowOwnerPID")? as i64 == pid).then(|| {
+                let b = d.objectForKey(&NSString::from_str("kCGWindowBounds"))?;
+                let b = b.downcast_ref::<NSDictionary>()?;
+                // SAFETY: as above.
+                let b: &NSDictionary<NSString, AnyObject> = unsafe { b.cast_unchecked() };
+                Some((number(b, "X")?, number(b, "Y")?, number(b, "Width")?, number(b, "Height")?))
+            })
+        })
+        .flatten()
+        .filter(|&(x, y, w, h)| {
+            displays
+                .iter()
+                .any(|&(dx, dy, dw, dh)| x < dx + dw && x + w > dx && y < dy + dh && y + h > dy)
+        })
+        .count()
 }
 
 fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
@@ -234,18 +402,14 @@ pub(super) fn start(cx: &AppContext) {
     }
     STATE.with(|slot| *slot.borrow_mut() = Some(std::rc::Rc::new(s)));
 
-    // SAFETY: NSObject's `init`.
-    let ticker: Retained<Ticker> = unsafe { msg_send![Ticker::alloc(mtm), init] };
-    if let Some(p) = super::pager() {
-        // SAFETY: `Ticker` implements `tick:`; the link retains its target.
-        let link = unsafe { p.view().displayLinkWithTarget_selector(&ticker, sel!(tick:)) };
-        // SAFETY: the main run loop, in the common modes, on the main thread.
-        unsafe { link.addToRunLoop_forMode(&NSRunLoop::mainRunLoop(), NSRunLoopCommonModes) };
-        LINK.with(|l| *l.borrow_mut() = Some(link));
-    }
+    // The window is off every screen, where no display link fires: frames are ticks of a
+    // timer at the display's rate on the main run loop, which a busy main thread delays just
+    // as it would delay a frame.
+    let started = objc2_quartz_core::CACurrentMediaTime();
     if let Some(st) = state() {
-        st.log.borrow_mut().started = objc2_quartz_core::CACurrentMediaTime();
+        st.log.borrow_mut().started = started;
     }
+    schedule_tick(started, 1.0 / f64::from(max_fps.max(1)));
 
     // Plan the events: (ms from start, phase, momentum, dx).
     let mut plan: Vec<(u64, i64, i64, f64)> = Vec::new();
@@ -269,58 +433,86 @@ pub(super) fn start(cx: &AppContext) {
             };
             plan.push((t, 0, phase, dir * 0.5));
         }
-        // Every fourth swipe grabs the spring 100 ms after the release.
-        t = if (i + 1) % 4 == 0 { release + 100 } else { t + 600 };
+        // Some swipes begin again while the last one's switch is still being built: 100 ms and
+        // 30 ms after the release, and straight away (8 ms).
+        t = match i % 4 {
+            1 => release + 8,
+            2 => release + 30,
+            3 => release + 100,
+            _ => t + 600,
+        };
     }
+    // The stand-in scroll view the synthetic `Ended` is checked on.
+    // SAFETY: NSScrollView's `init`, on the main thread.
+    let probe: Retained<ProbeScroll> = unsafe { msg_send![ProbeScroll::alloc(mtm), init] };
+    PROBE.with(|p| *p.borrow_mut() = Some(probe));
+    // A swipe that opens with a move too small to tell its axis (the page sees it), then turns
+    // sideways: the pager takes it over and must close the page's scroll sequence.
+    plan.push((t + 700, 1, 0, 0.0));
+    plan.push((t + 708, 2, 0, -1.0));
+    plan.push((t + 716, 2, 0, -8.0));
+    plan.push((t + 724, 4, 0, 0.0));
+    t += 1000;
+    // Before the first swipe: nothing of ours may be on screen. If something is, stop at once.
+    after(1500, || {
+        let Some(mtm) = objc2::MainThreadMarker::new() else {
+            return;
+        };
+        let n = windows_on_screen(mtm);
+        if let Some(s) = state() {
+            s.log.borrow_mut().visible_windows = n as u32;
+        }
+        if n > 0 {
+            eprintln!("onyx: --frame-test has {n} window(s) on screen; stopping");
+            std::process::exit(3);
+        }
+    });
     for (ms, phase, momentum, dx) in plan {
         after(ms, move || post(phase, momentum, dx));
     }
     after(t + 1000, finish);
 }
 
-/// Posts one trackpad scroll event over the sidebar into Onyx's own queue.
+/// Plays one trackpad scroll event into the pager. It goes straight to the gesture (the same
+/// code `on_event` runs once an event is the pager's), so the window it would land on never
+/// needs to be on screen.
 fn post(phase: i64, momentum: i64, dx: f64) {
     let (Some(cx), Some(p)) = (crate::context::context(), super::pager()) else {
         return;
     };
-    let mtm = cx.mtm;
-    let Some(event) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, dx as i32, 0)
-    else {
-        return;
+    // CoreGraphics' scroll phases: 1 began, 2 changed, 4 ended; momentum 1 begin, 2 continue, 3 end.
+    let scroll = |p: i64| match p {
+        1 => Phase::Began,
+        2 => Phase::Changed,
+        4 => Phase::Ended,
+        8 => Phase::Cancelled,
+        _ => Phase::None,
     };
-    let set = |f: CGEventField, v: i64| CGEvent::set_integer_value_field(Some(&event), f, v);
-    set(CGEventField::ScrollWheelEventIsContinuous, 1);
-    set(CGEventField::ScrollWheelEventScrollPhase, phase);
-    set(CGEventField::ScrollWheelEventMomentumPhase, momentum);
-    set(CGEventField::ScrollWheelEventPointDeltaAxis2, dx as i64);
-    CGEvent::set_double_value_field(Some(&event), CGEventField::ScrollWheelEventFixedPtDeltaAxis2, dx);
-    let number = cx.window.windowNumber() as i64;
-    set(CGEventField::MouseEventWindowUnderMousePointer, number);
-    set(CGEventField::MouseEventWindowUnderMousePointerThatCanHandleThisEvent, number);
-    // Over the middle of the sidebar, in global (top-left origin) coordinates.
-    let view = p.view();
-    let b = view.bounds();
-    let in_window = view.convertPoint_toView(NSPoint::new(b.size.width / 2.0, b.size.height / 2.0), None);
-    let on_screen = cx.window.convertPointToScreen(in_window);
-    let top = NSScreen::screens(mtm)
-        .firstObject()
-        .map_or(0.0, |s| s.frame().size.height);
-    CGEvent::set_location(
-        Some(&event),
-        NSPoint::new(on_screen.x, top - on_screen.y),
-    );
-    if let Some(ns) = NSEvent::eventWithCGEvent(&event) {
-        NSApplication::sharedApplication(mtm).postEvent_atStart(&ns, false);
-    }
+    let momentum = match momentum {
+        1 => Phase::Began,
+        2 => Phase::Changed,
+        3 => Phase::Ended,
+        _ => Phase::None,
+    };
+    let input = ScrollInput {
+        phase: scroll(phase),
+        momentum,
+        dx,
+        dy: 0.0,
+        precise: true,
+        time: NSProcessInfo::processInfo().systemUptime(),
+    };
+    super::run_gesture(&cx, &p, input);
 }
 
 fn finish() {
     let Some(s) = state() else { return };
-    LINK.with(|l| {
-        if let Some(link) = l.borrow_mut().take() {
-            link.invalidate();
-        }
-    });
+    ENDED.with(|e| e.set(true));
+    {
+        let mut log = s.log.borrow_mut();
+        log.handoffs = HANDOFFS.with(Cell::get);
+        log.handoff_ended = HANDOFF_ENDED.with(Cell::get);
+    }
     let json = serde_json::to_string_pretty(&*s.log.borrow()).unwrap_or_default();
     if let Err(e) = std::fs::write(&s.out, json) {
         eprintln!("onyx: couldn't write the frame log: {e}");

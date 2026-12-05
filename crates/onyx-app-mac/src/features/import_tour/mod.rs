@@ -29,7 +29,8 @@ fn normal_cx() -> Option<Rc<AppContext>> {
 impl Feature for ImportTour {
     /// First launch: the tour, once the window is up and any Nook toast is showing.
     fn install(&self, cx: &AppContext) {
-        if cx.controller.borrow().is_private() {
+        // The hidden frame test never shows the tour (or anything else) to the user.
+        if cx.controller.borrow().is_private() || crate::frame_test_mode() {
             return;
         }
         let st = onyx_onboarding::state::load(&cx.data_dir);

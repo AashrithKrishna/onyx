@@ -31,7 +31,9 @@ const HOME: &str = "options.home";
 /// focus: an Accessory app, every window offscreen and transparent. For driving the app from
 /// `ONYX_DEBUG_SCRIPT` on a machine somebody is using.
 pub fn headless() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("ONYX_DEBUG_HEADLESS").is_some()
+    // The frame test (release builds too) is always headless.
+    crate::frame_test_mode()
+        || cfg!(debug_assertions) && std::env::var_os("ONYX_DEBUG_HEADLESS").is_some()
 }
 
 /// Headless runs: makes every way of putting a window on screen a no-op, so no window is ever

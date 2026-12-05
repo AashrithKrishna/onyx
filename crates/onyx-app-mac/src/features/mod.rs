@@ -135,6 +135,26 @@ pub trait Feature: Sync {
     ) {
     }
 
+    /// A spare page (an empty web view made ahead of time, see `page_area`) is being built in
+    /// window `b`, its data store already set: do the part of `configure_page` that does not
+    /// depend on a tab.
+    fn configure_spare(
+        &self,
+        _b: &window::Browser,
+        _config: &objc2_web_kit::WKWebViewConfiguration,
+    ) {
+    }
+
+    /// A spare page (see `configure_spare`) just became tab `tab`'s page: do the part of
+    /// `configure_page` that needs the tab.
+    fn spare_adopted(
+        &self,
+        _b: &window::Browser,
+        _tab: Uuid,
+        _store: &objc2_web_kit::WKWebsiteDataStore,
+    ) {
+    }
+
     /// Tab `tab`'s page was just made, before its first load or restore: give it a host,
     /// rule lists and the like here.
     fn page_created(&self, _cx: &AppContext, _tab: Uuid, _page: &WebKitPage) {}
