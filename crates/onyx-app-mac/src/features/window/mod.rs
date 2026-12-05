@@ -549,7 +549,9 @@ impl Browser {
             }
             return;
         }
-        for id in self.pages.borrow().ids() {
+        // Collected first: the loop takes the pages mutably while it runs.
+        let ids = self.pages.borrow().ids();
+        for id in ids {
             if let Some(page) = self.pages.borrow_mut().drop_closed(id) {
                 page.ns_view().removeFromSuperview();
             }
