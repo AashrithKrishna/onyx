@@ -7,15 +7,15 @@
 //! `snap <name>`, `alert <button title>` and `sheet ok|cancel` (answer a dialog or save sheet),
 //! `quit` (as Cmd-Q) and `log <text>`.
 
-use std::time::Duration;
+use std::ptr::NonNull;
 
-use dispatch2::{DispatchQueue, DispatchTime};
+use block2::RcBlock;
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSSavePanel, NSView, NSWindow,
 };
-use objc2_foundation::{NSDictionary, NSString};
+use objc2_foundation::{NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSTimer};
 use uuid::Uuid;
 
 use crate::context::AppContext;
@@ -33,8 +33,16 @@ pub fn install(cx: &AppContext) {
         let (Ok(secs), rest) = (secs.parse::<u64>(), rest.to_string()) else {
             continue;
         };
-        if let Ok(when) = DispatchTime::try_from(Duration::from_secs(secs)) {
-            let _ = DispatchQueue::main().after(when, move || run(&rest));
+        // A timer in the common modes, so steps still run while a dialog is up.
+        // SAFETY: the block takes the timer pointer AppKit passes; the common-modes constant
+        // is an immutable extern static.
+        unsafe {
+            let timer = NSTimer::timerWithTimeInterval_repeats_block(
+                secs as f64,
+                false,
+                &RcBlock::new(move |_: NonNull<NSTimer>| run(&rest)),
+            );
+            NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
         }
     }
 }
@@ -148,6 +156,8 @@ fn run(step: &str) {
             {
                 let mut all = Vec::new();
                 buttons(&content, &mut all);
+                let names: Vec<_> = all.iter().map(|b| b.title().to_string()).collect();
+                eprintln!("onyx-debug: dialog buttons {names:?}");
                 if let Some(b) = all.iter().find(|b| b.title().to_string() == arg) {
                     // SAFETY: a plain action on the main thread.
                     unsafe { b.performClick(None) };
@@ -166,7 +176,15 @@ fn run(step: &str) {
             }
         }
         "quit" => NSApplication::sharedApplication(mtm).terminate(None),
-        "log" => eprintln!("onyx-debug: {arg} {}", NSString::from_str("")),
+        "log" => {
+            let app = NSApplication::sharedApplication(mtm);
+            eprintln!(
+                "onyx-debug: {arg} (modal window: {}, windows: {}, active: {})",
+                app.modalWindow().is_some(),
+                app.windows().len(),
+                app.isActive()
+            );
+        }
         _ => eprintln!("onyx-debug: unknown step {step}"),
     }
 }
