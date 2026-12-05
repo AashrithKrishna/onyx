@@ -59,6 +59,10 @@ pub struct Landing {
     pub switched: bool,
     pub backdrop_ready: bool,
     pub standin_alpha: f64,
+    #[serde(default)]
+    pub background_expected: bool,
+    #[serde(default)]
+    pub background_in_standin: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -146,7 +150,12 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
     let theme_late = log
         .landings
         .iter()
-        .filter(|l| !l.backdrop_ready || (l.switched && l.standin_alpha < 0.98))
+        .filter(|l| {
+            !l.backdrop_ready
+                || (l.switched && l.standin_alpha < 0.98)
+                // The theme's background image must already be on the stand-in that faded in.
+                || (l.switched && l.background_expected && !l.background_in_standin)
+        })
         .count();
     let worst_settle_ms = log.landings.iter().map(|l| l.settle_s).fold(0.0, f64::max) * 1000.0;
     let c = &log.counters;
@@ -528,6 +537,22 @@ mod tests {
     }
 
     #[test]
+    fn a_background_image_that_pops_in_at_landing_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.landings.push(Landing {
+            settle_s: 0.2,
+            switched: true,
+            backdrop_ready: true,
+            standin_alpha: 1.0,
+            background_expected: true,
+            background_in_standin: false,
+        });
+        assert_eq!(analyse(&l, false).theme_late, 1);
+        l.landings[0].background_in_standin = true;
+        assert_eq!(analyse(&l, false).theme_late, 0);
+    }
+
+    #[test]
     fn a_pager_left_behind_in_a_closed_window_fails() {
         let mut l = log(frames("track", 0.0, 10, HZ120));
         l.pager_in_remaining_window = false;
@@ -576,6 +601,8 @@ mod tests {
             switched: true,
             backdrop_ready: true,
             standin_alpha: 0.5,
+            background_expected: false,
+            background_in_standin: false,
         });
         let r = analyse(&l, false);
         assert_eq!(r.theme_late, 1);
