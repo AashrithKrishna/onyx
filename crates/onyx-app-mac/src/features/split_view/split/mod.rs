@@ -445,38 +445,6 @@ pub(crate) fn remove_from_split(cx: &AppContext, tab: Uuid) {
     Splits::remove(&mut cx.controller.borrow_mut(), tab);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::container::ns_rect;
-    use super::handle::delta_percent;
-    use super::*;
-
-    #[test]
-    fn pane_rects_map_to_flipped_frames() {
-        let r = ns_rect(Rect::new(10.0, 20.0, 300.0, 400.0));
-        assert_eq!((r.origin.x, r.origin.y), (10.0, 20.0));
-        assert_eq!((r.size.width, r.size.height), (300.0, 400.0));
-    }
-
-    #[test]
-    fn drag_delta_to_percent() {
-        // A 100 pt drag in an 800 pt row whose node spans half the bounds is 25 percent.
-        assert_eq!(delta_percent(100.0, 400.0), 25.0);
-        assert_eq!(delta_percent(100.0, 0.0), 0.0);
-    }
-
-    #[test]
-    fn only_option_ignores_caps_lock() {
-        assert!(only_option(
-            NSEventModifierFlags::Option | NSEventModifierFlags::CapsLock
-        ));
-        assert!(!only_option(
-            NSEventModifierFlags::Option | NSEventModifierFlags::Shift
-        ));
-        assert!(!only_option(NSEventModifierFlags::empty()));
-    }
-}
-
 /// Clicking a sleeping pane's stand-in focuses its tab, which wakes it.
 pub(crate) fn focus_tab(window: u64, tab: Uuid) {
     if find(window).is_some() {
@@ -568,4 +536,36 @@ pub(crate) fn pane_covered(cx: &AppContext, tab: Uuid) -> bool {
             .and_then(|views| views.panes.iter().find(|p| p.tab() == tab).map(|p| p.has_cover()))
             .unwrap_or(false)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::container::ns_rect;
+    use super::handle::delta_percent;
+    use super::*;
+
+    #[test]
+    fn pane_rects_map_to_flipped_frames() {
+        let r = ns_rect(Rect::new(10.0, 20.0, 300.0, 400.0));
+        assert_eq!((r.origin.x, r.origin.y), (10.0, 20.0));
+        assert_eq!((r.size.width, r.size.height), (300.0, 400.0));
+    }
+
+    #[test]
+    fn drag_delta_to_percent() {
+        // A 100 pt drag in an 800 pt row whose node spans half the bounds is 25 percent.
+        assert_eq!(delta_percent(100.0, 400.0), 25.0);
+        assert_eq!(delta_percent(100.0, 0.0), 0.0);
+    }
+
+    #[test]
+    fn only_option_ignores_caps_lock() {
+        assert!(only_option(
+            NSEventModifierFlags::Option | NSEventModifierFlags::CapsLock
+        ));
+        assert!(!only_option(
+            NSEventModifierFlags::Option | NSEventModifierFlags::Shift
+        ));
+        assert!(!only_option(NSEventModifierFlags::empty()));
+    }
 }
