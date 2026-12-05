@@ -7,10 +7,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dispatch2::DispatchQueue;
+use block2::RcBlock;
 use objc2::AnyThread;
+use objc2::runtime::{AnyObject, Bool};
 use objc2::rc::Retained;
-use objc2_app_kit::NSImage;
-use objc2_foundation::NSData;
+use objc2_app_kit::{
+    NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontWeightSemibold,
+    NSForegroundColorAttributeName, NSImage, NSStringDrawing,
+};
+use objc2_foundation::{NSData, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use onyx_browser::favicons::{self, IconLink, Lru};
 use onyx_store::favicons::FaviconDisk;
 use url::Url;
@@ -69,8 +74,24 @@ impl Favicons {
         Some(image)
     }
 
+    /// The site's icon, or a monogram tile in the site's colour when it has none (never a bare
+    /// globe). `side` is the edge in points.
+    pub fn image_or_monogram(&self, url: &Url, side: f64) -> Retained<NSImage> {
+        self.image(url).map_or_else(
+            || monogram(url, side),
+            |i| {
+                // A copy: the cached image stays 16 pt for the rows.
+                // SAFETY: -[NSImage copy] returns a new NSImage.
+                let copy: Retained<NSImage> = unsafe { objc2::msg_send![&*i, copy] };
+                copy.setSize(NSSize::new(side, side));
+                copy
+            },
+        )
+    }
+
     /// For a row whose page hasn't loaded since its icon went missing (imported or sleeping
-    /// tabs): fetches the site's `/favicon.ico` once per session.
+    /// tabs): looks for the site's icon once per session (`/favicon.ico`, touch icons, then the
+    /// home page's and manifest's icons).
     pub fn warm(&self, page: &Url, done: fn()) {
         let Some(key) = favicons::key(page) else {
             return;
@@ -98,25 +119,21 @@ impl Favicons {
             return;
         }
         let links: Vec<IconLink> = serde_json::from_str(links_json).unwrap_or_default();
-        let Some(icon) = favicons::pick(&links, page) else {
-            self.pending.borrow_mut().remove(&key);
-            return;
-        };
+        let page = page.clone();
         std::thread::spawn(move || {
-            let bytes = favicons::fetch(&icon);
+            let png = favicons::fetch_icon(&page, &links, &|b| {
+                onyx_engine_webkit::image::icon_png(b, favicons::PIXELS)
+            });
             DispatchQueue::main().exec_async(move || {
                 if let Some(b) = crate::features::window::normal() {
-                    b.favicons().store(key, bytes, done);
+                    b.favicons().store(key, png, done);
                 }
             });
         });
     }
 
-    fn store(&self, key: String, bytes: Result<Vec<u8>, String>, done: fn()) {
+    fn store(&self, key: String, png: Option<Vec<u8>>, done: fn()) {
         self.pending.borrow_mut().remove(&key);
-        let png = bytes
-            .ok()
-            .and_then(|b| onyx_engine_webkit::image::icon_png(&b, favicons::PIXELS));
         let Some(png) = png else { return };
         let Some(image) = decode(&png) else { return };
         self.missing.borrow_mut().remove(&key);
@@ -136,4 +153,46 @@ fn decode(png: &[u8]) -> Option<Retained<NSImage>> {
     let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))?;
     image.setSize(objc2_foundation::NSSize::new(16.0, 16.0));
     Some(image)
+}
+
+/// A rounded tile in a colour taken from the host (never pink), with the host's first letter.
+pub fn monogram(url: &Url, side: f64) -> Retained<NSImage> {
+    let host = url.host_str().unwrap_or("").trim_start_matches("www.").to_owned();
+    let letter = host
+        .chars()
+        .find(|c| c.is_alphanumeric())
+        .map_or("?".to_owned(), |c| c.to_uppercase().to_string());
+    let hash = host.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+    // Hues 0.05 to 0.75: orange through green, teal and blue to violet; the pinks are skipped.
+    let hue = 0.05 + f64::from(hash % 100) / 100.0 * 0.70;
+    let handler = RcBlock::new(move |bounds: NSRect| -> Bool {
+        NSColor::colorWithHue_saturation_brightness_alpha(hue, 0.55, 0.62, 1.0).setFill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, side * 0.26, side * 0.26)
+            .fill();
+        // SAFETY: an immutable extern static.
+        let font = NSFont::systemFontOfSize_weight(side * 0.58, unsafe { NSFontWeightSemibold });
+        let white = NSColor::whiteColor();
+        // SAFETY: attribute-name statics are immutable; the values are an NSFont and an NSColor.
+        let attrs = unsafe {
+            NSDictionary::<NSString, AnyObject>::from_slices(
+                &[NSFontAttributeName, NSForegroundColorAttributeName],
+                &[&*font as &AnyObject, &*white as &AnyObject],
+            )
+        };
+        let text = NSString::from_str(&letter);
+        // SAFETY: the dictionary maps attribute names to valid values.
+        let size = unsafe { text.sizeWithAttributes(Some(&attrs)) };
+        // SAFETY: as above.
+        unsafe {
+            text.drawAtPoint_withAttributes(
+                NSPoint::new(
+                    (bounds.size.width - size.width) / 2.0,
+                    (bounds.size.height - size.height) / 2.0,
+                ),
+                Some(&attrs),
+            );
+        }
+        Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(side, side), false, &handler)
 }

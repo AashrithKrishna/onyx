@@ -178,7 +178,7 @@ impl Spaces {
         let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
         let favicon = match item.url() {
             Some(url) if !item.is_folder() => {
-                crate::features::window::browser().and_then(|b| b.favicons().image(url))
+                crate::features::window::browser().map(|b| b.favicons().image_or_monogram(url, 16.0))
             }
             _ => None,
         };

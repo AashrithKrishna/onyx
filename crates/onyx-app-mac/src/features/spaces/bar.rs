@@ -254,10 +254,15 @@ fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, f
         (None, "") => item.url().map_or("Untitled".to_string(), |u| u.to_string()),
         (None, t) => t.to_string(),
     };
-    let image = item
-        .url()
-        .and_then(|u| favicons.image(u))
-        .unwrap_or_else(|| symbol("globe", &title));
+    let image = match item.url() {
+        Some(u) => {
+            if favicons.image(u).is_none() {
+                favicons.warm(u, crate::features::sidebar::reload_soon);
+            }
+            favicons.image_or_monogram(u, 22.0)
+        }
+        None => symbol("globe", &title),
+    };
     let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("select:{}", item.id), &title);
     b.setContentTintColor(Some(&color(Tone::Ink)));
     b.setToolTip(Some(&NSString::from_str(&title)));

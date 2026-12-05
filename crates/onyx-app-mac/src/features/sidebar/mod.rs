@@ -368,7 +368,7 @@ thread_local! {
 }
 
 /// Redraws every sidebar once on the next main-queue turn, however many icons arrive meanwhile.
-fn reload_soon() {
+pub(crate) fn reload_soon() {
     if RELOAD_QUEUED.with(|q| q.replace(true)) {
         return;
     }
@@ -909,7 +909,7 @@ impl Source {
                 if icon.is_none() {
                     self.ivars().favicons.warm(url, reload_soon);
                 }
-                icon
+                Some(icon.unwrap_or_else(|| crate::features::favicons::monogram(url, 16.0)))
             }
             _ => None,
         };
