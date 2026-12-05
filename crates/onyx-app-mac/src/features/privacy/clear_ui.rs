@@ -3,11 +3,11 @@
 //!
 //! Nothing here runs unless the user chose a menu item and confirmed the alert.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAccessibility, NSAlert, NSAlertStyle};
+use block2::RcBlock;
+use objc2_app_kit::{NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSAlertStyle};
 use objc2_foundation::NSString;
 use onyx_engine_webkit::StoreChoice as StoreKey;
 use onyx_privacy::clear::{
@@ -163,13 +163,10 @@ pub fn summary_text(scope: &ClearScope, site: Option<&str>, outcome: &Outcome) -
     }
 }
 
-/// A warning alert with Cancel as the default button; true when "Clear" was chosen.
-pub fn confirm(mtm: MainThreadMarker, title: &str, detail: &str, button: &str) -> bool {
-    // The self-test cannot press a button in a modal alert (it would block the app for good).
-    if crate::features::self_test::instant() {
-        return true;
-    }
-    let alert = NSAlert::new(mtm);
+/// A warning sheet on the window with Cancel as the default button; `then` runs only when
+/// "Clear" was chosen. A sheet, so the other windows stay usable while it is up.
+pub fn confirm(b: &Browser, title: &str, detail: &str, button: &str, then: Box<dyn FnOnce()>) {
+    let alert = NSAlert::new(b.cx.mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str(title));
     alert.setInformativeText(&NSString::from_str(detail));
@@ -178,8 +175,15 @@ pub fn confirm(mtm: MainThreadMarker, title: &str, detail: &str, button: &str) -
     let clear = alert.addButtonWithTitle(&NSString::from_str(button));
     clear.setHasDestructiveAction(true);
     clear.setAccessibilityLabel(Some(&NSString::from_str(&format!("{button} (cannot be undone)"))));
-    // NSAlertSecondButtonReturn.
-    alert.runModal() == 1001
+    let then = Cell::new(Some(then));
+    let handler = RcBlock::new(move |response: isize| {
+        if response == NSAlertSecondButtonReturn
+            && let Some(then) = then.take()
+        {
+            then();
+        }
+    });
+    alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
 }
 
 
@@ -308,9 +312,23 @@ pub fn run(b: &Rc<Browser>, scope: ClearScope, choice: StoreChoice, then: Box<dy
     let req = ClearRequest { scope: scope.clone(), store: choice };
     let host = b.current.borrow().as_ref().and_then(|u| u.host_str().map(str::to_owned));
     let c = confirmation(&req, site.as_deref(), host.as_deref(), &profile_name(b));
-    if !confirm(b.cx.mtm, &c.title, &c.detail, &c.button) {
-        return;
-    }
+    let b2 = b.clone();
+    confirm(
+        b,
+        &c.title,
+        &c.detail,
+        &c.button,
+        Box::new(move || start(&b2, scope, choice, site, then)),
+    );
+}
+
+fn start(
+    b: &Rc<Browser>,
+    scope: ClearScope,
+    choice: StoreChoice,
+    site: Option<String>,
+    then: Box<dyn FnOnce(&Outcome)>,
+) {
     let stores = match choice {
         StoreChoice::CurrentProfile => vec![current_store(b)],
         StoreChoice::EveryProfile => every_store(b),
