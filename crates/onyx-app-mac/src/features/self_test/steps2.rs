@@ -383,17 +383,13 @@ pub fn pages() -> Vec<Step> {
                     return fail("no sheet shown for a JS alert");
                 };
                 shot("js-alert");
+                // An NSAlert sheet draws itself outside what AppKit can cache (every picture of
+                // it comes out blank), so its texts and buttons are written down instead.
                 if let Some(v) = sheet.contentView() {
                     let dir = with(|r| r.dir.clone());
-                    // The frame view around the content holds the sheet's own backing.
-                    // SAFETY: reading the superview of a live view on the main thread.
-                    if let Some(frame) = unsafe { v.superview() } {
-                        super::snap::view(&frame, &dir.join("js-alert-sheet-frame.png"));
-                    }
-                    // A picture that fails must not leave the alert unanswered.
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        super::snap::layer(&v, &dir.join("js-alert-sheet.png"))
-                    }));
+                    let mut lines = texts(&v);
+                    lines.extend(ui::controls(&v).into_iter().map(|(l, _)| format!("[{l}]")));
+                    let _ = std::fs::write(dir.join("js-alert-sheet.txt"), lines.join("\n"));
                 }
                 let ok = sheet.contentView().and_then(|v| {
                     ui::controls(&v)

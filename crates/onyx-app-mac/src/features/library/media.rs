@@ -231,7 +231,7 @@ pub fn reload(cx: &AppContext) {
             Some(("No media yet", "Images, videos and audio you open show up here."))
         }
         Some(items) if items.is_empty() => {
-            Some(("Nothing of this type", "Nothing of this type in your recent history."))
+            Some(("Nothing of this type", "Pages with this kind of media show up here."))
         }
         Some(_) => None,
     };
