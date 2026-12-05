@@ -4,6 +4,34 @@
 
 use onyx_settings::{Entry, Tab, Widget, tab_for};
 
+/// The welcome tour's deep teal palette (`welcome.css`): gradient stops, highlight, ink.
+pub const GRADIENT: [u32; 3] = [0x0f3b40, 0x1d5a52, 0x2a6f6a];
+pub const HIGHLIGHT: u32 = 0x7fd1c4;
+pub const INK: u32 = 0xf1f5f4;
+
+/// The tab a key shows on: its own, except working keys the registry files under Advanced,
+/// which belong with related settings.
+pub fn home_tab(key: &str, registered: Tab) -> Tab {
+    const MOVED: &[(&str, Tab)] = &[
+        ("updates.", Tab::General),
+        ("ai.", Tab::General),
+        ("translate.", Tab::General),
+        ("split.", Tab::Tabs),
+        ("sync.", Tab::Tabs),
+        ("peek.", Tab::Links),
+        ("little.", Tab::Links),
+    ];
+    if registered != Tab::Advanced {
+        return registered;
+    }
+    MOVED.iter().find(|(p, _)| key.starts_with(p)).map_or(registered, |(_, t)| *t)
+}
+
+/// Whether the sidebar leaves a gap before `tab`, splitting it into related runs.
+pub fn gap_before(tab: Tab) -> bool {
+    matches!(tab, Tab::Appearance | Tab::Spaces | Tab::AdBlocker | Tab::Tweaks | Tab::Shortcuts)
+}
+
 pub type Options = &'static [(&'static str, &'static str)];
 
 /// A coloured rounded-square tile in the sidebar: an SF Symbol name and an sRGB colour. No pink.
@@ -338,6 +366,14 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         ("extensions.", "Extensions"),
         ("shortcuts.", "Keyboard"),
         ("developer.", "Developer"),
+        // Keys filed under Advanced that moved next to related settings.
+        ("updates.", "Updates"),
+        ("ai.", "Assistant"),
+        ("translate.", "Language"),
+        ("split.", "Split view"),
+        ("sync.", "Window sync"),
+        ("peek.", "Peek"),
+        ("little.", "Little window"),
     ];
     if tab == Tab::Advanced {
         return tab_for(key).title();
@@ -356,6 +392,10 @@ pub struct Group {
 
 /// Splits a tab's rows into cards, in the order each group first appears.
 pub fn groups(tab: Tab, entries: Vec<Entry>) -> Vec<Group> {
+    // Rows that moved here come after the tab's own.
+    let (own, moved): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|e| tab == Tab::Advanced || e.info.tab == tab);
+    let entries: Vec<Entry> = own.into_iter().chain(moved).collect();
     let mut out: Vec<Group> = Vec::new();
     for e in entries {
         let title = group_title(e.key, tab);
@@ -467,6 +507,16 @@ mod tests {
         ];
         let titles: Vec<_> = groups(Tab::Advanced, es).iter().map(|g| g.title).collect();
         assert_eq!(titles, ["General", "Privacy", "Advanced"]);
+    }
+
+    #[test]
+    fn working_advanced_keys_move_next_to_related_settings() {
+        assert_eq!(home_tab("updates.auto_check", Tab::Advanced), Tab::General);
+        assert_eq!(home_tab("split.min_percent", Tab::Advanced), Tab::Tabs);
+        assert_eq!(home_tab("little.width", Tab::Advanced), Tab::Links);
+        assert_eq!(home_tab("zz.other", Tab::Advanced), Tab::Advanced);
+        assert_eq!(home_tab("adblock.enabled", Tab::AdBlocker), Tab::AdBlocker);
+        assert_eq!(group_title("little.width", Tab::Links), "Little window");
     }
 
     #[test]

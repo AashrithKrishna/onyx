@@ -9,9 +9,9 @@ use std::time::Duration;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
-use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityButtonRole, NSBackingStoreType, NSBezelStyle, NSBox, NSBoxType,
+    NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSAppearanceCustomization, NSBackingStoreType, NSBezelStyle, NSBox, NSBoxType,
     NSButton, NSColor, NSControl, NSEvent, NSFont, NSImage, NSImageScaling, NSImageView,
     NSLayoutAttribute, NSLayoutConstraintOrientation, NSPopUpButton, NSScrollView, NSSearchField,
     NSSlider, NSStackView, NSStepper, NSSwitch, NSTextAlignment, NSTextField,
@@ -27,7 +27,7 @@ use super::model::{self, Coalescer};
 use super::present;
 use crate::context::{AppContext, Typography, context};
 
-const WIDTH: f64 = 900.0;
+const WIDTH: f64 = 970.0;
 const HEIGHT: f64 = 640.0;
 const SIDEBAR: f64 = 232.0;
 const PAGE_MAX: f64 = 680.0;
@@ -48,6 +48,30 @@ define_class!(
         #[unsafe(method(isFlipped))]
         fn is_flipped(&self) -> bool {
             true
+        }
+    }
+);
+
+define_class!(
+    /// The window's backdrop: the welcome tour's teal gradient, corner to corner.
+    // SAFETY: NSView may be subclassed; no ivars.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxSettingsBackdrop"]
+    struct Backdrop;
+
+    impl Backdrop {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let colors = objc2_foundation::NSArray::from_retained_slice(
+                &present::GRADIENT.map(|c| hex(c, 1.0)),
+            );
+            if let Some(g) = objc2_app_kit::NSGradient::initWithColors(
+                objc2_app_kit::NSGradient::alloc(),
+                &colors,
+            ) {
+                g.drawInRect_angle(self.bounds(), -55.0);
+            }
         }
     }
 );
@@ -200,16 +224,30 @@ fn ui() -> Option<std::rc::Rc<Ui>> {
     UI.with(|u| u.borrow().clone())
 }
 
+fn hex(rgb: u32, alpha: f64) -> Retained<NSColor> {
+    let c = |shift: u32| f64::from((rgb >> shift) & 0xff) / 255.0;
+    NSColor::colorWithSRGBRed_green_blue_alpha(c(16), c(8), c(0), alpha)
+}
+
+fn ink(alpha: f64) -> Retained<NSColor> {
+    hex(present::INK, alpha)
+}
+
+fn glass(alpha: f64) -> Retained<NSColor> {
+    hex(0xffffff, alpha)
+}
+
 fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&Typography.font(size, false)));
+    l.setTextColor(Some(&ink(0.95)));
     l
 }
 
 fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&Typography.font(size, false)));
-    l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    l.setTextColor(Some(&ink(0.6)));
     l.setPreferredMaxLayoutWidth(PAGE_MAX - 160.0);
     l
 }
@@ -238,6 +276,23 @@ fn srgb(c: (f64, f64, f64)) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c.0, c.1, c.2, 1.0)
 }
 
+/// `name` drawn with a three-colour palette (white, then softer whites), so layered symbols
+/// show their layers instead of one flat glyph. Falls back to the plain symbol.
+fn rich_symbol(name: &str) -> Option<Retained<NSImage>> {
+    let img = symbol(name)?;
+    let colors = [glass(1.0), glass(0.72), glass(0.45)];
+    let palette = objc2_foundation::NSArray::from_retained_slice(&colors);
+    // SAFETY: `NSImageSymbolConfiguration` is AppKit's (macOS 12+); these class and instance
+    // methods take and return the objects typed here, or nil.
+    unsafe {
+        let cls = objc2::class!(NSImageSymbolConfiguration);
+        let cfg: Option<Retained<AnyObject>> = msg_send![cls, configurationWithPaletteColors: &*palette];
+        let styled: Option<Retained<NSImage>> =
+            msg_send![&*img, imageWithSymbolConfiguration: cfg.as_deref()?];
+        Some(styled.unwrap_or(img))
+    }
+}
+
 /// A coloured rounded square holding a white symbol, like System Settings' sidebar icons.
 fn tile(mtm: MainThreadMarker, tab: Tab) -> Retained<NSBox> {
     let t = present::tile(tab);
@@ -248,10 +303,9 @@ fn tile(mtm: MainThreadMarker, tab: Tab) -> Retained<NSBox> {
     b.setFillColor(&srgb(t.rgb));
     b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
     b.setContentViewMargins(NSSize::new(0.0, 0.0));
-    if let Some(img) = symbol(t.symbol) {
+    if let Some(img) = rich_symbol(t.symbol) {
         let v = NSImageView::imageViewWithImage(&img, mtm);
         v.setImageScaling(NSImageScaling::ScaleProportionallyDown);
-        v.setContentTintColor(Some(&NSColor::whiteColor()));
         v.setAccessibilityElement(false);
         b.setContentView(Some(&v));
     }
@@ -316,9 +370,11 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     // SAFETY: `UI` keeps the window; AppKit must not release it on close.
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&NSString::from_str("Settings"));
+    window.setTitlebarAppearsTransparent(true);
+    window.setBackgroundColor(Some(&hex(present::GRADIENT[0], 1.0)));
+    // The teal backdrop is dark, so controls draw in their dark style whatever the system is.
+    window.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str("NSAppearanceNameDarkAqua")).as_deref());
     window.setMinSize(NSSize::new(720.0, 460.0));
-    window.center();
-    window.setFrameAutosaveName(&NSString::from_str("OnyxSettings2"));
 
     // Sidebar: a search field, then one row per tab.
     let search = NSSearchField::new(mtm);
@@ -349,20 +405,32 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
         })
         .collect();
 
-    let effect = objc2_app_kit::NSVisualEffectView::new(mtm);
-    effect.setMaterial(objc2_app_kit::NSVisualEffectMaterial::Sidebar);
-    effect.setBlendingMode(objc2_app_kit::NSVisualEffectBlendingMode::BehindWindow);
-    effect.setState(objc2_app_kit::NSVisualEffectState::Active);
-    effect.addSubview(&search);
-    effect.addSubview(&list);
+    // Gaps split the list into related runs.
+    for (i, t) in Tab::ALL.iter().enumerate().skip(1) {
+        if present::gap_before(*t) {
+            list.setCustomSpacing_afterView(14.0, &side[i - 1].view);
+        }
+    }
+    let effect = NSBox::new(mtm);
+    effect.setBoxType(NSBoxType::Custom);
+    effect.setBorderWidth(0.0);
+    effect.setCornerRadius(0.0);
+    effect.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+    effect.setContentViewMargins(NSSize::new(0.0, 0.0));
+    effect.setFillColor(&hex(0x000000, 0.2));
+    let side_content = NSView::new(mtm);
+    effect.setContentView(Some(&side_content));
+    let effect: Retained<NSBox> = effect;
+    side_content.addSubview(&search);
+    side_content.addSubview(&list);
     search.setTranslatesAutoresizingMaskIntoConstraints(false);
     list.setTranslatesAutoresizingMaskIntoConstraints(false);
     activate(&[
-        search.leadingAnchor().constraintEqualToAnchor_constant(&effect.leadingAnchor(), 12.0),
-        search.trailingAnchor().constraintEqualToAnchor_constant(&effect.trailingAnchor(), -12.0),
-        search.topAnchor().constraintEqualToAnchor_constant(&effect.topAnchor(), 14.0),
-        list.leadingAnchor().constraintEqualToAnchor_constant(&effect.leadingAnchor(), 10.0),
-        list.trailingAnchor().constraintEqualToAnchor_constant(&effect.trailingAnchor(), -10.0),
+        search.leadingAnchor().constraintEqualToAnchor_constant(&side_content.leadingAnchor(), 12.0),
+        search.trailingAnchor().constraintEqualToAnchor_constant(&side_content.trailingAnchor(), -12.0),
+        search.topAnchor().constraintEqualToAnchor_constant(&side_content.topAnchor(), 14.0),
+        list.leadingAnchor().constraintEqualToAnchor_constant(&side_content.leadingAnchor(), 10.0),
+        list.trailingAnchor().constraintEqualToAnchor_constant(&side_content.trailingAnchor(), -10.0),
         list.topAnchor().constraintEqualToAnchor_constant(&search.bottomAnchor(), 12.0),
     ]);
 
@@ -399,8 +467,13 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     ]);
 
     let divider = NSBox::new(mtm);
-    divider.setBoxType(NSBoxType::Separator);
-    let root = NSView::new(mtm);
+    divider.setBoxType(NSBoxType::Custom);
+    divider.setBorderWidth(0.0);
+    divider.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+    divider.setFillColor(&glass(0.13));
+    let root: Retained<Backdrop> =
+        // SAFETY: NSView's `init`.
+        unsafe { msg_send![Backdrop::alloc(mtm), init] };
     root.addSubview(&effect);
     root.addSubview(&divider);
     root.addSubview(&scroll);
@@ -420,6 +493,20 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
         scroll.trailingAnchor().constraintEqualToAnchor(&root.trailingAnchor()),
         scroll.topAnchor().constraintEqualToAnchor(&root.topAnchor()),
         scroll.bottomAnchor().constraintEqualToAnchor(&root.bottomAnchor()),
+    ]);
+    // The window's size comes from these (a preference, then hard minimums), not the page.
+    root.setTranslatesAutoresizingMaskIntoConstraints(false);
+    let wanted = [
+        root.widthAnchor().constraintEqualToConstant(WIDTH),
+        root.heightAnchor().constraintEqualToConstant(HEIGHT),
+    ];
+    for c in &wanted {
+        c.setPriority(250.0);
+    }
+    activate(&wanted);
+    activate(&[
+        root.widthAnchor().constraintGreaterThanOrEqualToConstant(720.0),
+        root.heightAnchor().constraintGreaterThanOrEqualToConstant(460.0),
     ]);
     window.setContentView(Some(&root));
     window.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*target)));
@@ -446,6 +533,7 @@ pub fn open(cx: &AppContext) {
             let u = build(cx);
             UI.with(|s| *s.borrow_mut() = Some(u.clone()));
             show_tab(Tab::General, None);
+            u.window.center();
             u
         }
     };
@@ -500,7 +588,7 @@ fn heading(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
 fn section_header(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let h = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     h.setFont(Some(&Typography.font(12.0, true)));
-    h.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    h.setTextColor(Some(&hex(present::HIGHLIGHT, 1.0)));
     h.setAccessibilityRoleDescription(Some(&NSString::from_str("heading")));
     h
 }
@@ -523,8 +611,8 @@ fn card(mtm: MainThreadMarker, rows: &[Retained<NSView>]) -> Retained<NSBox> {
     b.setBoxType(NSBoxType::Custom);
     b.setCornerRadius(10.0);
     b.setBorderWidth(0.5);
-    b.setBorderColor(&NSColor::separatorColor());
-    b.setFillColor(&NSColor::controlBackgroundColor());
+    b.setBorderColor(&glass(0.13));
+    b.setFillColor(&glass(0.07));
     b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
     b.setContentViewMargins(NSSize::new(0.0, 0.0));
     let stack = NSStackView::new(mtm);
@@ -535,7 +623,10 @@ fn card(mtm: MainThreadMarker, rows: &[Retained<NSView>]) -> Retained<NSBox> {
         if i > 0 {
             let wrap = NSView::new(mtm);
             let sep = NSBox::new(mtm);
-            sep.setBoxType(NSBoxType::Separator);
+            sep.setBoxType(NSBoxType::Custom);
+            sep.setBorderWidth(0.0);
+            sep.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+            sep.setFillColor(&glass(0.13));
             wrap.addSubview(&sep);
             sep.setTranslatesAutoresizingMaskIntoConstraints(false);
             activate(&[
@@ -555,6 +646,54 @@ fn card(mtm: MainThreadMarker, rows: &[Retained<NSView>]) -> Retained<NSBox> {
     b
 }
 
+/// A row for a page body: a title, an optional grey note, and controls on the right.
+pub(super) fn simple_row(
+    mtm: MainThreadMarker,
+    title: &str,
+    note: &str,
+    controls: &[&NSView],
+) -> Retained<NSView> {
+    let text = NSStackView::new(mtm);
+    text.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    text.setAlignment(NSLayoutAttribute::Leading);
+    text.setSpacing(2.0);
+    text.addArrangedSubview(&label(mtm, title, LABEL));
+    if !note.is_empty() {
+        text.addArrangedSubview(&secondary(mtm, note, HELP));
+    }
+    let line = NSStackView::new(mtm);
+    line.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+    line.setAlignment(NSLayoutAttribute::CenterY);
+    line.setSpacing(12.0);
+    line.setEdgeInsets(NSEdgeInsets { top: 8.0, left: PAD, bottom: 8.0, right: PAD });
+    line.addArrangedSubview(&text);
+    let spacer = NSView::new(mtm);
+    spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+    line.addArrangedSubview(&spacer);
+    for c in controls {
+        line.addArrangedSubview(c);
+    }
+    line.heightAnchor().constraintGreaterThanOrEqualToConstant(ROW_HEIGHT).setActive(true);
+    Retained::into_super(line)
+}
+
+/// A section header over a card of `rows`, for a page body.
+pub(super) fn titled_card(
+    mtm: MainThreadMarker,
+    title: &str,
+    rows: &[Retained<NSView>],
+) -> Retained<NSView> {
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(NSLayoutAttribute::Leading);
+    stack.setSpacing(6.0);
+    stack.addArrangedSubview(&section_header(mtm, title));
+    let c = card(mtm, rows);
+    stack.addArrangedSubview(&c);
+    c.widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
+    Retained::into_super(stack)
+}
+
 fn show_tab(tab: Tab, focus: Option<&str>) {
     let (Some(ui), Some(cx)) = (ui(), context()) else {
         return;
@@ -563,10 +702,10 @@ fn show_tab(tab: Tab, focus: Option<&str>) {
     ui.tab.set(tab);
     for (r, t) in ui.side.iter().zip(Tab::ALL) {
         let on = t == tab;
-        let fill = if on { NSColor::controlAccentColor() } else { NSColor::clearColor() };
+        let fill = if on { glass(0.14) } else { NSColor::clearColor() };
         r.bg.setFillColor(&fill);
-        let ink = if on { NSColor::whiteColor() } else { NSColor::labelColor() };
-        r.text.setTextColor(Some(&ink));
+        let text = if on { ink(1.0) } else { ink(0.78) };
+        r.text.setTextColor(Some(&text));
         r.view.setAccessibilitySelected(on);
     }
     clear(&ui);
@@ -612,7 +751,7 @@ fn show_tab(tab: Tab, focus: Option<&str>) {
     let has_contributions = !contributions.is_empty();
     for make in contributions {
         let v = make(&cx);
-        ui.page.addArrangedSubview(&v);
+        add_wide(&ui, &v);
         space_after(&ui, &v, 20.0);
     }
     if !has_rows && !has_contributions {
@@ -637,7 +776,7 @@ fn point_at(ui: &Ui, key: &str) {
     if reduce {
         return;
     }
-    row.setBorderColor(&NSColor::controlAccentColor());
+    row.setBorderColor(&hex(present::HIGHLIGHT, 1.0));
     row.setBorderWidth(2.0);
     let key = key.to_string();
     let _ = DispatchQueue::main().after(
@@ -739,7 +878,7 @@ fn number_control(
     let unit = present::unit(e.key);
     if !unit.is_empty() {
         let u = label(mtm, unit, LABEL);
-        u.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        u.setTextColor(Some(&ink(0.6)));
         u.setAccessibilityElement(false);
         u.widthAnchor().constraintGreaterThanOrEqualToConstant(28.0).setActive(true);
         stack.addArrangedSubview(&u);
@@ -778,7 +917,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             s.setAccessibilityLabel(Some(&ax));
             let value = label(mtm, &value_text(e, v), LABEL);
             value.setAlignment(NSTextAlignment::Right);
-            value.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            value.setTextColor(Some(&ink(0.6)));
             value.setAccessibilityElement(false);
             value.widthAnchor().constraintEqualToConstant(48.0).setActive(true);
             ui.values.borrow_mut().insert(key.to_string(), value.clone());
