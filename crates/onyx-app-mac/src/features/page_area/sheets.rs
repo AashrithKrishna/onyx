@@ -24,7 +24,10 @@ fn key_window() -> Option<(MainThreadMarker, Retained<NSWindow>)> {
     let mtm = MainThreadMarker::new()?;
     // No key window (the user is in another app): the front browser window holds the sheet until
     // they come back, as in any Mac app, instead of the page getting an instant Cancel.
-    let window = crate::features::window::sheet::parent(mtm)?;
+    // Every window hidden or minimised: the browser window still holds the sheet (shown when the
+    // window comes back), never an instant Cancel for the page.
+    let window = crate::features::window::sheet::parent(mtm)
+        .or_else(|| crate::features::window::browser().map(|b| b.window.clone()))?;
     Some((mtm, window))
 }
 

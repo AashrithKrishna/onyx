@@ -254,6 +254,8 @@ pub struct Browser {
     pub(crate) split_width: Cell<f64>,
     /// The split view's resize observer, removed when the window's `Browser` goes.
     pub(crate) drag_observer: RefCell<Option<layout::DragObserver>>,
+    /// The top row's frame observers (for "More"), removed with the window.
+    pub(crate) top_row_observers: RefCell<Vec<layout::DragObserver>>,
     pub(crate) sidebar: Sidebar,
     pub(crate) favicons: Rc<Favicons>,
     pub(crate) preview: Preview,
@@ -577,6 +579,7 @@ impl Browser {
             layout_hidden: Cell::new(false),
             split_width: Cell::new(0.0),
             drag_observer: RefCell::new(None),
+            top_row_observers: RefCell::new(Vec::new()),
             sidebar,
             favicons,
             preview,

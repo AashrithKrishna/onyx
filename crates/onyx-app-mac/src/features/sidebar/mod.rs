@@ -419,8 +419,11 @@ impl Sidebar {
     /// "More" was pressed: its menu drops down from the button.
     pub(crate) fn show_more(&self) {
         let mtm = self.source.mtm();
+        // A feature may have shown or hidden an item since the last frame change.
+        self.refresh_overflow();
         let entries = self.overflow_entries();
         if entries.is_empty() {
+            self.more.setHidden(true);
             return;
         }
         let menu = crate::features::spaces::bar::overflow_menu(mtm, &entries);
@@ -637,9 +640,6 @@ impl Sidebar {
         // Not the rows while one is being renamed in place: the edit would go with its field.
         let editing = self.source.ivars().renaming.get().is_some();
         let outline = outline && !editing;
-        if editing {
-            self.source.ivars().reload_deferred.set(true);
-        }
         let mtm = self.source.mtm();
         self.new_tab_height.setConstant(row_height());
         let ivars = self.source.ivars();
@@ -908,9 +908,6 @@ pub struct SourceIvars {
     /// The row being renamed in place, and whether Esc was pressed.
     renaming: Cell<Option<Uuid>>,
     cancelled: Cell<bool>,
-    /// A reload asked for while a row was being renamed (the field would be destroyed under
-    /// the typing): done when the rename ends.
-    reload_deferred: Cell<bool>,
 }
 
 define_class!(
@@ -1165,7 +1162,6 @@ impl Source {
             reloading: Cell::new(false),
             renaming: Cell::new(None),
             cancelled: Cell::new(false),
-            reload_deferred: Cell::new(false),
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
@@ -1296,7 +1292,7 @@ impl Source {
             {
                 eprintln!("onyx: couldn't rename: {e}");
             }
-            b.sidebar.source.ivars().reload_deferred.set(false);
+            // The rows skipped during the edit come back now.
             b.sidebar.reload();
         });
     }

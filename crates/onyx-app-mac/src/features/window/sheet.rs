@@ -38,7 +38,8 @@ fn hosts_sheet(w: &NSWindow) -> bool {
 /// Onyx's own floating panels (the Little window, the Boost editor): windows of their own
 /// that hold the person's attention while they are up.
 fn is_floating_panel(w: &NSWindow) -> bool {
-    hosts_sheet(w) && w.isKindOfClass(objc2_app_kit::NSPanel::class())
+    // canBecomeKeyWindow leaves out tooltip and other passive panels.
+    hosts_sheet(w) && w.isKindOfClass(objc2_app_kit::NSPanel::class()) && w.canBecomeKeyWindow()
 }
 
 /// The window an alert raised from `default` (a browser window) belongs on: the frontmost

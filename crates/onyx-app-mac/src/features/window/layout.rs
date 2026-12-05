@@ -270,7 +270,8 @@ impl Browser {
                 .map(Retained::into_super),
         );
         for view in watched {
-            // SAFETY: the name is an immutable extern static; the block is retained by the centre.
+            // SAFETY: the name is an immutable extern static; the block is retained by the centre
+            // until the `DragObserver` (dropped with this window) removes the observer.
             unsafe {
                 let observer = objc2_foundation::NSNotificationCenter::defaultCenter()
                     .addObserverForName_object_queue_usingBlock(
@@ -279,7 +280,9 @@ impl Browser {
                         None,
                         &block,
                     );
-                std::mem::forget(observer);
+                self.top_row_observers
+                    .borrow_mut()
+                    .push(DragObserver(observer));
             }
         }
         self.sidebar.refresh_overflow();

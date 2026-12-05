@@ -119,11 +119,12 @@ impl PageHost for HttpsHost {
 }
 
 /// Whether a failed https try says "this site does not do https" (a TLS failure, or nothing
-/// listening on the secure port), the only cases that may offer plain http. Offline, DNS and
-/// timeout errors say nothing about the site's https, so they get the normal error page.
+/// listening on the secure port, or the secure port timing out, which is how a host that drops
+/// port 443 fails), the only cases that may offer plain http. Offline and DNS errors say nothing
+/// about the site's https, so they get the normal error page.
 pub fn offers_http(domain: &str, code: i64) -> bool {
-    // NSURLErrorSecureConnectionFailed, NSURLErrorCannotConnectToHost.
-    domain == "NSURLErrorDomain" && matches!(code, -1200 | -1004)
+    // NSURLErrorSecureConnectionFailed, NSURLErrorCannotConnectToHost, NSURLErrorTimedOut.
+    domain == "NSURLErrorDomain" && matches!(code, -1200 | -1004 | -1001)
 }
 
 /// An upgraded load failed: the original http URL, once, for the interstitial that asks the
@@ -212,8 +213,10 @@ mod tests {
     fn only_tls_failures_offer_http() {
         assert!(offers_http("NSURLErrorDomain", -1200));
         assert!(offers_http("NSURLErrorDomain", -1004));
-        // Offline, DNS failure, timeout, lost connection.
-        for code in [-1009, -1003, -1001, -1005] {
+        // A host that drops port 443 times out.
+        assert!(offers_http("NSURLErrorDomain", -1001));
+        // Offline, DNS failure, lost connection.
+        for code in [-1009, -1003, -1005] {
             assert!(!offers_http("NSURLErrorDomain", code), "{code}");
         }
         assert!(!offers_http("WebKitErrorDomain", -1200));
