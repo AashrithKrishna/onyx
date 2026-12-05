@@ -385,6 +385,11 @@ pub fn pages() -> Vec<Step> {
                 shot("js-alert");
                 if let Some(v) = sheet.contentView() {
                     let dir = with(|r| r.dir.clone());
+                    // The frame view around the content holds the sheet's own backing.
+                    // SAFETY: reading the superview of a live view on the main thread.
+                    if let Some(frame) = unsafe { v.superview() } {
+                        super::snap::view(&frame, &dir.join("js-alert-sheet-frame.png"));
+                    }
                     // A picture that fails must not leave the alert unanswered.
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         super::snap::layer(&v, &dir.join("js-alert-sheet.png"))

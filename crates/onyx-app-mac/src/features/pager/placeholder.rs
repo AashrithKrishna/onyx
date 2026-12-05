@@ -192,8 +192,12 @@ pub(super) fn render_page(spec: PageSpec) -> Option<Retained<NSImage>> {
     // Dark text on a light page, light on a dark one (the theme's own text colour is made for
     // the sidebar over its window blur, which this page is not).
     let centre = ((gh / 2 * gw + gw / 2) * 4) as usize;
-    let luma = pixels.get(centre..centre + 3).map_or(0.5, |p| {
-        (0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])) / 255.0
+    // The gradient is premultiplied and often mostly clear, so what shows is the pixel plus
+    // the underlay through whatever it leaves clear.
+    let under = 0.299 * resolved.underlay.0 + 0.587 * resolved.underlay.1 + 0.114 * resolved.underlay.2;
+    let luma = pixels.get(centre..centre + 4).map_or(0.5, |p| {
+        let own = 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+        (own + (1.0 - f64::from(p[3]) / 255.0) * under) / 255.0
     });
     let shade = if luma > 0.55 { 0.1 } else { 0.95 };
     let ink = NSColor::colorWithSRGBRed_green_blue_alpha(shade, shade, shade, 0.85);
