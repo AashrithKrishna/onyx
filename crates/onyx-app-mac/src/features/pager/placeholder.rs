@@ -59,9 +59,21 @@ fn title_of(item: &Item) -> String {
         .unwrap_or_else(|| "New tab".to_owned())
 }
 
+/// A private copy of `image` for the drawing thread: its pixels as a `CGImage` (immutable, so
+/// safe to share), in a new `NSImage`. The favicon cache's own image stays with the main
+/// thread, which keeps drawing it in the sidebar.
+fn detached(image: &NSImage) -> Option<Retained<NSImage>> {
+    // SAFETY: null rect, context and hints are allowed; AppKit picks the best rendition.
+    let cg = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+    let copy = NSImage::initWithCGImage_size(NSImage::alloc(), &cg, image.size());
+    copy.setTemplate(image.isTemplate());
+    Some(copy)
+}
+
 fn icon_of(item: &Item) -> Option<Retained<NSImage>> {
     let b = crate::features::window::normal()?;
-    b.favicons().image(item.url()?)
+    let image = b.favicons().image(item.url()?)?;
+    detached(&image)
 }
 
 /// The tab selected in `space`.
@@ -110,6 +122,7 @@ pub(super) fn page_spec(cx: &AppContext, space: Uuid, size: NSSize) -> Option<Pa
     let tab = selected_tab(cx, space);
     let icon = tab.as_ref().and_then(icon_of).or_else(|| {
         NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str("globe"), None)
+            .and_then(|g| detached(&g))
     });
     Some(PageSpec {
         size,
