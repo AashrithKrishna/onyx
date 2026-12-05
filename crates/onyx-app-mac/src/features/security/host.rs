@@ -433,12 +433,19 @@ impl PageHost for TabHost {
                     return reply(DownloadAnswer::Cancel);
                 }
                 let shield = reserve_in.clone();
+                let notifier = chooser.clone();
                 chooser.choose_destination(
                     &file,
                     &dir,
                     Box::new(move |path| {
                         // A file the user chose to replace waits until the download ends.
-                        let path = path.filter(|p| shield.reserve(p, expected).is_ok());
+                        let path = path.filter(|p| match shield.reserve(p, expected) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                notifier.notify(&format!("Couldn't replace the existing file, so the download was cancelled: {e}"));
+                                false
+                            }
+                        });
                         reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
                     }),
                 );
@@ -868,6 +875,24 @@ mod tests {
         std::fs::write(d.join(".a.pdf.onyx-old-1.len"), "5").unwrap();
         assert_eq!(recover_orphans(d, &Default::default()), 0);
         assert!(!d.join("a.pdf").exists() && !d.join("a (1).pdf").exists());
+    }
+
+    #[test]
+    fn a_replacement_that_cannot_be_set_aside_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let sub = r.env.dir.join("locked");
+        std::fs::create_dir(&sub).unwrap();
+        let target = sub.join("report.pdf");
+        std::fs::write(&target, b"precious").unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+        *r.env.chosen.borrow_mut() = Some(Some(target.clone()));
+        let got = download(&h, "report.pdf", true);
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
+        assert!(r.env.notes.borrow().iter().any(|n| n.contains("Couldn't replace")));
+        assert_eq!(std::fs::read(&target).unwrap(), b"precious");
     }
 
     #[test]
