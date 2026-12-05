@@ -72,6 +72,9 @@ impl PictureView {
             // SAFETY: an immutable extern static.
             layer.setContentsGravity(unsafe { kCAGravityResize });
         }
+        // A decorative picture of a page or space: VoiceOver reads the real views instead.
+        let view: &NSView = &this;
+        objc2_app_kit::NSAccessibility::setAccessibilityElement(view, false);
         this
     }
 
