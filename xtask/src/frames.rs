@@ -36,6 +36,10 @@ pub struct Log {
     #[serde(default = "yes")]
     pub pager_in_remaining_window: bool,
     #[serde(default)]
+    pub cache_miss: Option<CacheMiss>,
+    #[serde(default)]
+    pub pieces: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
     pub handoffs: u32,
     #[serde(default)]
     pub handoff_ended: u32,
@@ -51,6 +55,24 @@ pub const SETTLE_GAP_BUDGET_MS: f64 = 80.0;
 /// ... and no single piece of switch work (one event's sidebar rebuild or page adoption) may take
 /// longer than this (ms).
 pub const SWITCH_WORK_BUDGET_MS: f64 = 50.0;
+
+/// The background-cache miss check (see the frame test).
+#[derive(Debug, Clone, Deserialize)]
+pub struct CacheMiss {
+    pub had_image_at_once: bool,
+    pub has_image_after_worker: bool,
+    pub main_decodes: usize,
+    pub worker_decodes: usize,
+}
+
+impl CacheMiss {
+    pub fn ok(&self) -> bool {
+        !self.had_image_at_once
+            && self.has_image_after_worker
+            && self.main_decodes == 0
+            && self.worker_decodes > 0
+    }
+}
 
 /// Where a settle ended: was the new space's theme fully in place?
 #[derive(Debug, Clone, Deserialize)]
@@ -169,6 +191,11 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
     } else if hz < 120 && !allow_60hz {
         Verdict::Skipped(format!(
             "the screen runs at {hz} Hz; pass --allow-60hz for a provisional run"
+        ))
+    } else if log.cache_miss.as_ref().is_some_and(|c| !c.ok()) {
+        Verdict::Fail(format!(
+            "background cache miss check failed: {:?}",
+            log.cache_miss
         ))
     } else if !log.pager_in_remaining_window {
         Verdict::Fail("the pager was not moved to the window that remained".into())
@@ -451,6 +478,11 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
         "settle budget    worst settle gap {:.0} ms (budget {SETTLE_GAP_BUDGET_MS}) / {} late settle frames / worst switch work {:.1} ms (budget {SWITCH_WORK_BUDGET_MS})",
         report.worst_settle_gap_ms, report.settle_late_frames, report.worst_switch_work_ms
     );
+    let mut pieces: Vec<_> = log.pieces.iter().collect();
+    pieces.sort_by(|a, b| b.1.total_cmp(a.1));
+    for (name, ms) in pieces.iter().take(5) {
+        println!("  switch piece   {ms:6.1} ms  {name}");
+    }
     println!("(b) hitches      {hitches_line}");
     println!("(a) verdict      {:?}", report.verdict);
     if let Some(v) = &verdict_b {
@@ -506,6 +538,8 @@ mod tests {
             visible_windows: 0,
             switch_work_ms: Vec::new(),
             pager_in_remaining_window: true,
+            cache_miss: None,
+            pieces: Default::default(),
             handoffs: 0,
             handoff_ended: 0,
         }
@@ -550,6 +584,45 @@ mod tests {
         assert_eq!(analyse(&l, false).theme_late, 1);
         l.landings[0].background_in_standin = true;
         assert_eq!(analyse(&l, false).theme_late, 0);
+    }
+
+    #[test]
+    fn the_cache_miss_check_wants_a_worker_decode_and_no_main_decode() {
+        let ok = CacheMiss {
+            had_image_at_once: false,
+            has_image_after_worker: true,
+            main_decodes: 0,
+            worker_decodes: 1,
+        };
+        assert!(ok.ok());
+        assert!(
+            !CacheMiss {
+                main_decodes: 1,
+                ..ok.clone()
+            }
+            .ok()
+        );
+        assert!(
+            !CacheMiss {
+                has_image_after_worker: false,
+                ..ok.clone()
+            }
+            .ok()
+        );
+        assert!(
+            !CacheMiss {
+                had_image_at_once: true,
+                ..ok.clone()
+            }
+            .ok()
+        );
+        assert!(
+            !CacheMiss {
+                worker_decodes: 0,
+                ..ok
+            }
+            .ok()
+        );
     }
 
     #[test]

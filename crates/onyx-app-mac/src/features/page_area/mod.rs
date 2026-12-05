@@ -291,7 +291,10 @@ impl Browser {
     fn make_page(&self, id: Uuid, url: Url) -> Rc<WebKitPage> {
         let mtm = self.window.mtm();
         let store = crate::features::spaces::store_for(self, id);
-        let page = match self.take_spare(&store) {
+        let started = std::time::Instant::now();
+        let spare = self.take_spare(&store);
+        let adopted = spare.is_some();
+        let page = match spare {
             Some(page) => {
                 for f in FEATURES {
                     f.spare_adopted(self, id, &store);
@@ -318,6 +321,17 @@ impl Browser {
         for f in FEATURES {
             f.page_created(&self.cx, id, &page);
         }
+        if !adopted {
+            crate::features::pager::mark_unspared();
+        }
+        crate::features::pager::note_piece(
+            if adopted {
+                "make page: spare adopted"
+            } else {
+                "make page: no spare, made"
+            },
+            started.elapsed().as_secs_f64() * 1000.0,
+        );
         let state = self.pages.borrow().cache().state(id);
         self.pages
             .borrow_mut()

@@ -169,6 +169,15 @@ thread_local! {
 /// How many images have been decoded, for the self-test.
 pub static DECODES: AtomicUsize = AtomicUsize::new(0);
 
+/// How many of those were made on the main thread (by [`load`], for an image the user just chose);
+/// the swipe's frame test asserts it stays 0 across a cache miss.
+pub static MAIN_DECODES: AtomicUsize = AtomicUsize::new(0);
+
+/// Forgets every decoded image (for the frame test's cache-miss check).
+pub fn clear_cache() {
+    CACHE.with(|c| *c.borrow_mut() = Lru::new(CACHE_CAP));
+}
+
 fn key(bg: &Background) -> String {
     format!("{}|{}", bg.image, bg.blur.to_bits())
 }
@@ -253,6 +262,7 @@ pub fn load(_mtm: MainThreadMarker, data_dir: &Path, bg: &Background) -> Option<
     let image = match cached {
         Some(i) => i,
         None => {
+            MAIN_DECODES.fetch_add(1, Ordering::Relaxed);
             let image = make(data_dir, bg)?;
             CACHE.with(|c| c.borrow_mut().put(k, image.clone()));
             image

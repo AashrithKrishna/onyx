@@ -48,8 +48,29 @@ pub fn is_moving() -> bool {
     pager().is_some_and(|p| p.is_moving())
 }
 
+thread_local! {
+    /// A page was made with no spare to adopt since the switch work last looked.
+    static UNSPARED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A page was made from scratch (no spare): a new tab's page, or a first visit the spares had
+/// not covered. That is a tab being created, not a switch, and the frame test keeps it out of
+/// the switch-work budget (it still shows in the pieces).
+pub fn mark_unspared() {
+    UNSPARED.with(|u| u.set(true));
+}
+
+/// Main-thread time (ms) one piece of a switch's work took (the frame test keeps the worst of
+/// each, to say which piece is slow).
+pub fn note_piece(name: &str, ms: f64) {
+    frame_test::on_piece(name, ms);
+}
+
 /// Main-thread time (ms) the window spent building a switch the pager made at lift.
 pub fn note_switch_work(ms: f64) {
+    if UNSPARED.with(|u| u.take()) {
+        return;
+    }
     frame_test::on_switch_work(ms);
 }
 

@@ -73,6 +73,14 @@ pub(super) fn on_handoff() {
     }
 }
 
+#[derive(Serialize)]
+struct CacheMiss {
+    had_image_at_once: bool,
+    has_image_after_worker: bool,
+    main_decodes: usize,
+    worker_decodes: usize,
+}
+
 #[derive(Default, Serialize)]
 struct Counters {
     layouts_during_motion: u32,
@@ -133,6 +141,11 @@ struct Log {
     /// `Ended` phases the (stand-in) scroll view was then given: they must match.
     handoffs: u32,
     handoff_ended: u32,
+    /// The background-cache miss check: the next space's stand-in had no image right after the
+    /// cache was emptied, got it once the worker landed, and the main thread decoded nothing.
+    cache_miss: Option<CacheMiss>,
+    /// The worst time of each piece of a switch's work, by name (ms).
+    pieces: std::collections::BTreeMap<String, f64>,
     /// Main-thread time each switch made at lift took to build (sidebar, page, theme), ms.
     switch_work_ms: Vec<f64>,
 }
@@ -228,6 +241,15 @@ pub(super) fn on_landing(cx: &AppContext) {
         background_in_standin: super::fades::landing_standin_has_background().unwrap_or(false),
         standin_alpha: super::fades::standin_alpha(),
     });
+}
+
+/// One piece of a switch's work took `ms`.
+pub(super) fn on_piece(name: &str, ms: f64) {
+    if let Some(s) = state() {
+        let mut log = s.log.borrow_mut();
+        let worst = log.pieces.entry(name.to_owned()).or_insert(0.0);
+        *worst = worst.max(ms);
+    }
 }
 
 /// The window spent `ms` of main-thread time building a switch made at lift.
@@ -498,6 +520,30 @@ pub(super) fn start(cx: &AppContext) {
     plan.push((t + 716, 2, 0, -8.0));
     plan.push((t + 724, 4, 0, 0.0));
     t += 1000;
+    // The background cache is emptied and the stand-ins asked again (`cached_or_warm` misses,
+    // a worker decodes): the next space's stand-in must get its image when the worker lands,
+    // and the main thread must decode nothing.
+    after(1700, || {
+        use crate::features::themes::background::{DECODES, MAIN_DECODES, clear_cache};
+        use std::sync::atomic::Ordering;
+        let Some(cx) = crate::context::context() else {
+            return;
+        };
+        let (main0, all0) = (MAIN_DECODES.load(Ordering::Relaxed), DECODES.load(Ordering::Relaxed));
+        clear_cache();
+        super::fades::repaint_neighbours(&cx);
+        let had_image_at_once = super::fades::standin_backgrounds()[1];
+        after(250, move || {
+            if let Some(s) = state() {
+                s.log.borrow_mut().cache_miss = Some(CacheMiss {
+                    had_image_at_once,
+                    has_image_after_worker: super::fades::standin_backgrounds()[1],
+                    main_decodes: MAIN_DECODES.load(Ordering::Relaxed) - main0,
+                    worker_decodes: DECODES.load(Ordering::Relaxed) - all0,
+                });
+            }
+        });
+    });
     // A second window opens and the first closes before the swipes: the pager must move to the
     // second (`on_window_event`), and the swipes below then run in it. (A hidden window never
     // becomes key, which is what makes the second one the app's context; the test says so.)

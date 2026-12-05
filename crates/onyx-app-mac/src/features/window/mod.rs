@@ -773,8 +773,21 @@ impl Browser {
     /// then the page), for the one a swipe's lift made, so a swipe that starts in between
     /// waits for half of it.
     fn handle_controller(&self, event: Event, split: bool) {
-        for f in FEATURES {
+        let kind = match event {
+            Event::SpaceChanged(_) => "space changed",
+            Event::SelectionChanged(_) => "selection changed",
+            Event::TreeChanged => "tree changed",
+            _ => "other",
+        };
+        for (i, f) in FEATURES.iter().enumerate() {
+            let t = std::time::Instant::now();
             f.on_controller_event(&self.cx, &event);
+            if split {
+                crate::features::pager::note_piece(
+                    &format!("{kind}: feature {i}"),
+                    t.elapsed().as_secs_f64() * 1000.0,
+                );
+            }
         }
         match event {
             // (A tree change that arrives while a swipe moves, such as the title of the page its
@@ -789,15 +802,33 @@ impl Browser {
             }
             // A switch always emits `SelectionChanged` right after, which reloads the sidebar:
             // reloading here too would build the whole outline twice.
-            Event::SpaceChanged(_) => self.drop_closed_pages(),
+            Event::SpaceChanged(_) => {
+                let t = std::time::Instant::now();
+                self.drop_closed_pages();
+                if split {
+                    crate::features::pager::note_piece(
+                        "space changed: drop closed pages",
+                        t.elapsed().as_secs_f64() * 1000.0,
+                    );
+                }
+            }
             Event::SelectionChanged(_) if split => {
+                let t = std::time::Instant::now();
                 self.reload_sidebar_split();
+                crate::features::pager::note_piece(
+                    "selection changed: sidebar (without space buttons)",
+                    t.elapsed().as_secs_f64() * 1000.0,
+                );
                 let me = self.id;
                 crate::later(3, move || {
                     if let Some(b) = find(me) {
                         let t = std::time::Instant::now();
                         b.show_selected_gated(false);
                         crate::features::pager::note_switch_work(
+                            t.elapsed().as_secs_f64() * 1000.0,
+                        );
+                        crate::features::pager::note_piece(
+                            "selection changed: show the page",
                             t.elapsed().as_secs_f64() * 1000.0,
                         );
                     }
@@ -840,7 +871,12 @@ impl Browser {
         let me = self.id;
         crate::later(2, move || {
             if let Some(b) = find(me) {
+                let t = std::time::Instant::now();
                 b.sidebar.reload_bottom();
+                crate::features::pager::note_piece(
+                    "space buttons",
+                    t.elapsed().as_secs_f64() * 1000.0,
+                );
             }
         });
     }

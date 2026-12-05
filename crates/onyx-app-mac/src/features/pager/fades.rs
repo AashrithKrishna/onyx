@@ -413,6 +413,21 @@ pub(super) fn is_landing_elsewhere() -> bool {
     fades().is_some_and(|f| f.landing.get().is_some())
 }
 
+/// Forgets which spaces the stand-in backdrops are painted for and paints them again now (the
+/// frame test's cache-miss check: the backgrounds are then asked of an empty cache).
+pub(super) fn repaint_neighbours(cx: &AppContext) {
+    let Some(f) = fades() else { return };
+    for p in &f.painted {
+        p.set(None);
+    }
+    paint_neighbours(cx);
+}
+
+/// Whether each stand-in backdrop (previous, next) has a background image up.
+pub(super) fn standin_backgrounds() -> [bool; 2] {
+    fades().map_or([false; 2], |f| [f.themes[0].has_background(), f.themes[1].has_background()])
+}
+
 /// Whether the stand-in theme a settle is fading in has the theme's background image (`None`
 /// when the settle goes nowhere).
 pub(super) fn landing_standin_has_background() -> Option<bool> {
