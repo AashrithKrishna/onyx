@@ -397,9 +397,11 @@ mod tests {
     fn icon_contrast(dark: bool) -> f64 {
         let env = Env { system_dark: dark, ..Env::default() };
         let size = NSSize::new(200.0, 160.0);
+        let resolved = SpaceTheme::default().resolve(&env);
+        let under = 0.299 * resolved.underlay.0 + 0.587 * resolved.underlay.1 + 0.114 * resolved.underlay.2;
         let spec = PageSpec {
             size,
-            resolved: SpaceTheme::default().resolve(&env),
+            resolved,
             icon: Hand(NSImage::imageWithSystemSymbolName_accessibilityDescription(
                 &NSString::from_str("globe"),
                 None,
@@ -414,9 +416,12 @@ mod tests {
         let spp = rep.samplesPerPixel() as usize;
         // SAFETY: the rep owns `row * h` bytes.
         let px = unsafe { std::slice::from_raw_parts(rep.bitmapData(), row * h) };
+        // What shows: the picture over the underlay it is drawn on.
         let luma = |x: usize, y: usize| {
             let p = &px[y * row + x * spp..];
-            (0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])) / 255.0
+            let a = f64::from(p[3]) / 255.0;
+            let own = 0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2]);
+            (own * a + (1.0 - a) * under) / 255.0
         };
         let page = luma(4, 4);
         // The icon sits 6..46 points above the middle (rows count from the top here).
