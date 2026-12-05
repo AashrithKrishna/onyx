@@ -83,12 +83,13 @@ impl Browser {
         let s = self.toast.frame().size;
         self.toast
             .setAlignment(objc2_app_kit::NSTextAlignment::Center);
-        // Single-line mode centres the text vertically in the taller frame.
-        self.toast.setUsesSingleLineMode(true);
+        // A label draws its text at the top of a taller frame, so the frame is the text plus
+        // 6 pt each side and the content is moved down by 6 pt.
         self.toast.setFrame(NSRect::new(
             NSPoint::new(14.0, 14.0),
-            NSSize::new(s.width + 28.0, 30.0),
+            NSSize::new(s.width + 28.0, s.height + 12.0),
         ));
+        self.toast.setBoundsOrigin(NSPoint::new(0.0, 6.0));
         self.toast.setHidden(false);
         let when = DispatchTime::try_from(Duration::from_secs(6)).unwrap_or(DispatchTime::NOW);
         let me = self.id;

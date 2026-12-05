@@ -11,7 +11,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, sel};
 use objc2::runtime::NSObject;
 use objc2_app_kit::{
     NSAccessibility, NSButton, NSImageScaling, NSImageView, NSLineBreakMode,
-    NSPopUpButton, NSScrollView, NSStackView, NSStackViewGravity, NSTextAlignment, NSTextField,
+    NSPopUpButton, NSScrollView, NSStackView, NSStackViewGravity, NSTextAlignment,
     NSView,
 };
 use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
@@ -34,7 +34,8 @@ struct State {
     target: Retained<MediaTarget>,
     filter: Retained<NSPopUpButton>,
     grid: Retained<NSStackView>,
-    empty: Retained<NSTextField>,
+    root: Retained<NSView>,
+    empty: Option<Retained<NSView>>,
     items: Vec<MediaItem>,
     /// The file to open for a card that is a download, by the same index as `items`.
     files: Vec<Option<std::path::PathBuf>>,
@@ -133,9 +134,8 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
         a.constraintEqualToAnchor(&b).setActive(true);
     }
 
-    let empty = style::label(mtm, "", &cx.typography.font(13.0, false), &ink(0.75));
     let root = NSView::new(mtm);
-    for v in [&*filter as &NSView, &scroll, &empty] {
+    for v in [&*filter as &NSView, &scroll] {
         root.addSubview(v);
         v.setTranslatesAutoresizingMaskIntoConstraints(false);
     }
@@ -154,28 +154,34 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
     for (a, b) in [
         (scroll.leadingAnchor(), root.leadingAnchor()),
         (scroll.trailingAnchor(), root.trailingAnchor()),
-        (empty.centerXAnchor(), root.centerXAnchor()),
     ] {
         a.constraintEqualToAnchor(&b).setActive(true);
     }
     for (a, b) in [
         (scroll.bottomAnchor(), root.bottomAnchor()),
-        (empty.centerYAnchor(), root.centerYAnchor()),
     ] {
         a.constraintEqualToAnchor(&b).setActive(true);
     }
 
     STATE.with(|s| {
-        *s.borrow_mut() = Some(State { target, filter, grid, empty, items: Vec::new(), files: Vec::new() });
+        *s.borrow_mut() = Some(State {
+            target,
+            filter,
+            grid,
+            root: root.clone(),
+            empty: None,
+            items: Vec::new(),
+            files: Vec::new(),
+        });
     });
     root
 }
 
 /// Re-reads history and rebuilds the grid for the chosen filter.
 pub fn reload(cx: &AppContext) {
-    let Some((target, index, grid, empty)) = STATE.with(|s| {
+    let Some((target, index, grid, root)) = STATE.with(|s| {
         s.borrow().as_ref().map(|s| {
-            (s.target.clone(), s.filter.indexOfSelectedItem(), s.grid.clone(), s.empty.clone())
+            (s.target.clone(), s.filter.indexOfSelectedItem(), s.grid.clone(), s.root.clone())
         })
     }) else {
         return;
@@ -188,15 +194,34 @@ pub fn reload(cx: &AppContext) {
         h => Some(merge(h.unwrap_or_default(), downloads, LIMIT)),
     };
     let message = match &found {
-        None => "Media can't be read by this version of Onyx.",
+        None => Some(("Can't read media", "Media can't be read by this version of Onyx.")),
         Some(items) if items.is_empty() && kind.is_none() => {
-            "No media yet. Images, videos and audio you open show up here."
+            Some(("No media yet", "Images, videos and audio you open show up here."))
         }
-        Some(items) if items.is_empty() => "Nothing of this type in your recent history.",
-        Some(_) => "",
+        Some(items) if items.is_empty() => {
+            Some(("Nothing of this type", "Nothing of this type in your recent history."))
+        }
+        Some(_) => None,
     };
-    empty.setStringValue(&NSString::from_str(message));
-    empty.setHidden(message.is_empty());
+    // The empty state is a centred icon, title and line, like Boosts and Site rules.
+    let old = STATE.with(|s| s.borrow_mut().as_mut().and_then(|s| s.empty.take()));
+    if let Some(old) = old {
+        old.removeFromSuperview();
+    }
+    let empty = message.map(|(title, body)| {
+        let view = style::empty_state(
+            cx.mtm,
+            "photo.on.rectangle",
+            title,
+            body,
+            (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+            None,
+        );
+        // Below the filter, so the pop-up still takes clicks.
+        root.addSubview_positioned_relativeTo(&view, objc2_app_kit::NSWindowOrderingMode::Below, None);
+        style::pin(&view, &root, 0.0);
+        view
+    });
     for v in grid.arrangedSubviews() {
         grid.removeView(&v);
     }
@@ -213,6 +238,7 @@ pub fn reload(cx: &AppContext) {
         if let Some(s) = s.borrow_mut().as_mut() {
             s.items = items;
             s.files = files;
+            s.empty = empty;
         }
     });
 }

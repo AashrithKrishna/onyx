@@ -143,12 +143,20 @@ impl Card {
                     image.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(PIC_W, PIC_H)));
                 }
                 None => {
-                    let icon = t.icon.clone().or_else(|| {
-                        NSImage::imageWithSystemSymbolName_accessibilityDescription(
-                            ns_string!("globe"),
-                            None,
-                        )
-                    });
+                    // The site's icon, else a monogram tile for its host, never a bare globe.
+                    let icon = t
+                        .icon
+                        .clone()
+                        .or_else(|| {
+                            let url = url::Url::parse(&format!("https://{}/", t.host)).ok()?;
+                            Some(crate::features::favicons::monogram(&url, 32.0))
+                        })
+                        .or_else(|| {
+                            NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                                ns_string!("globe"),
+                                None,
+                            )
+                        });
                     image.setImage(icon.as_deref());
                     image.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
                     image.setContentTintColor(Some(&self.ink(0.75)));

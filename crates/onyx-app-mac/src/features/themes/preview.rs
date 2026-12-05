@@ -209,7 +209,13 @@ fn draw(size: NSSize, st: &State) {
     let toast_bg = l.tint.map_or_else(NSColor::windowBackgroundColor, |t| srgb((t, 1.0)));
     let toast_ink = l.ink.map_or_else(NSColor::labelColor, |i| srgb((i, 1.0)));
     let toast = rect(page.origin.x + 14.0, page.origin.y + page.size.height - 44.0, 104.0, 30.0);
-    rounded(toast, if l.custom_radius { l.radius.max(10.0) } else { 10.0 }, &toast_bg);
+    let toast_radius = if l.custom_radius { l.radius.max(10.0) } else { 10.0 };
+    rounded(toast, toast_radius, &toast_bg);
+    // The hairline the real pill has, so it shows on a page of its own colour.
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.5, 0.5, 0.5, 0.45).setStroke();
+    let edge = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(toast, toast_radius, toast_radius);
+    edge.setLineWidth(0.5);
+    edge.stroke();
     text("Theme saved", (toast.origin.x + 14.0, toast.origin.y + 7.0), &small, &toast_ink);
 }
 

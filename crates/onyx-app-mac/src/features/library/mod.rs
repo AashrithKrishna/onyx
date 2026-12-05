@@ -386,7 +386,7 @@ impl Panel {
             chip.setContentView(Some(&button));
             chip.setTranslatesAutoresizingMaskIntoConstraints(false);
             chip.widthAnchor().constraintEqualToConstant(80.0).setActive(true);
-            chip.heightAnchor().constraintEqualToConstant(62.0).setActive(true);
+            chip.heightAnchor().constraintEqualToConstant(74.0).setActive(true);
             rail_stack.addView_inGravity(&chip, NSStackViewGravity::Center);
             rail.push((tab, chip, button));
         }
