@@ -32,6 +32,16 @@ fn data_dir_from(var: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Path
     }
 }
 
+/// Whether two paths name one folder: symlinks and `..` resolved, and compared ignoring case
+/// (the default APFS volume is case-insensitive; on a case-sensitive one this may refuse two
+/// folders that differ only in case, which is the safe side for a guard). Shared by the
+/// test-mode refusal and the bench's headless check.
+pub(crate) fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
+    let resolve = |p: &std::path::Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let fold = |p: PathBuf| p.to_string_lossy().to_lowercase();
+    fold(resolve(a)) == fold(resolve(b))
+}
+
 /// Why `--self-test` or `--frame-test` may not run with this environment, if it may not: they
 /// need `ONYX_DATA_DIR` set to a folder that isn't the user's own data.
 fn test_mode_refusal(
@@ -49,10 +59,7 @@ fn test_mode_refusal(
     }
     let chosen = data_dir_from(var, home.clone());
     let own = data_dir_from(None, home);
-    let same = |a: &PathBuf, b: &PathBuf| {
-        a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
-    };
-    same(&chosen, &own)
+    same_dir(&chosen, &own)
         .then(|| format!("{flag} needs ONYX_DATA_DIR to be a folder other than your own data"))
 }
 
@@ -163,7 +170,7 @@ pub fn later(ms: u64, f: impl FnOnce() + Send + 'static) {
 
 #[cfg(test)]
 mod tests {
-    use super::{data_dir_from, test_mode_refusal};
+    use super::{data_dir_from, same_dir, test_mode_refusal};
     use std::path::PathBuf;
 
     #[test]
@@ -197,5 +204,21 @@ mod tests {
         }
         // Other launches are never refused.
         assert!(test_mode_refusal(&args(&["onyx"]), None, home).is_none());
+    }
+
+    #[test]
+    fn same_dir_sees_through_case_dots_and_links() {
+        let root = std::env::temp_dir().join(format!("onyx-same-dir-{}", std::process::id()));
+        let real = root.join("Real");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let other = root.join("Other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(same_dir(&real, &link));
+        assert!(same_dir(&real, &root.join("Other/../Real")));
+        assert!(same_dir(&real, &root.join("REAL")));
+        assert!(!same_dir(&real, &other));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

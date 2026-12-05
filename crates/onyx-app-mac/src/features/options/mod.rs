@@ -40,12 +40,12 @@ pub fn headless() -> bool {
 /// The memory bench (release builds): hidden only for a sandboxed instance, i.e. with
 /// `ONYX_HEADLESS` set and `ONYX_DATA_DIR` pointing somewhere other than the real data folder.
 fn bench_headless() -> bool {
-    std::env::var_os("ONYX_HEADLESS").is_some()
-        && std::env::var_os("ONYX_DATA_DIR").is_some_and(|d| {
-            let real = std::env::home_dir()
-                .map(|h| h.join("Library/Application Support/Onyx"));
-            !d.is_empty() && real.is_none_or(|r| std::path::Path::new(&d) != r)
-        })
+    let var = std::env::var_os(crate::DATA_DIR_VAR).filter(|d| !d.is_empty());
+    let home = std::env::home_dir();
+    var.is_some_and(|d| {
+        std::env::var_os("ONYX_HEADLESS").is_some()
+            && !crate::same_dir(std::path::Path::new(&d), &crate::data_dir_from(None, home))
+    })
 }
 
 /// Headless runs: makes every way of putting a window on screen a no-op, so no window is ever
