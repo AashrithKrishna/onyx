@@ -266,6 +266,14 @@ impl Preview {
             .and_then(|bg| super::background::load(cx.mtm, &cx.data_dir, bg));
         self.backdrop.set_background(paint);
         self.backdrop.set_theme(theme.clone(), super::env(cx));
+        // The window's blur stands behind the real backdrop; the preview has nothing behind
+        // it, so its underlay colour is laid down first.
+        if let (Some(r), Some(layer)) = (self.backdrop.resolved(), self.view.layer()) {
+            let u = r.underlay;
+            let cg = NSColor::colorWithSRGBRed_green_blue_alpha(u.0 / 255.0, u.1 / 255.0, u.2 / 255.0, 1.0).CGColor();
+            // SAFETY: -[CALayer setBackgroundColor:] takes a CGColor, which the layer retains.
+            let () = unsafe { msg_send![&*layer, setBackgroundColor: &*cg] };
+        }
         *self.chrome.ivars().state.borrow_mut() = Some(State {
             theme: theme.clone(),
             look: Look::from(&theme.overrides),
