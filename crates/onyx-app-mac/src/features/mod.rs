@@ -168,6 +168,12 @@ pub trait Feature: Sync {
         false
     }
 
+    /// The user asked for a new tab (Cmd-T, the New tab button). Return true if this feature
+    /// opened what the user wants itself; otherwise the command bar opens. The first yes wins.
+    fn on_new_tab_intent(&self, _cx: &AppContext) -> bool {
+        false
+    }
+
     /// The system says memory is short: drop caches that can be rebuilt.
     fn on_memory_pressure(&self, _cx: &AppContext) {}
 
@@ -252,6 +258,11 @@ features! {
 /// Whether a feature opened `url` itself (see [`Feature::on_new_tab_request`]).
 pub fn new_tab_request(cx: &AppContext, url: &url::Url) -> bool {
     FEATURES.iter().any(|f| f.on_new_tab_request(cx, url))
+}
+
+/// Whether a feature handled a request for a new tab (see [`Feature::on_new_tab_intent`]).
+pub fn new_tab_intent(cx: &AppContext) -> bool {
+    FEATURES.iter().any(|f| f.on_new_tab_intent(cx))
 }
 
 /// Sends `action` to the features until one handles it.

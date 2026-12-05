@@ -114,6 +114,9 @@ define_class!(
         /// Cmd-T: the command bar for a new tab.
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
+            if browser().is_some_and(|b| crate::features::new_tab_intent(b.context())) {
+                return;
+            }
             crate::features::command_bar::open_bar();
         }
 

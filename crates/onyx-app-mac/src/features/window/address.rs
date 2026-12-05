@@ -22,6 +22,9 @@ pub(crate) const FIELD_SIZE: f64 = 13.0;
 impl Browser {
     /// Cmd-T: the next address entered opens in a new tab.
     pub fn begin_new_tab(&self) {
+        if crate::features::new_tab_intent(&self.cx) {
+            return;
+        }
         self.new_tab.set(true);
         self.field.setStringValue(ns_string!(""));
         self.focus_address();
