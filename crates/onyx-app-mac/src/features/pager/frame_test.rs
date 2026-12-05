@@ -144,6 +144,13 @@ struct Log {
     /// The background-cache miss check: the next space's stand-in had no image right after the
     /// cache was emptied, got it once the worker landed, and the main thread decoded nothing.
     cache_miss: Option<CacheMiss>,
+    /// Pages made from scratch once the swipes had begun (each a 5 ms or longer stall), and the
+    /// shortest time any had after a scroll event (a quick second swipe must never meet one:
+    /// at least 300 ms).
+    pages_made_after_swipes: u32,
+    nearest_page_to_an_event_ms: Option<f64>,
+    /// What each spare web view's process costs (`phys_footprint`, MB), measured at 1.9 s.
+    spare_footprints_mb: Vec<f64>,
     /// The worst time of each piece of a switch's work, by name (ms).
     pieces: std::collections::BTreeMap<String, f64>,
     /// Main-thread time each switch made at lift took to build (sidebar, page, theme), ms.
@@ -165,6 +172,8 @@ struct State {
     regrab: Cell<Option<f64>>,
     /// The last finger delta, in strip points.
     delta: Cell<f64>,
+    /// The swipes have begun (the first event was played).
+    swiping: Cell<bool>,
     /// When the settle that is running began (display-link media time).
     lifted: Cell<f64>,
 }
@@ -241,6 +250,18 @@ pub(super) fn on_landing(cx: &AppContext) {
         background_in_standin: super::fades::landing_standin_has_background().unwrap_or(false),
         standin_alpha: super::fades::standin_alpha(),
     });
+}
+
+/// A page was made `since` ms after the pager's last scroll event, taking `ms`.
+pub(super) fn on_page_made(since: f64, ms: f64) {
+    if let Some(s) = state()
+        && s.swiping.get()
+        && ms > 5.0
+    {
+        let mut log = s.log.borrow_mut();
+        log.pages_made_after_swipes += 1;
+        log.nearest_page_to_an_event_ms = Some(log.nearest_page_to_an_event_ms.map_or(since, |n| n.min(since)));
+    }
 }
 
 /// One piece of a switch's work took `ms`.
@@ -520,6 +541,43 @@ pub(super) fn start(cx: &AppContext) {
     plan.push((t + 716, 2, 0, -8.0));
     plan.push((t + 724, 4, 0, 0.0));
     t += 1000;
+    // Land in a space with no page and no spare, then swipe again 120 ms after the lift into the
+    // next such space: nothing may be made while the second swipe is near (at least 300 ms
+    // since an event), and its frames stay clean. The first swipe lands on the second space,
+    // the next goes on to the third.
+    after(t, || {
+        let Some(b) = crate::features::window::normal() else {
+            return;
+        };
+        let (first, tabs) = {
+            let c = b.controller.borrow();
+            let order: Vec<_> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
+            let selected = &c.device().windows[0].selected_item_by_space;
+            (
+                order.first().copied(),
+                order.iter().skip(1).take(2).filter_map(|s| selected.get(s).copied()).collect::<Vec<_>>(),
+            )
+        };
+        if let Some(first) = first {
+            let _ = b.controller.borrow_mut().switch_space(first);
+        }
+        for tab in tabs {
+            let page = b.pages.borrow_mut().discard(tab);
+            if let Some(page) = page {
+                page.ns_view().removeFromSuperview();
+            }
+        }
+        b.spares.borrow_mut().clear();
+    });
+    let first = t + 300;
+    for (began, ended) in [(first, first + 8 * 21), (first + 8 * 21 + 120, first + 8 * 21 + 120 + 8 * 21)] {
+        plan.push((began, 1, 0, -DX));
+        for k in 1..=20 {
+            plan.push((began + 8 * k, 2, 0, -DX));
+        }
+        plan.push((ended, 4, 0, 0.0));
+    }
+    t = first + 8 * 21 * 2 + 120 + 1500;
     // The background cache is emptied and the stand-ins asked again (`cached_or_warm` misses,
     // a worker decodes): the next space's stand-in must get its image when the worker lands,
     // and the main thread must decode nothing.
@@ -543,6 +601,16 @@ pub(super) fn start(cx: &AppContext) {
                 });
             }
         });
+    });
+    // What an empty spare web view costs: its web content process's physical footprint.
+    after(1900, || {
+        let Some(b) = crate::features::window::normal() else {
+            return;
+        };
+        let mb: Vec<f64> = b.spare_process_ids().into_iter().filter_map(footprint_mb).collect();
+        if let Some(s) = state() {
+            s.log.borrow_mut().spare_footprints_mb = mb;
+        }
     });
     // A second window opens and the first closes before the swipes: the pager must move to the
     // second (`on_window_event`), and the swipes below then run in it. (A hidden window never
@@ -593,6 +661,9 @@ fn post(phase: i64, momentum: i64, dx: f64) {
     let (Some(cx), Some(p)) = (crate::context::context(), super::pager()) else {
         return;
     };
+    if let Some(s) = state() {
+        s.swiping.set(true);
+    }
     // CoreGraphics' scroll phases: 1 began, 2 changed, 4 ended; momentum 1 begin, 2 continue, 3 end.
     let scroll = |p: i64| match p {
         1 => Phase::Began,
@@ -635,4 +706,13 @@ fn finish() {
         std::process::exit(1);
     }
     std::process::exit(0);
+}
+
+/// `phys_footprint` of process `pid` in MB (what Activity Monitor calls its memory).
+fn footprint_mb(pid: i32) -> Option<f64> {
+    // `proc_pid_rusage` with RUSAGE_INFO_V2; the footprint is the 8th u64 after the 16-byte UUID.
+    let mut buffer = [0u64; 64];
+    // SAFETY: the buffer is larger than a `rusage_info_v2`; the call fills it or fails.
+    let status = unsafe { libc::proc_pid_rusage(pid, 2, buffer.as_mut_ptr().cast()) };
+    (status == 0).then(|| buffer[2 + 7] as f64 / 1_048_576.0)
 }

@@ -38,8 +38,9 @@ pub(crate) struct Spare {
     page: Rc<WebKitPage>,
 }
 
-/// The most spares kept at once: one empty web content process each.
-const MAX_SPARES: usize = 4;
+/// The most spares kept at once: one empty web content process each (memory matters more than
+/// a reserve for a third place).
+const MAX_SPARES: usize = 2;
 
 /// Snapshot width in pixels (spec §3: about 700 px).
 pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
@@ -133,14 +134,16 @@ impl Browser {
             .any(|s| std::ptr::eq(&*s.store, &*store))
     }
 
-    /// [`Browser::create_page`] once the pager is quiet (looks again every 60 ms, `tries` times).
+    /// [`Browser::create_page`] once the pager has been still for 300 ms (looks again every
+    /// 60 ms, `tries` times).
     fn create_when_quiet(&self, id: Uuid, url: Url, tries: u32) {
         let me = self.id;
         crate::later(60, move || {
             let Some(b) = crate::features::window::find(me) else {
                 return;
             };
-            if !crate::features::pager::is_quiet_for(std::time::Duration::from_millis(100))
+            // The same 300 ms of stillness as the spares: a quick second swipe never meets it.
+            if !crate::features::pager::is_quiet_for(std::time::Duration::from_millis(300))
                 && tries > 0
             {
                 return b.create_when_quiet(id, url, tries - 1);
@@ -286,56 +289,44 @@ impl Browser {
         });
     }
 
-    /// The data stores that want a spare, nearest first: the previous and next space's whose
-    /// selected tab has no page yet (the next swipe's first visit), then one for every profile
-    /// used by the spaces within two places (a reserve, for a quick second swipe, a new tab or a
-    /// new space), at most [`MAX_SPARES`] in all.
+    /// The data stores that want a spare, nearest first: those of the previous and next space
+    /// whose selected tab has no page yet (the next swipe's first visit), one spare per store.
+    /// At most two spares exist, each an empty web content process (see [`Spare`]).
     fn spare_stores(&self) -> Vec<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>> {
-        // (space, its selected tab, whether that is a neighbour one place away), nearest first.
-        let spaces: Vec<(Uuid, Option<Uuid>, bool)> = {
+        let tabs: Vec<Uuid> = {
             let c = self.controller.borrow();
             let order: Vec<Uuid> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
             let Some(at) = order.iter().position(|&s| s == c.current_space()) else {
                 return Vec::new();
             };
             let selected = &c.device().windows[0].selected_item_by_space;
-            let mut near: Vec<(usize, usize)> = (at.saturating_sub(2)
-                ..=(at + 2).min(order.len() - 1))
-                .map(|i| (i, i.abs_diff(at)))
-                .collect();
-            near.sort_by_key(|&(_, d)| d);
-            near.into_iter()
-                .map(|(i, d)| (order[i], selected.get(&order[i]).copied(), d == 1))
+            [at.checked_sub(1), Some(at + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| order.get(i))
+                .filter_map(|s| selected.get(s).copied())
                 .collect()
         };
         let mut stores: Vec<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>> = Vec::new();
-        let mut push = |store: objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>| {
+        for tab in tabs {
+            if self.pages.borrow().get(tab).is_some() {
+                continue;
+            }
+            let store = crate::features::spaces::store_for(self, tab);
             if stores.len() < MAX_SPARES && !stores.iter().any(|s| std::ptr::eq(&**s, &*store)) {
                 stores.push(store);
             }
-        };
-        // First the ones the next swipe needs.
-        for (_, tab, neighbour) in &spaces {
-            if let Some(tab) = tab.filter(|_| *neighbour)
-                && self.pages.borrow().get(tab).is_none()
-            {
-                push(crate::features::spaces::store_for(self, tab));
-            }
-        }
-        // Then a reserve for each profile in range (the tab, or the space's first tab, names it).
-        for (space, tab, _) in &spaces {
-            let named = tab.or_else(|| {
-                let c = self.controller.borrow();
-                c.tree()
-                    .children(&onyx_core::model::Parent::Tabs { space_id: *space })
-                    .first()
-                    .map(|i| i.id)
-            });
-            if let Some(tab) = named {
-                push(crate::features::spaces::store_for(self, tab));
-            }
         }
         stores
+    }
+
+    /// The web content process ids of the spares waiting (for measuring what they cost).
+    pub(crate) fn spare_process_ids(&self) -> Vec<i32> {
+        self.spares
+            .borrow()
+            .iter()
+            .filter_map(|s| s.page.web_process_id())
+            .collect()
     }
 
     /// The spare made for `store`, if there is one.
@@ -378,6 +369,7 @@ impl Browser {
         for f in FEATURES {
             f.page_created(&self.cx, id, &page);
         }
+        crate::features::pager::page_made(started.elapsed().as_secs_f64() * 1000.0);
         crate::features::pager::note_piece(
             if adopted {
                 "make page: spare adopted"
