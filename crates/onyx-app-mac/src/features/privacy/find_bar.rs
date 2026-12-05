@@ -325,6 +325,7 @@ impl FindUi {
         bar.setAccessibilityLabel(Some(&NSString::from_str("Find in page")));
 
         let container = PassThrough::new(mtm);
+        container.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable);
         container.addSubview(&bar);
         FindUi { container, bar, field, counter, session: Rc::default(), window, _target: target }
     }
@@ -335,6 +336,12 @@ impl FindUi {
 
     pub fn open(&self, tab: Uuid) {
         self.session.borrow_mut().open(tab);
+        // The overlay was sized once, at install; fit it to the page area as it is now so the
+        // bar lands inside the window.
+        // SAFETY: a plain getter on a main-thread view.
+        if let Some(parent) = unsafe { self.container.superview() } {
+            self.container.setFrame(parent.bounds());
+        }
         let bounds = self.container.bounds();
         let size = self.bar.frame().size;
         self.bar.setFrameOrigin(NSPoint::new(

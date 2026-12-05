@@ -1324,6 +1324,29 @@ fn handle_event(event: &NSEvent, b: &Browser) -> bool {
     false
 }
 
+/// Self-test hook: opens the bar with `text` typed and queried.
+pub(crate) fn test_open_with(text: &str) {
+    open_bar();
+    with_bar(|bar, b| {
+        bar.panel.show(&b.window, text, false);
+        bar.query(b, text);
+    });
+}
+
+/// Self-test hook: the Ctrl+Tab card, as `ONYX_DEBUG_CARD` shows it.
+pub(crate) fn test_card() -> bool {
+    let Some(b) = browser() else { return false };
+    let items = {
+        let c = b.controller.borrow();
+        let opts = SwitcherOptions::default();
+        switcher_items(c.tree(), c.device(), c.current_space(), c.selected(), &opts, &AppRuntime::new(&b))
+    };
+    let Some(state) = SwitcherState::start(items, 1) else { return false };
+    SWITCH.with(|s| *s.borrow_mut() = Some(Switch { state, monitor: None, generation: 0 }));
+    present_card(0);
+    true
+}
+
 /// Debug builds only: `ONYX_DEBUG_BAR=<text>` opens the bar with `<text>` typed, and
 /// `ONYX_DEBUG_CARD=1` shows the Ctrl+Tab card, three seconds after launch, so the look can be
 /// checked without sending keys to the app.

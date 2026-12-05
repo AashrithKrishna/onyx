@@ -117,7 +117,8 @@ fn space_modifier(cx: &AppContext) -> SpaceModifier {
     }
 }
 
-fn receive(body: &str) {
+/// Handles one page message (also the self-test's way to play the page's part).
+pub(crate) fn receive(body: &str) {
     let Some(w) = current() else { return };
     match msg::parse(body) {
         Ok(m) => w.handle(m),

@@ -112,6 +112,16 @@ thread_local! {
 }
 
 /// The open editor, if any.
+/// Self-test hook: drives the open editor's wheel (see `Wheel::test_mouse`).
+pub(crate) fn test_wheel(from: onyx_core::theme::Point, to: onyx_core::theme::Point) -> bool {
+    current().is_some_and(|e| e.wheel.test_mouse(from, to))
+}
+
+/// Self-test hook: the open editor's content view, so a test can find its controls by label.
+pub(crate) fn content_view() -> Option<Retained<NSView>> {
+    current().and_then(|e| e.popover.contentViewController().map(|c| c.view()))
+}
+
 pub fn current() -> Option<Rc<Editor>> {
     EDITOR.with(|e| e.borrow().clone())
 }

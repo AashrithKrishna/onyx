@@ -76,6 +76,14 @@ fn state_for(cx: &AppContext) -> Option<Rc<WindowState>> {
     WINDOWS.with(|w| w.borrow().get(&id).cloned())
 }
 
+/// The settings `nav_settings` reads.
+fn is_nav_key(key: &str) -> bool {
+    matches!(
+        key,
+        "adblock.enabled" | "adblock.allowlist" | "privacy.strip_tracking_params" | "privacy.skip_redirects"
+    )
+}
+
 fn nav_settings(s: &Settings) -> NavSettings {
     let k = KEYS.get().expect("security settings are registered before install");
     NavSettings {
@@ -364,6 +372,14 @@ impl Feature for Security {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        // A change made in the Settings window reaches the navigation rules at once, not at the
+        // next launch.
+        if action.strip_prefix("settings.changed:").is_some_and(is_nav_key) {
+            if let Some(shield) = shield() {
+                shield.set_nav(nav_settings(&cx.settings.borrow()));
+            }
+            return false;
+        }
         if action != SITE_SETTINGS {
             return false;
         }
@@ -432,6 +448,15 @@ impl Feature for Security {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn navigation_settings_changed_in_the_window_are_recognised() {
+        for key in ["adblock.enabled", "adblock.allowlist", "privacy.strip_tracking_params", "privacy.skip_redirects"] {
+            assert!(super::is_nav_key(key), "{key}");
+        }
+        assert!(!super::is_nav_key("adblock.lists"));
+        assert!(!super::is_nav_key("privacy.https_first"));
+    }
+
     use super::*;
 
     fn resource(name: &str) -> String {

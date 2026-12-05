@@ -1,0 +1,151 @@
+//! A tiny local web server for the self-test: pages that report what happened to it.
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Debug, Default)]
+pub struct Hit {
+    pub path: String,
+    pub cookie: Option<String>,
+    pub at: Option<std::time::Instant>,
+}
+
+pub type Hits = Arc<Mutex<Vec<Hit>>>;
+
+/// Starts the server on a free 127.0.0.1 port; returns it and the shared hit log.
+pub fn start() -> Option<(u16, Hits)> {
+    let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+    let port = listener.local_addr().ok()?.port();
+    let hits: Hits = Arc::default();
+    let log = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let log = log.clone();
+            std::thread::spawn(move || handle(stream, &log));
+        }
+    });
+    Some((port, hits))
+}
+
+fn handle(mut s: TcpStream, log: &Hits) {
+    let mut buf = [0u8; 8192];
+    let n = s.read(&mut buf).unwrap_or(0);
+    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+    let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let cookie = head
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("Cookie: ")
+                .or_else(|| l.strip_prefix("cookie: "))
+        })
+        .map(|c| c.trim().to_string());
+    log.lock().unwrap().push(Hit {
+        path: path.clone(),
+        cookie,
+        at: Some(std::time::Instant::now()),
+    });
+    let (route, query) = path.split_once('?').unwrap_or((&path, ""));
+    if route == "/tone.wav" {
+        let wav = tone();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n",
+            wav.len()
+        );
+        let _ = s.write_all(head.as_bytes());
+        let _ = s.write_all(&wav);
+        return;
+    }
+    let (ctype, extra, body) = respond(route, query);
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = s.write_all(reply.as_bytes());
+    let _ = s.write_all(body.as_bytes());
+}
+
+fn page(title: &str, body: &str) -> String {
+    format!(
+        "<!doctype html><html><head><meta charset=utf-8><title>{title}</title></head>\
+         <body style=\"font:20px sans-serif;padding:30px\"><h1>{title}</h1>{body}</body></html>"
+    )
+}
+
+fn respond(route: &str, query: &str) -> (&'static str, String, String) {
+    let html = "text/html; charset=utf-8";
+    match route {
+        "/setck" => (
+            html,
+            format!("Set-Cookie: qa={query}; Path=/; Max-Age=3600\r\n"),
+            page("Cookie set", &format!("<p>qa={query}</p>")),
+        ),
+        "/readck" => (html, String::new(), page("Cookie read", "<p>reading</p>")),
+        "/p" => {
+            let t = query.strip_prefix("t=").unwrap_or("Page");
+            (
+                html,
+                String::new(),
+                page(
+                    t,
+                    &format!(
+                        "<p>needle-{t} zebracrossing{t}</p><script>fetch('/b?loaded='+document.title+'&cookie='+encodeURIComponent(document.cookie))</script>"
+                    ),
+                ),
+            )
+        }
+        "/ads" => (
+            html,
+            String::new(),
+            page(
+                "Ad test",
+                "<script>const o={};let n=0;const u={ga:'https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js',dc:'https://securepubads.g.doubleclick.net/tag/js/gpt.js',ok:'/okscript.js'};\
+                 function d(){if(++n==3)fetch('/b?ads='+encodeURIComponent(JSON.stringify(o)))}\
+                 for(const k in u){const s=document.createElement('script');s.src=u[k];s.onload=()=>{o[k]='loaded';d()};s.onerror=()=>{o[k]='blocked';d()};document.body.appendChild(s)}</script>",
+            ),
+        ),
+        "/okscript.js" => ("text/javascript", String::new(), "/* ok */".into()),
+        "/dl" => (
+            "application/octet-stream",
+            "Content-Disposition: attachment; filename=\"qa-download.txt\"\r\n".into(),
+            "onyx self test download\n".into(),
+        ),
+        "/media" => (
+            html,
+            String::new(),
+            page(
+                "Media",
+                "<audio id=a src=/tone.wav loop></audio><script>const a=document.getElementById('a');a.play().catch(e=>fetch('/b?playerr='+e.name));</script>",
+            ),
+        ),
+        "/zoom" => (
+            html,
+            String::new(),
+            page("Zoom", "<script>fetch('/b?dpr='+devicePixelRatio)</script>"),
+        ),
+        _ => (html, String::new(), page("Self test", "<p>ok</p>")),
+    }
+}
+
+/// Two seconds of 440 Hz, 8-bit mono at 8 kHz.
+fn tone() -> Vec<u8> {
+    let n = 16_000u32;
+    let mut v = Vec::with_capacity(44 + n as usize);
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&(36 + n).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    v.extend_from_slice(&16u32.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&8000u32.to_le_bytes());
+    v.extend_from_slice(&8000u32.to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&8u16.to_le_bytes());
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&n.to_le_bytes());
+    for i in 0..n {
+        let x = (f64::from(i) * 440.0 * std::f64::consts::TAU / 8000.0).sin();
+        v.push((128.0 + 100.0 * x) as u8);
+    }
+    v
+}
