@@ -266,8 +266,8 @@ impl SpacePager {
         let images = self.images.borrow();
         let stand_ins = self.placeholders.borrow();
         let current = order.get(center).and_then(|id| images.get(id)).cloned();
-        self.top.1.setImage(current.as_deref());
-        self.bottom.1.setImage(current.as_deref());
+        set_image(&self.top.1, current.as_deref());
+        set_image(&self.bottom.1, current.as_deref());
         for (slot, (view, space)) in self.pages.iter().zip(ring(center, order.len())).enumerate() {
             view.setFrame(NSRect::new(
                 NSPoint::new((slot as f64 - 1.0) * w, -lo),
@@ -281,7 +281,7 @@ impl SpacePager {
             if image.is_none() && space.is_some() {
                 super::frame_test::on_blank();
             }
-            view.setImage(image.map(|i| &**i));
+            set_image(view, image.map(|i| &**i));
         }
         if !self.moving.replace(true) {
             self.container.setHidden(false);
@@ -672,6 +672,19 @@ impl SpacePager {
                 b.schedule_spares(40);
             }
         });
+    }
+}
+
+/// Gives `view` `image` unless it already shows that very picture: setting it again makes
+/// AppKit convert and upload it again, a cost every `Begin` paid for five views.
+fn set_image(view: &NSImageView, image: Option<&NSImage>) {
+    let same = match (view.image(), image) {
+        (Some(old), Some(new)) => std::ptr::eq(&*old, new),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same {
+        view.setImage(image);
     }
 }
 
