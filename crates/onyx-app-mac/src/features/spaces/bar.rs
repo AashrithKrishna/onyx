@@ -163,7 +163,7 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         .expect("SF Symbol exists");
         let icon = objc2_app_kit::NSImageView::imageViewWithImage(&star, mtm);
         icon.setContentTintColor(Some(&color(Tone::Ink3)));
-        let hint = NSTextField::labelWithString(ns_string!("Drag a tab here to add a favourite"), mtm);
+        let hint = NSTextField::labelWithString(ns_string!("Drop tabs here for favourites"), mtm);
         hint.setFont(Some(parts.small_font));
         hint.setTextColor(Some(&color(Tone::Ink3)));
         hint.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
