@@ -503,7 +503,14 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     window.setMinSize(NSSize::new(MIN_WIDTH, MIN_HEIGHT));
     // The saved frame comes back when there is one; else the window is centred on first open.
     // A headless debug run never saves: its windows sit offscreen.
-    let restored = !crate::features::options::headless() && window.setFrameAutosaveName(&NSString::from_str(AUTOSAVE));
+    // `setFrameAutosaveName:` answers YES for any name not in use, saved frame or not, so ask
+    // for the saved frame first: `setFrameUsingName:` says whether there was one.
+    let restored = !crate::features::options::headless() && {
+        let name = NSString::from_str(AUTOSAVE);
+        let found = window.setFrameUsingName(&name);
+        window.setFrameAutosaveName(&name);
+        found
+    };
     let tabs = visible_tabs(cx);
 
     // Sidebar: a search field, then one row per tab.
@@ -676,6 +683,23 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     })
 }
 
+/// The origin that centres a window of `size` in `area`, never past the area's lower-left.
+fn centered_origin(area: NSRect, size: NSSize) -> NSPoint {
+    NSPoint::new(
+        area.origin.x + ((area.size.width - size.width) / 2.0).max(0.0),
+        area.origin.y + ((area.size.height - size.height) / 2.0).max(0.0),
+    )
+}
+
+/// Centres `w` on the screen the browser window is on (the menu-bar screen when none shows).
+fn center_over_main(w: &NSWindow) {
+    let screen = crate::features::window::normal().and_then(|b| b.window.screen());
+    match screen {
+        Some(s) => w.setFrameOrigin(centered_origin(s.visibleFrame(), w.frame().size)),
+        None => w.center(),
+    }
+}
+
 /// Opens the window (building it the first time) on its current tab.
 pub fn open(cx: &AppContext) {
     let ui = match ui() {
@@ -697,7 +721,7 @@ pub fn open(cx: &AppContext) {
             UI.with(|s| *s.borrow_mut() = Some(u.clone()));
             show_tab(u.tabs[0], None);
             if !u.restored {
-                u.window.center();
+                center_over_main(&u.window);
             }
             u
         }
@@ -1852,4 +1876,19 @@ pub fn debug_dump() {
     }
     eprintln!("onyx-debug: page width constant {}", ui.page_width.constant());
     walk(&ui.page, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_window_is_centred_on_the_screen_area_not_at_its_corner() {
+        let area = NSRect::new(NSPoint::new(100.0, 40.0), NSSize::new(1600.0, 900.0));
+        let o = centered_origin(area, NSSize::new(1160.0, 720.0));
+        assert_eq!((o.x, o.y), (320.0, 130.0));
+        // A window larger than the screen sits at the corner, not off to a negative side.
+        let o = centered_origin(area, NSSize::new(2000.0, 1000.0));
+        assert_eq!((o.x, o.y), (100.0, 40.0));
+    }
 }
