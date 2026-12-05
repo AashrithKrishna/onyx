@@ -1140,6 +1140,56 @@ pub fn windows() -> Vec<Step> {
                 format!("{n} panes after unsplit"),
             )
         }),
+        step("split view", "a sleeping tab in a split shows a stand-in", 100, || {
+            let z1 = open("/p?t=SZ1", "SZ1");
+            let z2 = open("/p?t=SZ2", "SZ2");
+            cmd(&format!("select:{z1}"));
+            cmd(&format!("split-with:{z2}"));
+            let Some(away) = first_tab_with("t=SA") else {
+                return fail("SA gone");
+            };
+            // Leave the group so its tabs may sleep, put one to sleep, then come back.
+            cmd(&format!("select:{away}"));
+            cmd(&format!("sleep:{z2}"));
+            cmd(&format!("select:{z1}"));
+            pass("SZ2 slept; the group is shown again")
+        }),
+        step("split view", "the sleeping pane stays asleep behind a picture", 2500, || {
+            shot("split-sleeping");
+            let Some(z2) = first_tab_with("t=SZ2") else {
+                return fail("SZ2 missing");
+            };
+            let awake = b().is_awake(z2);
+            let covered = crate::features::split_view::split::pane_covered(&cx(), z2);
+            expect(
+                !awake && covered,
+                "asleep with a stand-in".to_string(),
+                format!("awake={awake} covered={covered}"),
+            )
+        }),
+        step("split view", "click the sleeping pane", 100, || {
+            let Some(z2) = first_tab_with("t=SZ2") else {
+                return fail("SZ2 missing");
+            };
+            // What the stand-in's click runs.
+            crate::features::split_view::split::focus_tab(b().id, z2);
+            pass("focused SZ2")
+        }),
+        step("split view", "the clicked pane wakes", 2500, || {
+            let Some(z2) = first_tab_with("t=SZ2") else {
+                return fail("SZ2 missing");
+            };
+            shot("split-woken");
+            expect(
+                b().is_awake(z2),
+                "woken when focused".to_string(),
+                "still asleep after focus".to_string(),
+            )
+        }),
+        step("split view", "unsplit the sleeping-pane group", 600, || {
+            crate::features::dispatch_action(&cx(), "split.unsplit");
+            pass("unsplit")
+        }),
         step("peek", "peek opens over the page", 100, || {
             let sel = {
                 let c = ctl();

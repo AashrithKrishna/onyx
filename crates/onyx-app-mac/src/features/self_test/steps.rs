@@ -746,6 +746,16 @@ fn tabs() -> Vec<Step> {
                 format!("section {sec:?}"),
             )
         }),
+        step("favourites", "empty state shows its hint", 600, || {
+            shot("favourites-empty");
+            let hidden = b().sidebar.favorites_view().isHidden();
+            let n = ctl().borrow().visible_favorites().0.len();
+            expect(
+                n == 0 && !hidden,
+                "no favourites, and the hint is showing".to_string(),
+                format!("{n} favourites, grid hidden={hidden}"),
+            )
+        }),
         step("sidebar", "add to favourites", 100, || {
             let t = id("tab1").unwrap();
             cmd(&format!("fav-add:{t}"));

@@ -89,6 +89,16 @@ impl Favicons {
         )
     }
 
+    /// The icon for a visible row (sidebar, favourite, Library, History): the site's, else a
+    /// monogram while `warm` looks for it. The redraw when it arrives covers the sidebars and
+    /// the open Library.
+    pub fn row_icon(&self, url: &Url, side: f64) -> Retained<NSImage> {
+        if self.image(url).is_none() {
+            self.warm(url, icon_arrived);
+        }
+        self.image_or_monogram(url, side)
+    }
+
     /// For a row whose page hasn't loaded since its icon went missing (imported or sleeping
     /// tabs): looks for the site's icon once per session (`/favicon.ico`, touch icons, then the
     /// home page's and manifest's icons).
@@ -153,6 +163,12 @@ fn decode(png: &[u8]) -> Option<Retained<NSImage>> {
     let image = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(png))?;
     image.setSize(objc2_foundation::NSSize::new(16.0, 16.0));
     Some(image)
+}
+
+/// A warmed icon was stored: redraw the sidebars and the Library.
+fn icon_arrived() {
+    crate::features::sidebar::reload_soon();
+    crate::features::library::icons_arrived();
 }
 
 /// A rounded tile in a colour taken from the host (never pink), with the host's first letter.
