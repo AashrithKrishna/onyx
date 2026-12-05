@@ -39,6 +39,9 @@ struct Fades {
     painted: [Cell<Option<Uuid>>; 2],
     /// Decoded page pictures of the neighbours' selected tabs, by space.
     pictures: RefCell<HashMap<Uuid, Retained<NSImage>>>,
+    /// Stand-ins (the tab's name and icon over the space's theme) for neighbours that have no
+    /// saved picture, so a swipe never shows a blank page area.
+    placeholders: RefCell<HashMap<Uuid, (String, Retained<NSImage>)>>,
     /// The middle slot's index and the neighbour the shade shows now.
     center: Cell<usize>,
     showing: Cell<Option<usize>>,
@@ -85,6 +88,7 @@ pub(super) fn install(cx: &AppContext) {
         themes: [0, 1].map(backdrop),
         painted: Default::default(),
         pictures: RefCell::default(),
+        placeholders: RefCell::default(),
         center: Cell::new(0),
         showing: Cell::new(None),
         landing: Cell::new(None),
@@ -129,8 +133,12 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
         {
             f.pictures.borrow_mut().insert(space, image);
         }
+        if f.pictures.borrow().contains_key(&space) {
+            f.placeholders.borrow_mut().remove(&space);
+        }
     }
     f.pictures.borrow_mut().retain(|id, _| keep.contains(id));
+    f.placeholders.borrow_mut().retain(|id, _| keep.contains(id));
 }
 
 /// Paints (and rasterises) the previous and next spaces' themes into their backdrops, unless
@@ -158,6 +166,40 @@ fn paint(cx: &AppContext, f: &Fades, slot: usize, space: Uuid) {
         f.themes[slot].warm();
         f.painted[slot].set(Some(space));
     }
+}
+
+/// Makes the page stand-ins the neighbours need (the tab's name and icon over the space's
+/// theme) when they have no saved picture, one at a time in turns of their own; kept while
+/// the tab, its title and the theme stay as they are.
+pub(super) fn ensure_placeholders() {
+    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+        return;
+    };
+    let center = p.center();
+    for (n, index) in [center.checked_sub(1), Some(center + 1)].into_iter().enumerate() {
+        let Some(space) = index.and_then(|i| p.space_at(i)) else {
+            continue;
+        };
+        crate::later(20 + 30 * n as u64, move || {
+            let (Some(f), Some(cx)) = (fades(), crate::context::context()) else {
+                return;
+            };
+            if f.pictures.borrow().contains_key(&space) || super::is_moving() {
+                return;
+            }
+            let size = cx.content.bounds().size;
+            let Some(key) = super::placeholder::page_key(&cx, space, size) else {
+                return;
+            };
+            if f.placeholders.borrow().get(&space).is_some_and(|(k, _)| *k == key) {
+                return;
+            }
+            if let Some(image) = super::placeholder::page(&cx, space, size) {
+                f.placeholders.borrow_mut().insert(space, (key, image));
+            }
+        });
+    }
+    let _ = f;
 }
 
 /// The last picture of `space`'s selected tab, decoded now.
@@ -212,8 +254,14 @@ pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
     }
     if f.showing.replace(neighbour) != neighbour {
         let space = neighbour.and_then(|n| p.space_at(n));
-        let image = space.and_then(|s| f.pictures.borrow().get(&s).cloned());
-        // No picture: the blank page colour, never a decode mid-gesture.
+        let image = space.and_then(|s| {
+            let picture = f.pictures.borrow().get(&s).cloned();
+            picture.or_else(|| f.placeholders.borrow().get(&s).map(|(_, i)| i.clone()))
+        });
+        if image.is_none() && space.is_some() {
+            super::frame_test::on_blank();
+        }
+        // Never a decode mid-gesture.
         f.picture.setImage(image.as_deref());
     }
     f.shade
@@ -271,6 +319,23 @@ pub(super) fn after_settle(cx: &AppContext) {
     }
     // The slots now mean other spaces: paint them before the next swipe, not after idle.
     paint_neighbours(cx);
+}
+
+/// Whether the settle that is landing is heading for another space.
+pub(super) fn is_landing_elsewhere() -> bool {
+    fades().is_some_and(|f| f.landing.get().is_some())
+}
+
+/// The highest opacity a stand-in theme has on screen now (the landing one's, at the end of a
+/// settle).
+pub(super) fn standin_alpha() -> f64 {
+    let Some(f) = fades() else { return 0.0 };
+    f.themes
+        .iter()
+        .filter_map(|t| t.layer())
+        // SAFETY: reading the presentation layer of a layer this view owns, on the main thread.
+        .map(|l| f64::from(unsafe { l.presentationLayer() }.unwrap_or(l).opacity()))
+        .fold(0.0, f64::max)
 }
 
 /// VoiceOver: "Space 2 of 3, School".

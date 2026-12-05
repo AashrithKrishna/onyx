@@ -71,17 +71,19 @@ pub struct SpacePager {
     order: RefCell<Vec<Uuid>>,
     /// Each space's sidebar picture.
     images: RefCell<HashMap<Uuid, Retained<NSImage>>>,
+    /// Stand-ins for the sidebars of spaces with no picture yet (see `placeholder`).
+    placeholders: RefCell<HashMap<Uuid, (String, Retained<NSImage>)>>,
     /// Bumped by every new motion, so only the newest settle's completion acts.
     motion: Cell<u64>,
     settling: Cell<bool>,
     moving: Cell<bool>,
     /// A space switch this pager made itself (its event must not animate again).
-    own_switch: Cell<Option<Uuid>>,
+    own_switch: RefCell<Vec<Uuid>>,
     last_shown: Cell<f64>,
     idle: Cell<u64>,
     /// A switch made at lift that the strip has not landed on yet; a swipe that grabs the
     /// strip in that time still sees its page attach.
-    committing: Cell<bool>,
+    committing: Cell<u32>,
 }
 
 impl SpacePager {
@@ -130,19 +132,30 @@ impl SpacePager {
             center: Cell::new(selected),
             order: RefCell::new(order),
             images: RefCell::default(),
+            placeholders: RefCell::default(),
             motion: Cell::new(0),
             settling: Cell::new(false),
             moving: Cell::new(false),
-            own_switch: Cell::new(None),
+            own_switch: RefCell::default(),
             last_shown: Cell::new(0.0),
             idle: Cell::new(0),
-            committing: Cell::new(false),
+            committing: Cell::new(0),
         })
     }
 
     /// Whether a switch made at lift is still waiting for its strip to land.
     pub(super) fn is_committing(&self) -> bool {
-        self.committing.get()
+        self.committing.get() > 0
+    }
+
+    /// The window finished building the switch `commit` made (its page may attach until a
+    /// moment later, which is when the frame test stops excusing it).
+    pub(super) fn commit_built(&self) {
+        crate::later(60, || {
+            if let Some(p) = super::pager() {
+                p.committing.set(p.committing.get().saturating_sub(1));
+            }
+        });
     }
 
     pub(super) fn is_settling(&self) -> bool {
@@ -253,6 +266,7 @@ impl SpacePager {
             .setFrame(NSRect::new(NSPoint::new(0.0, lo), NSSize::new(w, hi - lo)));
         let order = self.order.borrow();
         let images = self.images.borrow();
+        let stand_ins = self.placeholders.borrow();
         let current = order.get(center).and_then(|id| images.get(id)).cloned();
         self.top.1.setImage(current.as_deref());
         self.bottom.1.setImage(current.as_deref());
@@ -261,7 +275,14 @@ impl SpacePager {
                 NSPoint::new((slot as f64 - 1.0) * w, -lo),
                 NSSize::new(w, h),
             ));
-            let image = space.and_then(|i| images.get(&order[i]));
+            let image = space.and_then(|i| {
+                images
+                    .get(&order[i])
+                    .or_else(|| stand_ins.get(&order[i]).map(|(_, image)| image))
+            });
+            if image.is_none() && space.is_some() {
+                super::frame_test::on_blank();
+            }
             view.setImage(image.map(|i| &**i));
         }
         if !self.moving.replace(true) {
@@ -288,9 +309,15 @@ impl SpacePager {
     /// The strip landed: the live sidebar (already showing the new space, which switched at
     /// lift) comes back.
     fn finish(&self) {
+        if self.moving.get()
+            && let Some(cx) = crate::context::context()
+        {
+            super::frame_test::on_landing(&cx);
+        }
         self.settling.set(false);
-        self.committing.set(false);
         self.center.set(self.gesture.borrow().selected());
+        // The ring has new neighbours: their stand-ins now, not after the idle wait.
+        self.ensure_stand_ins();
         if self.moving.replace(false) {
             self.reveal();
         }
@@ -305,16 +332,16 @@ impl SpacePager {
         let Some(cx) = crate::context::context() else {
             return;
         };
-        self.own_switch.set(Some(id));
+        self.own_switch.borrow_mut().push(id);
         if let Err(e) = cx.controller.borrow_mut().switch_space(id) {
             eprintln!("onyx: couldn't switch space: {e}");
-            self.own_switch.set(None);
+            self.own_switch.borrow_mut().retain(|&s| s != id);
             return;
         }
         let motion = self.motion.get();
-        self.committing.set(true);
+        self.committing.set(self.committing.get() + 1);
         // Queued after the window's own handlers for the switch, so they have run.
-        dispatch2::DispatchQueue::main().exec_async(move || {
+        crate::later(40, move || {
             let Some(p) = super::pager() else { return };
             // Fingers are down again already: the picture is retaken when still instead.
             if p.gesture.borrow().is_dragging() {
@@ -358,13 +385,13 @@ impl SpacePager {
             Command::Pass => return false,
             Command::Swallow => {}
             Command::Begin { from } => {
+                let _ = from;
                 self.adopt();
                 let center = self.gesture.borrow().selected();
                 self.ensure_current_image(cx);
                 self.show(center);
                 super::fades::on_begin(cx, center);
-                let upper = self.order.borrow().len().saturating_sub(1) as f64 * self.width();
-                self.place(onyx_core::pager::rubber_band(from, upper));
+                self.place(self.gesture.borrow().shown_offset());
             }
             Command::Track {
                 shown,
@@ -385,7 +412,13 @@ impl SpacePager {
             Command::AddSpace => {
                 let center = self.center.get();
                 self.settle(cx, center, self.last_shown.get(), 0.0);
-                crate::features::dispatch_action(cx, "spaces.new");
+                // The new space's sheet is built in a turn of its own, after the strip's
+                // spring is under way.
+                crate::later(16, || {
+                    if let Some(cx) = crate::context::context() {
+                        crate::features::dispatch_action(&cx, "spaces.new");
+                    }
+                });
             }
             Command::WheelStep(step) => {
                 let target = self.gesture.borrow().selected() as i64 + i64::from(step);
@@ -400,6 +433,7 @@ impl SpacePager {
 
     /// Springs the strip from `from` to page `to`; switches the space at once if it changes.
     fn settle(&self, cx: &AppContext, to: usize, from: f64, velocity: f64) {
+        super::frame_test::on_lift();
         let w = self.width();
         if !self.moving.get() || w <= 0.0 {
             return self.finish();
@@ -474,7 +508,10 @@ impl SpacePager {
     /// A switch someone else made (keys, a space button, a menu): slide there from the last
     /// picture of the old space. Called before the window redraws the sidebar.
     pub(super) fn space_changed(&self, cx: &AppContext, new: Uuid) {
-        if self.own_switch.take() == Some(new) {
+        // A switch this pager made at a lift (its event may come late, behind a newer one).
+        let own = self.own_switch.borrow().iter().position(|&s| s == new);
+        if let Some(at) = own {
+            self.own_switch.borrow_mut().remove(at);
             return;
         }
         if self.gesture.borrow().is_dragging() || self.width() <= 0.0 {
@@ -556,6 +593,49 @@ impl SpacePager {
         self.images.borrow_mut().insert(space, image);
     }
 
+    /// The middle slot is the selected space (the strip is at rest).
+    pub(super) fn set_center_from_gesture(&self) {
+        self.center.set(self.gesture.borrow().selected());
+    }
+
+    /// Makes the sidebar stand-ins the ring needs (spaces with no picture of their own), one
+    /// at a time in turns of their own, and the page stand-ins beside them.
+    pub(super) fn ensure_stand_ins(&self) {
+        super::fades::ensure_placeholders();
+        if self.gesture.borrow().selected() == 0 {
+            // The pull past the first space shows the Library: build it now, in a turn of its
+            // own, rather than on the first frame of the pull.
+            crate::later(90, crate::features::library::prewarm);
+        }
+        let order = self.order.borrow().clone();
+        let ids: Vec<Uuid> = ring(self.center.get(), order.len())
+            .into_iter()
+            .flatten()
+            .map(|i| order[i])
+            .collect();
+        self.placeholders.borrow_mut().retain(|id, _| ids.contains(id));
+        for (n, id) in ids.into_iter().enumerate() {
+            crate::later(60 + 30 * n as u64, move || {
+                let (Some(p), Some(cx)) = (super::pager(), crate::context::context()) else {
+                    return;
+                };
+                if p.images.borrow().contains_key(&id) || p.moving.get() {
+                    return;
+                }
+                let size = p.sidebar.bounds().size;
+                let Some(key) = super::placeholder::sidebar_key(&cx, id, size) else {
+                    return;
+                };
+                if p.placeholders.borrow().get(&id).is_some_and(|(k, _)| *k == key) {
+                    return;
+                }
+                if let Some(image) = super::placeholder::sidebar(&cx, id, size) {
+                    p.placeholders.borrow_mut().insert(id, (key, image));
+                }
+            });
+        }
+    }
+
     /// Takes the current space's picture once the sidebar has been still for a moment, and
     /// forgets pictures of spaces that are not neighbours.
     pub(super) fn schedule_idle(&self) {
@@ -582,7 +662,11 @@ impl SpacePager {
                     .collect()
             };
             p.images.borrow_mut().retain(|id, _| keep.contains(id));
+            p.ensure_stand_ins();
             super::fades::prepare(&cx, &keep);
+            if let Some(b) = crate::features::window::normal() {
+                b.schedule_spares(40);
+            }
         });
     }
 }

@@ -32,6 +32,9 @@ struct Counters {
     webviews_created_during_motion: u32,
     webviews_attached_during_motion: u32,
     decodes_during_motion: u32,
+    /// Swipes that showed a neighbour space with nothing to draw for its page area or its
+    /// sidebar (no saved picture and no stand-in).
+    blank_neighbours: u32,
 }
 
 #[derive(Serialize)]
@@ -47,6 +50,20 @@ struct Regrab {
     delta: f64,
 }
 
+/// The moment a swipe's strip landed: was the new space's theme already fully in place?
+#[derive(Serialize)]
+struct Landing {
+    /// Seconds from the lift to the landing.
+    settle_s: f64,
+    /// The window's own backdrop holds the new space's theme and has drawn it.
+    backdrop_ready: bool,
+    /// The strip landed on another space (so its theme must be fully in).
+    switched: bool,
+    /// The cross-fading stand-in theme's opacity on screen at that moment (1 when it is the
+    /// new theme in full).
+    standin_alpha: f64,
+}
+
 #[derive(Default, Serialize)]
 struct Log {
     max_fps: u32,
@@ -56,6 +73,7 @@ struct Log {
     counters: Counters,
     offsets: Vec<f64>,
     regrabs: Vec<Regrab>,
+    landings: Vec<Landing>,
 }
 
 /// What the motion started with: page count and shown tab, to see what changed mid-motion.
@@ -73,6 +91,8 @@ struct State {
     regrab: Cell<Option<f64>>,
     /// The last finger delta, in strip points.
     delta: Cell<f64>,
+    /// When the settle that is running began (display-link media time).
+    lifted: Cell<f64>,
 }
 
 thread_local! {
@@ -112,6 +132,40 @@ pub(super) fn on_track(shown: f64) {
                 delta: s.delta.get(),
             });
         }
+    }
+}
+
+/// A settle began (the fingers lifted).
+pub(super) fn on_lift() {
+    if let Some(s) = state() {
+        s.lifted.set(objc2_quartz_core::CACurrentMediaTime());
+    }
+}
+
+/// The strip landed, just before the live sidebar comes back.
+pub(super) fn on_landing(cx: &AppContext) {
+    let (Some(s), Some(b)) = (state(), crate::features::window::normal()) else {
+        return;
+    };
+    let expected = {
+        let c = cx.controller.borrow();
+        c.tree()
+            .space(c.current_space())
+            .map(onyx_browser::tint::space_theme)
+    };
+    let backdrop_ready = b.backdrop.theme() == expected && !b.backdrop.needsDisplay();
+    s.log.borrow_mut().landings.push(Landing {
+        settle_s: objc2_quartz_core::CACurrentMediaTime() - s.lifted.get(),
+        backdrop_ready,
+        switched: super::fades::is_landing_elsewhere(),
+        standin_alpha: super::fades::standin_alpha(),
+    });
+}
+
+/// A neighbour was shown with no picture and no stand-in.
+pub(super) fn on_blank() {
+    if let Some(s) = state() {
+        s.log.borrow_mut().counters.blank_neighbours += 1;
     }
 }
 
@@ -275,8 +329,14 @@ pub(super) fn start(cx: &AppContext) {
             };
             plan.push((t, 0, phase, dir * 0.5));
         }
-        // Every fourth swipe grabs the spring 100 ms after the release.
-        t = if (i + 1) % 4 == 0 { release + 100 } else { t + 600 };
+        // Some swipes begin again while the last one's switch is still being built: 100 ms and
+        // 30 ms after the release, and straight away (8 ms).
+        t = match i % 4 {
+            1 => release + 8,
+            2 => release + 30,
+            3 => release + 100,
+            _ => t + 600,
+        };
     }
     for (ms, phase, momentum, dx) in plan {
         after(ms, move || post(phase, momentum, dx));

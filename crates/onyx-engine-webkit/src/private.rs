@@ -47,6 +47,17 @@ pub fn is_playing_audio(view: &WKWebView) -> Option<bool> {
     Some(playing)
 }
 
+/// Mutes the page's audio (WebKit's `_WKMediaAudioMuted`): `true` when WebKit took it.
+pub fn mute_audio(view: &WKWebView) -> bool {
+    if !view.respondsToSelector(sel!(_setPageMuted:)) {
+        return false;
+    }
+    // SAFETY: guarded by respondsToSelector; `_setPageMuted:` takes an NSUInteger option set
+    // in which bit 0 is "audio muted".
+    let () = unsafe { msg_send![view, _setPageMuted: 1usize] };
+    true
+}
+
 /// Whether the page is capturing the screen or a window.
 pub fn is_capturing_display(view: &WKWebView) -> Option<bool> {
     if !view.respondsToSelector(sel!(_displayCaptureState)) {

@@ -852,7 +852,7 @@ fn on_suggestions(token: u64, list: Vec<String>) {
 fn finish(b: &Browser, after: After) {
     match after {
         After::Nothing => {}
-        After::Beep => NSBeep(),
+        After::Beep => crate::beep(),
         After::Toast(t) => b.toast(&t),
         After::Copy(s) => copy(b, &s),
         After::Outcome(o) => match o {

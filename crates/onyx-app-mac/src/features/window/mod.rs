@@ -173,6 +173,8 @@ pub struct Browser {
     /// The tab's last snapshot, shown until its live page first paints.
     pub(crate) cover: Retained<NSImageView>,
     pub(crate) covering: Cell<Option<Uuid>>,
+    /// Empty pages made ahead of time for the neighbour spaces' profiles (see `page_area`).
+    pub(crate) spares: RefCell<Vec<crate::features::page_area::Spare>>,
     /// The newest hide of each tab, so a late detach from an older hide is ignored.
     pub(crate) hides: RefCell<HashMap<Uuid, u64>>,
     /// Bumped on each re-arm, so only the newest sleeper timer acts.
@@ -470,6 +472,7 @@ impl Browser {
             failed: RefCell::new(None),
             warmed: Cell::new(false),
             hosted: RefCell::new(None),
+            spares: RefCell::default(),
         });
         BROWSERS.with(|b| b.borrow_mut().push(this.clone()));
         this.install_features();
@@ -480,12 +483,28 @@ impl Browser {
         this.controller
             .borrow_mut()
             .subscribe(Box::new(move |event| {
+                let switch = matches!(event, Event::SpaceChanged(_) | Event::SelectionChanged(_));
                 let event = event.clone();
-                DispatchQueue::main().exec_async(move || {
-                    if let Some(b) = crate::features::window::find(me) {
-                        b.on_controller(event);
-                    }
-                });
+                // A switch made at the lift of a swipe is built in a run-loop turn of its own,
+                // after the one that started the settle spring has handed the spring to the
+                // render server; the rest of the main queue's work does not share its turn.
+                if switch && crate::features::pager::is_moving() {
+                    let serial = SWITCH_GEN.with(|g| {
+                        // Only the newest `SelectionChanged` is built: it reads the model as
+                        // it is, so the ones before it would build the same thing again.
+                        if matches!(event, Event::SelectionChanged(_)) {
+                            g.set(g.get() + 1);
+                        }
+                        g.get()
+                    });
+                    crate::later(2, move || deliver_when_still(me, event, serial));
+                } else {
+                    DispatchQueue::main().exec_async(move || {
+                        if let Some(b) = crate::features::window::find(me) {
+                            b.on_controller(event);
+                        }
+                    });
+                }
             }));
         this.reload_sidebar();
         // First frame: the snapshot only; the web view comes on the next runloop turn.
@@ -494,7 +513,7 @@ impl Browser {
             toasts::schedule_save_check();
         }
 
-        this.window.makeKeyAndOrderFront(None);
+        crate::show_window(&this.window);
         // The split only honours a position once it is laid out on screen; set the default width here.
         let split_view = this.split.splitView();
         split_view.layoutSubtreeIfNeeded();
@@ -607,7 +626,7 @@ impl Browser {
                 Navigation::Refused(r) => eprintln!("onyx: refused to open {s:?}: {r:?}"),
             }
         }
-        self.window.makeKeyAndOrderFront(None);
+        crate::show_window(&self.window);
     }
 
     pub(crate) fn open_tab(&self, url: Url) {
@@ -718,5 +737,44 @@ impl Browser {
 
     pub(crate) fn focus_address(&self) {
         self.window.makeFirstResponder(Some(&self.field));
+    }
+}
+
+thread_local! {
+    /// Counts the `SelectionChanged` events held back while a swipe moves.
+    static SWITCH_GEN: Cell<u64> = const { Cell::new(0) };
+    /// When the last held-back event was handed over.
+    static LAST_DELIVERY: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
+/// Hands `event` to window `me`, but not while fingers are on the pager: the sidebar and page
+/// of a switch it just made are hidden under the strip until it lands, so building them waits
+/// for the fingers to lift rather than costing frames of the next swipe. Held-back events are
+/// handed over at least 10 ms apart, each in a turn of its own, and a `SelectionChanged` that a
+/// newer one has replaced is dropped.
+fn deliver_when_still(me: u64, event: Event, serial: u64) {
+    if crate::features::pager::is_dragging() {
+        return crate::later(8, move || deliver_when_still(me, event, serial));
+    }
+    let wait = LAST_DELIVERY
+        .with(|l| l.get())
+        .map(|t| std::time::Duration::from_millis(10).saturating_sub(t.elapsed()))
+        .filter(|d| !d.is_zero());
+    if let Some(wait) = wait {
+        return crate::later(wait.as_millis() as u64 + 1, move || {
+            deliver_when_still(me, event, serial)
+        });
+    }
+    LAST_DELIVERY.with(|l| l.set(Some(std::time::Instant::now())));
+    let stale =
+        matches!(event, Event::SelectionChanged(_)) && SWITCH_GEN.with(|g| g.get()) != serial;
+    if let Some(b) = crate::features::window::find(me) {
+        let built = matches!(event, Event::SelectionChanged(_));
+        if !stale {
+            b.on_controller(event);
+        }
+        if built {
+            crate::features::pager::commit_built();
+        }
     }
 }

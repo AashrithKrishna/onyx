@@ -190,7 +190,9 @@ impl AppDelegate {
                     listener.spawn(on_forwarded);
                 }
                 browser.open_urls(&urls);
-                NSApplication::sharedApplication(mtm).activate();
+                if !crate::frame_test_mode() {
+                    NSApplication::sharedApplication(mtm).activate();
+                }
             }
             None => {}
         }
@@ -416,6 +418,8 @@ pub fn run(mtm: MainThreadMarker, mode: Mode) {
         unsafe { msg_send![OnyxApplication::class(), sharedApplication] };
     let policy = match mode {
         Mode::Secondary(_) => NSApplicationActivationPolicy::Prohibited,
+        // The frame test is a background process: no Dock icon, never frontmost.
+        Mode::Primary(_) if crate::frame_test_mode() => NSApplicationActivationPolicy::Accessory,
         Mode::Primary(_) => NSApplicationActivationPolicy::Regular,
     };
     app.setActivationPolicy(policy);

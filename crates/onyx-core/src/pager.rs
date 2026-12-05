@@ -24,6 +24,13 @@ const SAMPLE_STEP: f64 = 1.0 / 240.0;
 /// A gesture's axis is decided once its first movement adds up to this many points; a first
 /// event with no (or hardly any) movement leaves it open instead of passing the whole swipe.
 const LOCK_DISTANCE: f64 = 1.5;
+/// A grab's overshoot past the band eases back with this time constant (seconds), by at most
+/// [`CARRY_STEP`] points per move (so the strip never moves more than the fingers do, plus this).
+const CARRY_TAU: f64 = 0.12;
+const CARRY_STEP: f64 = 1.0;
+/// The most a grab puts past the last page for the fingers to hold (the band is nearly flat
+/// beyond it, so a point of it costs ever more finger travel).
+const GRAB_REACH: f64 = 160.0;
 /// A settle is over once it is this close (points) and this slow (points a second).
 const REST_DISTANCE: f64 = 0.5;
 const REST_SPEED: f64 = 10.0;
@@ -251,6 +258,11 @@ pub struct PagerGesture {
     natural: bool,
     leading: bool,
     raw: f64,
+    /// How far past the rubber band's reach the strip was grabbed (the page count shrank
+    /// under a running settle), bled off as the fingers move so a grab never jumps.
+    carry: f64,
+    /// When `carry` was last eased (event time).
+    carry_at: f64,
     state: State,
     pulling: bool,
     last_wheel: f64,
@@ -267,6 +279,8 @@ impl PagerGesture {
             natural,
             leading: false,
             raw: selected as f64 * width,
+            carry: 0.0,
+            carry_at: 0.0,
             state: State::Idle,
             pulling: false,
             last_wheel: f64::NEG_INFINITY,
@@ -288,6 +302,7 @@ impl PagerGesture {
         self.count = count;
         self.selected = selected.min(count.saturating_sub(1));
         self.raw = self.selected as f64 * self.width;
+        self.carry = 0.0;
         if matches!(self.state, State::Dragging { .. }) {
             self.state = State::Idle;
         }
@@ -326,7 +341,12 @@ impl PagerGesture {
     }
 
     fn shown(&self) -> f64 {
-        rubber_band(self.raw, self.upper())
+        rubber_band(self.raw, self.upper()) + self.carry
+    }
+
+    /// The offset the strip shows now (what a `Begin` puts it at).
+    pub fn shown_offset(&self) -> f64 {
+        self.shown()
     }
 
     /// One event. `settling_at` is the shown offset while a settle spring runs.
@@ -431,10 +451,20 @@ impl PagerGesture {
             return Command::Pass;
         }
         let adopted = settling_at.is_some();
+        let reach = GRAB_REACH;
         self.raw = match settling_at {
-            Some(shown) => inverse_rubber_band(shown, self.upper()),
+            Some(shown) => {
+                inverse_rubber_band(shown.clamp(-reach, self.upper() + reach), self.upper())
+            }
             None => self.selected as f64 * self.width,
         };
+        // A strip further out than the band ever shows (the pages were fewer than it was
+        // sliding toward) keeps its place and eases back to the band as the fingers move.
+        self.carry = settling_at.map_or(0.0, |shown| shown - rubber_band(self.raw, self.upper()));
+        self.carry_at = input.time;
+        if self.carry.abs() < 1e-6 {
+            self.carry = 0.0;
+        }
         self.pulling = false;
         self.state = State::Dragging {
             samples: Vec::new(),
@@ -454,6 +484,9 @@ impl PagerGesture {
             return Command::Pass;
         };
         self.raw += dx * -FINGER_SCALE;
+        let eased = self.carry.abs() * (1.0 - (-(time - self.carry_at).max(0.0) / CARRY_TAU).exp());
+        self.carry -= self.carry.signum() * eased.min(CARRY_STEP);
+        self.carry_at = time;
         samples.push((time, self.raw));
         samples.retain(|s| time - s.0 <= VELOCITY_WINDOW);
         // Past the first page with a listener, the fingers drive the Library one to one.
@@ -505,6 +538,7 @@ impl PagerGesture {
             };
         }
         let from = self.shown();
+        self.carry = 0.0;
         let over = from - self.upper();
         if over > ADD_SPACE_FRACTION * self.width {
             self.raw = self.selected as f64 * self.width;
@@ -903,6 +937,40 @@ mod tests {
             );
             g.handle(&ev(Phase::Cancelled, 0.0, 0.01), None);
         }
+    }
+
+    #[test]
+    fn grab_beyond_the_rubber_band_does_not_jump() {
+        // The strip was sliding toward a page that no longer exists: 268 points past the last
+        // page, further than the band ever shows. The grab keeps it there and eases back.
+        let upper = 2.0 * W;
+        let presented = upper + 268.0;
+        let mut g = PagerGesture::new(3, 2, W, false);
+        let Command::Begin { from } = g.handle(&ev(Phase::Began, -2.0, 0.0), Some(presented))
+        else {
+            panic!("expected a begin")
+        };
+        assert!(from.is_finite());
+        assert!((g.shown_offset() - presented).abs() < 1e-9);
+        let mut last = presented;
+        for i in 1..400 {
+            let Command::Track { shown, .. } =
+                g.handle(&ev(Phase::Changed, -2.0, i as f64 * 0.008), None)
+            else {
+                panic!("expected a track")
+            };
+            // It eases back toward the band (the finger adds at most its own point), never in a jump.
+            assert!(
+                shown <= last + 1.0 && last - shown <= 2.0,
+                "{i}: {last} -> {shown}"
+            );
+            last = shown;
+        }
+        assert!(
+            (last - rubber_band(g.raw, upper)).abs() < 1e-6,
+            "eased back to the band: {last}"
+        );
+        assert!(last <= upper + RUBBER_MAX + 1.0);
     }
 
     #[test]

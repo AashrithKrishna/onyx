@@ -8,6 +8,7 @@
 
 mod fades;
 mod frame_test;
+mod placeholder;
 mod view;
 
 use std::cell::RefCell;
@@ -44,6 +45,18 @@ fn pager() -> Option<Rc<SpacePager>> {
 #[allow(dead_code, reason = "for other features that must wait for a swipe to end")]
 pub fn is_moving() -> bool {
     pager().is_some_and(|p| p.is_moving())
+}
+
+/// The window built the sidebar and page of a switch the pager made at lift.
+pub fn commit_built() {
+    if let Some(p) = pager() {
+        p.commit_built();
+    }
+}
+
+/// Whether fingers are on the pager now.
+pub fn is_dragging() -> bool {
+    pager().is_some_and(|p| p.gesture.borrow().is_dragging())
 }
 
 fn setting(cx: &AppContext, pick: fn(&Keys) -> &Key<bool>, default: bool) -> bool {
@@ -185,6 +198,19 @@ impl Feature for Pager {
         match event {
             Event::SpaceChanged(id) => p.space_changed(cx, *id),
             Event::SaveFailed(_) | Event::Notice(_) => {}
+            // A new space, a new title: the neighbours' stand-ins follow, a moment later.
+            Event::TreeChanged if !p.is_moving() => {
+                p.schedule_idle();
+                crate::later(120, || {
+                    if let Some(p) = pager().filter(|p| !p.is_moving()) {
+                        if let Some(cx) = crate::context::context() {
+                            p.refresh_pages(&cx);
+                        }
+                        p.set_center_from_gesture();
+                        p.ensure_stand_ins();
+                    }
+                });
+            }
             _ if !p.is_moving() => p.schedule_idle(),
             _ => {}
         }

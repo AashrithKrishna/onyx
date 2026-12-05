@@ -98,6 +98,11 @@ pub struct BackdropIvars {
     on_resolved: RefCell<Option<OnResolved>>,
 }
 
+thread_local! {
+    /// The newest rendered gradients by theme and size (see `Backdrop::gradient_image`).
+    static RASTERS: RefCell<Vec<(String, (u32, u32), Retained<NSImage>)>> = const { RefCell::new(Vec::new()) };
+}
+
 define_class!(
     /// The space's theme (Zen's gradient, texture and underlay), drawn behind the sidebar and
     /// around the page.
@@ -197,6 +202,11 @@ impl Backdrop {
         }
     }
 
+    /// The theme last given to [`Backdrop::set_theme`].
+    pub(crate) fn theme(&self) -> Option<SpaceTheme> {
+        self.ivars().theme.borrow().as_ref().map(|(t, _)| t.clone())
+    }
+
     /// The paint now on screen.
     pub(crate) fn resolved(&self) -> Option<Resolved> {
         self.ivars().resolved.borrow().clone()
@@ -238,7 +248,27 @@ impl Backdrop {
         {
             return Some(image.clone());
         }
-        let image = rgba_image(size.0, size.1, &rasterize(resolved, size.0, size.1))?;
+        // Swiping paints each space's theme into the stand-in backdrops again and again: one
+        // raster per theme and size serves them all.
+        let key = format!("{resolved:?}");
+        let cached = RASTERS.with(|r| {
+            r.borrow()
+                .iter()
+                .find(|(k, s, _)| *k == key && *s == size)
+                .map(|(_, _, i)| i.clone())
+        });
+        let image = match cached {
+            Some(image) => image,
+            None => {
+                let image = rgba_image(size.0, size.1, &rasterize(resolved, size.0, size.1))?;
+                RASTERS.with(|r| {
+                    let mut r = r.borrow_mut();
+                    r.insert(0, (key, size, image.clone()));
+                    r.truncate(8);
+                });
+                image
+            }
+        };
         *self.ivars().image.borrow_mut() = Some((size, image.clone()));
         Some(image)
     }

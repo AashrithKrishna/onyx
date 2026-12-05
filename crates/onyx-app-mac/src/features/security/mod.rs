@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use objc2_app_kit::{NSBeep, NSEventModifierFlags};
+use objc2_app_kit::NSEventModifierFlags;
 use onyx_browser::Event;
 use onyx_engine::{CertErrorKind, PageEvent, PageView};
 use onyx_engine_webkit::WebKitPage;
@@ -237,7 +237,7 @@ fn open_site_settings(cx: &AppContext) {
     };
     let url = b.current.borrow().clone();
     let Some(host) = url.as_ref().and_then(|u| u.host_str()).map(site_key) else {
-        return NSBeep();
+        return crate::beep();
     };
     let allowlist = nav_settings(&cx.settings.borrow()).allowlist;
     let current = {
