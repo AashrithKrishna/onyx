@@ -71,6 +71,17 @@ pub struct Sidebar {
     source: Retained<Source>,
     /// The "New tab" button's height, which follows the theme's row height.
     new_tab_height: Retained<objc2_app_kit::NSLayoutConstraint>,
+    /// The "More" (…) button that holds what the narrow top row had to drop.
+    more: Retained<NSButton>,
+    refreshing: Cell<bool>,
+    /// The overflow item last chosen: shown in the row (so its popover has somewhere to open)
+    /// until the menu is next used.
+    promoted: RefCell<Option<Retained<NSView>>>,
+    /// The dropped buttons as the menu last listed them, with the item each belongs to.
+    dropped: RefCell<Vec<(Retained<NSView>, Retained<NSButton>)>>,
+    /// The features' items in the top row, each in a wrapper this sidebar hides when the row is
+    /// too narrow (the item itself stays the feature's to hide and show).
+    items: RefCell<Vec<(Retained<NSStackView>, Retained<NSView>)>>,
 }
 
 impl Sidebar {
@@ -100,6 +111,10 @@ impl Sidebar {
             // Back, forward and reload stay however narrow the sidebar is.
             top.setVisibilityPriority_forView(1000.0, v);
         }
+        // The "More" button ends the row: shown only when something dropped out of it.
+        let more = crate::features::spaces::bar::more_button(mtm);
+        top.addView_inGravity(&more, NSStackViewGravity::Trailing);
+        top.setVisibilityPriority_forView(1000.0, &more);
         // A narrow sidebar drops the features' items (lowest priority first), never clips one.
         top.setClippingResistancePriority_forOrientation(
             250.0,
@@ -241,6 +256,11 @@ impl Sidebar {
             outline,
             source,
             new_tab_height,
+            more,
+            refreshing: Cell::new(false),
+            promoted: RefCell::new(None),
+            dropped: RefCell::new(Vec::new()),
+            items: RefCell::new(Vec::new()),
         }
     }
 
@@ -267,6 +287,172 @@ impl Sidebar {
                 v.setTranslatesAutoresizingMaskIntoConstraints(false);
             }
         }
+    }
+
+    /// The row's width or its items changed: hides the last items that do not fit (never one the
+    /// feature hid itself) and shows "More" exactly when one was hidden.
+    pub(crate) fn refresh_overflow(&self) {
+        if self.refreshing.replace(true) {
+            return;
+        }
+        let spacing = self.top.spacing();
+        let avail = self.top.frame().size.width;
+        // Back, forward and reload (always there), and the "More" button's slot.
+        let fixed: f64 = self
+            .top
+            .arrangedSubviews()
+            .iter()
+            .take(3)
+            .map(|v| v.frame().size.width + spacing)
+            .sum();
+        let more_slot = self.more.frame().size.width.max(26.0) + spacing;
+        let items = self.items.borrow();
+        let promoted = self.promoted.borrow().clone();
+        // An item the feature shows takes its natural width; one it hides takes none.
+        let widths: Vec<f64> = items
+            .iter()
+            .map(|(wrap, item)| {
+                if item.isHidden() {
+                    0.0
+                } else {
+                    wrap.fittingSize().width + spacing
+                }
+            })
+            .collect();
+        let fits = |budget: f64| -> Vec<bool> {
+            let mut left = budget;
+            if let Some(p) = &promoted
+                && let Some(i) = items
+                    .iter()
+                    .position(|(w, _)| std::ptr::eq(&**w as &NSView, &**p))
+            {
+                left -= widths[i];
+            }
+            items
+                .iter()
+                .zip(&widths)
+                .map(|((w, _), width)| {
+                    if promoted
+                        .as_ref()
+                        .is_some_and(|p| std::ptr::eq(&**w as &NSView, &**p))
+                    {
+                        return true;
+                    }
+                    let ok = *width <= left;
+                    if ok {
+                        left -= width;
+                    }
+                    ok
+                })
+                .collect()
+        };
+        let mut show = fits(avail - fixed);
+        let any_dropped = |show: &[bool]| show.iter().zip(&widths).any(|(s, w)| !s && *w > 0.0);
+        if any_dropped(&show) {
+            show = fits(avail - fixed - more_slot);
+        }
+        let dropped = any_dropped(&show);
+        for ((wrap, _), show) in items.iter().zip(&show) {
+            if wrap.isHidden() == *show {
+                wrap.setHidden(!show);
+            }
+        }
+        if self.more.isHidden() == dropped {
+            self.more.setHidden(!dropped);
+        }
+        self.refreshing.set(false);
+    }
+
+    /// The visible buttons of the items the row dropped, each with its wrapper.
+    fn dropped_buttons(&self) -> Vec<(Retained<NSView>, Retained<NSButton>)> {
+        fn buttons(
+            owner: &Retained<NSView>,
+            v: &NSView,
+            out: &mut Vec<(Retained<NSView>, Retained<NSButton>)>,
+        ) {
+            if v.isHidden() {
+                return;
+            }
+            if let Some(b) = v.downcast_ref::<NSButton>() {
+                out.push((owner.clone(), objc2::Message::retain(b)));
+                return;
+            }
+            for s in v.subviews().iter() {
+                buttons(owner, &s, out);
+            }
+        }
+        let mut out = Vec::new();
+        for (wrap, item) in self.items.borrow().iter() {
+            if wrap.isHidden() {
+                let owner: Retained<NSView> = Retained::into_super(wrap.clone());
+                buttons(&owner, item, &mut out);
+            }
+        }
+        out
+    }
+
+    /// What "More" lists, as (title, icon), and remembers the buttons for [`Self::choose_overflow`].
+    pub(crate) fn overflow_entries(
+        &self,
+    ) -> Vec<(String, Option<Retained<objc2_app_kit::NSImage>>)> {
+        // The item chosen last time goes back to its slot (and out of the row if it must).
+        if self.promoted.borrow_mut().take().is_some() {
+            self.refresh_overflow();
+        }
+        let dropped = self.dropped_buttons();
+        let entries = dropped
+            .iter()
+            .map(|(_, b)| {
+                let label = b
+                    .accessibilityLabel()
+                    .map(|l| l.to_string())
+                    .filter(|l| !l.is_empty())
+                    .or_else(|| b.toolTip().map(|t| t.to_string()))
+                    .unwrap_or_else(|| b.title().to_string());
+                (label, b.image())
+            })
+            .collect();
+        *self.dropped.borrow_mut() = dropped;
+        entries
+    }
+
+    /// "More" was pressed: its menu drops down from the button.
+    pub(crate) fn show_more(&self) {
+        let mtm = self.source.mtm();
+        let entries = self.overflow_entries();
+        if entries.is_empty() {
+            return;
+        }
+        let menu = crate::features::spaces::bar::overflow_menu(mtm, &entries);
+        let at = NSPoint::new(0.0, self.more.bounds().size.height);
+        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&self.more));
+    }
+
+    /// The `n`th listed item was chosen: it takes a slot in the row (so a popover anchored to
+    /// it can open) and is clicked.
+    pub(crate) fn choose_overflow(&self, n: usize) {
+        let Some((owner, button)) = self.dropped.borrow().get(n).cloned() else {
+            return;
+        };
+        // Shown in the row for as long as it is promoted (the next time "More" opens).
+        *self.promoted.borrow_mut() = Some(owner);
+        self.refresh_overflow();
+        self.top.layoutSubtreeIfNeeded();
+        // SAFETY: the button's own click action, on the main thread.
+        unsafe { button.performClick(None) };
+    }
+
+    /// Test hook: whether "More" shows.
+    pub(crate) fn more_shown(&self) -> bool {
+        !self.more.isHidden()
+    }
+
+    /// Test hook: whether the item chosen from "More" now sits in the window.
+    pub(crate) fn promoted_in_window(&self) -> bool {
+        self.promoted
+            .borrow()
+            .as_ref()
+            .is_some_and(|v| v.window().is_some())
     }
 
     /// The row of back, forward, reload and the features' items.
@@ -325,12 +511,43 @@ impl Sidebar {
         }
     }
 
-    /// A feature's toolbar item, in the top row after reload.
+    /// A feature's toolbar item, in the top row after reload (before "More"). It sits in a
+    /// wrapper so a narrow row can hide it without touching the feature's own hidden state.
     pub fn add_nav_item(&self, item: &NSView) {
+        let mtm = self.source.mtm();
         item.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let wrap = NSStackView::new(mtm);
+        wrap.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        wrap.setSpacing(0.0);
+        wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
+        wrap.addArrangedSubview(item);
+        wrap.setPostsFrameChangedNotifications(true);
+        let at = self.top.arrangedSubviews().count().saturating_sub(1);
         self.top
-            .addView_inGravity(item, NSStackViewGravity::Trailing);
-        self.top.setVisibilityPriority_forView(500.0, item);
+            .insertView_atIndex_inGravity(&wrap, at, NSStackViewGravity::Trailing);
+        self.items
+            .borrow_mut()
+            .push((wrap, objc2::Message::retain(item)));
+    }
+
+    /// The wrappers of the features' items, so the window can watch them change size.
+    pub(crate) fn nav_wrappers(&self) -> Vec<Retained<NSStackView>> {
+        self.items.borrow().iter().map(|(w, _)| w.clone()).collect()
+    }
+
+    /// Takes a feature's toolbar item out of the top row again (a test adds its own).
+    pub(crate) fn remove_nav_item(&self, item: &NSView) {
+        let found = {
+            let mut items = self.items.borrow_mut();
+            items
+                .iter()
+                .position(|(_, i)| std::ptr::eq(&**i, item))
+                .map(|n| items.remove(n))
+        };
+        if let Some((wrap, _)) = found {
+            self.top.removeView(&wrap);
+        }
+        self.refresh_overflow();
     }
 
     /// A feature's section, below the tabs and above the "New tab" row.
@@ -417,6 +634,12 @@ impl Sidebar {
     }
 
     fn reload_parts(&self, top: bool, outline: bool, bottom: bool) {
+        // Not the rows while one is being renamed in place: the edit would go with its field.
+        let editing = self.source.ivars().renaming.get().is_some();
+        let outline = outline && !editing;
+        if editing {
+            self.source.ivars().reload_deferred.set(true);
+        }
         let mtm = self.source.mtm();
         self.new_tab_height.setConstant(row_height());
         let ivars = self.source.ivars();
@@ -685,6 +908,9 @@ pub struct SourceIvars {
     /// The row being renamed in place, and whether Esc was pressed.
     renaming: Cell<Option<Uuid>>,
     cancelled: Cell<bool>,
+    /// A reload asked for while a row was being renamed (the field would be destroyed under
+    /// the typing): done when the rename ends.
+    reload_deferred: Cell<bool>,
 }
 
 define_class!(
@@ -716,8 +942,11 @@ define_class!(
         }
 
         #[unsafe(method(controlTextDidEndEditing:))]
-        fn end_editing(&self, _n: &NSNotification) {
-            self.finish_rename();
+        fn end_editing(&self, n: &NSNotification) {
+            let field = n
+                .object()
+                .and_then(|o| o.downcast::<NSTextField>().ok());
+            self.finish_rename(field);
         }
     }
 
@@ -936,6 +1165,7 @@ impl Source {
             reloading: Cell::new(false),
             renaming: Cell::new(None),
             cancelled: Cell::new(false),
+            reload_deferred: Cell::new(false),
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
@@ -1030,25 +1260,14 @@ impl Source {
 
     /// The in-place field ended: store what was typed (empty brings the page's title back),
     /// unless Esc was pressed or nothing changed, then redraw the rows.
-    fn finish_rename(&self) {
+    fn finish_rename(&self, field: Option<Retained<NSTextField>>) {
         let Some(id) = self.ivars().renaming.take() else {
             return;
         };
         let cancelled = self.ivars().cancelled.replace(false);
-        let typed = self
-            .ivars()
-            .outline
-            .borrow()
-            .as_ref()
-            .and_then(|o| {
-                // SAFETY: as in `begin_rename`.
-                let row = unsafe { o.rowForItem(Some(&self.key(&id.to_string()))) };
-                let cell = o.viewAtColumn_row_makeIfNecessary(0, row, false)?;
-                cell.subviews().iter().find_map(|v| {
-                    v.downcast_ref::<NSTextField>()
-                        .map(|f| f.stringValue().to_string())
-                })
-            })
+        // What was typed, from the field that ended (the rows may have been rebuilt since).
+        let typed = field
+            .map(|f| f.stringValue().to_string())
             .unwrap_or_default();
         let current = self
             .ivars()
@@ -1058,9 +1277,17 @@ impl Source {
             .item(id)
             .map(|i| i.display_title().to_string())
             .unwrap_or_default();
+        // The window whose sidebar this is, not whichever is key by the time this runs.
+        let Some(window) = crate::features::window::windows()
+            .into_iter()
+            .find(|b| std::ptr::eq(&*b.sidebar.source, self))
+            .map(|b| b.id)
+        else {
+            return;
+        };
         // After the field editor has finished, so the redraw does not pull it away mid-event.
         dispatch2::DispatchQueue::main().exec_async(move || {
-            let Some(b) = crate::features::window::browser() else {
+            let Some(b) = crate::features::window::find(window) else {
                 return;
             };
             if !cancelled
@@ -1069,6 +1296,7 @@ impl Source {
             {
                 eprintln!("onyx: couldn't rename: {e}");
             }
+            b.sidebar.source.ivars().reload_deferred.set(false);
             b.sidebar.reload();
         });
     }

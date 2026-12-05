@@ -467,7 +467,7 @@ impl Browser {
         right.setPriority(760.0);
         right.setActive(true);
         let side = NSSplitViewItem::splitViewItemWithViewController(&pane(&side_view));
-        side.setMinimumThickness(150.0);
+        side.setMinimumThickness(onyx_core::layout::SIDEBAR_MIN);
         side.setPreferredThicknessFraction(0.0);
         side.setMaximumThickness(onyx_core::layout::SIDEBAR_MAX);
         side.setCanCollapse(true);
@@ -636,6 +636,7 @@ impl Browser {
         this.split.splitView().layoutSubtreeIfNeeded();
         this.apply_layout(&this.cx.settings.borrow());
         this.watch_sidebar_drag();
+        this.watch_top_row();
         // Once more after the first full layout pass, which can move the divider.
         let me = this.id;
         DispatchQueue::main().exec_async(move || {
@@ -691,6 +692,15 @@ impl Browser {
             if others {
                 self.flush_pages();
                 BROWSERS.with(|b| b.borrow_mut().retain(|w| !std::ptr::eq(&**w, self)));
+                // The app's context was this window's: it passes to another synced one, or
+                // every lookup by context would find a window that no longer exists.
+                if crate::context::context().is_some_and(|c| Rc::ptr_eq(&c, &self.cx))
+                    && let Some(next) = windows()
+                        .into_iter()
+                        .find(|w| persists(w.kind) && w.sync == SyncKind::Synced)
+                {
+                    set_context(next.cx.clone());
+                }
             }
             return;
         }

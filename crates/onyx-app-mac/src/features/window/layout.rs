@@ -219,7 +219,7 @@ impl Browser {
         };
         split.setPosition_ofDividerAtIndex(at, 0);
         split.layoutSubtreeIfNeeded();
-        self.side.setMinimumThickness(SIDEBAR_MIN.min(150.0));
+        self.side.setMinimumThickness(SIDEBAR_MIN);
         self.side.setMaximumThickness(SIDEBAR_MAX);
         self.applying_width.set(false);
     }
@@ -247,6 +247,42 @@ impl Browser {
                 );
             *self.drag_observer.borrow_mut() = Some(DragObserver(observer));
         }
+    }
+
+    /// Keeps "More" in step with the top row: its width changes with the sidebar's, and each
+    /// item's with what the feature shows in it.
+    pub(crate) fn watch_top_row(&self) {
+        let me = self.id;
+        let block = block2::RcBlock::new(
+            move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                if let Some(b) = super::find(me) {
+                    b.sidebar.refresh_overflow();
+                }
+            },
+        );
+        let row = self.sidebar.top_row();
+        row.setPostsFrameChangedNotifications(true);
+        let mut watched: Vec<Retained<objc2_app_kit::NSView>> = vec![Retained::into_super(row)];
+        watched.extend(
+            self.sidebar
+                .nav_wrappers()
+                .into_iter()
+                .map(Retained::into_super),
+        );
+        for view in watched {
+            // SAFETY: the name is an immutable extern static; the block is retained by the centre.
+            unsafe {
+                let observer = objc2_foundation::NSNotificationCenter::defaultCenter()
+                    .addObserverForName_object_queue_usingBlock(
+                        Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                        Some(&view),
+                        None,
+                        &block,
+                    );
+                std::mem::forget(observer);
+            }
+        }
+        self.sidebar.refresh_overflow();
     }
 
     /// The sidebar was dragged (not by us): save its width, once the drag has settled.

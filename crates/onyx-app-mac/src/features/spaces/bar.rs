@@ -256,6 +256,27 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
 
 }
 
+/// The "More" (…) button at the end of the sidebar's top row: hidden until something drops out.
+pub(crate) fn more_button(mtm: MainThreadMarker) -> Retained<NSButton> {
+    let b = command_button(mtm, &symbol("ellipsis", "More"), "more", "More");
+    b.setContentTintColor(Some(&color(Tone::Ink2)));
+    for a in [b.widthAnchor(), b.heightAnchor()] {
+        a.constraintEqualToConstant(26.0).setActive(true);
+    }
+    b.setHidden(true);
+    b
+}
+
+/// The menu behind "More": each dropped item with its icon; `more-item:N` runs the Nth.
+pub(crate) fn overflow_menu(mtm: MainThreadMarker, entries: &[(String, Option<Retained<NSImage>>)]) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    for (n, (title, image)) in entries.iter().enumerate() {
+        let i = item(mtm, &m, title, &format!("more-item:{n}"));
+        i.setImage(image.as_deref());
+    }
+    m
+}
+
 /// Scrolls the spaces strip in `row` (the bottom bar) so its `index`th item is visible.
 pub(crate) fn scroll_into_view(row: &NSStackView, index: usize) {
     for v in row.arrangedSubviews().iter() {
@@ -708,6 +729,12 @@ pub fn run(cmd: &str) {
         ("next", _) => report("switch space", ctl.borrow_mut().next_space(true)),
         ("new-space", _) => new_space(&b),
         ("profiles", _) => super::profiles::show(&b),
+        ("more", _) => b.sidebar.show_more(),
+        ("more-item", _) => {
+            if let Some(n) = cmd.strip_prefix("more-item:").and_then(|n| n.parse::<usize>().ok()) {
+                b.sidebar.choose_overflow(n);
+            }
+        }
         ("downloads", _) => {
             if let Some(dir) = crate::features::options::downloads_dir_now() {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
