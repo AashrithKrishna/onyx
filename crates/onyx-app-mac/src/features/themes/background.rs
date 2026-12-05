@@ -45,7 +45,14 @@ pub fn store(data_dir: &Path, bytes: &[u8]) -> Result<String, String> {
     let dir = data_dir.join(DIR);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(&name);
-    if !path.exists() {
+    if path.exists() {
+        // A re-picked image is new again for `prune`'s grace.
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+            .map_err(|e| e.to_string())?;
+    } else {
         std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     }
     Ok(name)
@@ -248,6 +255,23 @@ mod tests {
         assert!(store(dir.path(), &png(5000, 10)).is_err());
         assert!(store(dir.path(), b"hello").is_err());
         assert!(path(dir.path(), "../x.png").is_none());
+    }
+
+    #[test]
+    fn store_refreshes_the_age_of_an_existing_image() {
+        use std::time::{Duration, SystemTime};
+        let dir = tempfile::tempdir().unwrap();
+        let name = store(dir.path(), &png(10, 10)).unwrap();
+        let file = dir.path().join(DIR).join(&name);
+        let old = SystemTime::now() - Duration::from_secs(86_400 * 30);
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        assert_eq!(prune(dir.path(), &Default::default(), Duration::from_secs(60)), 1);
+        // Same again, but re-picked before the prune: the grace holds.
+        store(dir.path(), &png(10, 10)).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        store(dir.path(), &png(10, 10)).unwrap();
+        assert_eq!(prune(dir.path(), &Default::default(), Duration::from_secs(60)), 0);
+        assert!(read(dir.path(), &name).is_some());
     }
 
     #[test]
