@@ -78,7 +78,7 @@ pub fn layer(v: &NSView, path: &Path) -> bool {
     // SAFETY: -[NSGraphicsContext CGContext] returns the context of `rep`, valid while `ctx`
     // lives; -[CALayer renderInContext:] only draws into it.
     unsafe {
-        let cg: *mut std::ffi::c_void = objc2::msg_send![&*ctx, CGContext];
+        let cg: *mut objc2_core_graphics::CGContext = objc2::msg_send![&*ctx, CGContext];
         // Flip to AppKit's bottom-up space is already what the rep uses.
         let _: () = objc2::msg_send![&*layer, renderInContext: cg];
     }

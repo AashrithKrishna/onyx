@@ -385,7 +385,10 @@ pub fn pages() -> Vec<Step> {
                 shot("js-alert");
                 if let Some(v) = sheet.contentView() {
                     let dir = with(|r| r.dir.clone());
-                    super::snap::layer(&v, &dir.join("js-alert-sheet.png"));
+                    // A picture that fails must not leave the alert unanswered.
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        super::snap::layer(&v, &dir.join("js-alert-sheet.png"))
+                    }));
                 }
                 let ok = sheet.contentView().and_then(|v| {
                     ui::controls(&v)
