@@ -175,6 +175,7 @@ pub fn from_nook(v: &Value) -> Option<SpaceTheme> {
         texture: grain,
         texture_kind,
         scheme,
+        overrides: Default::default(),
     })
 }
 
