@@ -226,7 +226,7 @@ mod tests {
         assert_eq!(e.fonts.unwrap().scale, 1.4);
         let l = e.layout.unwrap();
         assert_eq!(l.sidebar_width, 180.0);
-        assert_eq!(l.mode, "sidebar_toolbar");
+        assert_eq!(l.mode, "only_sidebar");
         f.fonts = Some(json!({ "scale": "big" }));
         assert_eq!(read(&f).fonts.unwrap().scale, 1.0);
     }

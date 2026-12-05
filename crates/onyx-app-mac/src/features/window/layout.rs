@@ -1,0 +1,299 @@
+//! The Layout settings applied to a window: the sidebar's width and side, and the three modes
+//! (address field in the sidebar, in a top toolbar, or the sidebar starting hidden).
+//! `onyx_core::layout::plan` decides; this moves the views.
+
+use objc2::rc::Retained;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
+use onyx_core::layout::{
+    Edge, LayoutMode, LayoutSettings, SIDEBAR_MAX, SIDEBAR_MIN, clamp_width, plan,
+};
+use onyx_settings::Registry;
+
+use super::{Browser, ChromeMode, look, set_chrome};
+
+/// Height of the top toolbar in `SidebarToolbar` mode (the 34 pt address pill and its margins).
+pub(crate) const TOOLBAR_HEIGHT: f64 = 46.0;
+/// Room the traffic lights need when nothing of the sidebar sits under them.
+const LIGHTS_WIDTH: f64 = 78.0;
+const LIGHTS_HEIGHT: f64 = 30.0;
+
+/// The saved layout settings (defaults for keys never set).
+pub(crate) fn read(settings: &Registry) -> LayoutSettings {
+    let text = |k: &str| {
+        settings
+            .value_json(k)
+            .and_then(|v| v.as_str().map(str::to_owned))
+    };
+    LayoutSettings {
+        mode: LayoutMode::from_setting(&text("layout.mode").unwrap_or_default()),
+        sidebar_right: settings
+            .value_json("layout.sidebar_right")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        sidebar_width: settings
+            .value_json("layout.sidebar_width")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(f64::NAN),
+        ..LayoutSettings::default()
+    }
+}
+
+/// The view `v` sits in, if any.
+fn parent_of(v: &objc2_app_kit::NSView) -> Option<Retained<objc2_app_kit::NSView>> {
+    // SAFETY: a plain property getter, on the main thread (every caller holds a Browser).
+    unsafe { v.superview() }
+}
+
+impl Browser {
+    /// Makes the window match `settings`: side, width, mode. Safe to call at any time and again
+    /// with the same settings.
+    pub(crate) fn apply_layout(&self, settings: &Registry) {
+        self.sidebar.drop_frame_constraints();
+        let p = plan(&read(settings), false);
+        let (mode, edge) = (read(settings).mode, p.sidebar_edge);
+        self.place_sidebar(edge);
+        self.place_toolbar(p.top_toolbar && mode == LayoutMode::SidebarToolbar);
+        self.set_sidebar_width(p.sidebar_width);
+        // Collapsed mode starts (and stays, until turned off) with the sidebar hidden; compact
+        // mode owns the hidden state while it is on.
+        let compact = crate::features::split_view::compact::is_on(&self.cx);
+        let hide = mode == LayoutMode::CollapsedSidebar || compact;
+        if self.layout_mode.replace(Some(mode)) != Some(mode) || !hide {
+            set_chrome(
+                &self.cx,
+                if hide {
+                    ChromeMode::Hidden
+                } else {
+                    ChromeMode::Docked
+                },
+                false,
+            );
+        }
+        self.update_insets();
+        crate::features::split_view::compact::edge_changed(&self.cx);
+    }
+
+    /// Which side of the window the sidebar is on.
+    pub(crate) fn sidebar_edge(&self) -> Edge {
+        let items = self.split.splitViewItems();
+        if items.firstObject().is_some_and(|i| i == self.side) {
+            Edge::Left
+        } else {
+            Edge::Right
+        }
+    }
+
+    fn place_sidebar(&self, edge: Edge) {
+        if self.sidebar_edge() == edge {
+            return;
+        }
+        self.split.removeSplitViewItem(&self.side);
+        match edge {
+            Edge::Left => self.split.insertSplitViewItem_atIndex(&self.side, 0),
+            Edge::Right => self.split.addSplitViewItem(&self.side),
+        }
+        self.split.splitView().layoutSubtreeIfNeeded();
+    }
+
+    /// The address field and navigation buttons in a toolbar over the page (`on`), or in the
+    /// sidebar's top row (off).
+    fn place_toolbar(&self, on: bool) {
+        let holder = parent_of(&self.content);
+        let in_toolbar = parent_of(&self.toolbar).is_some();
+        if on == in_toolbar {
+            return;
+        }
+        let Some(holder) = holder else { return };
+        if on {
+            self.sidebar.move_top_out(&self.pill);
+            self.toolbar.addArrangedSubview(&self.sidebar.top_row());
+            self.toolbar.addArrangedSubview(&self.pill);
+            holder.addSubview(&self.toolbar);
+            let c = |a: Retained<objc2_app_kit::NSLayoutConstraint>| a.setActive(true);
+            c(self
+                .toolbar
+                .topAnchor()
+                .constraintEqualToAnchor(&holder.topAnchor()));
+            c(self
+                .toolbar
+                .leadingAnchor()
+                .constraintEqualToAnchor(&holder.leadingAnchor()));
+            c(self
+                .toolbar
+                .trailingAnchor()
+                .constraintEqualToAnchor(&holder.trailingAnchor()));
+            c(self
+                .toolbar
+                .heightAnchor()
+                .constraintEqualToConstant(TOOLBAR_HEIGHT));
+        } else {
+            self.toolbar.removeFromSuperview();
+            self.sidebar.move_top_in(&self.pill);
+        }
+    }
+
+    /// Insets of the page and the toolbar: the page's gap sits on the side away from the sidebar's
+    /// divider, below the toolbar, and clear of the traffic lights wherever the sidebar is not.
+    pub(crate) fn update_insets(&self) {
+        let Some(holder) = parent_of(&self.content) else {
+            return;
+        };
+        let gap = look::GAP;
+        let edge = self.sidebar_edge();
+        let hidden = self.side.isCollapsed();
+        // The traffic lights sit over the page when the sidebar is on the right or hidden.
+        let lights_over_page = hidden || edge == Edge::Right;
+        let toolbar = parent_of(&self.toolbar).is_some();
+        let top = if toolbar {
+            TOOLBAR_HEIGHT
+        } else if lights_over_page {
+            LIGHTS_HEIGHT
+        } else {
+            gap
+        };
+        let b = holder.bounds();
+        // The divider is the gap on the sidebar's side; the other side keeps its own gap.
+        let x = if edge == Edge::Right && !hidden {
+            gap
+        } else {
+            0.0
+        };
+        let w = b.size.width - gap;
+        self.content.setFrame(NSRect::new(
+            NSPoint::new(x, gap),
+            NSSize::new(w.max(0.0), (b.size.height - gap - top).max(0.0)),
+        ));
+        let lights = toolbar && lights_over_page;
+        self.toolbar.setEdgeInsets(objc2_foundation::NSEdgeInsets {
+            top: 6.0,
+            left: if lights { LIGHTS_WIDTH } else { 8.0 },
+            bottom: 6.0,
+            right: 8.0,
+        });
+    }
+
+    /// The sidebar's width in points right now.
+    pub(crate) fn sidebar_width(&self) -> f64 {
+        parent_of(&self.sidebar.view()).map_or(0.0, |v| v.frame().size.width)
+    }
+
+    /// Sets the sidebar to exactly `width` (clamped): pins the item's thickness for one layout,
+    /// then frees it again so dragging still works.
+    pub(crate) fn set_sidebar_width(&self, width: f64) {
+        let width = clamp_width(width).round();
+        self.width_wanted.set(width);
+        if !self.side.isCollapsed() {
+            self.pin_width(width);
+        }
+    }
+
+    fn pin_width(&self, width: f64) {
+        self.applying_width.set(true);
+        self.side.setMinimumThickness(width);
+        self.side.setMaximumThickness(width);
+        let split = self.split.splitView();
+        split.layoutSubtreeIfNeeded();
+        // The divider sits at the sidebar's width from the left, or that far from the right.
+        let total = split.frame().size.width;
+        let at = match self.sidebar_edge() {
+            Edge::Left => width,
+            Edge::Right => total - width - split.dividerThickness(),
+        };
+        split.setPosition_ofDividerAtIndex(at, 0);
+        split.layoutSubtreeIfNeeded();
+        self.side.setMinimumThickness(SIDEBAR_MIN.min(150.0));
+        self.side.setMaximumThickness(SIDEBAR_MAX);
+        self.applying_width.set(false);
+    }
+
+    /// Hears the split view's resizes, so a dragged sidebar's width is saved.
+    pub(crate) fn watch_sidebar_drag(&self) {
+        let me = self.id;
+        let block = block2::RcBlock::new(
+            move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                if let Some(b) = super::find(me) {
+                    b.sidebar_resized();
+                }
+            },
+        );
+        let split = self.split.splitView();
+        // SAFETY: the name is an immutable extern static; the block is retained by the centre,
+        // and the observer lives as long as the app (windows are rarely closed for good).
+        unsafe {
+            let observer = objc2_foundation::NSNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(objc2_app_kit::NSSplitViewDidResizeSubviewsNotification),
+                    Some(&split),
+                    None,
+                    &block,
+                );
+            std::mem::forget(observer);
+        }
+    }
+
+    /// The sidebar was dragged (not by us): save its width, once the drag has settled.
+    pub(crate) fn sidebar_resized(&self) {
+        if self.applying_width.get() || self.side.isCollapsed() {
+            return;
+        }
+        let width = self.sidebar_width().round();
+        if (width - self.width_wanted.get()).abs() < 1.0 {
+            return;
+        }
+        // Only a real drag saves: window resizes and our own layout moves leave the button up.
+        if objc2_app_kit::NSEvent::pressedMouseButtons() & 1 == 0 {
+            return;
+        }
+        self.width_wanted.set(width);
+        let generation = self.width_saved.get() + 1;
+        self.width_saved.set(generation);
+        let me = self.id;
+        let when = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(400))
+            .unwrap_or(dispatch2::DispatchTime::NOW);
+        let _ = dispatch2::DispatchQueue::main().after(when, move || {
+            let Some(b) = super::find(me) else { return };
+            if b.width_saved.get() != generation || !super::persists(b.kind) {
+                return;
+            }
+            let w = clamp_width(b.sidebar_width()).round();
+            crate::features::settings_ui::set(&b.cx, "layout.sidebar_width", (w as u64).into());
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry() -> Registry {
+        let mut r = Registry::default();
+        onyx_settings::unowned::register_unowned(&mut r);
+        r
+    }
+
+    #[test]
+    fn unset_layout_is_the_default_width_on_the_left() {
+        let l = read(&registry());
+        assert_eq!(
+            clamp_width(l.sidebar_width),
+            onyx_core::layout::SIDEBAR_DEFAULT
+        );
+        assert!(!l.sidebar_right);
+        assert_eq!(l.mode, LayoutMode::OnlySidebar);
+    }
+
+    #[test]
+    fn saved_layout_is_read_back() {
+        let mut r = registry();
+        r.set_json("layout.sidebar_width", 320.into()).unwrap();
+        r.set_json("layout.sidebar_right", true.into()).unwrap();
+        r.set_json("layout.mode", "collapsed_sidebar".into())
+            .unwrap();
+        let l = read(&r);
+        assert_eq!(l.sidebar_width, 320.0);
+        assert!(l.sidebar_right);
+        assert_eq!(l.mode, LayoutMode::CollapsedSidebar);
+        let p = plan(&l, false);
+        assert!(!p.sidebar_visible && p.sidebar_edge == Edge::Right && p.sidebar_width == 320.0);
+    }
+}

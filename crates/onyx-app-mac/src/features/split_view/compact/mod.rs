@@ -155,7 +155,7 @@ fn turn_on(cx: &AppContext) {
         s.borrow_mut().insert(
             b.id,
             State {
-                reveal: Reveal::new(Edge::Left, cfg),
+                reveal: Reveal::new(edge_of(&b), cfg),
                 holds: Holds::default(),
                 plan: MonitorPlan::default(),
                 monitor: None,
@@ -167,6 +167,30 @@ fn turn_on(cx: &AppContext) {
         )
     });
     remember(cx, true);
+}
+
+fn edge_of(b: &Browser) -> Edge {
+    match b.sidebar_edge() {
+        onyx_core::layout::Edge::Left => Edge::Left,
+        onyx_core::layout::Edge::Right => Edge::Right,
+    }
+}
+
+/// The sidebar changed sides: the reveal machine now watches the other window edge.
+pub(crate) fn edge_changed(cx: &AppContext) {
+    let Some(b) = for_context(cx) else { return };
+    let Some(cfg) = KEYS.with(|k| k.get().map(|k| RevealConfig::sidebar(k, &cx.settings.borrow())))
+    else {
+        return;
+    };
+    STATES.with(|s| {
+        if let Some(st) = s.borrow_mut().get_mut(&b.id) {
+            let edge = edge_of(&b);
+            if st.reveal.edge() != edge {
+                st.reveal = Reveal::new(edge, cfg);
+            }
+        }
+    });
 }
 
 fn turn_off(cx: &AppContext) {
@@ -219,11 +243,7 @@ fn feed(window: u64, input: Input) {
         let mut s = s.borrow_mut();
         let st = s.get_mut(&window)?;
         // Holds: the address field being edited, and the sidebar shown by Show/hide sidebar.
-        let collapsed = b
-            .split
-            .splitViewItems()
-            .firstObject()
-            .is_none_or(|i| i.isCollapsed());
+        let collapsed = b.side.isCollapsed();
         let settled = t - st.moved_at > SETTLE_MS;
         let holds = Holds {
             editing: b.field.currentEditor().is_some(),

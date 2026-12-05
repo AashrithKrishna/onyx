@@ -428,7 +428,7 @@ mod tests {
     fn reset_all_modified_clears_every_saved_value() {
         let mut r = reg();
         r.set_json("fonts.scale", Value::from(1.2)).unwrap();
-        r.set_json("layout.mode", Value::from("only_sidebar")).unwrap();
+        r.set_json("layout.tabs_on_top", Value::from(true)).unwrap();
         let keys = changed_keys(&r);
         assert_eq!(keys.len(), 2);
         for k in keys {

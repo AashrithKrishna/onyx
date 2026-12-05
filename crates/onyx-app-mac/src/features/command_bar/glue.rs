@@ -142,6 +142,16 @@ pub fn top_title(top: &TopRow, typed: &str) -> String {
     }
 }
 
+/// The Tab hint's label from the session's "Tab to search YouTube": "Search YouTube".
+pub fn tab_label(hint: &str) -> String {
+    let rest = hint.strip_prefix("Tab to ").unwrap_or(hint);
+    let mut chars = rest.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 pub fn group_title(kind: GroupKind) -> &'static str {
     match kind {
         GroupKind::OpenTabs => "Open tabs",
@@ -259,6 +269,12 @@ mod tests {
     use onyx_browser::Controller;
     use onyx_core::swift_codable::now;
     use onyx_store::tabs::TabStore;
+
+    #[test]
+    fn tab_hint_names_the_site() {
+        assert_eq!(tab_label("Tab to search YouTube"), "Search YouTube");
+        assert_eq!(tab_label(""), "");
+    }
 
     #[test]
     fn supported_commands_contains_only_handled_ids() {

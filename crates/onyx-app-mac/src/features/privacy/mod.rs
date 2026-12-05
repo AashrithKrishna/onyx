@@ -326,15 +326,15 @@ fn apply_fingerprint_everywhere(cx: &AppContext) {
     }
 }
 
-/// "This page isn't encrypted. Continue?" as a sheet; Continue loads the page and stops the
-/// warnings for that host this session.
-fn warn_sheet(window_id: u64, tab: Uuid, url: &Url) {
+/// A sheet asking whether to load `url` over plain http, with the safe button first. Continue
+/// loads the page and stops the warnings for that host this session.
+fn http_sheet(window_id: u64, tab: Uuid, url: &Url, title: &str, detail: &str, buttons: [&str; 2]) {
     let Some(b) = crate::features::window::find(window_id) else { return };
     let alert = NSAlert::new(b.cx.mtm);
-    alert.setMessageText(&NSString::from_str(protections::WARN_TITLE));
-    alert.setInformativeText(&NSString::from_str(protections::WARN_DETAIL));
+    alert.setMessageText(&NSString::from_str(title));
+    alert.setInformativeText(&NSString::from_str(detail));
     // The first button is the default: the safe one.
-    for t in protections::WARN_BUTTONS {
+    for t in buttons {
         alert.addButtonWithTitle(&NSString::from_str(t));
     }
     let url = url.clone();
@@ -351,6 +351,17 @@ fn warn_sheet(window_id: u64, tab: Uuid, url: &Url) {
         }
     });
     alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+}
+
+/// "This page isn't encrypted. Continue?" (the Warn setting, for a host without an https twin).
+fn warn_sheet(window_id: u64, tab: Uuid, url: &Url) {
+    http_sheet(window_id, tab, url, protections::WARN_TITLE, protections::WARN_DETAIL, protections::WARN_BUTTONS);
+}
+
+/// The https try failed: say so and offer plain http.
+fn fallback_sheet(window_id: u64, tab: Uuid, url: &Url) {
+    let detail = protections::fallback_detail(url.host_str().unwrap_or("this site"));
+    http_sheet(window_id, tab, url, protections::FALLBACK_TITLE, &detail, protections::FALLBACK_BUTTONS);
 }
 
 impl Feature for Privacy {
@@ -624,14 +635,13 @@ impl Feature for Privacy {
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
         match event {
             PageEvent::LoadFailed { url, reason } => {
-                let page = page_of(cx, tab);
-                let retried = match (&page, url) {
-                    (Some(page), Some(failed)) => protections::fallback_on_failure(&https(), failed, &mut |u| page.load(u)),
-                    _ => false,
-                };
-                if !retried {
-                    show_failure(cx, tab, url.clone(), reason);
+                // An https try that failed: the page shows why, and a sheet offers plain http.
+                if let (Some(failed), Some(b)) = (url, browser_for(cx))
+                    && let Some(http) = protections::failed_upgrade(&https(), failed)
+                {
+                    fallback_sheet(b.id, tab, &http);
                 }
+                show_failure(cx, tab, url.clone(), reason);
             }
             PageEvent::LoadStarted => clear_failure(cx, tab),
             PageEvent::UrlChanged(url) => {

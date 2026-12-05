@@ -569,10 +569,10 @@ impl Bar {
                         left: true,
                     });
                 }
-                if view.tab_hint.is_some() {
+                if let Some(hint) = &view.tab_hint {
                     hints.push(Hint {
                         key: "Tab",
-                        label: "Search a site".into(),
+                        label: tab_label(hint),
                         left: false,
                     });
                 }

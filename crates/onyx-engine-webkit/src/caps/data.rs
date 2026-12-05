@@ -156,16 +156,47 @@ pub fn remove(
             None,
             Box::new(move |c| doomed.iter().any(|h| site_matches(&c.domain, h))),
             Box::new(move |cookies| {
-                remove(
+                // Then WebKit's own cookie records for the site, for any the jar did not list.
+                let again = then.clone();
+                let hosts2 = hosts.clone();
+                remove_records(
                     &then,
-                    &rest,
-                    Some(&hosts),
-                    Box::new(move |n| finish(cookies + n)),
+                    &[DataKind::Cookies],
+                    hosts.clone(),
+                    Box::new(move |_| {
+                        remove(
+                            &again,
+                            &rest,
+                            Some(&hosts2),
+                            Box::new(move |n| finish(cookies + n)),
+                        )
+                    }),
                 )
             }),
         );
         return;
     }
+    remove_records(&store, kinds, hosts, Box::new(finish));
+}
+
+/// Removes the records of `kinds` whose name belongs to one of `hosts`; `done` gets how many.
+fn remove_records(
+    store: &Retained<WKWebsiteDataStore>,
+    kinds: &[DataKind],
+    hosts: Vec<String>,
+    done: Box<dyn FnOnce(usize)>,
+) {
+    if kinds.is_empty() {
+        return done(0);
+    }
+    let types = type_set(kinds);
+    let store = store.clone();
+    let done = Rc::new(RefCell::new(Some(done)));
+    let finish = move |n: usize| {
+        if let Some(d) = done.borrow_mut().take() {
+            d(n)
+        }
+    };
     fetch_raw(
         &store.clone(),
         kinds,
