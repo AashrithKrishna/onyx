@@ -93,18 +93,5 @@ pub(crate) fn save_prefs(cx: &AppContext, p: &model::Prefs) {
         s.set(&k.model, p.model.clone());
         s.set(&k.base_url, p.base_url.clone());
     }
-    let path = onyx_store::settings_file(&cx.data_dir);
-    let mut saved: serde_json::Value = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_else(|| serde_json::json!({}));
-    if let (Some(obj), serde_json::Value::Object(new)) =
-        (saved.as_object_mut(), cx.settings.borrow().to_json())
-    {
-        obj.extend(new);
-    }
-    let bytes = serde_json::to_vec_pretty(&saved).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
-    }
+    crate::features::settings_ui::commit(cx, &["ai.provider", "ai.model", "ai.base_url"], &[]);
 }

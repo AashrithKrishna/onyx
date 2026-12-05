@@ -67,6 +67,48 @@ pub fn set(cx: &AppContext, key: &str, v: serde_json::Value) -> bool {
     ok
 }
 
+/// Flips a switch setting on the main window's settings (the ones Settings edits), saves and
+/// tells every feature. `None` when `key` is not a registered bool.
+pub fn toggle(key: &str) -> Option<bool> {
+    let cx = crate::context::context()?;
+    if !cx.settings.borrow_mut().toggle_bool(key) {
+        return None;
+    }
+    let now = cx.settings.borrow().value_json(key).and_then(|v| v.as_bool());
+    commit(&cx, &[key], &[]);
+    now
+}
+
+/// The settings file now: saved keys this build does not register are kept, `cx`'s values
+/// win, a registered key that is back at its default is dropped, and so is each of `cleared`.
+pub fn write_file(cx: &AppContext, cleared: &[&str]) {
+    let path = onyx_store::settings_file(&cx.data_dir);
+    let saved = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    let mut json = model::merged_for_save(saved, &cx.settings.borrow());
+    if let Some(o) = json.as_object_mut() {
+        for k in cleared {
+            o.remove(*k);
+        }
+    }
+    let bytes = serde_json::to_vec_pretty(&json).unwrap_or_default();
+    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
+        eprintln!("onyx: couldn't save settings: {e}");
+    }
+}
+
+/// Every write of a setting outside the Settings window ends here: saves the file and sends
+/// `settings.changed:<key>` for each key, so the app applies it and an open Settings window
+/// shows it. Never write the settings file from anywhere else.
+pub fn commit(cx: &AppContext, keys: &[&str], cleared: &[&str]) {
+    write_file(cx, cleared);
+    for key in keys {
+        window::announce(cx, key);
+    }
+}
+
 impl Feature for SettingsUi {
     fn register_settings(&self, settings: &mut Settings) {
         onyx_settings::unowned::register_unowned(settings);

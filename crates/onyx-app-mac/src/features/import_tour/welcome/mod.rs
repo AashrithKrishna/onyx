@@ -156,7 +156,7 @@ impl Welcome {
                     .set_json("ui.font", f.family().into())
                     .is_ok();
                 if ok {
-                    super::save_settings(&self.cx, &[]);
+                    crate::features::settings_ui::commit(&self.cx, &["ui.font"], &[]);
                 }
             }
             Inbound::DetectBrowsers => post(&Outbound::Browsers {
@@ -218,7 +218,7 @@ impl Welcome {
                     report.not_registered.len()
                 );
             }
-            super::save_settings(&self.cx, &TOUCHED_KEYS);
+            crate::features::settings_ui::commit(&self.cx, &TOUCHED_KEYS, &TOUCHED_KEYS);
             return;
         }
         let alert = NSAlert::new(self.cx.mtm);

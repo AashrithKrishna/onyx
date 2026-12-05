@@ -1071,6 +1071,50 @@ pub fn settings() -> Vec<Step> {
                 )
             },
         ),
+        step(
+            "settings",
+            "a switch flipped from outside the window is saved, announced and drawn (open or closed)",
+            400,
+            || {
+                use crate::features::settings_ui::style::Toggle;
+                let c = cx();
+                let key = "privacy.strip_tracking_params";
+                let shown = |c: &Rc<crate::context::AppContext>| -> Option<bool> {
+                    crate::features::dispatch_action(c, &format!("settings.open:{key}"));
+                    let root = ui::window_titled("Settings")?.contentView()?;
+                    let label = c.settings.borrow().entries().into_iter().find(|e| e.key == key)?.label;
+                    let sw = ui::find(&root, label)?;
+                    sw.downcast_ref::<Toggle>().map(Toggle::is_on)
+                };
+                let was = c.settings.borrow().value_json(key).and_then(|v| v.as_bool());
+                let Some(shown_before) = shown(&c) else {
+                    return fail("no switch for the key in the Settings window");
+                };
+                // Closed: the bar's toggle must still reach the file, and the next open must
+                // draw the new value (it used to show the old one and write the inverse).
+                if let Some(w) = ui::window_titled("Settings") {
+                    w.close();
+                }
+                let flipped = crate::features::settings_ui::toggle(key);
+                let closed_ok = shown(&c) == flipped;
+                // Open: the visible window redraws at once.
+                let flipped2 = crate::features::settings_ui::toggle(key);
+                let open_ok = shown(&c) == flipped2;
+                let file = std::fs::read(onyx_store::settings_file(&c.data_dir))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|v| v.get(key).and_then(|x| x.as_bool()));
+                let saved_ok = file == flipped2 || (file.is_none() && flipped2 == was);
+                crate::features::settings_ui::set(&c, key, serde_json::json!(was.unwrap_or(true)));
+                expect(
+                    Some(shown_before) == was && flipped == was.map(|w| !w) && closed_ok && open_ok && saved_ok,
+                    format!("{key}: closed window {closed_ok}, open window {open_ok}, file {file:?}"),
+                    format!(
+                        "{key}: before {shown_before} (setting {was:?}), toggle {flipped:?}, closed window drew it {closed_ok}, open window {open_ok}, file {file:?}"
+                    ),
+                )
+            },
+        ),
         step("settings", "close settings", 100, || {
             if let Some(w) = ui::window_titled("Settings") {
                 w.close();

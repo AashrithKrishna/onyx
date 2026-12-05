@@ -663,7 +663,19 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
 /// Opens the window (building it the first time) on its current tab.
 pub fn open(cx: &AppContext) {
     let ui = match ui() {
-        Some(u) => u,
+        Some(u) => {
+            // A change made while the window was closed was not drawn (`refresh` skips a
+            // hidden window), so redraw before showing it.
+            if !u.window.isVisible() {
+                let q = u.search.stringValue().to_string();
+                if q.trim().is_empty() {
+                    show_tab(u.tab.get(), None);
+                } else {
+                    show_search(&q);
+                }
+            }
+            u
+        }
         None => {
             let u = build(cx);
             UI.with(|s| *s.borrow_mut() = Some(u.clone()));
@@ -1580,9 +1592,16 @@ fn reset(key: &str) {
 /// After the window wrote `key`: save soon, then tell every feature.
 pub fn changed(cx: &AppContext, key: &str) {
     schedule_save();
+    // The window's own control already shows the value, so it is not rebuilt.
     OWN_CHANGE.set(true);
-    super::broadcast(cx, &format!("settings.changed:{key}"));
+    announce(cx, key);
     OWN_CHANGE.set(false);
+}
+
+/// Tells every feature `key` changed (the file is saved by the caller); an open Settings
+/// window shows the new value.
+pub(super) fn announce(cx: &AppContext, key: &str) {
+    super::broadcast(cx, &format!("settings.changed:{key}"));
     // The Search engine popup follows its setting however it changed.
     if key == "bar.search_engine" {
         refresh_engine_popup();
@@ -1605,16 +1624,8 @@ pub fn schedule_save() {
 }
 
 pub fn save_now() {
-    let Some(cx) = context() else { return };
-    let path = onyx_store::settings_file(&cx.data_dir);
-    let saved = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let json = model::merged_for_save(saved, &cx.settings.borrow());
-    let bytes = serde_json::to_vec_pretty(&json).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
+    if let Some(cx) = context() {
+        super::write_file(&cx, &[]);
     }
 }
 

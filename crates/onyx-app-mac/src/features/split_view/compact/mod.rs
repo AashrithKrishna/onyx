@@ -111,26 +111,15 @@ pub(crate) fn on_action(cx: &AppContext, action: &str) -> bool {
 
 /// Writes `compact.enabled` (a normal window's choice is the next launch's).
 fn remember(cx: &AppContext, on: bool) {
-    let Some(b) = for_context(cx).filter(|b| persists(b.kind)) else {
+    if !for_context(cx).is_some_and(|b| persists(b.kind)) {
         return;
-    };
+    }
     KEYS.with(|k| {
         if let Some(k) = k.get() {
             cx.settings.borrow_mut().set(&k.enabled, on);
         }
     });
-    let path = onyx_store::settings_file(&b.cx.data_dir);
-    let mut saved: serde_json::Map<String, serde_json::Value> = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    if let serde_json::Value::Object(now) = cx.settings.borrow().to_json() {
-        saved.extend(now);
-    }
-    let bytes = serde_json::to_vec_pretty(&saved).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
-    }
+    crate::features::settings_ui::commit(cx, &["compact.enabled"], &[]);
 }
 
 fn turn_on(cx: &AppContext) {

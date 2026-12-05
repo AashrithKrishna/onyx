@@ -974,28 +974,13 @@ fn run_command(b: &Browser, id: &'static str) {
 }
 
 fn toggle_setting(b: &Browser, key: &'static str) {
-    let cx = &b.cx;
-    let (flipped, hit) = {
-        let mut s = cx.settings.borrow_mut();
-        let flipped = s.toggle_bool(key);
-        (flipped, s.search_hits("").into_iter().find(|h| h.key == key))
-    };
-    if !flipped {
+    let hit = b.cx.settings.borrow().search_hits("").into_iter().find(|h| h.key == key);
+    // The main window's settings are the ones the app applies and Settings edits.
+    let Some(now) = crate::features::settings_ui::toggle(key) else {
         return crate::features::options::beep();
-    }
-    let path = onyx_store::settings_file(&cx.data_dir);
-    let saved = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let json = merge_settings(saved, cx.settings.borrow().to_json());
-    let bytes = serde_json::to_vec_pretty(&json).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
-    }
+    };
     if let Some(h) = hit {
-        let state = if h.value.as_bool() == Some(true) { "on" } else { "off" };
-        b.toast(&format!("{} turned {state}", h.label));
+        b.toast(&format!("{} turned {}", h.label, if now { "on" } else { "off" }));
     }
 }
 
