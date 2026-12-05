@@ -14,6 +14,7 @@ mod notices;
 mod procs;
 mod release;
 mod secrets;
+mod selftest;
 mod sign;
 mod sparkle;
 mod version;
@@ -42,6 +43,7 @@ fn main() -> Result<()> {
             std::process::exit(status.code().unwrap_or(1));
         }
         Some("bench") => bench::run(&args[1..])?,
+        Some("selftest") => selftest::run(&args[1..], || bundle::bundle(release, &out))?,
         Some("frames") => frames::run(&args[1..], || bundle::bundle(release, &out))?,
         Some("signing-identity") => sign::report_identity()?,
         Some("verify-dr") => match &args[1..] {
@@ -69,7 +71,7 @@ fn main() -> Result<()> {
         Some("gate") => gate::run(&args[1..])?,
         Some("notices") => notices::run()?,
         _ => bail!(
-            "usage: cargo xtask <bundle|run|bench|frames|release|sign|verify-dr|signing-identity|sparkle|keys|secrets|gate|notices> [--release] [-- app args]"
+            "usage: cargo xtask <bundle|run|bench|frames|selftest|release|sign|verify-dr|signing-identity|sparkle|keys|secrets|gate|notices> [--release] [-- app args]"
         ),
     }
     Ok(())

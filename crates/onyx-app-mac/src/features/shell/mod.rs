@@ -414,8 +414,12 @@ pub fn run(mtm: MainThreadMarker, mode: Mode) {
     // SAFETY: `sharedApplication` is a class method returning the (new) shared instance.
     let app: Retained<NSApplication> =
         unsafe { msg_send![OnyxApplication::class(), sharedApplication] };
+    // `--self-test` runs windowless to the user: a prohibited app never shows a window, takes
+    // focus or gets a Dock icon, yet its views still render for the test's pictures.
+    let self_test = std::env::args().any(|a| a == "--self-test");
     let policy = match mode {
         Mode::Secondary(_) => NSApplicationActivationPolicy::Prohibited,
+        Mode::Primary(_) if self_test => NSApplicationActivationPolicy::Prohibited,
         Mode::Primary(_) => NSApplicationActivationPolicy::Regular,
     };
     app.setActivationPolicy(policy);

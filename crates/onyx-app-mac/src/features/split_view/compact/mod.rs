@@ -76,6 +76,7 @@ pub fn is_on(cx: &AppContext) -> bool {
 
 fn animate(cx: &AppContext) -> bool {
     get(cx, |k| &k.animate).unwrap_or(true)
+        && !crate::features::self_test::instant()
         && !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 

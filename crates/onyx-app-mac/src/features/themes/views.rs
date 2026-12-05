@@ -100,26 +100,13 @@ define_class!(
                 w.makeFirstResponder(Some(self));
             }
             let p = self.point(event);
-            match self.hit(p) {
-                Some(i) => {
-                    self.ivars().dragging.set(Some(i));
-                    self.ivars().focused.set(i);
-                    self.setNeedsDisplay(true);
-                }
-                None => {
-                    let t = model::click(&self.theme(), p);
-                    self.ivars().focused.set(0);
-                    self.emit(t);
-                }
-            }
+            self.press(p);
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &NSEvent) {
-            if let Some(i) = self.ivars().dragging.get() {
-                let t = model::drag(&self.theme(), i, self.point(event));
-                self.emit(t);
-            }
+            let p = self.point(event);
+            self.drag_to(p);
         }
 
         #[unsafe(method(mouseUp:))]
@@ -188,6 +175,73 @@ impl Wheel {
              Shift moves it further, Space selects the next colour, Delete removes it.",
         )));
         this
+    }
+
+    /// Self-test hook: a press, drag and release delivered straight to this view's own mouse
+    /// handlers (an `NSEvent` built in-process, never posted to the system). `from` and `to` are
+    /// pad positions in 0..1.
+    pub fn test_mouse(&self, from: Point, to: Point) -> bool {
+        use objc2_app_kit::NSEventType;
+        let Some(window) = self.window() else {
+            // Not in a window (the popover is not on screen): the same press and drag handling,
+            // fed the pad positions directly.
+            self.press(from);
+            self.drag_to(to);
+            self.ivars().dragging.set(None);
+            return true;
+        };
+        let at = |p: Point| self.convertPoint_toView(self.to_view(p), None);
+        let make = |kind: NSEventType, p: Point| {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                at(p),
+                objc2_app_kit::NSEventModifierFlags::empty(),
+                0.0,
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                1.0,
+            )
+        };
+        let (Some(down), Some(drag), Some(up)) = (
+            make(NSEventType::LeftMouseDown, from),
+            make(NSEventType::LeftMouseDragged, to),
+            make(NSEventType::LeftMouseUp, to),
+        ) else {
+            return false;
+        };
+        // SAFETY: the events are valid mouse events for this view's window.
+        unsafe {
+            let () = msg_send![self, mouseDown: &*down];
+            let () = msg_send![self, mouseDragged: &*drag];
+            let () = msg_send![self, mouseUp: &*up];
+        }
+        true
+    }
+
+    /// A press at pad position `p`: grabs the dot under it, or places or moves the primary.
+    fn press(&self, p: Point) {
+        match self.hit(p) {
+            Some(i) => {
+                self.ivars().dragging.set(Some(i));
+                self.ivars().focused.set(i);
+                self.setNeedsDisplay(true);
+            }
+            None => {
+                let t = model::click(&self.theme(), p);
+                self.ivars().focused.set(0);
+                self.emit(t);
+            }
+        }
+    }
+
+    /// The pointer moved to `p` with the button down: drags the grabbed dot.
+    fn drag_to(&self, p: Point) {
+        if let Some(i) = self.ivars().dragging.get() {
+            let t = model::drag(&self.theme(), i, p);
+            self.emit(t);
+        }
     }
 
     pub fn set_on_change(&self, f: Box<dyn Fn(SpaceTheme)>) {
