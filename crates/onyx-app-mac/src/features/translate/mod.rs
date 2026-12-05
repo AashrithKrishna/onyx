@@ -78,10 +78,11 @@ impl Feature for Translate {
         if action != ACTION {
             return false;
         }
-        if let Some(b) = for_context(cx)
-            && let Some(tab) = b.shown()
-        {
-            translate(&b, tab);
+        if let Some(b) = for_context(cx) {
+            match b.shown() {
+                Some(tab) => translate(&b, tab),
+                None => b.toast("Open a page to translate it."),
+            }
         }
         true
     }
@@ -125,7 +126,7 @@ fn translate(b: &Browser, tab: Uuid) {
         return b.toast(model::PRIVATE_NOTE);
     }
     let Some(page) = b.pages.borrow().get(tab) else {
-        return;
+        return b.toast("Open a page to translate it.");
     };
     let prefs = ai::prefs(&b.cx);
     let cfg = prefs.config();
@@ -135,7 +136,7 @@ fn translate(b: &Browser, tab: Uuid) {
         return b.toast(model::NEEDS_KEY_NOTE);
     };
     b.toast(&format!(
-        "Translating with {}, {}",
+        "Translating with {}, {}.",
         provider_name(prefs.kind),
         cfg.model
     ));
@@ -155,7 +156,7 @@ fn translate(b: &Browser, tab: Uuid) {
             let Some(c) = json.as_deref().and_then(model::parse_collected) else {
                 // Nothing to translate (or not an HTML page): the note never went up.
                 if let Some(b) = find(window) {
-                    b.toast("There\u{2019}s no text to translate on this page");
+                    b.toast("There\u{2019}s no text to translate on this page.");
                 }
                 return;
             };
