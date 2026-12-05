@@ -7,7 +7,7 @@
 
 pub mod bar;
 pub(crate) mod edge;
-mod icons;
+pub(crate) mod icons;
 mod picker;
 pub mod profiles;
 mod rows;

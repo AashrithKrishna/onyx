@@ -50,9 +50,40 @@ fn mix(a: u32, b: u32, t: f64) -> u32 {
     ch(16) | ch(8) | ch(0)
 }
 
-/// `name` as an SF Symbol at `size`, multicolour where the symbol supports it, else in
-/// `palette` (layered symbols show one colour per layer).
-fn symbol(name: &str, size: f64, multicolor: bool, palette: &[u32]) -> Option<Retained<NSImage>> {
+/// The tab's tint as a rich tile colour: saturation lifted (greys stay grey) and the value
+/// pulled down a little so a white glyph reads on it, as in System Settings.
+fn deepen(tint: u32) -> u32 {
+    let c = |s: u32| f64::from((tint >> s) & 0xff) / 255.0;
+    let (r, g, b) = (c(16), c(8), c(0));
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let sat = if max > 0.0 { d / max } else { 0.0 };
+    let hue = if d == 0.0 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    let (sat, val) = (if sat > 0.25 { sat + (1.0 - sat) * 0.55 } else { sat * 0.9 }, (max * 0.86).min(0.9));
+    let (ch, x) = (val * sat, val * sat * (1.0 - ((hue % 2.0) - 1.0).abs()));
+    let m = val - ch;
+    let (r, g, b) = match hue as u32 {
+        0 => (ch, x, 0.0),
+        1 => (x, ch, 0.0),
+        2 => (0.0, ch, x),
+        3 => (0.0, x, ch),
+        4 => (x, 0.0, ch),
+        _ => (ch, 0.0, x),
+    };
+    let to = |v: f64, s: u32| (((v + m) * 255.0).round() as u32) << s;
+    to(r, 16) | to(g, 8) | to(b, 0)
+}
+
+/// `name` as a white SF Symbol at `size`.
+fn symbol(name: &str, size: f64) -> Option<Retained<NSImage>> {
     let img = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)?;
     // SAFETY: `NSImageSymbolConfiguration` is AppKit's (macOS 12+); every message here takes and
     // returns the objects typed, or nil.
@@ -61,15 +92,10 @@ fn symbol(name: &str, size: f64, multicolor: bool, palette: &[u32]) -> Option<Re
         let sized: Option<Retained<AnyObject>> = msg_send![
             cls,
             configurationWithPointSize: size,
-            weight: objc2_app_kit::NSFontWeightMedium
+            weight: objc2_app_kit::NSFontWeightSemibold
         ];
-        let colour: Option<Retained<AnyObject>> = if multicolor {
-            msg_send![cls, configurationPreferringMulticolor]
-        } else {
-            let colors: Vec<Retained<NSColor>> = palette.iter().map(|c| hex(*c, 1.0)).collect();
-            let arr = NSArray::from_retained_slice(&colors);
-            msg_send![cls, configurationWithPaletteColors: &*arr]
-        };
+        let white = NSArray::from_retained_slice(&[hex(0xffffff, 1.0)]);
+        let colour: Option<Retained<AnyObject>> = msg_send![cls, configurationWithPaletteColors: &*white];
         let cfg: Option<Retained<AnyObject>> =
             msg_send![sized.as_deref()?, configurationByApplyingConfiguration: colour.as_deref()?];
         let styled: Option<Retained<NSImage>> = msg_send![&*img, imageWithSymbolConfiguration: cfg.as_deref()?];
@@ -100,9 +126,11 @@ define_class!(
             );
             let radius = size * 0.23;
             let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius);
+            // A rich gradient: a lighter top and the deepened tint below.
+            let deep = deepen(t.tint);
             let colors = NSArray::from_retained_slice(&[
-                hex(mix(0xffffff, t.tint, 0.10), 1.0),
-                hex(mix(0xffffff, t.tint, 0.38), 1.0),
+                hex(mix(deep, 0xffffff, 0.22), 1.0),
+                hex(deep, 1.0),
             ]);
             if let Some(g) = NSGradient::initWithColors(NSGradient::alloc(), &colors) {
                 g.drawInBezierPath_angle(&path, -90.0);
@@ -127,12 +155,13 @@ define_class!(
             NSColor::whiteColor().colorWithAlphaComponent(0.85).setStroke();
             inner.stroke();
             objc2_app_kit::NSGraphicsContext::restoreGraphicsState_class();
-            NSColor::blackColor().colorWithAlphaComponent(0.22).setStroke();
+            NSColor::blackColor().colorWithAlphaComponent(0.18).setStroke();
             path.setLineWidth(0.5);
             path.stroke();
-            if let Some(img) = symbol(t.symbol, size * 0.5, t.multicolor, &t.palette) {
+            // A white glyph, large: about 60% of the tile.
+            if let Some(img) = symbol(t.symbol, size * 0.6) {
                 let g = img.size();
-                let k = (size * 0.62 / g.width).min(size * 0.62 / g.height).min(1.0);
+                let k = (size * 0.7 / g.width).min(size * 0.7 / g.height).min(1.0);
                 let (w, h) = (g.width * k, g.height * k);
                 img.drawInRect(NSRect::new(
                     NSPoint::new((b.size.width - w) / 2.0, (b.size.height - h) / 2.0),
@@ -413,5 +442,22 @@ pub fn style_table(table: &objc2_app_kit::NSTableView, scroll: &objc2_app_kit::N
             let () = msg_send![&*cell, setTextColor: &*ink(0.92)];
             let () = msg_send![&*cell, setLineBreakMode: objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle];
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::deepen;
+
+    #[test]
+    fn deepen_is_richer_and_darker_but_greys_stay_grey() {
+        // A pale teal tint gets more saturated.
+        let t = deepen(0x66ccd9);
+        let ch = |c: u32, s: u32| ((c >> s) & 0xff) as i32;
+        assert!(ch(t, 16) < 0x66 && ch(t, 0) > 0x80, "{t:06x}");
+        // Neutral stays neutral.
+        let g = deepen(0x999999);
+        assert_eq!(ch(g, 16), ch(g, 8));
+        assert_eq!(ch(g, 8), ch(g, 0));
     }
 }

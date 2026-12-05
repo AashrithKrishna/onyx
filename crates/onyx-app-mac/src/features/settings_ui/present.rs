@@ -34,37 +34,33 @@ pub fn gap_before(tab: Tab) -> bool {
 
 pub type Options = &'static [(&'static str, &'static str)];
 
-/// A sidebar icon: an SF Symbol drawn multicolour where the symbol has that look, else in the
-/// colours of `palette` (one per layer), on a tile whose gradient is a light wash of `tint`.
-/// No pink.
+/// A sidebar icon: a white SF Symbol on a tile whose rich gradient comes from `tint` (a light
+/// base colour; the tile deepens it). No pink.
 pub struct Tile {
     pub symbol: &'static str,
-    pub multicolor: bool,
-    pub palette: [u32; 3],
     pub tint: u32,
 }
 
 pub fn tile(tab: Tab) -> Tile {
-    let m = |symbol, tint| Tile { symbol, multicolor: true, palette: [0; 3], tint };
-    let p = |symbol, palette, tint| Tile { symbol, multicolor: false, palette, tint };
-    match tab {
-        Tab::General => p("gearshape.2.fill", [0x555e73, 0x94a1b5, 0x94a1b5], 0x8c99b2),
-        Tab::Appearance => m("paintpalette.fill", 0xf2b366),
-        Tab::Layout => p("rectangle.leftthird.inset.filled", [0x4540c7, 0x9994f2, 0x9994f2], 0x8080e6),
-        Tab::Fonts => p("textformat", [0xed6b0d, 0x33384d, 0x33384d], 0xffb359),
-        Tab::Spaces => p("square.stack.3d.up.fill", [0x00809e, 0x1fb3c7, 0x73dbe6], 0x66ccd9),
-        Tab::Tabs => p("square.on.square.fill", [0x0a66eb, 0x6badff, 0x6badff], 0x66a6ff),
-        Tab::PinnedTabs => m("pin.fill", 0xffa666),
-        Tab::AdBlocker => p("shield.lefthalf.filled", [0x149447, 0x73d685, 0x73d685], 0x73d98c),
-        Tab::Privacy => m("hand.raised.fill", 0x73b3ff),
-        Tab::Tweaks => p("wand.and.stars", [0x8033d1, 0xfab814, 0xfab814], 0xbf8cf2),
-        Tab::Boosts => p("flame.fill", [0xf24719, 0xffb81f, 0xffb81f], 0xff994d),
-        Tab::Links => m("link.circle.fill", 0x80bfff),
-        Tab::Extensions => p("puzzlepiece.extension.fill", [0x1a947a, 0x73d1b8, 0x73d1b8], 0x73d9bf),
-        Tab::Shortcuts => p("keyboard.fill", [0x4d5466, 0x9ea8b8, 0x9ea8b8], 0x99a6bf),
-        Tab::Developer => m("terminal.fill", 0x99a6b3),
-        Tab::Advanced => p("slider.horizontal.3", [0x4d5466, 0x99a3b3, 0x99a3b3], 0x9ea8bd),
-    }
+    let (symbol, tint) = match tab {
+        Tab::General => ("gearshape.2.fill", 0x8c99b2),
+        Tab::Appearance => ("paintpalette.fill", 0xf2b366),
+        Tab::Layout => ("rectangle.leftthird.inset.filled", 0x8080e6),
+        Tab::Fonts => ("textformat", 0xffb359),
+        Tab::Spaces => ("square.stack.3d.up.fill", 0x66ccd9),
+        Tab::Tabs => ("square.on.square.fill", 0x66a6ff),
+        Tab::PinnedTabs => ("pin.fill", 0xffa666),
+        Tab::AdBlocker => ("shield.lefthalf.filled", 0x73d98c),
+        Tab::Privacy => ("hand.raised.fill", 0x73b3ff),
+        Tab::Tweaks => ("wand.and.stars", 0xbf8cf2),
+        Tab::Boosts => ("flame.fill", 0xff994d),
+        Tab::Links => ("link.circle.fill", 0x80bfff),
+        Tab::Extensions => ("puzzlepiece.extension.fill", 0x73d9bf),
+        Tab::Shortcuts => ("keyboard.fill", 0x99a6bf),
+        Tab::Developer => ("terminal.fill", 0x99a6b3),
+        Tab::Advanced => ("slider.horizontal.3", 0x9ea8bd),
+    };
+    Tile { symbol, tint }
 }
 
 pub const SEARCH_ENGINES: Options = &[
@@ -664,9 +660,9 @@ mod tests {
             r > 204 && b > 102 && g < 128 && b > g
         };
         for t in Tab::ALL {
-            let Tile { symbol, palette, tint, .. } = tile(t);
+            let Tile { symbol, tint } = tile(t);
             assert!(!symbol.is_empty());
-            assert!(!pink(tint) && palette.iter().all(|c| !pink(*c)), "{t:?}");
+            assert!(!pink(tint), "{t:?}");
         }
     }
 

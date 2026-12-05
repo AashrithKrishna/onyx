@@ -228,7 +228,7 @@ fn card(cx: &AppContext, target: &MediaTarget, item: &MediaItem, index: usize) -
     holder.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
     let icon = url::Url::parse(url)
         .ok()
-        .and_then(|u| crate::features::window::browser()?.favicons().image(&u))
+        .and_then(|u| Some(crate::features::window::browser()?.favicons().image_or_monogram(&u, 36.0)))
         .or_else(|| style::symbol(symbol_for(item.kind)));
     if let Some(icon) = icon {
         let image = NSImageView::imageViewWithImage(&icon, mtm);

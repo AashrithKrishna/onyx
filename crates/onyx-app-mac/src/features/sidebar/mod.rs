@@ -155,6 +155,11 @@ impl Sidebar {
             1.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
         );
+        // The tab list keeps some height however many sections sit below it.
+        scroll
+            .heightAnchor()
+            .constraintGreaterThanOrEqualToConstant(96.0)
+            .setActive(true);
 
         // SAFETY: `Source` implements `newTab:` and lives as long as the sidebar.
         let new_tab = unsafe {
@@ -256,6 +261,13 @@ impl Sidebar {
         let before_new_tab = self.view.views().count() - 2;
         self.view
             .insertView_atIndex_inGravity(section, before_new_tab, NSStackViewGravity::Top);
+        // Same inset as the rows (12 pt left, and the right gap), and room below it, so the
+        // tab list above scrolls clear of the section instead of running under it.
+        section
+            .widthAnchor()
+            .constraintEqualToAnchor_constant(&self.view.widthAnchor(), -16.0)
+            .setActive(true);
+        self.view.setCustomSpacing_afterView(8.0, section);
     }
 
     /// Redraws everything from the controller and restores expansion and selection.
@@ -375,7 +387,7 @@ thread_local! {
 }
 
 /// Redraws every sidebar once on the next main-queue turn, however many icons arrive meanwhile.
-fn reload_soon() {
+pub(crate) fn reload_soon() {
     if RELOAD_QUEUED.with(|q| q.replace(true)) {
         return;
     }
@@ -916,7 +928,7 @@ impl Source {
                 if icon.is_none() {
                     self.ivars().favicons.warm(url, reload_soon);
                 }
-                icon
+                Some(icon.unwrap_or_else(|| crate::features::favicons::monogram(url, 16.0)))
             }
             _ => None,
         };

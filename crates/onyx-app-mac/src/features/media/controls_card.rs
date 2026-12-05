@@ -117,7 +117,7 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityPostNotification, NSAccessibilityValueChangedNotification,
-    NSBox, NSBoxType, NSButton, NSColor, NSImage, NSLayoutAttribute, NSStackView, NSTextField,
+    NSBox, NSBoxType, NSButton, NSImage, NSLayoutAttribute, NSStackView, NSTextField,
     NSTitlePosition, NSUserInterfaceLayoutOrientation,
 };
 use objc2_foundation::{NSEdgeInsets, NSString};
@@ -173,7 +173,23 @@ impl Card {
         title.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
         title.setAccessibilityLabel(Some(&NSString::from_str("Now playing")));
         let host = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-        host.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        // Looks like the sidebar's other surfaces: ink tones, a glass fill, 12 pt corners.
+        let ink = |t| crate::features::window::look::color(t);
+        use crate::features::window::theme_look::Tone;
+        title.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe {
+            objc2_app_kit::NSFontWeightMedium
+        })));
+        title.setTextColor(Some(&ink(Tone::Ink)));
+        host.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+        host.setTextColor(Some(&ink(Tone::Ink3)));
+        // Long titles truncate instead of widening the card.
+        for t in [&title, &host] {
+            t.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+            t.setContentCompressionResistancePriority_forOrientation(
+                1.0,
+                objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+            );
+        }
         let mk = |sym: &str, label: &str, b: Button| {
             let press = press.clone();
             symbol_button(mtm, target, sym, label, move || press(b))
@@ -187,26 +203,32 @@ impl Card {
         goto.setAccessibilityLabel(Some(&NSString::from_str("Go to tab")));
         goto.setControlSize(objc2_app_kit::NSControlSize::Small);
         target.bind(&goto, move |_| go());
+        for b in [&prev, &play, &next, &mute] {
+            b.setContentTintColor(Some(&crate::features::window::look::color(
+                crate::features::window::theme_look::Tone::Ink2,
+            )));
+        }
         let controls = NSStackView::new(mtm);
         controls.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        controls.setSpacing(10.0);
+        controls.setSpacing(12.0);
         for b in [&prev, &play, &next, &mute, &goto] {
             controls.addArrangedSubview(b);
         }
         let stack = NSStackView::new(mtm);
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         stack.setAlignment(NSLayoutAttribute::Leading);
-        stack.setSpacing(4.0);
-        stack.setEdgeInsets(NSEdgeInsets { top: 8.0, left: 10.0, bottom: 8.0, right: 10.0 });
+        stack.setSpacing(2.0);
+        stack.setEdgeInsets(NSEdgeInsets { top: 10.0, left: 12.0, bottom: 10.0, right: 12.0 });
         stack.addArrangedSubview(&title);
         stack.addArrangedSubview(&host);
         stack.addArrangedSubview(&controls);
+        stack.setCustomSpacing_afterView(8.0, &host);
         let bx = NSBox::new(mtm);
         bx.setBoxType(NSBoxType::Custom);
         bx.setTitlePosition(NSTitlePosition::NoTitle);
-        bx.setCornerRadius(10.0);
+        bx.setCornerRadius(12.0);
         bx.setBorderWidth(0.0);
-        bx.setFillColor(&NSColor::quaternarySystemFillColor());
+        bx.setFillColor(&ink(Tone::Glass));
         bx.setContentView(Some(&stack));
         bx.setAccessibilityLabel(Some(&NSString::from_str("Media controls")));
         bx.setHidden(true);
