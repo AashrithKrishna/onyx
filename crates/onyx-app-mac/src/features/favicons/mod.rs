@@ -15,6 +15,9 @@ use onyx_browser::favicons::{self, IconLink, Lru};
 use onyx_store::favicons::FaviconDisk;
 use url::Url;
 
+/// How many row icons `warm` fetches at once.
+const MAX_WARM_FETCHES: usize = 4;
+
 pub struct Favicons {
     disk: Arc<FaviconDisk>,
     lru: RefCell<Lru<Retained<NSImage>>>,
@@ -72,6 +75,10 @@ impl Favicons {
         let Some(key) = favicons::key(page) else {
             return;
         };
+        // At most a few fetches at once; a row skipped now is tried again on a later redraw.
+        if self.pending.borrow().len() >= MAX_WARM_FETCHES {
+            return;
+        }
         if self.tried.borrow_mut().insert(key) {
             self.refresh(page, "[]", done);
         }

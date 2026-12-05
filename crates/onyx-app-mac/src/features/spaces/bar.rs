@@ -444,11 +444,15 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         if it.url().is_some() {
             item(mtm, &m, "Copy link", &format!("copy-link:{id}"));
         }
-        m.addItem(&NSMenuItem::separatorItem(mtm));
-        if b.can_sleep(id) {
+        let can_sleep = b.can_sleep(id);
+        let others = !b.pages.borrow().sleepable().is_empty();
+        if can_sleep || others {
+            m.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        if can_sleep {
             item(mtm, &m, "Put tab to sleep", &format!("sleep:{id}"));
         }
-        if !b.pages.borrow().sleepable().is_empty() {
+        if others {
             item(mtm, &m, "Put other tabs to sleep", "sleep-others");
         }
     }
@@ -652,7 +656,11 @@ pub fn run(cmd: &str) {
         ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
-            let url = ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string()));
+            // The page the tab is on (a pinned tab or favourite may have left its home URL).
+            let live = b.page_url(id).or_else(|| ctl.borrow().device().open_pages.get(&id).map(|p| p.url.clone()));
+            let url = live
+                .map(|u| u.to_string())
+                .or_else(|| ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())));
             if let Some(url) = url {
                 let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
                 pb.clearContents();

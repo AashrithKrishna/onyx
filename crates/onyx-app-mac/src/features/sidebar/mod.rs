@@ -334,7 +334,23 @@ fn symbol(name: &str) -> Retained<NSImage> {
         .expect("SF Symbol exists")
 }
 
-/// The title a row shows: a pinned tab's short name, else the display title, else the URL.
+thread_local! {
+    static RELOAD_QUEUED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Redraws every sidebar once on the next main-queue turn, however many icons arrive meanwhile.
+fn reload_soon() {
+    if RELOAD_QUEUED.with(|q| q.replace(true)) {
+        return;
+    }
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        RELOAD_QUEUED.with(|q| q.set(false));
+        for b in crate::features::window::windows() {
+            b.sidebar.reload();
+        }
+    });
+}
+
 /// The hidden-until-hover "Put tab to sleep" button at a row's trailing end.
 fn moon_button(mtm: MainThreadMarker, id: Uuid) -> Retained<NSButton> {
     // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
@@ -408,6 +424,7 @@ fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
     }
 }
 
+/// The title a row shows: a pinned tab's short name, else the display title, else the URL.
 fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
     if let Some(name) = crate::features::pinned_names::display_name(c, item) {
         return name;
@@ -816,11 +833,7 @@ impl Source {
             Some(url) if !item.is_folder() => {
                 let icon = self.ivars().favicons.image(url);
                 if icon.is_none() {
-                    self.ivars().favicons.warm(url, || {
-                        for b in crate::features::window::windows() {
-                            b.sidebar.reload();
-                        }
-                    });
+                    self.ivars().favicons.warm(url, reload_soon);
                 }
                 icon
             }
@@ -860,10 +873,14 @@ impl Source {
         cell.addSubview(&image);
         cell.addSubview(&text);
         // An awake tab other than the selected one gets a moon button, shown on hover.
+        // The sidebar reloads before the page area updates `shown` on a selection change, so the
+        // shown tab is not checked here (the selected-tab test covers it); the click re-checks.
         let awake_other = !item.is_folder()
             && !asleep
             && c.selected() != Some(id)
-            && self.browser().is_some_and(|b| b.can_sleep(id));
+            && self
+                .browser()
+                .is_some_and(|b| b.pages.borrow().sleepable_if_hidden(id));
         if awake_other {
             cell.addSubview(&moon_button(mtm, id));
         }
