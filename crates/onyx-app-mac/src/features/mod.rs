@@ -197,6 +197,10 @@ pub trait Feature: Sync {
 
     /// Onyx is quitting, after tabs are flushed.
     fn on_quit(&self, _cx: &AppContext) {}
+
+    /// Once, after the first window is built, its saved tabs are showing and any links the app
+    /// was launched with are open (`opened_urls`). Where a startup choice goes.
+    fn on_launched(&self, _cx: &AppContext, _opened_urls: bool) {}
 }
 
 /// `features! { a, b }` declares `pub mod a; pub mod b;` and lists `a::FEATURE, b::FEATURE`.

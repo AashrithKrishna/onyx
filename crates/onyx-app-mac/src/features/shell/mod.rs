@@ -190,6 +190,9 @@ impl AppDelegate {
                     listener.spawn(on_forwarded);
                 }
                 browser.open_urls(&urls);
+                for f in FEATURES {
+                    f.on_launched(&browser.cx, !urls.is_empty());
+                }
                 NSApplication::sharedApplication(mtm).activate();
             }
             None => {}
