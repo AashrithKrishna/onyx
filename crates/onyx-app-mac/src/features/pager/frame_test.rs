@@ -263,6 +263,7 @@ fn tick(t: f64) {
         "idle"
     };
     let mut log = s.log.borrow_mut();
+    if let Some(prev) = log.frames.last() && t - prev.t > 0.025 && phase != "idle" { let (lp, lm, li) = LASTP.with(|l| l.get()); eprintln!("GAP {:.0} {:.0}ms {}->{} lastpost phase={lp} mom={lm} {:.1}ms ago", crate::probe_ms(), (t - prev.t) * 1000.0, prev.phase, phase, li.elapsed().as_secs_f64()*1000.0); }
     log.frames.push(Frame { t, phase });
     let pages = b.pages.borrow().ids().len();
     let shown = b.shown();
@@ -409,7 +410,9 @@ pub(super) fn start(cx: &AppContext) {
     if let Some(st) = state() {
         st.log.borrow_mut().started = started;
     }
-    schedule_tick(started, 1.0 / f64::from(max_fps.max(1)));
+    // At least 120 ticks a second: a timer's own jitter then cannot make a frame look 1.5 frames
+    // late; only a main thread that is really busy can leave a 25 ms gap.
+    schedule_tick(started, 1.0 / f64::from(max_fps.max(120)));
 
     // Plan the events: (ms from start, phase, momentum, dx).
     let mut plan: Vec<(u64, i64, i64, f64)> = Vec::new();
@@ -453,6 +456,19 @@ pub(super) fn start(cx: &AppContext) {
     plan.push((t + 716, 2, 0, -8.0));
     plan.push((t + 724, 4, 0, 0.0));
     t += 1000;
+    // A second window opens and closes before the swipes: the pager must stay the first window's
+    // (the swipes below then show it did).
+    after(900, || {
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            let private = crate::features::shell::open_private_window(mtm);
+            let id = private.id;
+            after(300, move || {
+                if let Some(b) = crate::features::window::find(id) {
+                    b.window.close();
+                }
+            });
+        }
+    });
     // Before the first swipe: nothing of ours may be on screen. If something is, stop at once.
     after(1500, || {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
@@ -477,6 +493,7 @@ pub(super) fn start(cx: &AppContext) {
 /// code `on_event` runs once an event is the pager's), so the window it would land on never
 /// needs to be on screen.
 fn post(phase: i64, momentum: i64, dx: f64) {
+    let (phase_raw, mom_raw) = (phase, momentum);
     let (Some(cx), Some(p)) = (crate::context::context(), super::pager()) else {
         return;
     };
@@ -502,8 +519,11 @@ fn post(phase: i64, momentum: i64, dx: f64) {
         precise: true,
         time: NSProcessInfo::processInfo().systemUptime(),
     };
+    LASTP.with(|l| l.set((phase_raw, mom_raw, std::time::Instant::now())));
     super::run_gesture(&cx, &p, input);
 }
+
+thread_local! { static LASTP: Cell<(i64, i64, std::time::Instant)> = Cell::new((0, 0, std::time::Instant::now())); }
 
 fn finish() {
     let Some(s) = state() else { return };

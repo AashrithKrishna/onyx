@@ -6,13 +6,14 @@ use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
 use objc2::{
     AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace, NSCompositingOperation,
-    NSDeviceRGBColorSpace, NSImage, NSRectFillUsingOperation, NSSplitView, NSTitlePosition, NSView,
+    NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace,
+    NSDeviceRGBColorSpace, NSImage, NSSplitView, NSTitlePosition, NSView,
     NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSRect, NSSize};
@@ -96,6 +97,11 @@ pub struct BackdropIvars {
     texture: RefCell<Option<(Texture, u32, Retained<NSColor>)>>,
     /// Called with each new resolution, so the sidebar can follow its light or dark and scrim.
     on_resolved: RefCell<Option<OnResolved>>,
+    /// Tiles the texture over the gradient (a layer's pattern background).
+    texture_view: Retained<NSView>,
+    /// The `CGImage` of the gradient picture, and the address of the one the layer holds.
+    cg: RefCell<Option<(Retained<NSImage>, Retained<objc2_core_graphics::CGImage>)>>,
+    applied: std::cell::Cell<usize>,
 }
 
 /// A rendered gradient: its theme (as text), its size and the picture.
@@ -117,12 +123,27 @@ define_class!(
     pub struct Backdrop;
 
     impl Backdrop {
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, dirty: NSRect) {
-            let Some(resolved) = self.ivars().resolved.borrow().clone() else {
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            true
+        }
+
+        /// The theme as layer contents, not as drawing: the window-sized gradient is handed to
+        /// the render server as an image (a few milliseconds to upload) instead of being
+        /// redrawn by the CPU into a half-float backing store at every space switch (tens of
+        /// milliseconds in the commit after a swipe lifted).
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            eprintln!("UL {:.0}", crate::probe_ms());
+            let Some(layer) = self.layer() else { return };
+            let resolved = self.ivars().resolved.borrow().clone();
+            let Some(resolved) = resolved else {
+                layer.setBackgroundColor(None);
+                // SAFETY: `None` clears the contents.
+                unsafe { layer.setContents(None) };
+                self.ivars().texture_view.setHidden(true);
                 return;
             };
-            let bounds = self.bounds();
             // The window's blur stands in for Zen's underlay when it has the theme's light or
             // dark; otherwise (or with Reduce Transparency) paint the underlay itself.
             let system_dark = is_dark(&self.effectiveAppearance());
@@ -130,20 +151,54 @@ define_class!(
                 .accessibilityDisplayShouldReduceTransparency();
             if reduce || resolved.dark != system_dark {
                 let u = resolved.underlay;
-                ns_color(([u.0 / 255.0, u.1 / 255.0, u.2 / 255.0], 1.0)).set();
-                NSRectFillUsingOperation(dirty, NSCompositingOperation::SourceOver);
-            }
-            if let Some(image) = self.gradient_image(&resolved) {
-                image.drawInRect_fromRect_operation_fraction(
-                    bounds,
-                    NSRect::ZERO,
-                    NSCompositingOperation::SourceOver,
+                let colour = NSColor::colorWithSRGBRed_green_blue_alpha(
+                    u.0 / 255.0,
+                    u.1 / 255.0,
+                    u.2 / 255.0,
                     1.0,
                 );
+                layer.setBackgroundColor(Some(&colour.CGColor()));
+            } else {
+                layer.setBackgroundColor(None);
             }
-            if let Some(pattern) = self.texture_pattern(&resolved) {
-                pattern.set();
-                NSRectFillUsingOperation(dirty, NSCompositingOperation::SourceOver);
+            // The same picture gives the same `CGImage`, so the render server is not handed
+            // (and does not upload) a window-sized image again for a redraw that changed
+            // nothing in it.
+            let image = self.gradient_image(&resolved);
+            // (The cache keeps the picture itself, so its address cannot be reused by another.)
+            let cached = self
+                .ivars()
+                .cg
+                .borrow()
+                .as_ref()
+                .filter(|(i, _)| image.as_ref().is_some_and(|new| std::ptr::eq(&**i, &**new)))
+                .map(|(_, c)| c.clone());
+            let cg = cached.or_else(|| {
+                let image = image?;
+                // SAFETY: a null rect, context and hints are all valid for this call.
+                let cg = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+                *self.ivars().cg.borrow_mut() = Some((image, cg.clone()));
+                Some(cg)
+            });
+            let at = cg.as_ref().map_or(0, |c| Retained::as_ptr(c) as usize);
+            if self.ivars().applied.replace(at) != at {
+                // SAFETY: a CGImage is a valid layer contents object (toll-free bridged).
+                unsafe {
+                    match &cg {
+                        Some(cg) => layer.setContents(Some(&*(Retained::as_ptr(cg) as *const AnyObject))),
+                        None => layer.setContents(None),
+                    }
+                }
+            }
+            let texture = self.ivars().texture_view.clone();
+            match self.texture_pattern(&resolved) {
+                Some(pattern) => {
+                    if let Some(l) = texture.layer() {
+                        l.setBackgroundColor(Some(&pattern.CGColor()));
+                    }
+                    texture.setHidden(false);
+                }
+                None => texture.setHidden(true),
             }
         }
 
@@ -164,10 +219,26 @@ impl Backdrop {
             image: RefCell::default(),
             texture: RefCell::default(),
             on_resolved: RefCell::default(),
+            texture_view: NSView::new(mtm),
+            cg: RefCell::default(),
+            applied: std::cell::Cell::new(0),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
+        if let Some(layer) = this.layer() {
+            // SAFETY: an immutable extern static.
+            layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResize });
+        }
+        let texture = this.ivars().texture_view.clone();
+        texture.setWantsLayer(true);
+        texture.setFrame(frame);
+        texture.setHidden(true);
+        texture.setAutoresizingMask(
+            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        this.addSubview(&texture);
         this
     }
 

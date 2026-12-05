@@ -16,7 +16,7 @@ use objc2_app_kit::{
     NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
     NSAccessibilityPostNotificationWithUserInfo, NSAnimatablePropertyContainer,
     NSAnimationContext, NSAutoresizingMaskOptions, NSBitmapImageRep, NSBox, NSColor, NSImage,
-    NSImageScaling, NSImageView, NSView, NSWindowOrderingMode,
+    NSView, NSWindowOrderingMode,
 };
 use objc2_foundation::{NSData, NSDictionary, NSSize, NSString};
 use objc2_quartz_core::{CALayer, CAMediaTiming, CATransition, kCATransitionFade};
@@ -32,13 +32,13 @@ const SHADE_OUT: f64 = 0.2;
 
 struct Fades {
     shade: Retained<NSBox>,
-    picture: Retained<NSImageView>,
+    picture: Retained<super::picture::PictureView>,
     /// The previous and next spaces' themes, above the current one's.
     themes: [Retained<Backdrop>; 2],
     /// Which space each backdrop is painted for.
     painted: [Cell<Option<Uuid>>; 2],
     /// Decoded page pictures of the neighbours' selected tabs, by space.
-    pictures: RefCell<HashMap<Uuid, Retained<NSImage>>>,
+    pictures: RefCell<HashMap<Uuid, (u64, Retained<NSImage>)>>,
     /// Stand-ins (the tab's name and icon over the space's theme) for neighbours that have no
     /// saved picture, so a swipe never shows a blank page area.
     placeholders: RefCell<HashMap<Uuid, (String, Retained<NSImage>)>>,
@@ -65,8 +65,7 @@ pub(super) fn install(cx: &AppContext) {
     let fill =
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
     let shade = rounded_box(mtm, &NSColor::textBackgroundColor(), 0.0, NSSize::ZERO);
-    let picture = NSImageView::new(mtm);
-    picture.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+    let picture = super::picture::PictureView::new(mtm);
     shade.setContentView(Some(&picture));
     shade.setFrame(cx.content.bounds());
     shade.setAutoresizingMask(fill);
@@ -119,6 +118,7 @@ fn space_theme(cx: &AppContext, space: Uuid) -> Option<onyx_core::theme::SpaceTh
 /// While still: paints the neighbours' themes and decodes their page pictures. `keep` is the
 /// current space and its neighbours.
 pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
+    let _g = crate::SlowGuard::new("prepare");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -128,11 +128,7 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
         let Some(space) = index.and_then(|i| p.space_at(i)) else {
             continue;
         };
-        if !f.pictures.borrow().contains_key(&space)
-            && let Some(image) = decode(cx, space)
-        {
-            f.pictures.borrow_mut().insert(space, image);
-        }
+        refresh_picture(cx, &f, space);
         if f.pictures.borrow().contains_key(&space) {
             f.placeholders.borrow_mut().remove(&space);
         }
@@ -147,6 +143,7 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
 /// when the next one begins: the theme then cross-fades in step with the fingers from the
 /// first frame, never waiting for the sidebar to be still.
 pub(super) fn paint_neighbours(cx: &AppContext) {
+    let _g = crate::SlowGuard::new("paint_neighbours");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -193,7 +190,7 @@ fn build_placeholder(space: Uuid, ms: u64, tries: u32) {
         let (Some(f), Some(cx)) = (fades(), crate::context::context()) else {
             return;
         };
-        if super::is_moving() {
+        if !super::is_quiet() {
             if tries > 0 {
                 build_placeholder(space, 120, tries - 1);
             }
@@ -202,6 +199,7 @@ fn build_placeholder(space: Uuid, ms: u64, tries: u32) {
         if f.pictures.borrow().contains_key(&space) {
             return;
         }
+        let _g = crate::SlowGuard::new("build_placeholder");
         let size = cx.content.bounds().size;
         let Some(key) = super::placeholder::page_key(&cx, space, size) else {
             return;
@@ -215,29 +213,69 @@ fn build_placeholder(space: Uuid, ms: u64, tries: u32) {
     });
 }
 
-/// The last picture of `space`'s selected tab, decoded now.
-fn decode(cx: &AppContext, space: Uuid) -> Option<Retained<NSImage>> {
-    let b = crate::features::window::normal()?;
+/// Decodes `space`'s selected tab's last picture again if it is not the one held: a space that
+/// stays a neighbour must not cross-fade to the page as it was the first time it was decoded
+/// (the snapshot is rewritten each time the tab is hidden).
+fn refresh_picture(cx: &AppContext, f: &Fades, space: Uuid) {
+    let Some(b) = crate::features::window::normal() else {
+        return;
+    };
     let tab = {
         let c = cx.controller.borrow();
         c.device()
             .windows
-            .first()?
-            .selected_item_by_space
-            .get(&space)
-            .copied()?
+            .first()
+            .and_then(|w| w.selected_item_by_space.get(&space).copied())
     };
-    let jpeg = b.pages.borrow().cache().snapshot(tab)?;
+    let Some(tab) = tab else {
+        f.pictures.borrow_mut().remove(&space);
+        return;
+    };
+    let Some(jpeg) = b.pages.borrow().cache().snapshot(tab) else {
+        f.pictures.borrow_mut().remove(&space);
+        return;
+    };
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        tab.hash(&mut h);
+        jpeg.hash(&mut h);
+        h.finish()
+    };
+    if f.pictures.borrow().get(&space).is_some_and(|(k, _)| *k == key) {
+        return;
+    }
     super::frame_test::on_decode();
-    let rep = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&jpeg))?;
-    // Touching the pixels decodes the JPEG now, not on the first frame that draws it.
-    let _ = rep.bitmapData();
-    let image = NSImage::initWithSize(NSImage::alloc(), rep.size());
-    image.addRepresentation(&rep);
-    Some(image)
+    let image = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&jpeg)).map(|rep| {
+        // Touching the pixels decodes the JPEG now, not on the first frame that draws it.
+        let _ = rep.bitmapData();
+        let image = NSImage::initWithSize(NSImage::alloc(), rep.size());
+        image.addRepresentation(&rep);
+        image
+    });
+    if let Some(image) = image {
+        f.pictures.borrow_mut().insert(space, (key, image));
+    }
+}
+
+/// Brings the neighbours' page pictures up to date (call when the pager is quiet).
+pub(super) fn refresh_pictures(cx: &AppContext) {
+    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+        return;
+    };
+    let center = p.center();
+    for index in [center.checked_sub(1), Some(center + 1)] {
+        if let Some(space) = index.and_then(|i| p.space_at(i)) {
+            refresh_picture(cx, &f, space);
+            if f.pictures.borrow().contains_key(&space) {
+                f.placeholders.borrow_mut().remove(&space);
+            }
+        }
+    }
 }
 
 pub(super) fn on_begin(cx: &AppContext, center: usize) {
+    let _g = crate::SlowGuard::new("fades.on_begin");
     let Some(f) = fades() else { return };
     f.center.set(center);
     paint_neighbours(cx);
@@ -257,6 +295,7 @@ pub(super) fn on_begin(cx: &AppContext, center: usize) {
 }
 
 pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
+    let _g = crate::SlowGuard::new("on_progress");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -268,14 +307,14 @@ pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
     if f.showing.replace(neighbour) != neighbour {
         let space = neighbour.and_then(|n| p.space_at(n));
         let image = space.and_then(|s| {
-            let picture = f.pictures.borrow().get(&s).cloned();
+            let picture = f.pictures.borrow().get(&s).map(|(_, i)| i.clone());
             picture.or_else(|| f.placeholders.borrow().get(&s).map(|(_, i)| i.clone()))
         });
         if image.is_none() && space.is_some() {
             super::frame_test::on_blank();
         }
         // Never a decode mid-gesture.
-        f.picture.setImage(image.as_deref());
+        f.picture.set_picture(image.as_deref());
     }
     f.shade
         .setAlphaValue(if neighbour.is_some() { progress } else { 0.0 });
@@ -283,6 +322,7 @@ pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
 
 /// At lift: the fades finish toward the page the strip lands on.
 pub(super) fn on_settle(to: usize, duration: f64) {
+    let _g = crate::SlowGuard::new("fades.on_settle");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -314,6 +354,7 @@ pub(super) fn on_keyboard(cx: &AppContext, new: Uuid, dir: i32, duration: f64) {
 /// The strip landed: the window's own backdrop now paints the new space, and its live page is
 /// attached, so the stand-ins go.
 pub(super) fn after_settle(cx: &AppContext) {
+    let _g = crate::SlowGuard::new("after_settle");
     let Some(f) = fades() else { return };
     for (t, painted) in f.themes.iter().zip(&f.painted) {
         if let Some(l) = t.layer() {

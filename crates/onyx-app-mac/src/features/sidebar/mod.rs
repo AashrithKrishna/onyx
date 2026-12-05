@@ -278,6 +278,33 @@ impl Sidebar {
     }
 
     pub fn reload(&self) {
+        self.reload_with(true);
+    }
+
+    /// `reload` without the bottom bar (the space buttons), which [`Sidebar::reload_bottom`]
+    /// redraws in a turn of its own: a space switch made at a swipe's lift does the two apart.
+    pub fn reload_without_bottom(&self) {
+        self.reload_with(false);
+    }
+
+    /// Redraws the bottom bar (the space buttons) alone.
+    pub fn reload_bottom(&self) {
+        let ivars = self.source.ivars();
+        let controller = ivars.controller.borrow();
+        crate::features::spaces::bar::render_bottom(self.source.mtm(), &controller, &self.bar_parts());
+    }
+
+    fn bar_parts(&self) -> crate::features::spaces::bar::Parts<'_> {
+        crate::features::spaces::bar::Parts {
+            favorites: &self.favorites,
+            header: &self.header,
+            bottom: &self.spaces,
+            name_font: &self.name_font,
+            small_font: &self.source.ivars().small,
+        }
+    }
+
+    fn reload_with(&self, bottom: bool) {
         let mtm = self.source.mtm();
         let ivars = self.source.ivars();
         let controller = ivars.controller.borrow();
@@ -287,18 +314,11 @@ impl Sidebar {
         ivars.reloading.set(true);
 
         // Favourites grid, space header and bottom bar (step 4, `features/spaces`).
-        crate::features::spaces::bar::render(
-            mtm,
-            &controller,
-            &crate::features::spaces::bar::Parts {
-                favorites: &self.favorites,
-                header: &self.header,
-                bottom: &self.spaces,
-                name_font: &self.name_font,
-                small_font: &ivars.small,
-            },
-            &ivars.favicons,
-        );
+        let parts = self.bar_parts();
+        crate::features::spaces::bar::render_top(mtm, &controller, &parts, &ivars.favicons);
+        if bottom {
+            crate::features::spaces::bar::render_bottom(mtm, &controller, &parts);
+        }
         ivars.hovered.set(-1);
 
         // Outline: sections stay open; folders follow `device.open_folders`.

@@ -20,7 +20,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor,
-    NSFocusRingType, NSImage, NSImageScaling, NSImageView, NSLayoutAttribute,
+    NSFocusRingType, NSImage, NSLayoutAttribute,
     NSLayoutConstraintOrientation, NSSplitViewController, NSSplitViewItem, NSStackView,
     NSStackViewGravity, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
     NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
@@ -219,7 +219,7 @@ pub struct Browser {
     /// Holds the shown web view, the snapshot cover and the overlays.
     pub(crate) content: Retained<NSView>,
     /// The tab's last snapshot, shown until its live page first paints.
-    pub(crate) cover: Retained<NSImageView>,
+    pub(crate) cover: Retained<crate::features::pager::picture::PictureView>,
     pub(crate) covering: Cell<Option<Uuid>>,
     /// Empty pages made ahead of time for the neighbour spaces' profiles (see `page_area`).
     pub(crate) spares: RefCell<Vec<crate::features::page_area::Spare>>,
@@ -357,8 +357,8 @@ impl Browser {
         paper.setAutoresizingMask(fill);
         content.addSubview(&paper);
         // Web views go below the cover; the overlays added after it sit above both.
-        let cover = NSImageView::new(mtm);
-        cover.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+        let cover = crate::features::pager::picture::PictureView::new(mtm);
+        cover.setAccessibilityRole(Some(ns_string!("AXImage")));
         cover.setFrame(frame);
         cover.setAutoresizingMask(fill);
         cover.setAccessibilityLabel(Some(ns_string!("Page preview")));
@@ -533,7 +533,7 @@ impl Browser {
             .subscribe(Box::new(move |event| {
                 let switch = matches!(event, Event::SpaceChanged(_) | Event::SelectionChanged(_));
                 let event = event.clone();
-                // A switch made at the lift of a swipe is built in a run-loop turn of its own,
+                // A switch made at the lift of a swipe is built in run-loop turns of its own,
                 // after the one that started the settle spring has handed the spring to the
                 // render server; the rest of the main queue's work does not share its turn.
                 if switch && crate::features::pager::is_moving() {
@@ -699,8 +699,19 @@ impl Browser {
     }
 
     fn on_controller(&self, event: Event) {
-        for f in FEATURES {
+        self.handle_controller(event, false);
+    }
+
+    /// `on_controller`; `split` builds a selection change in two run-loop turns (the sidebar,
+    /// then the page), for the one a swipe's lift made, so a swipe that starts in between
+    /// waits for half of it.
+    fn handle_controller(&self, event: Event, split: bool) {
+        let _g = crate::SlowGuard::new(match event { Event::SpaceChanged(_)=>"on_controller SpaceChanged", Event::SelectionChanged(_)=>"on_controller SelectionChanged", Event::TreeChanged=>"on_controller TreeChanged", _=>"on_controller other"});
+        for (i, f) in FEATURES.iter().enumerate() {
+            let t = std::time::Instant::now();
             f.on_controller_event(&self.cx, &event);
+            let ms = t.elapsed().as_secs_f64() * 1000.0;
+            if ms > 0.8 { eprintln!("SLOW {:.0} feature#{i}.on_controller {ms:.1}ms", crate::probe_ms()); }
         }
         match event {
             Event::TreeChanged => {
@@ -710,6 +721,17 @@ impl Browser {
             // A switch always emits `SelectionChanged` right after, which reloads the sidebar:
             // reloading here too would build the whole outline twice.
             Event::SpaceChanged(_) => self.drop_closed_pages(),
+            Event::SelectionChanged(_) if split => {
+                self.reload_sidebar_split();
+                let me = self.id;
+                crate::later(3, move || {
+                    if let Some(b) = find(me) {
+                        let t = std::time::Instant::now();
+                        b.show_selected_gated(false);
+                        crate::features::pager::note_switch_work(t.elapsed().as_secs_f64() * 1000.0);
+                    }
+                });
+            }
             Event::SelectionChanged(_) => {
                 self.reload_sidebar();
                 self.show_selected_gated(false);
@@ -740,6 +762,27 @@ impl Browser {
     }
 
     /// Redraws the sidebar and repaints the backdrop in the current space's accent.
+    /// `reload_sidebar` with the space buttons redrawn in a turn after the rest.
+    fn reload_sidebar_split(&self) {
+        self.sidebar.reload_without_bottom();
+        self.backdrop.set_accent(&self.accent_hex());
+        let me = self.id;
+        crate::later(2, move || {
+            if let Some(b) = find(me) {
+                b.sidebar.reload_bottom();
+            }
+        });
+    }
+
+    /// The current space's accent.
+    fn accent_hex(&self) -> String {
+        let c = self.controller.borrow();
+        c.tree()
+            .space(c.current_space())
+            .map(|s| s.accent_hex.clone())
+            .unwrap_or_default()
+    }
+
     fn reload_sidebar(&self) {
         self.sidebar.reload();
         let accent = {
@@ -822,7 +865,7 @@ fn deliver_when_still(me: u64, event: Event, serial: u64) {
         let built = matches!(event, Event::SelectionChanged(_));
         if !stale {
             let t = std::time::Instant::now();
-            b.on_controller(event);
+            b.handle_controller(event, true);
             crate::features::pager::note_switch_work(t.elapsed().as_secs_f64() * 1000.0);
         }
         if built {

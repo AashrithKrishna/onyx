@@ -124,8 +124,9 @@ pub fn select(tab: LibraryTab) {
 /// first space (which shows it) does not stall the swipe. A no-op while it is open or moving.
 pub fn prewarm() {
     if let Some(p) = panel().filter(|p| {
-        !p.open.get() && !p.dragging.get() && !p.warm.get() && !crate::features::pager::is_moving()
+        !p.open.get() && !p.dragging.get() && !p.warm.get() && crate::features::pager::is_quiet()
     }) {
+        let _g = crate::SlowGuard::new("library prewarm");
         p.reload();
         p.warm.set(true);
     }

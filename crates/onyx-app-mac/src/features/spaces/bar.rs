@@ -109,6 +109,12 @@ fn pin(inner: &NSView, outer: &NSView) {
 
 /// Fills the favourites grid, the header and the bottom bar from the controller.
 pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &Favicons) {
+    render_top(mtm, c, parts, favicons);
+    render_bottom(mtm, c, parts);
+}
+
+/// The favourites grid and the header of [`render`].
+pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &Favicons) {
     let private = c.is_private();
     let tree = c.tree();
     let space = c.current_space();
@@ -210,7 +216,15 @@ pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &F
         }
     }
 
-    // Bottom bar: previous, the spaces, next; then downloads and new space on the right.
+}
+
+/// The bottom bar of [`render`] alone: previous, the spaces, next; then downloads and new
+/// space on the right. A space switch redraws it in a turn after the rest.
+pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
+    let private = c.is_private();
+    let tree = c.tree();
+    let space = c.current_space();
+    let dir = icons_dir();
     clear(parts.bottom);
     let spaces = tree.ordered_spaces();
     let bar_button = |name: &str, cmd: &str, label: &str| {

@@ -8,6 +8,7 @@
 
 mod fades;
 mod frame_test;
+pub mod picture;
 mod placeholder;
 mod view;
 
@@ -57,6 +58,21 @@ pub fn commit_built() {
     if let Some(p) = pager() {
         p.commit_built();
     }
+}
+
+thread_local! {
+    /// When the pager last saw a scroll event of a swipe.
+    static LAST_ACTIVITY: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long the pager must have been still (no swipe moving or just ended) before work that
+/// takes a frame or more starts, so it does not land on the first frames of the next swipe.
+const QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether nothing is swiping and nothing has for a moment: the time for work that costs a
+/// frame or more (pre-building pages and pictures).
+pub fn is_quiet() -> bool {
+    !is_moving() && LAST_ACTIVITY.with(|a| a.get()).is_none_or(|t| t.elapsed() >= QUIET)
 }
 
 /// Whether fingers are on the pager now.
@@ -126,12 +142,19 @@ impl Feature for Pager {
         let Some(b) = crate::features::window::normal() else {
             return;
         };
+        // `install` runs once for every window (a private one, a second normal one); the pager
+        // belongs to the first normal window only. Installing again would replace its pager and
+        // put the page shade in the other window.
+        if pager().is_some() || !std::ptr::eq(Rc::as_ptr(&b.cx), cx) {
+            return;
+        }
         fades::install(cx);
         let p = SpacePager::new(cx, &b);
         p.gesture.borrow_mut().set_leading(true);
         p.schedule_idle();
         PAGER.with(|slot| *slot.borrow_mut() = Some(p));
         frame_test::start(cx);
+        crate::install_busy_probe();
     }
 
     fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
@@ -179,6 +202,8 @@ impl Feature for Pager {
 /// feeds the gesture and does what it asks. The frame test calls this directly with the
 /// events it plays, so it needs no window on screen. Returns whether the event is swallowed.
 pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInput) -> bool {
+    LAST_ACTIVITY.with(|a| a.set(Some(std::time::Instant::now())));
+        let _g = crate::SlowGuard::new("run_gesture");
     let dragging = p.gesture.borrow().is_dragging();
     {
         if input.phase == Phase::Changed {

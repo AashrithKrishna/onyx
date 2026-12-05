@@ -39,7 +39,7 @@ impl Browser {
         let image =
             jpeg.and_then(|j| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&j)));
         if let Some(image) = image {
-            self.cover.setImage(Some(&image));
+            self.cover.set_picture(Some(&image));
             self.cover.setHidden(false);
             self.covering.set(Some(tab));
         }
