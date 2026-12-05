@@ -1,7 +1,7 @@
 //! Favicons for sidebar rows: a decoded LRU over PNGs on disk, filled by fetching the icon a
 //! page links to after it loads.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,6 +20,31 @@ use onyx_browser::favicons::{self, IconLink, Lru};
 use onyx_store::favicons::FaviconDisk;
 use url::Url;
 
+/// What a fetch thread hands back. Posted from `drop`, so the key leaves `pending` even when the
+/// fetch panics.
+struct Delivery {
+    owner: u64,
+    key: String,
+    png: Option<Vec<u8>>,
+    done: fn(),
+}
+
+impl Drop for Delivery {
+    fn drop(&mut self) {
+        let (owner, key, png, done) = (
+            self.owner,
+            std::mem::take(&mut self.key),
+            self.png.take(),
+            self.done,
+        );
+        DispatchQueue::main().exec_async(move || {
+            if let Some(b) = crate::features::window::find(owner) {
+                b.favicons().store(key, png, done);
+            }
+        });
+    }
+}
+
 /// How many row icons `warm` fetches at once.
 const MAX_WARM_FETCHES: usize = 4;
 
@@ -34,6 +59,8 @@ pub struct Favicons {
     private: bool,
     /// Sites `warm` already tried this session, so a site with no icon isn't asked again.
     tried: RefCell<HashSet<String>>,
+    /// The window these icons belong to; fetched icons are stored back here.
+    owner: Cell<u64>,
 }
 
 impl Favicons {
@@ -45,7 +72,13 @@ impl Favicons {
             missing: RefCell::default(),
             private: false,
             tried: RefCell::default(),
+            owner: Cell::new(0),
         }
+    }
+
+    /// Names the window that owns this cache (set once, when the window opens).
+    pub fn set_owner(&self, window: u64) {
+        self.owner.set(window);
     }
 
     /// For a private window: nothing it visits is fetched or stored.
@@ -130,14 +163,16 @@ impl Favicons {
         }
         let links: Vec<IconLink> = serde_json::from_str(links_json).unwrap_or_default();
         let page = page.clone();
+        let delivery = Delivery {
+            owner: self.owner.get(),
+            key,
+            png: None,
+            done,
+        };
         std::thread::spawn(move || {
-            let png = favicons::fetch_icon(&page, &links, &|b| {
+            let mut delivery = delivery; // whole struct, so its Drop always runs
+            delivery.png = favicons::fetch_icon(&page, &links, &|b| {
                 onyx_engine_webkit::image::icon_png(b, favicons::PIXELS)
-            });
-            DispatchQueue::main().exec_async(move || {
-                if let Some(b) = crate::features::window::normal() {
-                    b.favicons().store(key, png, done);
-                }
             });
         });
     }

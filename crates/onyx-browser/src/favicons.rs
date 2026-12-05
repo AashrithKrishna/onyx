@@ -222,7 +222,11 @@ pub fn fetch(url: &Url) -> Result<Vec<u8>, String> {
 /// The `<link>` tags of an HTML head that name an icon (`rel` containing "icon", which covers
 /// `apple-touch-icon`) or a web app manifest, as (rel, href, sizes). Reads only the first 256 KB.
 pub fn links_in_html(html: &str) -> Vec<IconLink> {
-    let html = &html[..html.len().min(256 * 1024)];
+    let mut end = html.len().min(256 * 1024);
+    while !html.is_char_boundary(end) {
+        end -= 1;
+    }
+    let html = &html[..end];
     let lower = html.to_ascii_lowercase();
     let mut out = Vec::new();
     let mut at = 0;
@@ -356,6 +360,20 @@ pub fn fetch_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_in_html_cuts_on_a_char_boundary() {
+        // A 3-byte character straddles byte 262144: the cut must back up, not panic.
+        let link = r#"<link rel="icon" href="/a.png">"#;
+        let mut html = String::from(link);
+        html.push_str(&"x".repeat(256 * 1024 - link.len() - 1));
+        html.push('\u{FFFD}');
+        html.push_str(r#"<link rel="icon" href="/late.png">"#);
+        assert!(!html.is_char_boundary(256 * 1024));
+        let links = links_in_html(&html);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].href, "/a.png");
+    }
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()

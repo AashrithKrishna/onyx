@@ -405,6 +405,11 @@ impl Browser {
             toast,
         } = toasts::add_banners(mtm, &typography, &content);
 
+        let id = NEXT_ID.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        favicons.set_owner(id);
         let favicons = Rc::new(favicons);
         let sidebar = Sidebar::new(
             mtm,
@@ -532,10 +537,7 @@ impl Browser {
         }
 
         let this = Rc::new(Browser {
-            id: NEXT_ID.with(|n| {
-                n.set(n.get() + 1);
-                n.get()
-            }),
+            id,
             kind,
             sync,
             cx,
