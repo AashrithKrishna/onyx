@@ -349,6 +349,12 @@ fn app() -> Vec<Step> {
     ]
 }
 
+thread_local! {
+    /// The lit space button's label and every control of the bottom bar, before a switch.
+    static SPACE_BUTTONS: std::cell::RefCell<Option<(String, Vec<objc2::rc::Retained<objc2_app_kit::NSControl>>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 fn spaces() -> Vec<Step> {
     vec![
         step("spaces", "new space with separate logins", 200, || {
@@ -429,6 +435,84 @@ fn spaces() -> Vec<Step> {
             shot("space2");
             let n = rows().len();
             pass(format!("{n} rows in the sidebar for space 2"))
+        }),
+        step("spaces", "space buttons: note the lit one, switch", 100, || {
+            // The lit button's label ends ", current". Keep the button objects themselves, to
+            // see afterwards that they were reused (only the highlight moved).
+            let row = b().sidebar.bottom_row();
+            let buttons = ui::controls(&row);
+            let lit: Vec<_> = buttons.iter().filter(|(l, _)| l.ends_with(", current")).collect();
+            if lit.len() != 1 {
+                return fail(format!("{} lit space buttons before the switch", lit.len()));
+            }
+            SPACE_BUTTONS.with(|n| {
+                *n.borrow_mut() = Some((lit[0].0.clone(), buttons.iter().map(|(_, c)| c.clone()).collect()));
+            });
+            // Another space becomes current.
+            let other = ctl()
+                .borrow()
+                .tree()
+                .ordered_spaces()
+                .iter()
+                .map(|s| s.id)
+                .find(|&s| s != space());
+            match other {
+                Some(other) => {
+                    cmd(&format!("space:{other}"));
+                    pass(format!("lit: {}", lit[0].0))
+                }
+                None => fail("no other space to switch to"),
+            }
+        }),
+        step("spaces", "space buttons: highlight, tint and label moved", 700, || {
+            let Some((was_lit, before)) = SPACE_BUTTONS.with(|n| n.borrow_mut().take()) else {
+                return fail("no record of the buttons before the switch");
+            };
+            let row = b().sidebar.bottom_row();
+            let after = ui::controls(&row);
+            shot("space-buttons");
+            if let Some(png) = Some(with(|r| r.dir.join("space-buttons-bar.png"))) {
+                snap::view(&row, &png);
+            }
+            let lit_now: Vec<_> = after.iter().filter(|(l, _)| l.ends_with(", current")).collect();
+            if lit_now.len() != 1 {
+                return fail(format!("{} lit space buttons after the switch", lit_now.len()));
+            }
+            if lit_now[0].0 == was_lit {
+                return fail(format!("the lit label did not move: {was_lit}"));
+            }
+            // The space buttons are the same objects as before (reused, not rebuilt).
+            let kept = after.iter().all(|(_, c)| before.iter().any(|o| std::ptr::eq(&**o, &**c)));
+            // A button's chip is the box its button sits in: lit has a fill, the old one none.
+            let fill_alpha = |c: &objc2_app_kit::NSControl| -> Option<f64> {
+                // SAFETY: getters on the main thread.
+                let mut v = unsafe { c.superview() };
+                while let Some(view) = v {
+                    if let Some(bx) = view.downcast_ref::<objc2_app_kit::NSBox>() {
+                        return Some(bx.fillColor().alphaComponent());
+                    }
+                    v = unsafe { view.superview() };
+                }
+                None
+            };
+            let new_alpha = fill_alpha(&lit_now[0].1);
+            let old = after.iter().find(|(l, _)| l.starts_with(was_lit.split(',').next().unwrap_or("?")) && !l.ends_with(", current"));
+            let old_alpha = old.and_then(|(_, c)| fill_alpha(c));
+            let tint = |c: &objc2_app_kit::NSControl| -> Option<String> {
+                c.downcast_ref::<objc2_app_kit::NSButton>()
+                    .and_then(|b| b.contentTintColor())
+                    .map(|t| format!("{t:?}"))
+            };
+            let tints_differ = old.is_some_and(|(_, o)| tint(o) != tint(&lit_now[0].1));
+            let chip_ok = new_alpha.is_some_and(|a| a > 0.0) && old_alpha.is_some_and(|a| a == 0.0);
+            if !kept {
+                return fail("the space buttons were rebuilt, not reused");
+            }
+            expect(
+                chip_ok && tints_differ,
+                format!("lit moved {was_lit:?} -> {:?}; chip fill {old_alpha:?} -> {new_alpha:?}; tints differ", lit_now[0].0),
+                format!("chip alphas old {old_alpha:?} new {new_alpha:?}; tints differ: {tints_differ}"),
+            )
         }),
         step("spaces", "delete a space", 100, || {
             let sp = id("space3").unwrap();

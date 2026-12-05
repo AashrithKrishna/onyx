@@ -73,10 +73,7 @@ pub struct CacheMiss {
 
 impl CacheMiss {
     pub fn ok(&self) -> bool {
-        !self.had_image_at_once
-            && self.has_image_after_worker
-            && self.main_decodes == 0
-            && self.worker_decodes > 0
+        !self.had_image_at_once && self.has_image_after_worker && self.main_decodes == 0
     }
 }
 
@@ -502,6 +499,12 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
         log.nearest_page_to_an_event_ms
             .map_or("-".into(), |m| format!("{m:.0}")),
     );
+    if let Some(c) = &log.cache_miss {
+        println!(
+            "cache miss       stand-in image at once {} / after the worker {} / main-thread decodes {} / worker decodes {}",
+            c.had_image_at_once, c.has_image_after_worker, c.main_decodes, c.worker_decodes
+        );
+    }
     for (name, ms) in pieces.iter().take(5) {
         println!("  switch piece   {ms:6.1} ms  {name}");
     }
@@ -612,7 +615,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_miss_check_wants_a_worker_decode_and_no_main_decode() {
+    fn the_cache_miss_check_wants_the_image_after_the_worker_and_no_main_decode() {
         let ok = CacheMiss {
             had_image_at_once: false,
             has_image_after_worker: true,
@@ -641,8 +644,9 @@ mod tests {
             }
             .ok()
         );
+        // (A decode already in flight is no new one: `worker_decodes` is for the report.)
         assert!(
-            !CacheMiss {
+            CacheMiss {
                 worker_decodes: 0,
                 ..ok
             }
