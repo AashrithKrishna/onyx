@@ -13,7 +13,7 @@ use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSAppearanceCustomization,
     NSBackingStoreType, NSBezelStyle, NSBezierPath, NSBox, NSBoxType, NSButton, NSColor, NSControl,
-    NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation, NSPopUpButton, NSScrollView,
+    NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation, NSMenuItem, NSPopUpButton, NSScrollView,
     NSSearchField, NSSlider, NSStackView, NSStepper, NSTextAlignment, NSTextField,
     NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
@@ -1116,10 +1116,34 @@ pub(super) fn refresh_engine_popup() {
         .value_json("bar.search_engine")
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
-    let (titles, i) = present::choice_items(&choices("bar.search_engine", present::SEARCH_ENGINES), &current);
+    fill_popup(cx.mtm, &p, &choices("bar.search_engine", present::SEARCH_ENGINES), &current);
+}
+
+/// Fills `p` with `choices` and selects `current` (an unlisted value gets an extra "Other"
+/// item). Each item carries its value as its represented object and is added as an item of its
+/// own, so two choices with one title stay two items (`addItemWithTitle:` would merge them) and
+/// reading the popup never goes by title or position.
+fn fill_popup(mtm: MainThreadMarker, p: &NSPopUpButton, choices: &present::Choices, current: &str) {
     p.removeAllItems();
-    for t in &titles {
-        p.addItemWithTitle(&NSString::from_str(t));
+    let (titles, i) = present::choice_items(choices, current);
+    let menu = p.menu();
+    for (n, t) in titles.iter().enumerate() {
+        // SAFETY: public API on the main thread; a nil action is allowed, the title is a string.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(t),
+                None,
+                &NSString::new(),
+            )
+        };
+        if let Some((value, _)) = choices.get(n) {
+            // SAFETY: the item retains the NSString it is given.
+            unsafe { item.setRepresentedObject(Some(&NSString::from_str(value))) };
+        }
+        if let Some(menu) = &menu {
+            menu.addItem(&item);
+        }
     }
     p.selectItemAtIndex(i as isize);
 }
@@ -1277,11 +1301,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
                 NSRect::ZERO,
                 false,
             );
-            let (titles, i) = present::choice_items(&choices(key, items), v.as_str().unwrap_or(""));
-            for t in &titles {
-                p.addItemWithTitle(&NSString::from_str(t));
-            }
-            p.selectItemAtIndex(i as isize);
+            fill_popup(mtm, &p, &choices(key, items), v.as_str().unwrap_or(""));
             p.setFont(Some(&Typography.font(LABEL, false)));
             set_target(&p, &ui.target, key);
             p.setAccessibilityLabel(Some(&ax));
@@ -1462,13 +1482,16 @@ fn read(e: &Entry, sender: &NSControl) -> Read {
             Err(m) => Read::Bad(m),
         },
         Widget::Slider { .. } => Read::Value(model::number_value(&e.default, sender.doubleValue())),
-        Widget::Popup(items) => {
-            let i = sender
+        Widget::Popup(_) => {
+            // The extra "Other" item (an unlisted value) has no represented object: it writes
+            // nothing.
+            let v = sender
                 .downcast_ref::<NSPopUpButton>()
-                .and_then(|p| usize::try_from(p.indexOfSelectedItem()).ok());
-            // The extra "Other" item (an unlisted value) writes nothing.
-            match i.and_then(|i| choices(e.key, items).get(i).map(|c| c.0.clone())) {
-                Some(v) => Read::Value(Value::from(v)),
+                .and_then(|p| p.selectedItem())
+                .and_then(|i| i.representedObject())
+                .and_then(|o| o.downcast::<NSString>().ok());
+            match v {
+                Some(v) => Read::Value(Value::from(v.to_string())),
                 None => Read::Nothing,
             }
         }

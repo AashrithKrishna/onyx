@@ -147,7 +147,7 @@ impl UserEngine {
     }
 
     /// For each engine, what is wrong with it ("" if nothing): its own problem, or a keyword or
-    /// name an earlier engine already uses (compared without case).
+    /// name an earlier engine already uses, or a name a built-in engine has (compared without case).
     pub fn problems(list: &[UserEngine]) -> Vec<&'static str> {
         list.iter()
             .enumerate()
@@ -156,6 +156,10 @@ impl UserEngine {
                     return why;
                 }
                 let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+                // A popup titled with both names would be ambiguous, and so would the picker.
+                if SearchEngine::ALL.iter().any(|b| same(b.name(), &e.name)) {
+                    return "A built-in search engine already has this name.";
+                }
                 let earlier = &list[..i];
                 if earlier
                     .iter()
@@ -469,6 +473,29 @@ mod tests {
         assert_eq!(
             SearchEngine::from_id("startpage").unwrap().template(),
             "https://www.startpage.com/do/search?q={query}"
+        );
+    }
+
+    #[test]
+    fn a_custom_name_may_not_match_a_builtin_name() {
+        let mk = |name: &str, kw: &str| UserEngine {
+            id: String::new(),
+            name: name.into(),
+            keyword: kw.into(),
+            url: "https://e.test/?q=%s".into(),
+        };
+        let list = [mk("google", "g1"), mk(" BING ", "b1"), mk("Wiki", "w")];
+        assert_eq!(
+            UserEngine::problems(&list),
+            [
+                "A built-in search engine already has this name.",
+                "A built-in search engine already has this name.",
+                ""
+            ]
+        );
+        assert_eq!(
+            UserEngine::parse_list(&serde_json::to_value(&list).unwrap()).len(),
+            1
         );
     }
 
