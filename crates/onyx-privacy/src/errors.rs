@@ -87,7 +87,7 @@ pub fn copy(e: &LoadError) -> ErrorCopy {
         Kind::Other => (
             "Can't open this page",
             format!("Something went wrong loading {host}."),
-            "Try again.",
+            "If it keeps happening, check the address.",
         ),
     };
     ErrorCopy {

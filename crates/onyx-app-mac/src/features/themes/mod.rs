@@ -242,20 +242,11 @@ pub(crate) fn open_full_editor(cx: &AppContext) {
     advanced::show(cx, space);
 }
 
-/// Settings, Appearance: a way into the full theme editor.
+/// Settings, Appearance: a way into the full theme editor, as a card like the others.
 fn settings_body(cx: &AppContext) -> Retained<NSView> {
-    use objc2_app_kit::{NSButton, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation};
-    use objc2_app_kit::NSAccessibility;
+    use objc2_app_kit::NSButton;
     let mtm = cx.mtm;
     let target = STATE.with(|s| s.borrow().as_ref().map(|s| s.target.clone()));
-    let title = NSTextField::labelWithString(&NSString::from_str("Themes"), mtm);
-    let note = NSTextField::wrappingLabelWithString(
-        &NSString::from_str(
-            "Colours, text, rows, a background image, schedules and a theme file for each space.",
-        ),
-        mtm,
-    );
-    note.setTextColor(Some(&NSColor::secondaryLabelColor()));
     // SAFETY: `Target` implements `openThemeEditor:` and lives for the app's life.
     let button = unsafe {
         NSButton::buttonWithTitle_target_action(
@@ -265,15 +256,17 @@ fn settings_body(cx: &AppContext) -> Retained<NSView> {
             mtm,
         )
     };
-    button.setAccessibilityLabel(Some(&NSString::from_str("Open the theme editor")));
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(objc2_app_kit::NSLayoutAttribute::Leading);
-    stack.setSpacing(8.0);
-    for v in [&*title as &NSView, &*note, &*button] {
-        stack.addArrangedSubview(v);
-    }
-    Retained::into_super(stack)
+    objc2_app_kit::NSAccessibility::setAccessibilityLabel(
+        &*button,
+        Some(&NSString::from_str("Open the theme editor")),
+    );
+    let row = crate::features::settings_ui::window::simple_row(
+        mtm,
+        "Theme editor",
+        "Colours, text, rows, a background image, schedules and a theme file for each space.",
+        &[&button],
+    );
+    crate::features::settings_ui::window::titled_card(mtm, "Themes", &[row])
 }
 
 /// For checking the paint and the editor without sending input: `ONYX_DEBUG_THEME=<file>`

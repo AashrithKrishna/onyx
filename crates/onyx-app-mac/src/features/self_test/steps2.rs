@@ -1167,11 +1167,18 @@ pub fn windows() -> Vec<Step> {
                 format!("awake={awake} covered={covered}"),
             )
         }),
-        step("split view", "clicking the sleeping pane wakes it", 2500, || {
+        step("split view", "click the sleeping pane", 100, || {
             let Some(z2) = first_tab_with("t=SZ2") else {
                 return fail("SZ2 missing");
             };
-            cmd(&format!("select:{z2}"));
+            // What the stand-in's click runs.
+            crate::features::split_view::split::focus_tab(b().id, z2);
+            pass("focused SZ2")
+        }),
+        step("split view", "the clicked pane wakes", 2500, || {
+            let Some(z2) = first_tab_with("t=SZ2") else {
+                return fail("SZ2 missing");
+            };
             shot("split-woken");
             expect(
                 b().is_awake(z2),

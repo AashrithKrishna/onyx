@@ -523,7 +523,10 @@ fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
         return name;
     }
     match (item.display_title(), item.url()) {
-        ("", Some(url)) => url.to_string(),
+        // A tab that never got a title shows its site, not the whole address.
+        ("", Some(url)) => url
+            .host_str()
+            .map_or_else(|| url.to_string(), str::to_owned),
         ("", None) => "Untitled".to_string(),
         (t, _) => t.to_string(),
     }

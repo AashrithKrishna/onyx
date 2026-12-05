@@ -79,6 +79,14 @@ impl Browser {
         style_toast(&self.toast);
         self.toast.setStringValue(&NSString::from_str(text));
         self.toast.sizeToFit();
+        // A pill: room around the text, which a label centres in its frame.
+        let s = self.toast.frame().size;
+        self.toast
+            .setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        self.toast.setFrame(NSRect::new(
+            NSPoint::new(14.0, 14.0),
+            NSSize::new(s.width + 28.0, 30.0),
+        ));
         self.toast.setHidden(false);
         let when = DispatchTime::try_from(Duration::from_secs(6)).unwrap_or(DispatchTime::NOW);
         let me = self.id;
@@ -101,8 +109,12 @@ pub(crate) fn style_toast(toast: &NSTextField) {
     toast.setTextColor(Some(&l.ink.map_or_else(NSColor::labelColor, srgb)));
     toast.setWantsLayer(true);
     if let Some(layer) = toast.layer() {
-        layer.setCornerRadius(if l.custom_radius { l.radius } else { 0.0 });
-        layer.setMasksToBounds(l.custom_radius);
+        layer.setCornerRadius(if l.custom_radius {
+            l.radius.max(10.0)
+        } else {
+            10.0
+        });
+        layer.setMasksToBounds(true);
     }
 }
 

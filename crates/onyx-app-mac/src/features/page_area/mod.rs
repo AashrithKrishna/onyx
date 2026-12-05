@@ -177,6 +177,11 @@ impl Browser {
         if let Some(old) = old.filter(|o| view.is_none_or(|v| !std::ptr::eq(&**o, v))) {
             old.removeFromSuperview();
         }
+        // The first subview is the page's paper. A hosted split shows the theme between its
+        // panes, so the paper goes while one is hosted.
+        if let Some(paper) = self.content.subviews().iter().next() {
+            paper.setHidden(view.is_some());
+        }
         let Some(view) = view else {
             return;
         };
