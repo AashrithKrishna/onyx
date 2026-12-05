@@ -402,6 +402,21 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     let Some(it) = c.tree().item(id) else { return m };
     let private = c.is_private();
     let section = c.tree().section_of(id);
+    if !it.is_folder() {
+        item(mtm, &m, "Reload tab", &format!("reload-tab:{id}"));
+        item(mtm, &m, "Duplicate tab", &format!("duplicate:{id}"));
+        let muted = b
+            .pages
+            .borrow()
+            .get(id)
+            .and_then(|p| onyx_engine_webkit::private::is_audio_muted(p.web_view()));
+        // A sleeping tab makes no sound, so there is nothing to mute.
+        if let Some(muted) = muted {
+            let title = if muted { "Unmute tab" } else { "Mute tab" };
+            item(mtm, &m, title, &format!("mute:{id}"));
+        }
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+    }
     if it.is_folder() {
         item(mtm, &m, "New subfolder", &format!("new-folder:{id}"));
         item(mtm, &m, "Unpack folder", &format!("unpack:{id}"));
@@ -456,6 +471,10 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !private {
         move_to_space(mtm, &c, &m, id);
     }
+    let in_list = !it.is_folder() && matches!(section, Some(Parent::Tabs { .. }));
+    if in_list && !private {
+        item(mtm, &m, "Move to new window", &format!("new-window:{id}"));
+    }
     // Items other features add (live folders' "Refresh").
     if let Some(cx) = crate::context::context() {
         for f in crate::features::FEATURES {
@@ -463,6 +482,14 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         }
     }
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    if !it.is_folder() {
+        if !c.other_tabs(id).is_empty() {
+            item(mtm, &m, "Close other tabs", &format!("close-others:{id}"));
+        }
+        if !c.tabs_below(id).is_empty() {
+            item(mtm, &m, "Close tabs below", &format!("close-below:{id}"));
+        }
+    }
     item(mtm, &m, "Close", &format!("close:{id}"));
     m
 }
@@ -650,6 +677,36 @@ pub fn run(cmd: &str) {
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
+        ("reload-tab", Some(id)) => {
+            use onyx_engine::PageView;
+            let page = b.pages.borrow().get(id);
+            match page {
+                Some(page) => page.reload(),
+                // A sleeping tab loads when it is shown.
+                None => report("select the tab", ctl.borrow_mut().select(id)),
+            }
+        }
+        ("duplicate", Some(id)) => report("duplicate the tab", ctl.borrow_mut().duplicate(id).map(|_| ())),
+        ("mute", Some(id)) => {
+            let page = b.pages.borrow().get(id);
+            if let Some(page) = page {
+                let view = page.web_view();
+                let muted = onyx_engine_webkit::private::is_audio_muted(view).unwrap_or(false);
+                onyx_engine_webkit::private::set_audio_muted(view, !muted);
+            }
+        }
+        ("close-others", Some(id)) => {
+            let ids = ctl.borrow().other_tabs(id);
+            if ctl.borrow().selected() != Some(id) {
+                report("select the tab", ctl.borrow_mut().select(id));
+            }
+            close_all(ctl, ids);
+        }
+        ("close-below", Some(id)) => {
+            let ids = ctl.borrow().tabs_below(id);
+            close_all(ctl, ids);
+        }
+        ("new-window", Some(id)) => move_to_new_window(&b, id),
         ("sleep", Some(id)) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
@@ -663,6 +720,41 @@ pub fn run(cmd: &str) {
         }
         _ => eprintln!("onyx: unknown sidebar command {cmd}"),
     }
+}
+
+/// Closes each tab (they go to the archive, so Reopen closed tab brings them back).
+fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
+    for id in ids {
+        report("close it", ctl.borrow_mut().close(id));
+    }
+}
+
+/// "Move to new window": the tab, with its live page, leaves this window for a new one with its
+/// own tab list (an unsynced window). The tab is closed here, so it can be reopened.
+fn move_to_new_window(src: &Rc<Browser>, id: Uuid) {
+    let (url, title) = {
+        let c = src.controller.borrow();
+        let item = c.tree().item(id);
+        let open = c.device().open_pages.get(&id);
+        let url = open.map(|p| p.url.clone()).or_else(|| item.and_then(|i| i.url().cloned()));
+        let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
+        (url, title.unwrap_or_default())
+    };
+    let Some(url) = src.page_url(id).or(url) else { return };
+    let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
+        return src.toast("Couldn't open a new window.");
+    };
+    let page = src.release_page(id);
+    let tab = {
+        let mut c = dst.controller.borrow_mut();
+        c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
+    };
+    match (tab, page) {
+        (Some(tab), Some(page)) => dst.adopt_moved_page(tab, page, url),
+        _ => {}
+    }
+    report("close the moved tab", src.controller.borrow_mut().close(id));
+    dst.window.makeKeyAndOrderFront(None);
 }
 
 fn pop_up(menu: &NSMenu, view: &NSView) {
