@@ -43,3 +43,20 @@ pub fn windows() -> Vec<Retained<NSWindow>> {
 pub fn window_titled(title: &str) -> Option<Retained<NSWindow>> {
     windows().into_iter().find(|w| w.title().to_string() == title)
 }
+
+/// Mutes every web view in every window (the welcome tour's page included).
+pub fn mute_all_web_views() {
+    fn walk(v: &NSView) {
+        if let Some(w) = v.downcast_ref::<objc2_web_kit::WKWebView>() {
+            onyx_engine_webkit::private::set_audio_muted(w, true);
+        }
+        for sub in v.subviews().iter() {
+            walk(&sub);
+        }
+    }
+    for w in windows() {
+        if let Some(v) = w.contentView() {
+            walk(&v);
+        }
+    }
+}

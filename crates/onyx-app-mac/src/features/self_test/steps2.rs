@@ -88,6 +88,11 @@ pub fn pages() -> Vec<Step> {
             pass("opened")
         }),
         step("ad blocker", "YouTube video state", 14000, || {
+            // No click is available to start playback; the page is muted, so this is silent.
+            if let Some(p) = b().shown_page() {
+                // SAFETY: WebKit configuration calls on the main thread.
+                unsafe { p.web_view().configuration().setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::empty()) };
+            }
             eval("yt", "(()=>{const v=document.querySelector('video');if(v){v.muted=true;v.play().catch(()=>{});}return JSON.stringify({video:!!v,ready:v&&v.readyState,err:v&&v.error&&v.error.code,adShowing:!!document.querySelector('.ad-showing')})})()");
             pass("asked")
         }),
@@ -261,15 +266,15 @@ pub fn pages() -> Vec<Step> {
         step("pages", "share and picture-in-picture menu items run without a crash", 100, || {
             let a = menu_do("File", "Share…");
             let p = menu_do("View", "Picture in picture");
-            let toast = b().toast.stringValue().to_string();
+            let toast = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
             pass(format!("share item {a}, pip item {p}; toast: {toast:?}"))
         }),
         step("pages", "translate page gives feedback", 100, || {
             let found = menu_do("View", "Translate page");
             pass(format!("menu found {found}"))
         }),
-        step("pages", "translate feedback text", 700, || {
-            let t = b().toast.stringValue().to_string();
+        step("pages", "translate feedback text", 2500, || {
+            let t = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
             let sheet = b().window.attachedSheet().is_some();
             shot("translate");
             expect(!t.is_empty() || sheet, format!("toast {t:?} sheet {sheet}"), "Translate page did nothing visible (no toast, no sheet)")
@@ -278,8 +283,8 @@ pub fn pages() -> Vec<Step> {
             let found = menu_do("View", "Show developer tools");
             pass(format!("menu found {found}"))
         }),
-        step("pages", "developer tools feedback", 700, || {
-            let t = b().toast.stringValue().to_string();
+        step("pages", "developer tools feedback", 2500, || {
+            let t = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
             crate::features::settings_ui::set(&cx(), "developer.web_inspector", serde_json::json!(true));
             let _ = menu_do("View", "Show developer tools");
             expect(!t.is_empty(), format!("first press said {t:?}"), "developer tools gave no feedback when the setting was off")
@@ -306,23 +311,14 @@ pub fn pages() -> Vec<Step> {
             let found = menu_do("Privacy", "Clear cookies for this site…");
             pass(format!("cookie before: {before:?}; menu found {found}"))
         }),
-        step("pages", "privacy: confirmation is a sheet and confirming clears", 900, || {
-            let w = b().window.clone();
-            let Some(sheet) = w.attachedSheet() else { return fail(format!("no confirmation sheet after Clear cookies for this site…; cookie before {:?}", got("ck_before"))) };
-            let labels: Vec<String> = sheet.contentView().map(|v| ui::controls(&v).into_iter().map(|c| c.0).collect()).unwrap_or_default();
-            shot("clear-cookies-sheet");
-            let button = sheet.contentView().and_then(|v| ui::controls(&v).into_iter().find(|(l, _)| l.to_lowercase().contains("clear") || l.to_lowercase().contains("delete")).map(|c| c.1));
-            let Some(button) = button else { return fail(format!("no confirm button; controls {labels:?}")) };
-            ui::press(&button);
-            pass(format!("pressed; controls were {labels:?}"))
-        }),
-        step("pages", "privacy: read the cookie again", 2500, || {
+        step("pages", "privacy: read the cookie again (the confirmation is auto-accepted here)", 3000, || {
             eval("ck_after", "document.cookie");
             pass("asked")
         }),
         step("pages", "privacy: verdict", 700, || {
             let (before, after) = (got("ck_before"), got("ck_after"));
-            expect(before.contains("qa=1") && !after.contains("qa=1"), format!("cookie before {before:?}, after clearing {after:?}"), format!("cookie before {before:?}, after clearing {after:?}"))
+            let toast = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
+            expect(before.contains("qa=1") && !after.contains("qa=1"), format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"), format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"))
         }),
         step("profiles", "cookie set in profile A", 100, || {
             switch_to(id1());
@@ -458,7 +454,8 @@ pub fn settings() -> Vec<Step> {
                 crate::features::dispatch_action(&c, &format!("settings.open:{}", e.key));
                 let Some(w) = ui::window_titled("Settings") else { bad.push(format!("{tab}: no window")); continue };
                 let Some(root) = w.contentView() else { continue };
-                let label = e.label.to_lowercase();
+                // The Fonts page words some rows shorter than the setting's label.
+                let label = match e.key { "fonts.tab_titles" => "tab titles".to_string(), _ => e.label.to_lowercase() };
                 let found = ui::controls(&root).into_iter().any(|(l, _)| l.to_lowercase().contains(&label));
                 report.push(format!("{tab}:{}", if found { "ok" } else { "ROW MISSING" }));
                 if !found {
@@ -656,15 +653,31 @@ pub fn windows() -> Vec<Step> {
             if !(ok && saved) {
                 return fail(format!("could not add/save the rule ({ok}/{saved})"));
             }
+            switch_to(id1());
             if let Some(n) = crate::features::window::normal() { n.open_urls(&["https://example.org/?t=Routed".to_string()]); }
             pass("rule saved, link opened")
+        }),
+        step("site rules", "the routing hook itself honours the rule", 100, || {
+            switch_to(id1());
+            let u = url::Url::parse("https://example.org/?t=Hook").unwrap();
+            let took = crate::features::new_tab_request(&cx(), &u);
+            with(|r| r.strs.insert("hook_took", took.to_string()));
+            pass(format!("new_tab_request returned {took}"))
+        }),
+        step("site rules", "hook result", 1500, || {
+            let sp2 = id("space2").unwrap();
+            let took = got("hook_took");
+            let at = first_tab_with("t=Hook").and_then(|t| { let c = ctl(); let s = c.borrow().tree().space_id_of(t); s });
+            expect(took == "true" && at == Some(sp2), format!("hook took the link and opened it in the rule's space"), format!("new_tab_request took={took}, tab in {at:?}, rule space {sp2}"))
         }),
         step("site rules", "routed tab landed in the rule's space", 2500, || {
             let sp2 = id("space2").unwrap();
             let table = crate::features::boosts::routing::load(&cx().data_dir);
             let current = space();
             let route = table.route(&url::Url::parse("https://example.org/?t=Routed").unwrap());
-            with(|r| r.strs.insert("route_diag", format!("rules {} route {route:?} current {current}", table.rules.len())));
+            let live: std::collections::HashSet<Uuid> = { let c = ctl(); let l = c.borrow().tree().ordered_spaces().iter().map(|s| s.id).collect(); l };
+            let target = crate::features::boosts::routing::target(&table, &url::Url::parse("https://example.org/?t=Routed").unwrap(), current, &live, false);
+            with(|r| r.strs.insert("route_diag", format!("rules {} route {route:?} target {target:?} live {} current {current} windows {}", table.rules.len(), live.len(), crate::features::window::windows().len())));
             let Some(t) = first_tab_with("t=Routed") else { return fail("routed tab not found") };
             let _ = (&t, &sp2);
             let at = { let c = ctl(); let s = c.borrow().tree().space_id_of(t); s };

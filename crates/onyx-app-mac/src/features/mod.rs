@@ -238,6 +238,7 @@ features! {
     about,
     ax_smoke,
     self_test,
+    layout,
 }
 
 /// Whether a feature opened `url` itself (see [`Feature::on_new_tab_request`]).

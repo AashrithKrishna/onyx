@@ -139,10 +139,10 @@ pub fn all() -> Vec<Step> {
     use super::steps2 as x;
     let mut v = Vec::new();
     v.extend(app());
+    v.extend(themes());
     v.extend(spaces());
     v.extend(tabs());
     v.extend(x::pages());
-    v.extend(themes());
     v.extend(x::settings());
     v.extend(x::windows());
     v.extend(x::library_bar());
@@ -212,10 +212,16 @@ fn app() -> Vec<Step> {
             with(|r| r.t0 = Some(std::time::Instant::now()));
             pass("opened")
         }),
-        step("first page", "first page latency", 3000, || {
-            let ms = with(|r| r.t0.map(|t| t.elapsed().as_millis())).unwrap_or(0);
-            let seen = !hits_for("/b?loaded=First").is_empty();
-            expect(seen, format!("first page reported in under {ms} ms"), format!("after {ms} ms the first page on a fresh profile had not loaded (ad-block lists still compiling?)"))
+        step("first page", "first page latency", 9000, || {
+            let t0 = with(|r| r.t0);
+            let at = hits_for("/b?loaded=First").first().and_then(|h| h.at);
+            match (t0, at) {
+                (Some(t0), Some(at)) => {
+                    let ms = at.duration_since(t0).as_millis();
+                    expect(ms < 2000, format!("first page on a fresh profile reached the server after {ms} ms"), format!("the first page on a fresh profile took {ms} ms to load (it waits for the ad-block lists to compile)"))
+                }
+                _ => fail("the first page on a fresh profile had not loaded after 9 s"),
+            }
         }),
         step("welcome tour", "teal theme chosen then finish: space is teal, no grain, tour gone", 300, || {
             crate::features::import_tour::welcome::receive(r#"{"type":"setTheme","theme":"teal"}"#);
@@ -574,7 +580,7 @@ fn themes() -> Vec<Step> {
             let after = e.theme.borrow().clone();
             let moved = before_theme != after;
             let _ = ok;
-            expect(ok && moved, format!("wheel drove the theme: dots {} -> {}", before_theme.dots.len(), after.dots.len()), format!("wheel delivered={ok}, theme changed={moved}"))
+            expect(ok && moved, format!("wheel drove the theme: dots {} -> {} ({:?})", before_theme.dots.len(), after.dots.len(), after.harmony), format!("wheel delivered={ok}, theme changed={moved}"))
         }),
         step("themes", "sidebar backdrop follows the wheel (still editing)", 400, || {
             let now = format!("{:?}", b().backdrop.resolved());
@@ -589,7 +595,7 @@ fn themes() -> Vec<Step> {
             let n1 = e.theme.borrow().dots.len();
             if let Some(c) = ui::find(&root, "Remove colour") { ui::press(&c); }
             let n2 = e.theme.borrow().dots.len();
-            expect(n1 == n0 + 1 && n2 == n1 - 1, format!("dots {n0} -> {n1} -> {n2}"), format!("dots {n0} -> {n1} -> {n2}"))
+            expect(n1 == n0 + 1 && n2 == n1 - 1, format!("dots {n0} -> {n1} -> {n2}"), format!("dots {n0} -> {n1} -> {n2}; harmony {:?}, editor open {}; theme {:?}", e.theme.borrow().harmony, crate::features::themes::editor::current().is_some(), e.theme.borrow()))
         }),
         step("themes", "controls found in the editor", 100, || {
             let Some(root) = crate::features::themes::editor::content_view() else { return fail("no editor view") };

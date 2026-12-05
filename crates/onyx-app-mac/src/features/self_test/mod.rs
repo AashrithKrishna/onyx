@@ -5,6 +5,7 @@
 //! synthesised or posted to the system, so it runs the same with the window off the visible
 //! Space and cannot reach any other app. It refuses to run unless `ONYX_DATA_DIR` is set.
 
+mod hide;
 mod server;
 mod snap;
 mod steps;
@@ -30,6 +31,8 @@ pub fn instant() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| std::env::args().any(|a| a == "--self-test"))
 }
+
+pub use hide::install as hide_windows;
 
 pub struct SelfTest;
 
@@ -174,6 +177,7 @@ fn next() {
     };
     let when = DispatchTime::try_from(Duration::from_millis(wait)).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, || {
+        ui::mute_all_web_views();
         let Some(step) = with(|r| r.queue.pop_front()) else { return };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (step.run)()))
             .unwrap_or_else(|_| fail(format!("the check panicked: {}", PANIC.with(|p| p.borrow().clone()))));
@@ -192,6 +196,9 @@ fn next() {
 }
 
 fn finish() {
+    if let Some(secs) = std::env::var("ONYX_SELFTEST_HOLD_SECS").ok().and_then(|s| s.parse::<u64>().ok()) {
+        std::thread::sleep(Duration::from_secs(secs));
+    }
     let (out, json) = with(|r| (r.out.clone(), serde_json::to_string_pretty(&r.results).unwrap_or_default()));
     if let Err(e) = std::fs::write(&out, json) {
         eprintln!("onyx: couldn't write the self-test report: {e}");
@@ -220,7 +227,13 @@ fn start(out: PathBuf) {
         std::process::exit(1);
     };
     let dir = out.parent().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-    let queue: VecDeque<Step> = steps::all().into();
+    let mut all = steps::all();
+    // `ONYX_SELFTEST_ONLY=themes,spaces` runs just those features (to chase one failure).
+    if let Ok(only) = std::env::var("ONYX_SELFTEST_ONLY") {
+        let keep: Vec<&str> = only.split(',').collect();
+        all.retain(|s| keep.contains(&s.feature));
+    }
+    let queue: VecDeque<Step> = all.into();
     RUN.with(|r| {
         *r.borrow_mut() = Some(Run { out, dir, port, hits, queue, results: Vec::new(), ids: HashMap::new(), strs: HashMap::new(), shot: None, t0: None });
     });
@@ -228,6 +241,20 @@ fn start(out: PathBuf) {
 }
 
 impl Feature for SelfTest {
+    fn configure_page(&self, _b: &crate::features::window::Browser, _tab: Uuid, config: &objc2_web_kit::WKWebViewConfiguration) {
+        if instant() {
+            // Nothing may start sound without a click; the test has no click to give.
+            // SAFETY: a configuration setter, before the web view exists.
+            unsafe { config.setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::All) };
+        }
+    }
+
+    fn page_created(&self, _cx: &AppContext, _tab: Uuid, page: &onyx_engine_webkit::WebKitPage) {
+        if instant() {
+            onyx_engine_webkit::private::set_audio_muted(page.web_view(), true);
+        }
+    }
+
     fn install(&self, _cx: &AppContext) {
         // Every window runs `install`; only the first starts the run.
         static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
