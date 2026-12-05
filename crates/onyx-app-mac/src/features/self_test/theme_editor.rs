@@ -245,6 +245,8 @@ pub fn steps() -> Vec<Step> {
                 let t = theme();
                 let tint = onyx_browser::tint::tint_for_theme(&t);
                 let bar = (tint.g1.0, tint.g1.1, tint.g1.2) == (13, 51, 77);
+                // Later checks read toast text; this one must not leave its own behind.
+                b().toast.setHidden(true);
                 check(tinted && toast && bar, "tint, opacity, toast and command bar tint follow", format!("tinted={tinted} toast={toast} bar={bar} {:?}", (tint.g1)))
             })
         }),
