@@ -358,7 +358,10 @@ fn http_sheet(window_id: u64, tab: Uuid, url: &Url, title: &str, detail: &str, b
             page.load(&url);
         }
     });
-    alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+    alert.beginSheetModalForWindow_completionHandler(
+        &crate::features::window::sheet::window_for(&b.window),
+        Some(&handler),
+    );
 }
 
 /// "This page isn't encrypted. Continue?" (the Warn setting, for a host without an https twin).
@@ -644,10 +647,20 @@ impl Feature for Privacy {
         match event {
             PageEvent::LoadFailed { url, reason } => {
                 // An https try that failed: the page shows why, and a sheet offers plain http.
-                if let (Some(failed), Some(b)) = (url, browser_for(cx))
-                    && let Some(http) = protections::failed_upgrade(&https(), failed)
-                {
-                    fallback_sheet(b.id, tab, &http);
+                // Only a TLS failure or a refused secure port offers plain http; offline, DNS and
+                // timeout errors just show the error page.
+                let tls = page_of(cx, tab)
+                    .and_then(|p| p.last_load_error())
+                    .is_some_and(|(domain, code)| protections::offers_http(&domain, code));
+                if let (Some(failed), Some(b)) = (url, browser_for(cx)) {
+                    if tls {
+                        if let Some(http) = protections::failed_upgrade(&https(), failed) {
+                            fallback_sheet(b.id, tab, &http);
+                        }
+                    } else if let Some(host) = failed.host_str() {
+                        // Not the site's doing: it stays upgradable and is not marked failed.
+                        https().borrow_mut().upgrade_ok(host);
+                    }
                 }
                 show_failure(cx, tab, url.clone(), reason);
             }
