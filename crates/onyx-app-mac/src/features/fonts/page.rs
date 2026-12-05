@@ -5,7 +5,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSLayoutAttribute, NSMenuItem, NSPopUpButton, NSStackView, NSTextField,
+    NSAccessibility, NSLayoutAttribute, NSMenuItem, NSPopUpButton, NSStackView, NSTextField,
     NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSRect, NSString};
@@ -165,22 +165,16 @@ fn fill(popup: &NSPopUpButton, entries: &[MenuEntry], current: &str, mtm: MainTh
     }
 }
 
-fn label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
-    let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&Typography.font(13.0, false)));
-    l
-}
-
-/// The page body, contributed to the Fonts tab.
+/// The page body, contributed to the Fonts tab: a card of font choices and a preview card
+/// (side by side on a wide window).
 pub fn body(cx: &AppContext) -> Retained<NSView> {
+    use crate::features::settings_ui::style::ink;
+    use crate::features::settings_ui::window as sw;
     let mtm = cx.mtm;
     let unsupported = onyx_engine_webkit::fonts::unsupported(mtm);
     let bundled = bundled_available();
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(NSLayoutAttribute::Leading);
-    stack.setSpacing(8.0);
     let mut popups = Vec::new();
+    let mut rows = Vec::new();
     for (key, title, selector, inherit) in PICKERS {
         let current = cx
             .settings
@@ -193,25 +187,16 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
         fill(&popup, &font_menu(&[], &bundled, inherit), &current, mtm);
         popup.setIdentifier(Some(&NSString::from_str(key)));
         popup.setAccessibilityLabel(Some(&NSString::from_str(&format!("{title} font"))));
+        popup.widthAnchor().constraintEqualToConstant(210.0).setActive(true);
         let t = target(mtm);
         // SAFETY: `Target` implements `pick:` and lives for the whole session.
         unsafe {
             popup.setTarget(Some(&*t as &AnyObject));
             popup.setAction(Some(sel!(pick:)));
         }
-        let row = NSStackView::new(mtm);
-        row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        let name = label(mtm, title);
-        name.widthAnchor().constraintEqualToConstant(160.0).setActive(true);
-        row.addArrangedSubview(&name);
-        row.addArrangedSubview(&popup);
-        if selector.is_some_and(|s| unsupported.contains(&s)) {
-            popup.setEnabled(false);
-            let note = label(mtm, UNSUPPORTED);
-            note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-            row.addArrangedSubview(&note);
-        }
-        stack.addArrangedSubview(&row);
+        let no = selector.is_some_and(|s| unsupported.contains(&s));
+        popup.setEnabled(!no);
+        rows.push(sw::simple_row(mtm, title, if no { UNSUPPORTED } else { "" }, &[&popup]));
         popups.push((popup, current, inherit));
     }
     // The long installed list arrives from a background thread.
@@ -222,17 +207,41 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
             fill(popup, &font_menu(&installed, &bundled, *inherit), current, mtm);
         }
     }));
+    let choices = sw::titled_card(mtm, "Typefaces", &rows);
 
-    stack.addArrangedSubview(&label(mtm, "Preview"));
+    let mut preview = Vec::new();
     for role in [Role::Ui, Role::TabTitle, Role::UrlBar, Role::Heading] {
-        let p = NSTextField::labelWithString(&NSString::from_str(PREVIEW), mtm);
+        let p = NSTextField::wrappingLabelWithString(&NSString::from_str(PREVIEW), mtm);
         Typography.set_role_font(&p, role, 13.0, false);
-        stack.addArrangedSubview(&p);
+        p.setTextColor(Some(&ink(0.95)));
+        p.setAccessibilityLabel(Some(&NSString::from_str(&format!("Preview, {}", role_name(role)))));
+        preview.push(sw::wide_row(mtm, &p, 10.0, 10.0));
     }
-    let foot = label(mtm, "Websites that set their own fonts keep them.");
-    foot.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    stack.addArrangedSubview(&foot);
+    let foot = sw::secondary(mtm, "Websites that set their own fonts keep them.", 11.0);
+    preview.push(sw::wide_row(mtm, &foot, 10.0, 10.0));
+    let preview = sw::titled_card(mtm, "Preview", &preview);
+
+    if sw::columns() == 2 {
+        return sw::pair_view(mtm, &choices, &preview);
+    }
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(NSLayoutAttribute::Leading);
+    stack.setSpacing(20.0);
+    for v in [&choices, &preview] {
+        stack.addArrangedSubview(v);
+        v.widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
+    }
     Retained::into_super(stack)
+}
+
+fn role_name(role: Role) -> &'static str {
+    match role {
+        Role::Ui => "interface",
+        Role::TabTitle => "tab titles",
+        Role::UrlBar => "address bar",
+        _ => "headings",
+    }
 }
 
 #[cfg(test)]

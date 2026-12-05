@@ -11,7 +11,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSButton, NSControlTextEditingDelegate, NSPopUpButton, NSScrollView,
-    NSSearchField, NSStackView, NSTableColumn, NSTableView, NSTableViewDataSource,
+    NSSearchField, NSStackView, NSTableColumn, NSTableRowView, NSTableView, NSTableViewDataSource,
     NSTableViewDelegate, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSInteger, NSNotification, NSRect, NSString};
@@ -188,6 +188,11 @@ define_class!(
 
     // SAFETY: the signature matches NSTableViewDelegate.
     unsafe impl NSTableViewDelegate for SiteData {
+        #[unsafe(method_id(tableView:rowViewForRow:))]
+        fn row_view(&self, _t: &NSTableView, _row: NSInteger) -> Option<Retained<NSTableRowView>> {
+            Some(Retained::into_super(crate::features::settings_ui::style::RowView::new(self.mtm())))
+        }
+
         #[unsafe(method(tableViewSelectionDidChange:))]
         fn selection_changed(&self, _n: &NSNotification) {
             self.show_detail();
@@ -319,12 +324,11 @@ impl SiteData {
     }
 }
 
-fn label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
-    NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm)
-}
-
-/// The body for one Settings tab: heading, controls, table, detail, delete button.
+/// The body for one Settings tab: a card with the search and sort controls, the table, the
+/// selected site's details and the delete button.
 pub fn body(mtm: MainThreadMarker, mode: Mode) -> Retained<NSView> {
+    use crate::features::settings_ui::style;
+    use crate::features::settings_ui::window as sw;
     let this = SiteData::alloc(mtm).set_ivars(Ivars { mode: Some(mode), ..Ivars::default() });
     // SAFETY: NSObject's designated initialiser.
     let this: Retained<SiteData> = unsafe { msg_send![super(this), init] };
@@ -334,6 +338,7 @@ pub fn body(mtm: MainThreadMarker, mode: Mode) -> Retained<NSView> {
     let noun = mode.label().to_lowercase();
     search.setPlaceholderString(Some(&NSString::from_str(&format!("Search {noun}"))));
     search.setAccessibilityLabel(Some(&NSString::from_str(&format!("Search sites with {noun}"))));
+    style::style_field(&search);
     let sort = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, false);
     for t in ["Sort by name", "Sort by size", "Sort by cookies"] {
         sort.addItemWithTitle(&NSString::from_str(t));
@@ -358,7 +363,8 @@ pub fn body(mtm: MainThreadMarker, mode: Mode) -> Retained<NSView> {
     }
 
     let table = NSTableView::new(mtm);
-    for (id, title, width) in [("site", "Site", 260.0), ("count", if mode == Mode::Cookies { "Cookies" } else { "Kinds of data" }, 110.0), ("size", "Size", 120.0)] {
+    let middle = if mode == Mode::Cookies { "Cookies" } else { "Kinds of data" };
+    for (id, title, width) in [("site", "Site", 260.0), ("count", middle, 120.0), ("size", "Size", 130.0)] {
         let col = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm), &NSString::from_str(id));
         col.setWidth(width);
         col.headerCell().setStringValue(&NSString::from_str(title));
@@ -374,38 +380,51 @@ pub fn body(mtm: MainThreadMarker, mode: Mode) -> Retained<NSView> {
     let scroll = NSScrollView::new(mtm);
     scroll.setHasVerticalScroller(true);
     scroll.setDocumentView(Some(&table));
-    scroll.heightAnchor().constraintEqualToConstant(220.0).setActive(true);
+    style::style_table(&table, &scroll);
+    scroll.heightAnchor().constraintEqualToConstant(224.0).setActive(true);
 
-    let detail = label(mtm, "");
+    // Column titles above the table, lined up with its columns (the table has no header of its
+    // own: the system's is grey).
+    let head = NSStackView::new(mtm);
+    head.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+    head.setSpacing(0.0);
+    head.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 8.0, left: 12.0, bottom: 6.0, right: 0.0 });
+    for (i, (title, width)) in [("Site", 0.0), (middle, 120.0), ("Size", 130.0)].into_iter().enumerate() {
+        let l = sw::secondary(mtm, title, 11.0);
+        l.setAccessibilityElement(false);
+        if i > 0 {
+            l.setAlignment(objc2_app_kit::NSTextAlignment::Right);
+            l.widthAnchor().constraintEqualToConstant(width).setActive(true);
+        }
+        head.addArrangedSubview(&l);
+    }
+
+    let detail = sw::secondary(mtm, "", 11.0);
     detail.setAccessibilityLabel(Some(&NSString::from_str("Details for the selected site")));
-    let status = label(mtm, "Loading…");
+    let status = sw::secondary(mtm, "Loading…", 11.0);
     status.setAccessibilityLabel(Some(&NSString::from_str("Total")));
 
-    let row = |views: &[&NSView]| {
-        let s = NSStackView::new(mtm);
-        s.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        s.setSpacing(8.0);
-        for v in views {
-            s.addArrangedSubview(v);
-        }
-        s
-    };
-    let heading = label(mtm, mode.label());
-    let controls = row(&[&search, &sort]);
-    let actions = row(&[&delete, &refresh, &status]);
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setSpacing(8.0);
-    for v in [&*heading as &NSView, &controls, &scroll, &detail, &actions] {
-        stack.addArrangedSubview(v);
+    let controls = sw::simple_row(mtm, "Find a site", "", &[&search, &sort]);
+    search.widthAnchor().constraintEqualToConstant(240.0).setActive(true);
+    let table_row = NSStackView::new(mtm);
+    table_row.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    table_row.setAlignment(objc2_app_kit::NSLayoutAttribute::Leading);
+    table_row.setSpacing(0.0);
+    table_row.addArrangedSubview(&head);
+    table_row.addArrangedSubview(&scroll);
+    for v in [&*head as &NSView, &scroll] {
+        v.widthAnchor().constraintEqualToAnchor(&table_row.widthAnchor()).setActive(true);
     }
+    let detail_row = sw::wide_row(mtm, &detail, 8.0, 8.0);
+    let actions = sw::simple_row(mtm, "", "", &[&status, &refresh, &delete]);
+    let rows = vec![controls, Retained::into_super(table_row), detail_row, actions];
     *this.ivars().controls.borrow_mut() = Some(Controls { search, sort, table: table.clone(), detail, status });
     // The stack holds the widget's only strong reference to its data source, through the table
     // delegate pointers being weak: keep `this` alive with the view.
     let keep: Rc<Retained<SiteData>> = Rc::new(this.clone());
     KEEP.with(|k| k.borrow_mut().push(keep));
     this.load();
-    Retained::into_super(stack)
+    sw::titled_card(mtm, mode.label(), &rows)
 }
 
 thread_local! {

@@ -375,7 +375,11 @@ fn silent_run() -> bool {
 pub(crate) fn silence_config(config: &WKWebViewConfiguration) {
     if silent_run() {
         // SAFETY: a setter on the main thread.
-        unsafe { config.setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::All) };
+        unsafe {
+            config.setMediaTypesRequiringUserActionForPlayback(
+                objc2_web_kit::WKAudiovisualMediaTypes::All,
+            )
+        };
     }
 }
 

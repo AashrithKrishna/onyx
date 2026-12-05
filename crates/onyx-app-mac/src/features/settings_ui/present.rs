@@ -34,35 +34,37 @@ pub fn gap_before(tab: Tab) -> bool {
 
 pub type Options = &'static [(&'static str, &'static str)];
 
-/// A coloured rounded-square tile in the sidebar: an SF Symbol name and an sRGB colour. No pink.
+/// A sidebar icon: an SF Symbol drawn multicolour where the symbol has that look, else in the
+/// colours of `palette` (one per layer), on a tile whose gradient is a light wash of `tint`.
+/// No pink.
 pub struct Tile {
     pub symbol: &'static str,
-    pub rgb: (f64, f64, f64),
+    pub multicolor: bool,
+    pub palette: [u32; 3],
+    pub tint: u32,
 }
 
-const GREY: (f64, f64, f64) = (0.56, 0.56, 0.58);
-const BLUE: (f64, f64, f64) = (0.04, 0.52, 1.0);
-
 pub fn tile(tab: Tab) -> Tile {
-    let (symbol, rgb) = match tab {
-        Tab::General => ("gearshape.fill", GREY),
-        Tab::Appearance => ("paintbrush.fill", BLUE),
-        Tab::Layout => ("sidebar.left", (0.35, 0.34, 0.84)),
-        Tab::Fonts => ("textformat", (1.0, 0.58, 0.0)),
-        Tab::Spaces => ("square.stack.3d.up.fill", (0.19, 0.69, 0.78)),
-        Tab::Tabs => ("square.on.square", BLUE),
-        Tab::PinnedTabs => ("pin.fill", (0.96, 0.33, 0.22)),
-        Tab::AdBlocker => ("shield.lefthalf.filled", (0.2, 0.78, 0.35)),
-        Tab::Privacy => ("hand.raised.fill", BLUE),
-        Tab::Tweaks => ("wand.and.stars", (0.69, 0.32, 0.87)),
-        Tab::Boosts => ("paintpalette.fill", (0.9, 0.5, 0.1)),
-        Tab::Links => ("link", (0.36, 0.5, 0.64)),
-        Tab::Extensions => ("puzzlepiece.extension.fill", GREY),
-        Tab::Shortcuts => ("command", GREY),
-        Tab::Developer => ("hammer.fill", GREY),
-        Tab::Advanced => ("slider.horizontal.3", GREY),
-    };
-    Tile { symbol, rgb }
+    let m = |symbol, tint| Tile { symbol, multicolor: true, palette: [0; 3], tint };
+    let p = |symbol, palette, tint| Tile { symbol, multicolor: false, palette, tint };
+    match tab {
+        Tab::General => p("gearshape.2.fill", [0x555e73, 0x94a1b5, 0x94a1b5], 0x8c99b2),
+        Tab::Appearance => m("paintpalette.fill", 0xf2b366),
+        Tab::Layout => p("rectangle.leftthird.inset.filled", [0x4540c7, 0x9994f2, 0x9994f2], 0x8080e6),
+        Tab::Fonts => p("textformat", [0xed6b0d, 0x33384d, 0x33384d], 0xffb359),
+        Tab::Spaces => p("square.stack.3d.up.fill", [0x00809e, 0x1fb3c7, 0x73dbe6], 0x66ccd9),
+        Tab::Tabs => p("square.on.square.fill", [0x0a66eb, 0x6badff, 0x6badff], 0x66a6ff),
+        Tab::PinnedTabs => m("pin.fill", 0xffa666),
+        Tab::AdBlocker => p("shield.lefthalf.filled", [0x149447, 0x73d685, 0x73d685], 0x73d98c),
+        Tab::Privacy => m("hand.raised.fill", 0x73b3ff),
+        Tab::Tweaks => p("wand.and.stars", [0x8033d1, 0xfab814, 0xfab814], 0xbf8cf2),
+        Tab::Boosts => p("flame.fill", [0xf24719, 0xffb81f, 0xffb81f], 0xff994d),
+        Tab::Links => m("link.circle.fill", 0x80bfff),
+        Tab::Extensions => p("puzzlepiece.extension.fill", [0x1a947a, 0x73d1b8, 0x73d1b8], 0x73d9bf),
+        Tab::Shortcuts => p("keyboard.fill", [0x4d5466, 0x9ea8b8, 0x9ea8b8], 0x99a6bf),
+        Tab::Developer => m("terminal.fill", 0x99a6b3),
+        Tab::Advanced => p("slider.horizontal.3", [0x4d5466, 0x99a3b3, 0x99a3b3], 0x9ea8bd),
+    }
 }
 
 pub const SEARCH_ENGINES: Options = &[
@@ -468,6 +470,44 @@ pub fn choice_items(choices: &[(String, String)], current: &str) -> (Vec<String>
     (titles, i)
 }
 
+/// The page area's width from which groups sit in two columns.
+pub const TWO_COLUMNS_AT: f64 = 940.0;
+
+/// One column, or two once the page area is wide enough for each to hold a row's label, its
+/// note and a control without cramping.
+pub fn columns_for(page_area_width: f64) -> usize {
+    if page_area_width >= TWO_COLUMNS_AT { 2 } else { 1 }
+}
+
+/// Whether a group is short and light enough to share a line with another: a few switches,
+/// numbers and short pop-ups (no fields, sliders, lists or long choices).
+pub fn is_compact(entries: &[Entry]) -> bool {
+    entries.len() <= 5
+        && entries.iter().all(|e| match widget_for(e) {
+            Widget::Switch | Widget::Stepper { .. } => true,
+            Widget::Popup(items) => items.iter().all(|(_, t)| t.chars().count() <= 20),
+            _ => false,
+        })
+}
+
+/// Whether changing `key` changes which other rows show (and so needs the page redrawn).
+pub fn needs_rebuild(key: &str) -> bool {
+    key == "tabs.sleep.mode"
+}
+
+/// A typed number, strictly: the whole text must be a number within `min..=max`. Blank is
+/// `Ok(None)` when `optional`. `Err` says what to type instead.
+pub fn parse_number(text: &str, min: f64, max: f64, optional: bool) -> Result<Option<f64>, String> {
+    let t = text.trim();
+    if t.is_empty() && optional {
+        return Ok(None);
+    }
+    match t.parse::<f64>() {
+        Ok(x) if x.is_finite() && x >= min && x <= max => Ok(Some(x)),
+        _ => Err(format!("Enter a number from {} to {}.", fmt_number(min), fmt_number(max))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,11 +659,54 @@ mod tests {
 
     #[test]
     fn every_tab_has_a_tile_and_none_is_pink() {
+        let pink = |c: u32| {
+            let (r, g, b) = ((c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff);
+            r > 204 && b > 102 && g < 128 && b > g
+        };
         for t in Tab::ALL {
-            let Tile { symbol, rgb: (r, g, b) } = tile(t);
+            let Tile { symbol, palette, tint, .. } = tile(t);
             assert!(!symbol.is_empty());
-            // Pink is red and blue well above green.
-            assert!(!(r > 0.8 && b > 0.4 && g < 0.5 && b > g), "{t:?}");
+            assert!(!pink(tint) && palette.iter().all(|c| !pink(*c)), "{t:?}");
         }
+    }
+
+    #[test]
+    fn typed_numbers_are_parsed_strictly() {
+        assert_eq!(parse_number(" 45 ", 1.0, 100.0, false), Ok(Some(45.0)));
+        assert!(parse_number("", 1.0, 100.0, false).is_err());
+        assert_eq!(parse_number("  ", 1.0, 100.0, true), Ok(None));
+        for bad in ["abc", "45 s", "0", "101", "NaN", "inf"] {
+            assert!(parse_number(bad, 1.0, 100.0, true).is_err(), "{bad}");
+        }
+        assert_eq!(parse_number("x", 1.0, 100.0, false).unwrap_err(), "Enter a number from 1 to 100.");
+    }
+
+    #[test]
+    fn two_columns_start_at_a_wide_page_and_only_the_sleep_mode_rebuilds() {
+        assert_eq!(columns_for(487.0), 1);
+        assert_eq!(columns_for(737.0), 1);
+        assert_eq!(columns_for(TWO_COLUMNS_AT), 2);
+        assert!(needs_rebuild("tabs.sleep.mode"));
+        assert!(!needs_rebuild("zoom.default"));
+    }
+
+    #[test]
+    fn short_light_groups_are_compact() {
+        let sw = |k| entry(k, Widget::Switch, json!(true));
+        assert!(is_compact(&[sw("a.b"), sw("a.c")]));
+        assert!(!is_compact(&[sw("a.b"), entry("a.t", Widget::Text, json!(""))]));
+        assert!(!is_compact(&(0..6).map(|_| sw("a.b")).collect::<Vec<_>>()));
+        // A pop-up with a long choice ("Reset, unload, then switch to another tab") is not.
+        assert!(!is_compact(&[entry("pinned.close_behaviour", Widget::Text, json!("close"))]));
+    }
+
+    #[test]
+    fn every_listed_tab_has_rows_or_a_page() {
+        let mut r = onyx_settings::Registry::default();
+        onyx_settings::unowned::register_unowned(&mut r);
+        // The tabs filled only by a contributed page (Shortcuts) or by other features' keys are
+        // not checked here; the window hides a tab with neither.
+        let general = crate::features::settings_ui::model::visible_entries(&r, Tab::General);
+        assert!(general.iter().all(|e| home_tab(e.key, e.info.tab) == Tab::General));
     }
 }

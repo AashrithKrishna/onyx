@@ -294,6 +294,8 @@ fn run(step: &str) {
         }
         "stab" => crate::features::settings_ui::window::debug_tab(&arg),
         "ssize" => crate::features::settings_ui::window::debug_size(&arg),
+        "sdump" => crate::features::settings_ui::window::debug_dump(),
+        "saudit" => crate::features::settings_ui::window::debug_audit(),
         "ssearch" => crate::features::settings_ui::window::debug_search(&arg),
         "log" => {
             let app = NSApplication::sharedApplication(mtm);

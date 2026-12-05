@@ -78,6 +78,7 @@ fn field(mtm: MainThreadMarker, text: &str, hint: &str, width: Option<f64>) -> R
     f.setPlaceholderString(Some(&NSString::from_str(hint)));
     f.setFont(Some(&Typography.font(13.0, false)));
     f.setAccessibilityLabel(Some(&NSString::from_str(hint)));
+    super::style::style_field(&f);
     if let Some(w) = width {
         f.widthAnchor().constraintEqualToConstant(w).setActive(true);
     }
@@ -137,9 +138,9 @@ fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
     first.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
     first.setAlignment(NSLayoutAttribute::CenterY);
     first.setSpacing(8.0);
-    first.addArrangedSubview(&fields[0]);
-    first.addArrangedSubview(&fields[1]);
-    first.addArrangedSubview(&fields[2]);
+    for f in &fields {
+        first.addArrangedSubview(&super::style::well(mtm, f));
+    }
     first.addArrangedSubview(&remove);
 
     let note = super::window::secondary(mtm, problem(row), 11.0);
