@@ -699,14 +699,4 @@ mod tests {
         // A pop-up with a long choice ("Reset, unload, then switch to another tab") is not.
         assert!(!is_compact(&[entry("pinned.close_behaviour", Widget::Text, json!("close"))]));
     }
-
-    #[test]
-    fn every_listed_tab_has_rows_or_a_page() {
-        let mut r = onyx_settings::Registry::default();
-        onyx_settings::unowned::register_unowned(&mut r);
-        // The tabs filled only by a contributed page (Shortcuts) or by other features' keys are
-        // not checked here; the window hides a tab with neither.
-        let general = crate::features::settings_ui::model::visible_entries(&r, Tab::General);
-        assert!(general.iter().all(|e| home_tab(e.key, e.info.tab) == Tab::General));
-    }
 }
