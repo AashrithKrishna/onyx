@@ -446,6 +446,19 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
         NSRect::new(NSPoint::ZERO, frame.size),
     );
     panel.setContentView(Some(&content));
+    // The title bar area and the bar sit on the window's own background, drawn by a view (not
+    // left to the window), so no unpainted strip shows above the address field.
+    let backing = objc2_app_kit::NSBox::new(mtm);
+    backing.setBoxType(objc2_app_kit::NSBoxType::Custom);
+    backing.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+    backing.setBorderWidth(0.0);
+    backing.setCornerRadius(0.0);
+    backing.setFillColor(&objc2_app_kit::NSColor::windowBackgroundColor());
+    backing.setFrame(NSRect::new(NSPoint::ZERO, frame.size));
+    backing.setAutoresizingMask(
+        NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+    );
+    content.addSubview(&backing);
     let top = 30.0; // under the title bar
     let bar_frame = NSRect::new(
         NSPoint::new(0.0, frame.size.height - top - bar::HEIGHT),
