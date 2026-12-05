@@ -106,6 +106,14 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
     view
 }
 
+/// Drops the closed window's body, so nothing keeps drawing into its dead views.
+pub fn forget(window: &objc2_app_kit::NSWindow) {
+    BODIES.with(|b| {
+        b.borrow_mut()
+            .retain(|body| !body.list.window().is_some_and(|w| std::ptr::eq(&*w, window)));
+    });
+}
+
 pub fn reload() {
     let Some(cx) = crate::context::context() else {
         return;

@@ -187,6 +187,14 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
     root
 }
 
+/// Drops the closed window's state, so nothing keeps drawing into its dead views.
+pub fn forget(window: &objc2_app_kit::NSWindow) {
+    STATE.with(|s| {
+        s.borrow_mut()
+            .retain(|st| !st.root.window().is_some_and(|w| std::ptr::eq(&*w, window)));
+    });
+}
+
 /// Picks filter entry `index` (0 is "All media", then Image, Video, Audio) and redraws; the
 /// self-test uses it to reach the "nothing of this type" state.
 pub fn select_filter(cx: &AppContext, index: isize) {
@@ -194,8 +202,7 @@ pub fn select_filter(cx: &AppContext, index: isize) {
         let s = s.borrow();
         let at = s
             .iter()
-            .position(|s| s.root.window().is_some_and(|w| std::ptr::eq(&*w, &*cx.window)))
-            .or(s.len().checked_sub(1))?;
+            .position(|s| s.root.window().is_some_and(|w| std::ptr::eq(&*w, &*cx.window)))?;
         Some(s[at].filter.clone())
     });
     if let Some(f) = filter {
@@ -206,13 +213,12 @@ pub fn select_filter(cx: &AppContext, index: isize) {
 
 /// Re-reads history and rebuilds the grid for the chosen filter.
 pub fn reload(cx: &AppContext) {
-    // The Library of the window being drawn (the last one built when none matches).
+    // The Library of the window being drawn, never another window's.
     let Some((slot, target, index, grid, root)) = STATE.with(|s| {
         let s = s.borrow();
         let at = s
             .iter()
-            .position(|s| s.root.window().is_some_and(|w| std::ptr::eq(&*w, &*cx.window)))
-            .or(s.len().checked_sub(1))?;
+            .position(|s| s.root.window().is_some_and(|w| std::ptr::eq(&*w, &*cx.window)))?;
         let st = &s[at];
         Some((at, st.target.clone(), st.filter.indexOfSelectedItem(), st.grid.clone(), st.root.clone()))
     }) else {

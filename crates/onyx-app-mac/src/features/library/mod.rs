@@ -204,6 +204,8 @@ impl Feature for Library {
             });
             if !stays {
                 PANELS.with(|m| m.borrow_mut().remove(&cx.window.windowNumber()));
+                downloads::forget(&cx.window);
+                media::forget(&cx.window);
             }
         }
     }
