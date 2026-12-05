@@ -3,6 +3,8 @@
 //! download folder. The keys are registered in `onyx-settings/src/wired.rs`; the pure parts
 //! (and their tests) are in `model`.
 
+#[cfg(debug_assertions)]
+mod debug;
 pub mod model;
 
 use std::path::PathBuf;
@@ -134,6 +136,13 @@ fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
 }
 
 impl Feature for Options {
+    #[cfg(debug_assertions)]
+    fn install(&self, cx: &AppContext) {
+        if crate::features::settings_ui::is_main(cx) {
+            debug::install(cx);
+        }
+    }
+
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
         vec![MenuItem {
             menu: "Navigate",
