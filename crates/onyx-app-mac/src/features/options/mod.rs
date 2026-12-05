@@ -27,6 +27,21 @@ pub static FEATURE: Options = Options;
 
 const HOME: &str = "options.home";
 
+/// Debug builds with `ONYX_DEBUG_HEADLESS` set run without ever showing a window or taking
+/// focus: an Accessory app, every window offscreen and transparent. For driving the app from
+/// `ONYX_DEBUG_SCRIPT` on a machine somebody is using.
+pub fn headless() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("ONYX_DEBUG_HEADLESS").is_some()
+}
+
+/// Moves `window` far offscreen and makes it transparent, when headless.
+pub fn hide_if_headless(window: &objc2_app_kit::NSWindow) {
+    if headless() {
+        window.setAlphaValue(0.0);
+        window.setFrameOrigin(objc2_foundation::NSPoint::new(-20000.0, 100.0));
+    }
+}
+
 fn text(cx: &AppContext, key: &str) -> String {
     cx.settings
         .borrow()
@@ -136,8 +151,9 @@ fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
 }
 
 impl Feature for Options {
-    #[cfg(debug_assertions)]
     fn install(&self, cx: &AppContext) {
+        hide_if_headless(&cx.window);
+        #[cfg(debug_assertions)]
         if crate::features::settings_ui::is_main(cx) {
             debug::install(cx);
         }
@@ -214,6 +230,7 @@ impl Feature for Options {
         )));
         alert.addButtonWithTitle(&NSString::from_str("Quit"));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        hide_if_headless(&alert.window());
         alert.runModal() == NSAlertFirstButtonReturn
     }
 }

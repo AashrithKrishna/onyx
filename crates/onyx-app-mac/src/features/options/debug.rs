@@ -5,7 +5,10 @@
 //! tab, as Cmd-T), `cmd <sidebar command>` (`$sel` is the selected tab, `$0`, `$1`… tabs in
 //! sidebar order), `menu <$sel>` (logs the tab menu's items), `url <address>` (opens a tab),
 //! `snap <name>`, `alert <button title>` and `sheet ok|cancel` (answer a dialog or save sheet),
-//! `quit` (as Cmd-Q) and `log <text>`.
+//! `quit` (as Cmd-Q), `log <text>`, `set <key> <json>`, `state` (windows, tabs, bar),
+//! `mainmenu` (the Navigate menu with its keys), `ls <dir>`, `downloads-dir`, `closebuttons`,
+//! `hover <row>`, `buttons` / `sclick <title>` / `fields` / `sfield <n> <text>` (the Settings
+//! window's controls) and `exit`. With `ONYX_DEBUG_HEADLESS` set nothing is ever shown.
 
 use std::ptr::NonNull;
 
@@ -15,17 +18,61 @@ use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSSavePanel, NSView, NSWindow,
 };
-use objc2_foundation::{NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSTimer};
+use objc2_app_kit::NSTextField;
+use objc2_foundation::{NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
 use uuid::Uuid;
 
 use crate::context::AppContext;
 use crate::features::window::browser;
 
+/// Keeps every window the app makes offscreen and transparent while headless.
+fn keep_hidden() {
+    // SAFETY: the block takes the timer pointer AppKit passes; the constant is an immutable
+    // extern static.
+    unsafe {
+        let timer = NSTimer::timerWithTimeInterval_repeats_block(
+            0.05,
+            true,
+            &RcBlock::new(move |_: NonNull<NSTimer>| {
+                let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+                for w in NSApplication::sharedApplication(mtm).windows().iter() {
+                    if !w.isSheet() && (w.alphaValue() > 0.0 || w.frame().origin.x > -19000.0) {
+                        super::hide_if_headless(&w);
+                    }
+                }
+            }),
+        );
+        NSRunLoop::mainRunLoop().addTimer_forMode(&timer, NSRunLoopCommonModes);
+    }
+}
+
+static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Seconds since the script started.
+fn elapsed() -> f64 {
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+macro_rules! say {
+    ($($a:tt)*) => {
+        eprintln!("onyx-debug[{:.1}]: {}", elapsed(), format!($($a)*))
+    };
+}
+
 pub fn install(cx: &AppContext) {
+    // Every window's install gets here; the script runs once.
+    thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if DONE.replace(true) {
+        return;
+    }
+    elapsed();
+    let _ = cx;
+    if super::headless() {
+        keep_hidden();
+    }
     let Ok(script) = std::env::var("ONYX_DEBUG_SCRIPT") else {
         return;
     };
-    let _ = cx;
     for step in script.split(';') {
         let Some((secs, rest)) = step.trim().split_once(':') else {
             continue;
@@ -140,7 +187,7 @@ fn run(step: &str) {
                         }
                     })
                     .collect();
-                eprintln!("onyx-debug menu: {}", titles.join(" | "));
+                say!("menu: {}", titles.join(" | "));
             }
         }
         "url" => {
@@ -157,7 +204,7 @@ fn run(step: &str) {
                 let mut all = Vec::new();
                 buttons(&content, &mut all);
                 let names: Vec<_> = all.iter().map(|b| b.title().to_string()).collect();
-                eprintln!("onyx-debug: dialog buttons {names:?}");
+                say!("dialog buttons {names:?}");
                 if let Some(b) = all.iter().find(|b| b.title().to_string() == arg) {
                     // SAFETY: a plain action on the main thread.
                     unsafe { b.performClick(None) };
@@ -172,19 +219,187 @@ fn run(step: &str) {
                 // SAFETY: `ok:` and `cancel:` take a sender that may be nil.
                 (Some(p), "ok") => unsafe { p.ok(None) },
                 (Some(p), _) => unsafe { p.cancel(None) },
-                (None, _) => eprintln!("onyx-debug: no save sheet"),
+                (None, _) => say!("no save sheet"),
             }
         }
         "quit" => NSApplication::sharedApplication(mtm).terminate(None),
+        "exit" => std::process::exit(0),
+        "set" => {
+            let (key, json) = arg.split_once(' ').unwrap_or((&arg, "null"));
+            let ok = serde_json::from_str(json)
+                .map(|v| crate::features::settings_ui::set(&cx, key, v))
+                .unwrap_or(false);
+            say!("set {key} = {json}: {}", if ok { "ok" } else { "refused" });
+        }
+        "state" => state(),
+        "mainmenu" => main_menu(mtm),
+        "ls" => {
+            let mut names: Vec<String> = std::fs::read_dir(&arg)
+                .map(|d| {
+                    d.filter_map(Result::ok)
+                        .map(|e| {
+                            let len = e.metadata().map(|m| m.len()).unwrap_or(0);
+                            format!("{} ({len} bytes)", e.file_name().to_string_lossy())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            names.sort();
+            say!("ls {arg}: [{}]", names.join(", "));
+        }
+        "downloads-dir" => {
+            say!(
+                "downloads dir = {}",
+                crate::features::options::downloads_dir(&cx).display()
+            );
+        }
+        "closebuttons" => {
+            if let Some(b) = browser() {
+                say!("close buttons visible (row, visible) = {:?}", b.sidebar.debug_close_buttons());
+            }
+        }
+        "hover" => {
+            if let (Some(b), Ok(row)) = (browser(), arg.parse::<isize>()) {
+                b.sidebar.debug_hover(row);
+            }
+        }
+        "buttons" => {
+            let names: Vec<_> = settings_buttons().iter().map(|b| b.title().to_string()).collect();
+            say!("settings buttons {names:?}");
+        }
+        "sclick" => match settings_buttons().into_iter().find(|b| b.title().to_string() == arg) {
+            // SAFETY: a plain action on the main thread.
+            Some(b) => unsafe { b.performClick(None) },
+            None => say!("no settings button {arg:?}"),
+        },
+        "fields" => {
+            let list: Vec<_> = settings_fields()
+                .iter()
+                .enumerate()
+                .map(|(i, f)| format!("{i}:{:?}/{:?}", placeholder(f), f.stringValue().to_string()))
+                .collect();
+            say!("settings fields [{}]", list.join(", "));
+        }
+        "sfield" => {
+            let (n, text) = arg.split_once(' ').unwrap_or((&arg, ""));
+            let fields = settings_fields();
+            match n.parse::<usize>().ok().and_then(|n| fields.get(n)) {
+                Some(f) => {
+                    f.setStringValue(&NSString::from_str(text));
+                    // SAFETY: sends the field's own action to its own target.
+                    unsafe { f.sendAction_to(f.action(), f.target().as_deref()) };
+                }
+                None => say!("no settings field {n}"),
+            }
+        }
         "log" => {
             let app = NSApplication::sharedApplication(mtm);
-            eprintln!(
-                "onyx-debug: {arg} (modal window: {}, windows: {}, active: {})",
+            say!(
+                "{arg} (modal window: {}, windows: {}, active: {})",
                 app.modalWindow().is_some(),
                 app.windows().len(),
                 app.isActive()
             );
         }
-        _ => eprintln!("onyx-debug: unknown step {step}"),
+        _ => say!("unknown step {step}"),
     }
+}
+
+fn settings_window() -> Option<Retained<NSWindow>> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .find(|w| w.title().to_string() == "Settings")
+}
+
+fn settings_buttons() -> Vec<Retained<NSButton>> {
+    let mut out = Vec::new();
+    if let Some(c) = settings_window().and_then(|w| w.contentView()) {
+        buttons(&c, &mut out);
+    }
+    out
+}
+
+fn text_fields(view: &NSView, out: &mut Vec<Retained<NSTextField>>) {
+    for v in view.subviews().iter() {
+        if let Some(f) = v.downcast_ref::<NSTextField>()
+            && f.isEditable()
+        {
+            out.push(f.retain());
+        }
+        text_fields(&v, out);
+    }
+}
+
+fn settings_fields() -> Vec<Retained<NSTextField>> {
+    let mut out = Vec::new();
+    if let Some(c) = settings_window().and_then(|w| w.contentView()) {
+        text_fields(&c, &mut out);
+    }
+    out
+}
+
+fn placeholder(f: &NSTextField) -> String {
+    f.placeholderString().map(|s| s.to_string()).unwrap_or_default()
+}
+
+fn state() {
+    for b in crate::features::window::windows() {
+        let c = b.controller.borrow();
+        let space = c.current_space();
+        let line = |parent: onyx_core::model::Parent| -> Vec<String> {
+            c.tree()
+                .children(&parent)
+                .iter()
+                .filter(|i| !i.is_folder())
+                .map(|i| {
+                    let url = b
+                        .page_url(i.id)
+                        .or_else(|| i.url().cloned())
+                        .map(|u| u.to_string())
+                        .unwrap_or_default();
+                    format!(
+                        "{}{}@{url}{}",
+                        if c.selected() == Some(i.id) { "*" } else { "" },
+                        i.display_title(),
+                        if b.is_awake(i.id) { " [live]" } else { "" }
+                    )
+                })
+                .collect()
+        };
+        say!(
+            "window {} ({:?}) pinned=[{}] tabs=[{}] bar_open={}",
+            b.id,
+            b.kind,
+            line(onyx_core::model::Parent::Pinned { space_id: space }).join(", "),
+            line(onyx_core::model::Parent::Tabs { space_id: space }).join(", "),
+            crate::features::command_bar::bar_is_open()
+        );
+    }
+}
+
+fn main_menu(mtm: objc2::MainThreadMarker) {
+    let app = NSApplication::sharedApplication(mtm);
+    let Some(nav) = app
+        .mainMenu()
+        .and_then(|m| m.itemWithTitle(&NSString::from_str("Navigate")))
+        .and_then(|i| i.submenu())
+    else {
+        return say!("no Navigate menu");
+    };
+    let items: Vec<String> = nav
+        .itemArray()
+        .iter()
+        .filter(|i| !i.isSeparatorItem())
+        .map(|i| {
+            format!(
+                "{} [{:?} {:?}]",
+                i.title(),
+                i.keyEquivalent().to_string(),
+                i.keyEquivalentModifierMask()
+            )
+        })
+        .collect();
+    say!("Navigate menu: {}", items.join(" | "));
 }

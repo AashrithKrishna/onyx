@@ -208,7 +208,9 @@ impl AppDelegate {
                 for f in FEATURES {
                     f.on_launched(&browser.cx, !urls.is_empty());
                 }
-                NSApplication::sharedApplication(mtm).activate();
+                if !crate::features::options::headless() {
+                    NSApplication::sharedApplication(mtm).activate();
+                }
             }
             None => {}
         }
@@ -437,6 +439,9 @@ pub fn run(mtm: MainThreadMarker, mode: Mode) {
         unsafe { msg_send![OnyxApplication::class(), sharedApplication] };
     let policy = match mode {
         Mode::Secondary(_) => NSApplicationActivationPolicy::Prohibited,
+        Mode::Primary(_) if crate::features::options::headless() => {
+            NSApplicationActivationPolicy::Accessory
+        }
         Mode::Primary(_) => NSApplicationActivationPolicy::Regular,
     };
     app.setActivationPolicy(policy);

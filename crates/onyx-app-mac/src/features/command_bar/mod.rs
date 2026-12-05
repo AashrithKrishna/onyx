@@ -837,6 +837,11 @@ fn with_bar<T>(f: impl FnOnce(&mut Bar, &Browser) -> T) -> Option<T> {
     BAR.with(|bar| bar.borrow_mut().as_mut().map(|bar| f(bar, &b)))
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub(crate) fn bar_is_open() -> bool {
+    bar_open()
+}
+
 fn bar_open() -> bool {
     BAR.with(|bar| bar.borrow().as_ref().is_some_and(|b| b.live.is_some()))
 }

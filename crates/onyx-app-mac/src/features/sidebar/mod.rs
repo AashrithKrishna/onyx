@@ -252,6 +252,31 @@ impl Sidebar {
     }
 
     /// Redraws everything from the controller and restores expansion and selection.
+    /// Debug builds: moves the row hover to `row` (-1 for none), as the mouse would.
+    #[cfg(debug_assertions)]
+    pub fn debug_hover(&self, row: NSInteger) {
+        self.source.highlight(&self.outline, row);
+    }
+
+    /// Debug builds: for each outline row that has a close button, whether it is visible.
+    #[cfg(debug_assertions)]
+    pub fn debug_close_buttons(&self) -> Vec<(NSInteger, bool)> {
+        (0..self.outline.numberOfRows())
+            .filter_map(|row| {
+                let cell = self
+                    .outline
+                    .viewAtColumn_row_makeIfNecessary(0, row, true)?;
+                cell.subviews()
+                    .iter()
+                    .find(|v| {
+                        v.identifier()
+                            .is_some_and(|i| i.to_string().starts_with("close:"))
+                    })
+                    .map(|v| (row, !v.isHidden()))
+            })
+            .collect()
+    }
+
     pub fn reload(&self) {
         let mtm = self.source.mtm();
         let ivars = self.source.ivars();
