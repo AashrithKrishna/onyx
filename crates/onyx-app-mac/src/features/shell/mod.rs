@@ -17,7 +17,10 @@ use uuid::Uuid;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEvent,
+};
 use objc2_foundation::{NSArray, NSNotification, NSURL};
 use onyx_browser::import_nook::{import_if_first_launch, nook_tabs_dir};
 use onyx_browser::{Controller, ImportResult};
@@ -102,6 +105,18 @@ define_class!(
         fn did_resign_active(&self, _notification: &NSNotification) {
             for b in windows() {
                 b.on_background();
+            }
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+            // SIGTERM (logout, `kill`, the bench) never waits for an answer.
+            let ask = !SIGTERM_QUIT.with(std::cell::Cell::get);
+            let ok = !ask || context().is_none_or(|cx| FEATURES.iter().all(|f| f.should_quit(&cx)));
+            if ok {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
             }
         }
 
@@ -368,6 +383,8 @@ fn known_tabs(c: &Controller) -> HashSet<Uuid> {
 }
 
 thread_local! {
+    /// Set by SIGTERM so the quit goes straight through.
+    static SIGTERM_QUIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TERM: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
 }
 
@@ -391,6 +408,7 @@ fn quit_on_sigterm() {
 
 extern "C" fn on_sigterm(_context: *mut std::ffi::c_void) {
     let mtm = MainThreadMarker::new().expect("signal source runs on the main queue");
+    SIGTERM_QUIT.with(|q| q.set(true));
     NSApplication::sharedApplication(mtm).terminate(None);
 }
 
