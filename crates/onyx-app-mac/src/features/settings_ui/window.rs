@@ -13,7 +13,7 @@ use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSAppearanceCustomization,
     NSBackingStoreType, NSBezelStyle, NSBezierPath, NSBox, NSBoxType, NSButton, NSColor, NSControl,
-    NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation, NSPopUpButton, NSScrollView,
+    NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation, NSMenuItem, NSPopUpButton, NSScrollView,
     NSSearchField, NSSlider, NSStackView, NSStepper, NSTextAlignment, NSTextField,
     NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
@@ -187,6 +187,17 @@ define_class!(
         fn window_did_become_key(&self, _n: &NSNotification) {
             became_key();
         }
+
+        // A shortcut recorder left armed would swallow the next key typed anywhere.
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _n: &NSNotification) {
+            super::shortcuts::disarm();
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _n: &NSNotification) {
+            super::shortcuts::disarm();
+        }
     }
 
     impl Target {
@@ -282,6 +293,11 @@ thread_local! {
 
 fn ui() -> Option<std::rc::Rc<Ui>> {
     UI.with(|u| u.borrow().clone())
+}
+
+/// Whether `w` is the Settings window.
+pub(super) fn is_settings_window(w: &NSWindow) -> bool {
+    ui().is_some_and(|ui| std::ptr::eq(&*ui.window, w))
 }
 
 pub(crate) fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
@@ -487,7 +503,14 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     window.setMinSize(NSSize::new(MIN_WIDTH, MIN_HEIGHT));
     // The saved frame comes back when there is one; else the window is centred on first open.
     // A headless debug run never saves: its windows sit offscreen.
-    let restored = !crate::features::options::headless() && window.setFrameAutosaveName(&NSString::from_str(AUTOSAVE));
+    // `setFrameAutosaveName:` answers YES for any name not in use, saved frame or not, so ask
+    // for the saved frame first: `setFrameUsingName:` says whether there was one.
+    let restored = !crate::features::options::headless() && {
+        let name = NSString::from_str(AUTOSAVE);
+        let found = window.setFrameUsingName(&name);
+        window.setFrameAutosaveName(&name);
+        found
+    };
     let tabs = visible_tabs(cx);
 
     // Sidebar: a search field, then one row per tab.
@@ -660,21 +683,57 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     })
 }
 
+/// The origin that centres a window of `size` in `area`, never past the area's lower-left.
+fn centered_origin(area: NSRect, size: NSSize) -> NSPoint {
+    NSPoint::new(
+        area.origin.x + ((area.size.width - size.width) / 2.0).max(0.0),
+        area.origin.y + ((area.size.height - size.height) / 2.0).max(0.0),
+    )
+}
+
+/// Centres `w` on the screen the browser window is on (the menu-bar screen when none shows).
+fn center_over_main(w: &NSWindow) {
+    let screen = crate::features::window::normal().and_then(|b| b.window.screen());
+    match screen {
+        Some(s) => w.setFrameOrigin(centered_origin(s.visibleFrame(), w.frame().size)),
+        None => w.center(),
+    }
+}
+
 /// Opens the window (building it the first time) on its current tab.
 pub fn open(cx: &AppContext) {
     let ui = match ui() {
-        Some(u) => u,
+        Some(u) => {
+            // A change made while the window was closed was not drawn (`refresh` skips a
+            // hidden window), so redraw before showing it.
+            if !u.window.isVisible() {
+                let q = u.search.stringValue().to_string();
+                if q.trim().is_empty() {
+                    show_tab(u.tab.get(), None);
+                } else {
+                    show_search(&q);
+                }
+            }
+            u
+        }
         None => {
             let u = build(cx);
             UI.with(|s| *s.borrow_mut() = Some(u.clone()));
             show_tab(u.tabs[0], None);
             if !u.restored {
-                u.window.center();
+                center_over_main(&u.window);
             }
             u
         }
     };
     ui.window.makeKeyAndOrderFront(None);
+}
+
+/// Opens the window on `tab` (the self-test reaches the pages that have no row to link to).
+pub fn open_on(tab: Tab) {
+    let Some(cx) = context() else { return };
+    open(&cx);
+    show_tab(tab, None);
 }
 
 /// Opens the window on `key`'s tab and points at its row.
@@ -713,6 +772,8 @@ pub(super) fn refresh_now() {
 }
 
 fn clear(ui: &Ui) {
+    // Every page change (tab, search, rebuild) drops the recorder with its button.
+    super::shortcuts::disarm();
     for v in ui.page.arrangedSubviews().iter() {
         ui.page.removeArrangedSubview(&v);
         v.removeFromSuperview();
@@ -1104,10 +1165,34 @@ pub(super) fn refresh_engine_popup() {
         .value_json("bar.search_engine")
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
-    let (titles, i) = present::choice_items(&choices("bar.search_engine", present::SEARCH_ENGINES), &current);
+    fill_popup(cx.mtm, &p, &choices("bar.search_engine", present::SEARCH_ENGINES), &current);
+}
+
+/// Fills `p` with `choices` and selects `current` (an unlisted value gets an extra "Other"
+/// item). Each item carries its value as its represented object and is added as an item of its
+/// own, so two choices with one title stay two items (`addItemWithTitle:` would merge them) and
+/// reading the popup never goes by title or position.
+fn fill_popup(mtm: MainThreadMarker, p: &NSPopUpButton, choices: &present::Choices, current: &str) {
     p.removeAllItems();
-    for t in &titles {
-        p.addItemWithTitle(&NSString::from_str(t));
+    let (titles, i) = present::choice_items(choices, current);
+    let menu = p.menu();
+    for (n, t) in titles.iter().enumerate() {
+        // SAFETY: public API on the main thread; a nil action is allowed, the title is a string.
+        let item = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(t),
+                None,
+                &NSString::new(),
+            )
+        };
+        if let Some((value, _)) = choices.get(n) {
+            // SAFETY: the item retains the NSString it is given.
+            unsafe { item.setRepresentedObject(Some(&NSString::from_str(value))) };
+        }
+        if let Some(menu) = &menu {
+            menu.addItem(&item);
+        }
     }
     p.selectItemAtIndex(i as isize);
 }
@@ -1265,11 +1350,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
                 NSRect::ZERO,
                 false,
             );
-            let (titles, i) = present::choice_items(&choices(key, items), v.as_str().unwrap_or(""));
-            for t in &titles {
-                p.addItemWithTitle(&NSString::from_str(t));
-            }
-            p.selectItemAtIndex(i as isize);
+            fill_popup(mtm, &p, &choices(key, items), v.as_str().unwrap_or(""));
             p.setFont(Some(&Typography.font(LABEL, false)));
             set_target(&p, &ui.target, key);
             p.setAccessibilityLabel(Some(&ax));
@@ -1450,13 +1531,16 @@ fn read(e: &Entry, sender: &NSControl) -> Read {
             Err(m) => Read::Bad(m),
         },
         Widget::Slider { .. } => Read::Value(model::number_value(&e.default, sender.doubleValue())),
-        Widget::Popup(items) => {
-            let i = sender
+        Widget::Popup(_) => {
+            // The extra "Other" item (an unlisted value) has no represented object: it writes
+            // nothing.
+            let v = sender
                 .downcast_ref::<NSPopUpButton>()
-                .and_then(|p| usize::try_from(p.indexOfSelectedItem()).ok());
-            // The extra "Other" item (an unlisted value) writes nothing.
-            match i.and_then(|i| choices(e.key, items).get(i).map(|c| c.0.clone())) {
-                Some(v) => Read::Value(Value::from(v)),
+                .and_then(|p| p.selectedItem())
+                .and_then(|i| i.representedObject())
+                .and_then(|o| o.downcast::<NSString>().ok());
+            match v {
+                Some(v) => Read::Value(Value::from(v.to_string())),
                 None => Read::Nothing,
             }
         }
@@ -1580,9 +1664,16 @@ fn reset(key: &str) {
 /// After the window wrote `key`: save soon, then tell every feature.
 pub fn changed(cx: &AppContext, key: &str) {
     schedule_save();
+    // The window's own control already shows the value, so it is not rebuilt.
     OWN_CHANGE.set(true);
-    super::broadcast(cx, &format!("settings.changed:{key}"));
+    announce(cx, key);
     OWN_CHANGE.set(false);
+}
+
+/// Tells every feature `key` changed (the file is saved by the caller); an open Settings
+/// window shows the new value.
+pub(super) fn announce(cx: &AppContext, key: &str) {
+    super::broadcast(cx, &format!("settings.changed:{key}"));
     // The Search engine popup follows its setting however it changed.
     if key == "bar.search_engine" {
         refresh_engine_popup();
@@ -1605,16 +1696,8 @@ pub fn schedule_save() {
 }
 
 pub fn save_now() {
-    let Some(cx) = context() else { return };
-    let path = onyx_store::settings_file(&cx.data_dir);
-    let saved = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    let json = model::merged_for_save(saved, &cx.settings.borrow());
-    let bytes = serde_json::to_vec_pretty(&json).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
+    if let Some(cx) = context() {
+        super::write_file(&cx, &[]);
     }
 }
 
@@ -1793,4 +1876,19 @@ pub fn debug_dump() {
     }
     eprintln!("onyx-debug: page width constant {}", ui.page_width.constant());
     walk(&ui.page, 0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_window_is_centred_on_the_screen_area_not_at_its_corner() {
+        let area = NSRect::new(NSPoint::new(100.0, 40.0), NSSize::new(1600.0, 900.0));
+        let o = centered_origin(area, NSSize::new(1160.0, 720.0));
+        assert_eq!((o.x, o.y), (320.0, 130.0));
+        // A window larger than the screen sits at the corner, not off to a negative side.
+        let o = centered_origin(area, NSSize::new(2000.0, 1000.0));
+        assert_eq!((o.x, o.y), (100.0, 40.0));
+    }
 }

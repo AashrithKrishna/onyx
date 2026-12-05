@@ -1071,6 +1071,148 @@ pub fn settings() -> Vec<Step> {
                 )
             },
         ),
+        step(
+            "settings",
+            "a switch flipped from outside the window is saved, announced and drawn (open or closed)",
+            400,
+            || {
+                use crate::features::settings_ui::style::Toggle;
+                let c = cx();
+                let key = "privacy.strip_tracking_params";
+                let shown = |c: &Rc<crate::context::AppContext>| -> Option<bool> {
+                    crate::features::dispatch_action(c, &format!("settings.open:{key}"));
+                    let root = ui::window_titled("Settings")?.contentView()?;
+                    let label = c.settings.borrow().entries().into_iter().find(|e| e.key == key)?.label;
+                    let sw = ui::find(&root, label)?;
+                    sw.downcast_ref::<Toggle>().map(Toggle::is_on)
+                };
+                let was = c.settings.borrow().value_json(key).and_then(|v| v.as_bool());
+                let Some(shown_before) = shown(&c) else {
+                    return fail("no switch for the key in the Settings window");
+                };
+                // Closed: the bar's toggle must still reach the file, and the next open must
+                // draw the new value (it used to show the old one and write the inverse).
+                if let Some(w) = ui::window_titled("Settings") {
+                    w.close();
+                }
+                let flipped = crate::features::settings_ui::toggle(key);
+                let closed_ok = shown(&c) == flipped;
+                // Open: the visible window redraws at once.
+                let flipped2 = crate::features::settings_ui::toggle(key);
+                let open_ok = shown(&c) == flipped2;
+                let file = std::fs::read(onyx_store::settings_file(&c.data_dir))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|v| v.get(key).and_then(|x| x.as_bool()));
+                let saved_ok = file == flipped2 || (file.is_none() && flipped2 == was);
+                crate::features::settings_ui::set(&c, key, serde_json::json!(was.unwrap_or(true)));
+                expect(
+                    Some(shown_before) == was && flipped == was.map(|w| !w) && closed_ok && open_ok && saved_ok,
+                    format!("{key}: closed window {closed_ok}, open window {open_ok}, file {file:?}"),
+                    format!(
+                        "{key}: before {shown_before} (setting {was:?}), toggle {flipped:?}, closed window drew it {closed_ok}, open window {open_ok}, file {file:?}"
+                    ),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "the shortcut recorder disarms on a tab change, a page rebuild and a close",
+            400,
+            || {
+                use crate::features::settings_ui::shortcuts::is_recording;
+                use onyx_settings::Tab;
+                let arm = || -> Option<()> {
+                    crate::features::settings_ui::window::open_on(Tab::Shortcuts);
+                    let root = ui::window_titled("Settings")?.contentView()?;
+                    let button = ui::find(&root, ", shortcut ")?;
+                    // The button's own action, as a click sends it (no event is made).
+                    // SAFETY: sends the control's action to its own target on the main thread.
+                    unsafe { button.sendAction_to(button.action(), button.target().as_deref()) };
+                    is_recording().then_some(())
+                };
+                let mut bad = Vec::new();
+                if arm().is_none() {
+                    let found = ui::window_titled("Settings")
+                        .and_then(|w| w.contentView())
+                        .map(|r| ui::controls(&r).into_iter().map(|c| c.0).filter(|l| l.contains("shortcut")).count());
+                    return fail(format!("a recorder button did not arm the recorder (buttons found: {found:?})"));
+                }
+                crate::features::settings_ui::window::open_on(Tab::Privacy);
+                if is_recording() {
+                    bad.push("tab change");
+                }
+                let _ = arm();
+                crate::features::settings_ui::window::open_on(Tab::Shortcuts);
+                if is_recording() {
+                    bad.push("page rebuild");
+                }
+                let _ = arm();
+                if let Some(w) = ui::window_titled("Settings") {
+                    w.close();
+                }
+                if is_recording() {
+                    bad.push("close");
+                }
+                expect(
+                    bad.is_empty(),
+                    "disarmed by a tab change, a rebuild and a close",
+                    format!("still armed after: {bad:?}"),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "a switch answers an AX press, performClick and a first click in an inactive window",
+            400,
+            || {
+                use crate::features::settings_ui::style::Toggle;
+                use objc2_app_kit::NSAccessibility as _;
+                let c = cx();
+                let key = "privacy.strip_tracking_params";
+                crate::features::dispatch_action(&c, &format!("settings.open:{key}"));
+                let Some(root) = ui::window_titled("Settings").and_then(|w| w.contentView()) else {
+                    return fail("no settings window");
+                };
+                let Some(label) = c.settings.borrow().entries().into_iter().find(|e| e.key == key).map(|e| e.label) else {
+                    return skip("key not registered");
+                };
+                let Some(sw) = ui::find(&root, label) else {
+                    return fail(format!("no control labelled like {label:?}"));
+                };
+                let Some(t) = sw.downcast_ref::<Toggle>() else {
+                    return fail("the control is not the custom switch");
+                };
+                let value = || c.settings.borrow().value_json(key).and_then(|v| v.as_bool());
+                let ax_value = || t.accessibilityValue().and_then(|v| v.downcast::<objc2_foundation::NSNumber>().ok()).map(|n| n.intValue());
+                let was = value();
+                let mut bad = Vec::new();
+                // VoiceOver's "press": flips the switch, runs its action, reports success.
+                let handled = t.accessibilityPerformPress();
+                if !handled || value() == was || ax_value() != Some(i32::from(t.is_on())) {
+                    bad.push(format!("AX press (handled {handled}, setting {was:?} -> {:?})", value()));
+                }
+                let mid = value();
+                ui::press(&sw);
+                if value() == mid {
+                    bad.push("performClick".to_string());
+                }
+                // The first click on an inactive window must reach the switch, not just
+                // activate the window.
+                if !t.acceptsFirstMouse(None) {
+                    bad.push("acceptsFirstMouse is false: a first click in an inactive window is eaten".into());
+                }
+                if t.accessibilityRole().is_none_or(|r| r.to_string() != "AXCheckBox") || t.accessibilityLabel().is_none() {
+                    bad.push("role or label".into());
+                }
+                crate::features::settings_ui::set(&c, key, serde_json::json!(was.unwrap_or(true)));
+                expect(
+                    bad.is_empty(),
+                    "AX press, performClick and first-mouse all work; role checkbox, labelled",
+                    format!("{bad:?}"),
+                )
+            },
+        ),
         step("settings", "close settings", 100, || {
             if let Some(w) = ui::window_titled("Settings") {
                 w.close();

@@ -276,6 +276,8 @@ impl Feature for Options {
             &downloads_dir(cx),
             &std::collections::HashSet::new(),
         );
+        // ...in any folder the user saved to: the journal knows where.
+        crate::features::security::host::recover_journal(&cx.data_dir, &std::collections::HashSet::new());
         // After the first frame, so the window comes up showing the selected tab first.
         after(Duration::from_millis(800), || {
             if let Some(cx) = crate::context::context() {

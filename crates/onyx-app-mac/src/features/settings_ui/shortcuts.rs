@@ -420,12 +420,32 @@ fn binding_of(e: &NSEvent) -> Option<Binding> {
     })
 }
 
-/// While recording, the next key press becomes the shortcut. Escape cancels, Delete removes.
+/// Stops recording (the user left: window closed or not key, another tab or page) and puts
+/// the buttons' titles back.
+pub fn disarm() {
+    if RECORDING.take().is_some()
+        && let Some(cx) = crate::context::context()
+    {
+        refresh_buttons(&cx);
+    }
+}
+
+/// Whether a shortcut is being recorded.
+pub fn is_recording() -> bool {
+    RECORDING.get().is_some()
+}
+
+/// While recording, the next key press in the Settings window becomes the shortcut. Escape
+/// cancels, Delete removes. A key in any other window ends the recording and goes on to the app.
 pub fn on_event(cx: &AppContext, e: &NSEvent) -> bool {
     let Some(action) = RECORDING.get() else {
         return false;
     };
     if e.r#type() != NSEventType::KeyDown {
+        return false;
+    }
+    if !e.window(cx.mtm).is_some_and(|w| super::window::is_settings_window(&w)) {
+        disarm();
         return false;
     }
     RECORDING.set(None);

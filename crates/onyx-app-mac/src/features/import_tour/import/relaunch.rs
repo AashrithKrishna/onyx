@@ -5,7 +5,6 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSApplication;
 use onyx_onboarding::msg::Scene;
 use onyx_onboarding::state;
 
@@ -22,7 +21,8 @@ pub fn command(pid: u32, exe: &Path) -> Vec<String> {
     ]
 }
 
-/// Saves the resume state, starts the waiting shell, then quits normally (tabs flush).
+/// Saves the resume state, starts the waiting shell, then quits (tabs flush) without the quit
+/// warning: a cancelled quit would leave that shell waiting to start a second Onyx later.
 pub fn restart(mtm: MainThreadMarker, data_dir: &Path) {
     if save_resume(data_dir).is_err() {
         eprintln!("onyx: couldn't save the tour before restarting");
@@ -37,7 +37,7 @@ pub fn restart(mtm: MainThreadMarker, data_dir: &Path) {
         .stderr(Stdio::null())
         .spawn();
     if spawned.is_ok() {
-        NSApplication::sharedApplication(mtm).terminate(None);
+        crate::features::shell::quit_without_asking(mtm);
     }
 }
 
