@@ -2,9 +2,10 @@
 //! cosmetic engine built on first need, and the filter-list update timer.
 //!
 //! Startup: `ActiveRules::load` then `RuleLists::activate_cached`; on a miss, the bundled or
-//! cached lists compile on a thread (nothing is fetched) and pages wait for them.
+//! cached lists compile on a thread (nothing is fetched); a bundled baseline list is active
+//! at once, so the first page neither waits nor loads unblocked.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -23,6 +24,10 @@ use onyx_security::blocking::{
 };
 use url::Url;
 
+/// A small precompiled-at-first-run list of the biggest ad networks (WebKit content blocker JSON).
+const BASELINE_RULES: &str = include_str!("baseline_rules.json");
+const BASELINE_ID: &str = "onyx-baseline-1";
+
 type Reply = Box<dyn FnOnce(Option<String>)>;
 
 enum Cosmetic {
@@ -37,6 +42,8 @@ pub struct Protection {
     dir: PathBuf,
     cosmetic: RefCell<Cosmetic>,
     started: Instant,
+    /// The full lists (not just the bundled baseline) are active.
+    full: Cell<bool>,
 }
 
 thread_local! {
@@ -54,6 +61,7 @@ pub fn protection(mtm: MainThreadMarker, data_dir: &Path) -> Rc<Protection> {
         dir,
         cosmetic: RefCell::new(Cosmetic::Idle),
         started: Instant::now(),
+        full: Cell::new(false),
     });
     PROTECTION.with(|slot| *slot.borrow_mut() = Some(p.clone()));
     p.start();
@@ -98,8 +106,20 @@ impl Protection {
             ids,
             Box::new(move |found| {
                 if found {
+                    me.full.set(true);
                     report("rule lists ready (cached, 0 compiles)", me.started);
                 } else {
+                    // The first page must not wait for the full compile: a small bundled list
+                    // blocks the worst ad networks now; the full set replaces it when ready.
+                    me.lists.activate_baseline(
+                        BASELINE_ID,
+                        BASELINE_RULES,
+                        Box::new(|r| {
+                            if let Err(e) = r {
+                                eprintln!("onyx: baseline rule list didn't compile: {e}");
+                            }
+                        }),
+                    );
                     me.update(false);
                 }
             }),
@@ -112,7 +132,8 @@ impl Protection {
     fn update(&self, online: bool) {
         let manager = self.manager();
         let dir = self.dir.clone();
-        let ready = self.lists.is_ready();
+        // Not `is_ready`: the baseline makes that true before the full lists exist.
+        let ready = self.full.get();
         std::thread::spawn(move || {
             // The helper process takes the compile's memory with it; in-process is the fallback.
             let result = refresh_in_helper(&dir, online).or_else(|e| {
@@ -161,6 +182,7 @@ impl Protection {
             chunks,
             Box::new(move |result| match result {
                 Ok(()) => {
+                    me.full.set(true);
                     report(&format!("rule lists ready ({count} chunks compiled)"), me.started);
                     *me.cosmetic.borrow_mut() = Cosmetic::Idle;
                     let active = ActiveRules {
@@ -234,6 +256,24 @@ impl Protection {
         let mut state = self.cosmetic.borrow_mut();
         if matches!(*state, Cosmetic::Ready(_)) {
             *state = Cosmetic::Idle;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn baseline_rules_are_block_rules_with_a_url_filter() {
+        let rules: Vec<serde_json::Value> = serde_json::from_str(super::BASELINE_RULES).unwrap();
+        assert!(rules.len() >= 10);
+        for r in &rules {
+            assert!(r["trigger"]["url-filter"].is_string());
+            assert_eq!(r["action"]["type"], "block");
+        }
+        // Only ad networks: nothing a normal page needs to render.
+        let all = super::BASELINE_RULES;
+        for needed in ["gstatic", "youtube", "cloudflare", "googleapis.com\\"] {
+            assert!(!all.contains(needed), "{needed}");
         }
     }
 }
