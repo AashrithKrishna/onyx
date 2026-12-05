@@ -12,12 +12,13 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSAutoresizingMaskOptions, NSBezierPath, NSButton,
-    NSCellImagePosition, NSColor, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo,
-    NSEvent, NSEventModifierFlags, NSFont, NSImage, NSImageView, NSLayoutAttribute,
+    NSCellImagePosition, NSColor, NSControl, NSControlTextEditingDelegate, NSDragOperation,
+    NSDraggingInfo, NSEvent, NSEventModifierFlags, NSFont, NSImage, NSImageView, NSLayoutAttribute,
     NSLineBreakMode, NSMenu, NSOutlineView, NSOutlineViewDataSource, NSOutlineViewDelegate,
     NSPasteboardItem, NSPasteboardWriting, NSScrollView, NSStackView, NSStackViewGravity,
     NSTableCellView, NSTableColumn, NSTableRowView, NSTableViewDelegate, NSTableViewStyle,
-    NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
+    NSTextField, NSTextFieldDelegate, NSTrackingArea, NSTrackingAreaOptions,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{
     NSArray, NSIndexSet, NSInteger, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string,
@@ -176,7 +177,12 @@ impl Sidebar {
 
         let spaces = NSStackView::new(mtm);
         spaces.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        spaces.setSpacing(4.0);
+        spaces.setSpacing(2.0);
+        // A narrow sidebar clips the row; the row never widens the sidebar.
+        spaces.setClippingResistancePriority_forOrientation(
+            250.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
 
         let view = NSStackView::new(mtm);
         view.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
@@ -250,14 +256,80 @@ impl Sidebar {
         Retained::into_super(self.favorites.clone())
     }
 
+    /// A view added to the stack with a frame (translating its autoresizing mask) leaves
+    /// frame-derived constants on the stack, such as its width when added (268 pt), which hold
+    /// the sidebar wider than it is set. The stack lays out by constraints, so every direct
+    /// child is made constraint-based.
+    pub(crate) fn drop_frame_constraints(&self) {
+        for v in self.view.subviews().iter() {
+            if v.translatesAutoresizingMaskIntoConstraints() {
+                v.setTranslatesAutoresizingMaskIntoConstraints(false);
+            }
+        }
+    }
+
+    /// The row of back, forward, reload and the features' items.
+    /// Starts renaming tab or folder `id` in its row.
+    pub(crate) fn begin_rename(&self, id: Uuid) -> bool {
+        self.source.begin_rename(id)
+    }
+
+    pub(crate) fn top_row(&self) -> Retained<NSStackView> {
+        self.top.clone()
+    }
+
+    fn pin_width(&self, v: &NSView) {
+        v.widthAnchor()
+            .constraintEqualToAnchor_constant(&self.view.widthAnchor(), -16.0)
+            .setActive(true);
+    }
+
+    /// The `sidebar_toolbar` layout takes the navigation row and the address pill out for a toolbar
+    /// over the page; a spacer keeps the traffic lights' room.
+    pub(crate) fn move_top_out(&self, pill: &NSView) {
+        self.view.removeView(&self.top);
+        self.view.removeView(pill);
+        let spacer = NSView::new(self.source.mtm());
+        spacer.setIdentifier(Some(ns_string!("toolbar-spacer")));
+        spacer
+            .heightAnchor()
+            .constraintEqualToConstant(TOP_ROW)
+            .setActive(true);
+        self.view
+            .insertView_atIndex_inGravity(&spacer, 0, NSStackViewGravity::Top);
+        self.view.setCustomSpacing_afterView(8.0, &spacer);
+        self.pin_width(&spacer);
+    }
+
+    /// Undoes [`Self::move_top_out`].
+    pub(crate) fn move_top_in(&self, pill: &NSView) {
+        for v in self.view.views().iter() {
+            if v.identifier()
+                .is_some_and(|i| i.to_string() == "toolbar-spacer")
+            {
+                self.view.removeView(&v);
+            }
+        }
+        let top: &NSView = &self.top;
+        for (n, (v, after)) in [(top, 8.0), (pill, 14.0)].into_iter().enumerate() {
+            self.view
+                .insertView_atIndex_inGravity(v, n, NSStackViewGravity::Top);
+            self.view.setCustomSpacing_afterView(after, v);
+            self.pin_width(v);
+        }
+    }
+
     /// A feature's toolbar item, in the top row after reload.
     pub fn add_nav_item(&self, item: &NSView) {
+        item.setTranslatesAutoresizingMaskIntoConstraints(false);
         self.top
             .addView_inGravity(item, NSStackViewGravity::Trailing);
     }
 
     /// A feature's section, below the tabs and above the "New tab" row.
     pub fn add_section(&self, section: &NSView) {
+        // A frame-based section would pin the sidebar's width to the one it had when added.
+        section.setTranslatesAutoresizingMaskIntoConstraints(false);
         // The last two views are "New tab" and the space buttons.
         let before_new_tab = self.view.views().count() - 2;
         self.view
@@ -346,6 +418,8 @@ impl Sidebar {
             unsafe { self.outline.deselectAll(None) };
         }
         ivars.reloading.set(false);
+        drop(controller);
+        self.drop_frame_constraints();
     }
 
     fn expand_open(&self, tree: &TabTree, parent: &Parent, open: &HashSet<Uuid>) {
@@ -561,6 +635,9 @@ pub struct SourceIvars {
     keys: RefCell<HashMap<String, Retained<NSString>>>,
     /// Set while `reload` drives the outline, so its callbacks don't write back.
     reloading: Cell<bool>,
+    /// The row being renamed in place, and whether Esc was pressed.
+    renaming: Cell<Option<Uuid>>,
+    cancelled: Cell<bool>,
 }
 
 define_class!(
@@ -575,8 +652,30 @@ define_class!(
     // SAFETY: NSObjectProtocol has no extra requirements.
     unsafe impl NSObjectProtocol for Source {}
 
+    // SAFETY: the two delegate methods have the signatures AppKit calls them with.
+    unsafe impl NSControlTextEditingDelegate for Source {
+        /// Esc while renaming in place puts the old title back.
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn do_command(
+            &self,
+            _control: &NSControl,
+            _text_view: &AnyObject,
+            command: objc2::runtime::Sel,
+        ) -> bool {
+            if command == sel!(cancelOperation:) {
+                self.ivars().cancelled.set(true);
+            }
+            false
+        }
+
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn end_editing(&self, _n: &NSNotification) {
+            self.finish_rename();
+        }
+    }
+
     // SAFETY: no methods are implemented.
-    unsafe impl NSControlTextEditingDelegate for Source {}
+    unsafe impl NSTextFieldDelegate for Source {}
 
     // SAFETY: no methods are implemented.
     unsafe impl NSTableViewDelegate for Source {}
@@ -788,6 +887,8 @@ impl Source {
             hovered: Cell::new(-1),
             keys: RefCell::default(),
             reloading: Cell::new(false),
+            renaming: Cell::new(None),
+            cancelled: Cell::new(false),
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
@@ -835,6 +936,94 @@ impl Source {
                 show_moon(outline, r, on);
             }
         }
+    }
+
+    /// Turns row `id`'s title into a text field to type over; false when the row is not shown.
+    pub(crate) fn begin_rename(&self, id: Uuid) -> bool {
+        let Some(outline) = self.ivars().outline.borrow().clone() else {
+            return false;
+        };
+        let key = self.key(&id.to_string());
+        // SAFETY: the item is one this data source returned.
+        let row = unsafe { outline.rowForItem(Some(&key)) };
+        if row < 0 {
+            return false;
+        }
+        let Some(cell) = outline.viewAtColumn_row_makeIfNecessary(0, row, true) else {
+            return false;
+        };
+        let Some(field) = cell
+            .subviews()
+            .iter()
+            .find_map(|v| v.downcast_ref::<NSTextField>().map(objc2::Message::retain))
+        else {
+            return false;
+        };
+        let title = self
+            .ivars()
+            .controller
+            .borrow()
+            .tree()
+            .item(id)
+            .map(|i| i.display_title().to_string())
+            .unwrap_or_default();
+        self.ivars().renaming.set(Some(id));
+        self.ivars().cancelled.set(false);
+        field.setStringValue(&NSString::from_str(&title));
+        field.setEditable(true);
+        field.setSelectable(true);
+        field.setAccessibilityLabel(Some(ns_string!("Rename")));
+        // SAFETY: the delegate is weak; `Source` lives as long as the sidebar.
+        unsafe { field.setDelegate(Some(ProtocolObject::from_ref(self))) };
+        if let Some(w) = field.window() {
+            w.makeFirstResponder(Some(&field));
+        }
+        true
+    }
+
+    /// The in-place field ended: store what was typed (empty brings the page's title back),
+    /// unless Esc was pressed or nothing changed, then redraw the rows.
+    fn finish_rename(&self) {
+        let Some(id) = self.ivars().renaming.take() else {
+            return;
+        };
+        let cancelled = self.ivars().cancelled.replace(false);
+        let typed = self
+            .ivars()
+            .outline
+            .borrow()
+            .as_ref()
+            .and_then(|o| {
+                // SAFETY: as in `begin_rename`.
+                let row = unsafe { o.rowForItem(Some(&self.key(&id.to_string()))) };
+                let cell = o.viewAtColumn_row_makeIfNecessary(0, row, false)?;
+                cell.subviews().iter().find_map(|v| {
+                    v.downcast_ref::<NSTextField>()
+                        .map(|f| f.stringValue().to_string())
+                })
+            })
+            .unwrap_or_default();
+        let current = self
+            .ivars()
+            .controller
+            .borrow()
+            .tree()
+            .item(id)
+            .map(|i| i.display_title().to_string())
+            .unwrap_or_default();
+        // After the field editor has finished, so the redraw does not pull it away mid-event.
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let Some(b) = crate::features::window::browser() else {
+                return;
+            };
+            if !cancelled
+                && typed.trim() != current
+                && let Err(e) = b.controller.borrow_mut().rename(id, &typed)
+            {
+                eprintln!("onyx: couldn't rename: {e}");
+            }
+            b.sidebar.reload();
+        });
     }
 
     fn key(&self, key: &str) -> Retained<NSString> {

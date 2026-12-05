@@ -6,6 +6,7 @@
 mod actions;
 mod address;
 pub(crate) mod handoff;
+pub(crate) mod layout;
 pub(crate) mod look;
 pub(crate) mod theme_look;
 
@@ -170,9 +171,7 @@ pub fn set_chrome(cx: &AppContext, sidebar: ChromeMode, animate: bool) {
     let Some(b) = for_context(cx) else {
         return;
     };
-    let Some(item) = b.split.splitViewItems().firstObject() else {
-        return;
-    };
+    let item = b.side.clone();
     let collapse = sidebar == ChromeMode::Hidden;
     if item.isCollapsed() != collapse {
         if animate {
@@ -183,6 +182,7 @@ pub fn set_chrome(cx: &AppContext, sidebar: ChromeMode, animate: bool) {
         }
     }
     b.sidebar.view().setAccessibilityHidden(collapse);
+    b.update_insets();
 }
 pub use crate::features::shell::open_window;
 
@@ -192,9 +192,6 @@ pub fn normal() -> Option<Rc<Browser>> {
 }
 
 /// What `Browser::open` needs besides the main-thread marker.
-/// Default sidebar width in points (Nook's width; the user asked for it).
-const SIDEBAR_WIDTH: f64 = 180.0;
-
 pub struct Launch {
     pub typography: Typography,
     pub settings: Settings,
@@ -240,6 +237,15 @@ pub struct Browser {
     pub(crate) banner: Retained<NSTextField>,
     pub(crate) toast: Retained<NSTextField>,
     pub(crate) split: Retained<NSSplitViewController>,
+    /// The sidebar's item in `split` (first or last, by the layout's side).
+    pub(crate) side: Retained<NSSplitViewItem>,
+    /// The top toolbar of the `sidebar_toolbar` layout; in the window only in that mode.
+    pub(crate) toolbar: Retained<NSStackView>,
+    /// The mode last applied, the width the layout wants and whether we are moving the divider.
+    pub(crate) layout_mode: Cell<Option<onyx_core::layout::LayoutMode>>,
+    pub(crate) width_wanted: Cell<f64>,
+    pub(crate) applying_width: Cell<bool>,
+    pub(crate) width_saved: Cell<u64>,
     pub(crate) sidebar: Sidebar,
     pub(crate) favicons: Rc<Favicons>,
     pub(crate) preview: Preview,
@@ -416,11 +422,52 @@ impl Browser {
         };
         // A plain item, not `sidebarWithViewController`: that one paints its own material
         // over the space gradient.
-        let side = NSSplitViewItem::splitViewItemWithViewController(&pane(&sidebar.view()));
+        // The sidebar's content sits in a plain container, pinned left with a breakable right
+        // edge: what the rows ask for never decides the sidebar's width (it once ranged from
+        // 268 to 420 pt with the favourites and titles), and anything wider is clipped.
+        let side_view = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(
+                NSPoint::new(0.0, 0.0),
+                NSSize::new(look::SIDEBAR_START, frame.size.height),
+            ),
+        );
+        look::round_corners(&side_view, 0.0);
+        let stack = sidebar.view();
+        side_view.addSubview(&stack);
+        stack.setTranslatesAutoresizingMaskIntoConstraints(false);
+        stack
+            .leadingAnchor()
+            .constraintEqualToAnchor(&side_view.leadingAnchor())
+            .setActive(true);
+        stack
+            .topAnchor()
+            .constraintEqualToAnchor(&side_view.topAnchor())
+            .setActive(true);
+        stack
+            .bottomAnchor()
+            .constraintEqualToAnchor(&side_view.bottomAnchor())
+            .setActive(true);
+        let right = stack
+            .trailingAnchor()
+            .constraintEqualToAnchor(&side_view.trailingAnchor());
+        right.setPriority(760.0);
+        right.setActive(true);
+        let side = NSSplitViewItem::splitViewItemWithViewController(&pane(&side_view));
         side.setMinimumThickness(150.0);
         side.setPreferredThicknessFraction(0.0);
-        side.setMaximumThickness(420.0);
+        side.setMaximumThickness(onyx_core::layout::SIDEBAR_MAX);
         side.setCanCollapse(true);
+        let toolbar = NSStackView::new(mtm);
+        toolbar.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        toolbar.setSpacing(6.0);
+        toolbar.setAlignment(NSLayoutAttribute::CenterY);
+        toolbar.setTranslatesAutoresizingMaskIntoConstraints(false);
+        // The pill takes the toolbar's slack; the buttons keep their size.
+        pill.setContentHuggingPriority_forOrientation(
+            250.0,
+            NSLayoutConstraintOrientation::Horizontal,
+        );
         let split = NSSplitViewController::new(mtm);
         split.setSplitView(&look::GapSplitView::new(mtm));
         split.addSplitViewItem(&side);
@@ -511,6 +558,12 @@ impl Browser {
             banner,
             toast,
             split,
+            side,
+            toolbar,
+            layout_mode: Cell::new(None),
+            width_wanted: Cell::new(f64::NAN),
+            applying_width: Cell::new(false),
+            width_saved: Cell::new(0),
             sidebar,
             favicons,
             preview,
@@ -562,10 +615,18 @@ impl Browser {
         }
 
         crate::show_window(&this.window);
-        // The split only honours a position once it is laid out on screen; set the default width here.
-        let split_view = this.split.splitView();
-        split_view.layoutSubtreeIfNeeded();
-        split_view.setPosition_ofDividerAtIndex(SIDEBAR_WIDTH, 0);
+        // The split only honours a width once it is laid out: apply the saved layout (or the
+        // defaults) now, the same way every launch.
+        this.split.splitView().layoutSubtreeIfNeeded();
+        this.apply_layout(&this.cx.settings.borrow());
+        this.watch_sidebar_drag();
+        // Once more after the first full layout pass, which can move the divider.
+        let me = this.id;
+        DispatchQueue::main().exec_async(move || {
+            if let (Some(b), Some(cx)) = (find(me), crate::context::context()) {
+                b.apply_layout(&cx.settings.borrow());
+            }
+        });
         this.focus_address();
         // Commit the first frame now, so the window is on screen before the web view is built.
         this.window.displayIfNeeded();
@@ -593,6 +654,7 @@ impl Browser {
                 self.sidebar.add_nav_item(&view);
             }
         }
+        self.sidebar.drop_frame_constraints();
     }
 
     pub(crate) fn send_window_event(&self, event: WindowEvent) {

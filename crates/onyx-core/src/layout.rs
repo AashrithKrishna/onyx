@@ -3,9 +3,9 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LayoutMode {
     /// Sidebar plus a top toolbar with the address field.
-    #[default]
     SidebarToolbar,
-    /// Zen's single toolbar: the address field sits in the sidebar.
+    /// Zen's single toolbar: the address field sits in the sidebar (Onyx's look).
+    #[default]
     OnlySidebar,
     /// The sidebar starts hidden; compact mode reveals it.
     CollapsedSidebar,
@@ -16,7 +16,8 @@ impl LayoutMode {
         match s {
             "only_sidebar" => Self::OnlySidebar,
             "collapsed_sidebar" => Self::CollapsedSidebar,
-            _ => Self::SidebarToolbar,
+            "sidebar_toolbar" => Self::SidebarToolbar,
+            _ => Self::default(),
         }
     }
 
@@ -55,11 +56,14 @@ pub enum Edge {
 
 pub const SIDEBAR_MIN: f64 = 180.0;
 pub const SIDEBAR_MAX: f64 = 500.0;
+/// The width of a sidebar nobody has resized (Zen's; the registry default too). Wide enough for
+/// the bottom row of two spaces.
+pub const SIDEBAR_DEFAULT: f64 = 260.0;
 
-/// 180 to 500; NaN is the default 260.
+/// 180 to 500; NaN is the default.
 pub fn clamp_width(w: f64) -> f64 {
     if w.is_nan() {
-        260.0
+        SIDEBAR_DEFAULT
     } else {
         w.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
     }
@@ -80,10 +84,10 @@ pub struct LayoutSettings {
 impl Default for LayoutSettings {
     fn default() -> Self {
         Self {
-            mode: LayoutMode::SidebarToolbar,
+            mode: LayoutMode::default(),
             tabs_on_top: false,
             sidebar_right: false,
-            sidebar_width: 260.0,
+            sidebar_width: SIDEBAR_DEFAULT,
             window_controls: WindowControls::Mono,
             drag_from_content: true,
             drag_percent: 5.0,
@@ -187,7 +191,7 @@ mod tests {
         };
         assert_eq!(w(10.0), 180.0);
         assert_eq!(w(900.0), 500.0);
-        assert_eq!(w(f64::NAN), 260.0);
+        assert_eq!(w(f64::NAN), SIDEBAR_DEFAULT);
         assert_eq!(
             plan(
                 &LayoutSettings {
@@ -202,13 +206,17 @@ mod tests {
     }
 
     #[test]
-    fn unknown_mode_falls_back_to_sidebar_toolbar() {
-        assert_eq!(LayoutMode::from_setting("zzz"), LayoutMode::SidebarToolbar);
+    fn unknown_mode_falls_back_to_only_sidebar() {
+        assert_eq!(LayoutMode::from_setting("zzz"), LayoutMode::OnlySidebar);
         assert_eq!(
             WindowControls::from_setting("zzz"),
             WindowControls::Standard
         );
-        for m in [LayoutMode::OnlySidebar, LayoutMode::CollapsedSidebar] {
+        for m in [
+            LayoutMode::SidebarToolbar,
+            LayoutMode::OnlySidebar,
+            LayoutMode::CollapsedSidebar,
+        ] {
             assert_eq!(LayoutMode::from_setting(m.as_setting()), m);
         }
     }

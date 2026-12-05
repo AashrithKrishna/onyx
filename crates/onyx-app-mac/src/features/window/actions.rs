@@ -147,8 +147,9 @@ define_class!(
         #[unsafe(method(toggleSidebar:))]
         fn toggle_sidebar(&self, _sender: Option<&AnyObject>) {
             // The sidebar is a plain split item (no material), so collapse it by hand.
-            if let Some(side) = browser().and_then(|b| b.split.splitViewItems().firstObject()) {
-                side.animator().setCollapsed(!side.isCollapsed());
+            if let Some(b) = browser() {
+                b.side.animator().setCollapsed(!b.side.isCollapsed());
+                b.update_insets();
             }
         }
 

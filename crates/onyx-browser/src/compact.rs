@@ -199,6 +199,10 @@ impl Reveal {
         }
     }
 
+    pub fn edge(&self) -> Edge {
+        self.edge
+    }
+
     pub fn is_shown(&self) -> bool {
         self.shown
     }

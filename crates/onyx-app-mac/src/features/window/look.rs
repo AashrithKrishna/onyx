@@ -26,6 +26,9 @@ use crate::features::themes::background::{Paint, fit_rect};
 pub(crate) const GAP: f64 = 8.0;
 pub(crate) const PAGE_RADIUS: f64 = onyx_core::theme::overrides::BASE_RADIUS;
 
+/// The sidebar container's frame before the layout sets its width.
+pub(crate) const SIDEBAR_START: f64 = 260.0;
+
 /// The corner radius of the page and rows now (the theme's override, else 10).
 pub(crate) fn page_radius() -> f64 {
     super::theme_look::look().radius
