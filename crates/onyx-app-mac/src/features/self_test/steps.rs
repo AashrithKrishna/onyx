@@ -173,6 +173,8 @@ pub fn all() -> Vec<Step> {
     v.extend(spaces());
     v.extend(tabs());
     v.extend(x::pages());
+    v.extend(https_checks());
+    v.extend(space_strip_checks());
     v.extend(x::settings());
     v.extend(x::windows());
     v.extend(x::library_bar());
@@ -1428,12 +1430,30 @@ fn layout_checks() -> Vec<Step> {
             )
         }),
         step("layout", "a narrow width sticks (nothing in the sidebar holds it wider)", 100, || {
-            set_layout("layout.sidebar_width", serde_json::json!(200));
-            pass("set 200")
+            set_layout("layout.sidebar_width", serde_json::json!(180));
+            pass("set 180")
         }),
-        step("layout", "sidebar is 200 pt", 500, || {
+        step("layout", "sidebar is 180 pt (the smallest the setting allows)", 500, || {
             let w = b().sidebar_width();
-            expect((w - 200.0).abs() < 1.0, format!("{w} pt"), format!("{w} pt after setting 200"))
+            let top: Vec<f64> = b()
+                .sidebar
+                .top_row()
+                .arrangedSubviews()
+                .iter()
+                .map(|v| v.frame().size.width)
+                .collect();
+            let kids: Vec<String> = b()
+                .sidebar
+                .view()
+                .subviews()
+                .iter()
+                .map(|v| format!("{:.0}", v.fittingSize().width))
+                .collect();
+            expect(
+                (w - 180.0).abs() < 1.0,
+                format!("{w} pt"),
+                format!("{w} pt after setting 180; top row items {top:?}; children fitting {kids:?}"),
+            )
         }),
         step("layout", "layout.sidebar_width moves the sidebar live", 100, || {
             set_layout("layout.sidebar_width", serde_json::json!(300));
@@ -1586,6 +1606,179 @@ fn rename_checks() -> Vec<Step> {
                 format!("custom title {custom:?}, shown {shown:?}"),
                 format!("custom title {custom:?}, shown {shown:?}"),
             )
+        }),
+    ]
+}
+
+/// Presses the button titled `title` in the sheet on the front window; false when there is none.
+fn press_sheet_button(title: &str) -> bool {
+    fn find(v: &NSView, title: &str) -> Option<objc2::rc::Retained<objc2_app_kit::NSButton>> {
+        if let Some(b) = v.downcast_ref::<objc2_app_kit::NSButton>()
+            && b.title().to_string() == title
+        {
+            return Some(objc2::Message::retain(b));
+        }
+        v.subviews().iter().find_map(|s| find(&s, title))
+    }
+    let Some(sheet) = b().window.attachedSheet() else { return false };
+    let Some(button) = sheet.contentView().and_then(|v| find(&v, title)) else {
+        return false;
+    };
+    ui::press(&button);
+    true
+}
+
+fn sheet_text() -> String {
+    b().window
+        .attachedSheet()
+        .and_then(|s| s.contentView())
+        .map(|v| texts(&v).join(" | "))
+        .unwrap_or_default()
+}
+
+/// HTTPS first with a server that refuses https: the sheet offers plain http; Continue loads it,
+/// Go back does not. (The test hook makes the local http server count as an ordinary site.)
+fn https_checks() -> Vec<Step> {
+    vec![
+        step("https first", "a site that refuses https: the page tries https first", 100, || {
+            crate::features::privacy::test_https_loopback(true);
+            clear_hits();
+            let t = open("/p?t=HttpsTry", "HttpsTry");
+            set_id("https_tab", t);
+            pass("opened")
+        }),
+        step("https first", "the failed try shows a sheet naming the choice", 4000, || {
+            let text = sheet_text();
+            shot("https-fallback-sheet");
+            expect(
+                text.contains("secure connection") && hits_for("/p?t=HttpsTry").is_empty(),
+                format!("sheet: {text}"),
+                format!("no fallback sheet (or http was loaded already): {text:?}"),
+            )
+        }),
+        step("https first", "Continue over http loads the page", 100, || {
+            expect(
+                press_sheet_button("Continue over http"),
+                "pressed Continue over http",
+                "no Continue over http button",
+            )
+        }),
+        step("https first", "the page came over http", 3000, || {
+            let hits = hits_for("/p?t=HttpsTry").len();
+            let u = b().pages.borrow().page_info(id("https_tab").unwrap()).and_then(|(u, _)| u);
+            expect(
+                hits >= 1 && u.as_ref().is_some_and(|u| u.scheme() == "http"),
+                format!("server saw the page {hits} time(s), url {u:?}"),
+                format!("server hits {hits}, url {u:?}"),
+            )
+        }),
+        step("https first", "Go back: a second refused site", 100, || {
+            crate::features::privacy::test_https_loopback(true);
+            clear_hits();
+            open("/p?t=HttpsBack", "HttpsBack");
+            pass("opened")
+        }),
+        step("https first", "Go back leaves the page unloaded", 4000, || {
+            let had_sheet = sheet_text().contains("secure connection");
+            let pressed = press_sheet_button("Go back");
+            expect(
+                had_sheet && pressed,
+                "sheet shown and Go back pressed",
+                format!("sheet shown {had_sheet}, pressed {pressed}"),
+            )
+        }),
+        step("https first", "nothing was loaded over http", 2500, || {
+            let hits = hits_for("/p?t=HttpsBack").len();
+            let sheet = b().window.attachedSheet().is_some();
+            crate::features::privacy::test_https_loopback(false);
+            expect(
+                hits == 0 && !sheet,
+                "no http request, sheet gone",
+                format!("{hits} http request(s), sheet attached {sheet}"),
+            )
+        }),
+    ]
+}
+
+/// The bottom bar's strip of spaces: with six spaces it scrolls instead of clipping or widening
+/// the sidebar, downloads and new space stay in view, and the current space is always visible.
+fn space_strip_checks() -> Vec<Step> {
+    use objc2_app_kit::{NSScrollView, NSStackView};
+    fn strip() -> Option<(
+        objc2::rc::Retained<NSStackView>,
+        objc2::rc::Retained<NSScrollView>,
+        objc2::rc::Retained<NSView>,
+    )> {
+        let row = b().sidebar.bottom_row();
+        let scroll = row
+            .arrangedSubviews()
+            .iter()
+            .find_map(|v| v.downcast_ref::<NSScrollView>().map(objc2::Message::retain))?;
+        let doc = scroll.documentView()?;
+        Some((row, scroll, doc))
+    }
+    /// How much of the strip's `index`th item shows.
+    fn visible_width(index: usize) -> f64 {
+        strip()
+            .and_then(|(_, _, doc)| doc.subviews().iter().nth(index).map(|v| v.visibleRect().size.width))
+            .unwrap_or(0.0)
+    }
+    vec![
+        step("space strip", "make six spaces", 100, || {
+            let have = ctl().borrow().tree().ordered_spaces().len();
+            for n in 0..6usize.saturating_sub(have) {
+                let r = ctl().borrow_mut().new_space(&format!("Strip {n}"), "", "#808080", false);
+                match r {
+                    Ok(id) => set_id(["strip0", "strip1", "strip2", "strip3", "strip4", "strip5"][n], id),
+                    Err(e) => return fail(format!("{e}")),
+                }
+            }
+            let n = ctl().borrow().tree().ordered_spaces().len();
+            expect(n >= 6, format!("{n} spaces"), format!("only {n} spaces"))
+        }),
+        step("space strip", "six spaces scroll; nothing clips or widens the sidebar", 900, || {
+            let Some((row, scroll, doc)) = strip() else {
+                return fail("no scrolling strip in the bottom bar");
+            };
+            let width = b().sidebar_width();
+            let (clip, strip_w) = (scroll.contentView().bounds().size.width, doc.frame().size.width);
+            let row_w = row.frame().size.width;
+            let outside: Vec<String> = row
+                .arrangedSubviews()
+                .iter()
+                .filter(|v| v.frame().origin.x + v.frame().size.width > row_w + 0.5)
+                .map(|v| format!("{:?}", v.frame()))
+                .collect();
+            shot("space-strip");
+            expect(
+                (width - 260.0).abs() < 1.5 && strip_w > clip + 1.0 && outside.is_empty(),
+                format!("sidebar {width} pt, strip {strip_w} pt scrolls in {clip} pt, buttons inside"),
+                format!("sidebar {width} pt, strip {strip_w}, visible {clip}, outside the row: {outside:?}"),
+            )
+        }),
+        step("space strip", "the current (last) space is in view", 100, || {
+            let n = ctl().borrow().tree().ordered_spaces().len();
+            // prev, the spaces, next: the current space is the last of the spaces.
+            let w = visible_width(n);
+            expect(w >= 27.0, format!("{w} pt of its chip shows"), format!("only {w} pt of the current chip shows"))
+        }),
+        step("space strip", "switching to the first space scrolls it into view", 100, || {
+            let first = ctl().borrow().tree().ordered_spaces()[0].id;
+            cmd(&format!("space:{first}"));
+            pass("switched")
+        }),
+        step("space strip", "the first space is in view", 900, || {
+            let w = visible_width(1);
+            expect(w >= 27.0, format!("{w} pt of its chip shows"), format!("only {w} pt of the first chip shows"))
+        }),
+        step("space strip", "remove the extra spaces", 100, || {
+            for k in ["strip0", "strip1", "strip2", "strip3", "strip4", "strip5"] {
+                if let Some(sp) = id(k) {
+                    cmd(&format!("delete-space:{sp}"));
+                }
+            }
+            let n = ctl().borrow().tree().ordered_spaces().len();
+            expect(n <= 2, format!("{n} spaces left"), format!("{n} spaces left"))
         }),
     ]
 }
