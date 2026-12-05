@@ -543,7 +543,7 @@ pub fn steps() -> Vec<Step> {
                 )
             })
         }),
-        step(f, "background cache: several images stay decoded, a miss is decoded off the main thread", 100, || {
+        step(f, "background cache: several images stay decoded, a miss is decoded off the main thread", 700, || {
             run(|| {
                 use crate::features::themes::background::{DECODES, cached_or_warm, load};
                 use onyx_core::theme::overrides::{Background, Fit};
@@ -576,7 +576,7 @@ pub fn steps() -> Vec<Step> {
                 )
             })
         }),
-        step(f, "background cache: the queued image arrives", 600, || {
+        step(f, "background cache: the queued image arrives", 100, || {
             use onyx_core::theme::overrides::{Background, Fit};
             let bg = Background {
                 image: got("bg_warm"),
@@ -605,16 +605,17 @@ pub fn steps() -> Vec<Step> {
                 "the overrides were not stored on the space",
             )
         }),
-        step(f, "an image the saved themes no longer name is cleaned out at the next prune", 100, || {
+        step(f, "an image Undo can still restore survives the next prune", 100, || {
             let c = cx();
             let used = got("bg_used");
             let before = background::read(&c.data_dir, &used).is_some();
-            let removed = crate::features::themes::prune_images(&c, std::time::Duration::ZERO);
+            // The saved theme dropped it, but the undo stack still holds the theme that named it.
+            crate::features::themes::prune_images(&c, std::time::Duration::ZERO);
             let after = background::read(&c.data_dir, &used).is_some();
             expect(
-                before && !after && removed >= 1,
-                format!("{used} removed once no theme named it"),
-                format!("before={before} after={after} removed={removed}"),
+                before && after,
+                format!("{used} kept while Undo can bring its theme back"),
+                format!("before={before} after={after}"),
             )
         }),
         step(f, "schedule: system mode switches the space with the appearance", 100, || {

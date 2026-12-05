@@ -313,6 +313,25 @@ mod tests {
     }
 
     #[test]
+    fn a_worker_thread_can_decode_and_blur() {
+        // A real 1x1 PNG.
+        let bytes = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1,
+            0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9c, 0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0, 2, 0x87, 1, 0x80, 0xeb, 0x47, 0xba, 0x92, 0, 0, 0, 0,
+            0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let name = store(dir.path(), &bytes).unwrap();
+        for blur in [0.0, 9.0] {
+            let bg = Background { image: name.clone(), fit: Fit::Cover, blur, dim: 0.0 };
+            let path = dir.path().to_path_buf();
+            let made = std::thread::spawn(move || make(&path, &bg).is_some()).join().unwrap();
+            assert!(made, "blur {blur}");
+        }
+    }
+
+    #[test]
     fn store_names_by_content_and_refuses_bad_images() {
         let dir = tempfile::tempdir().unwrap();
         let a = store(dir.path(), &png(10, 10)).unwrap();
