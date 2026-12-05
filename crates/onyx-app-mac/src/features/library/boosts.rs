@@ -95,7 +95,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     column.addArrangedSubview(&bar);
     column.addArrangedSubview(&scroll);
     view.addSubview(&column);
-    style::pin(&column, &view, 16.0);
+    style::pin(&column, &view, 24.0);
     let empty = style::empty_state(
         mtm,
         "wand.and.stars",

@@ -84,7 +84,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     column.addArrangedSubview(&scroll);
     let view = NSView::new(mtm);
     view.addSubview(&column);
-    style::pin(&column, &view, 16.0);
+    style::pin(&column, &view, 24.0);
     let empty = style::empty_state(
         mtm,
         "arrow.triangle.branch",

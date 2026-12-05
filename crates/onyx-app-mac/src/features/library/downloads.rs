@@ -67,7 +67,7 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
     column.addArrangedSubview(&scroll);
     let view = NSView::new(mtm);
     view.addSubview(&column);
-    style::pin(&column, &view, 16.0);
+    style::pin(&column, &view, 24.0);
     // The empty state keeps its text and its button.
     let folder = {
         let t: &objc2::runtime::AnyObject = library;
