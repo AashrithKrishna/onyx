@@ -113,14 +113,45 @@ pub fn sniff_image(b: &[u8]) -> Result<(ImageKind, u32, u32), String> {
         && &b[4..8] == b"ftyp"
         && [&b"heic"[..], b"heix", b"mif1", b"hevc", b"msf1"].contains(&&b[8..12])
     {
-        if let Some(p) = b.windows(4).position(|w| w == b"ispe")
-            && p + 16 <= b.len()
-        {
-            return Ok((ImageKind::Heic, be(p + 8), be(p + 12)));
+        // Every image item (the primary, thumbnails, tiles) declares its size in an `ispe`
+        // box, so the largest of them bounds the primary image whatever order they come in.
+        let scope = heic_meta(b).unwrap_or(b);
+        let (mut w, mut h, mut any) = (0, 0, false);
+        for (p, _) in scope.windows(4).enumerate().filter(|(_, x)| *x == b"ispe") {
+            if p + 16 <= scope.len() {
+                let at = |i: usize| {
+                    u32::from_be_bytes([scope[i], scope[i + 1], scope[i + 2], scope[i + 3]])
+                };
+                (w, h, any) = (w.max(at(p + 8)), h.max(at(p + 12)), true);
+            }
+        }
+        if any {
+            return Ok((ImageKind::Heic, w, h));
         }
         return Err("This HEIC image has no readable size.".into());
     }
     Err("Background images must be PNG, JPEG or HEIC.".into())
+}
+
+/// The bytes of the top-level `meta` box (where the image items and their sizes are listed).
+fn heic_meta(b: &[u8]) -> Option<&[u8]> {
+    let mut i = 0;
+    while i + 8 <= b.len() {
+        let size = u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]) as usize;
+        let end = match size {
+            0 => b.len(),
+            1 => return None, // a 64-bit box size: not worth following here
+            n => i.checked_add(n)?.min(b.len()),
+        };
+        if &b[i + 4..i + 8] == b"meta" {
+            return Some(&b[i + 8..end]);
+        }
+        if end <= i {
+            return None;
+        }
+        i = end;
+    }
+    None
 }
 
 fn check_image(bytes: &[u8]) -> Result<ImageKind, Problem> {
@@ -671,6 +702,27 @@ mod tests {
         heic.extend(800u32.to_be_bytes());
         heic.extend(600u32.to_be_bytes());
         assert_eq!(sniff_image(&heic).unwrap(), (ImageKind::Heic, 800, 600));
+        // A small thumbnail listed before the primary image does not hide its size.
+        let ispe = |w: u32, h: u32| {
+            let mut x = vec![0, 0, 0, 20];
+            x.extend(b"ispe");
+            x.extend([0; 4]);
+            x.extend(w.to_be_bytes());
+            x.extend(h.to_be_bytes());
+            x
+        };
+        let mut meta = ispe(160, 120);
+        meta.extend(ispe(9000, 6000));
+        let mut big = vec![0, 0, 0, 16];
+        big.extend(b"ftypheic");
+        big.extend([0; 4]);
+        big.extend(((meta.len() + 12) as u32).to_be_bytes());
+        big.extend(b"meta");
+        big.extend([0; 4]);
+        big.extend(meta);
+        assert!(heic_meta(&big).is_some(), "the meta box is found");
+        assert_eq!(sniff_image(&big).unwrap(), (ImageKind::Heic, 9000, 6000));
+        assert!(check_image(&big).is_err());
         // A file named .png whose bytes are not an image is refused.
         let mut pkg = sample();
         pkg.image = Some(b"hello".to_vec());

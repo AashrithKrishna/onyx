@@ -51,6 +51,11 @@ fn recover_one(backup: &Path, target: &Path, expected: Option<u64>) -> bool {
     restored
 }
 
+/// `""` or `-N` (digits): the `.onyx-old` backup names. `-1.len` is a sidecar, not a backup.
+fn backup_suffix_ok(suffix: &str) -> bool {
+    suffix.is_empty() || suffix.strip_prefix('-').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Puts right what a killed download left in `dir`: a hidden `.<name>.onyx-old` copy of a file
 /// it was replacing (`active` are the ones downloads running now are keeping).
 /// - target missing, or smaller than the size the download expected (a partial file): the
@@ -68,7 +73,7 @@ pub fn recover_orphans(dir: &Path, active: &std::collections::HashSet<PathBuf>) 
         // `.name.onyx-old` or `.name.onyx-old-N`
         let Some(rest) = file.strip_prefix('.') else { continue };
         let Some((name, suffix)) = rest.rsplit_once(".onyx-old") else { continue };
-        if (!suffix.is_empty() && !suffix.starts_with('-')) || active.contains(&backup) {
+        if !backup_suffix_ok(suffix) || active.contains(&backup) {
             continue;
         }
         let expected: Option<u64> =
@@ -428,12 +433,19 @@ impl PageHost for TabHost {
                     return reply(DownloadAnswer::Cancel);
                 }
                 let shield = reserve_in.clone();
+                let notifier = chooser.clone();
                 chooser.choose_destination(
                     &file,
                     &dir,
                     Box::new(move |path| {
                         // A file the user chose to replace waits until the download ends.
-                        let path = path.filter(|p| shield.reserve(p, expected).is_ok());
+                        let path = path.filter(|p| match shield.reserve(p, expected) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                notifier.notify(&format!("Couldn't replace the existing file, so the download was cancelled: {e}"));
+                                false
+                            }
+                        });
                         reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
                     }),
                 );
@@ -848,6 +860,39 @@ mod tests {
         r.shield.settle(&target, true);
         assert!(!r._dir.path().join(JOURNAL).exists());
         assert_eq!(recover_journal(r._dir.path(), &none), 0);
+    }
+
+    #[test]
+    fn a_sidecar_is_never_taken_for_a_backup() {
+        for ok in ["", "-1", "-23"] {
+            assert!(backup_suffix_ok(ok), "{ok}");
+        }
+        for bad in ["-1.len", "-", "-x", ".len", "x"] {
+            assert!(!backup_suffix_ok(bad), "{bad}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        std::fs::write(d.join(".a.pdf.onyx-old-1.len"), "5").unwrap();
+        assert_eq!(recover_orphans(d, &Default::default()), 0);
+        assert!(!d.join("a.pdf").exists() && !d.join("a (1).pdf").exists());
+    }
+
+    #[test]
+    fn a_replacement_that_cannot_be_set_aside_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let sub = r.env.dir.join("locked");
+        std::fs::create_dir(&sub).unwrap();
+        let target = sub.join("report.pdf");
+        std::fs::write(&target, b"precious").unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+        *r.env.chosen.borrow_mut() = Some(Some(target.clone()));
+        let got = download(&h, "report.pdf", true);
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
+        assert!(r.env.notes.borrow().iter().any(|n| n.contains("Couldn't replace")));
+        assert_eq!(std::fs::read(&target).unwrap(), b"precious");
     }
 
     #[test]

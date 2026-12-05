@@ -84,6 +84,29 @@ pub fn remembered_muted(tab: uuid::Uuid) -> bool {
     MUTED.with(|m| m.borrow().contains(&tab))
 }
 
+/// Whether `tab` is muted at the page level, the one mute the tab menu and the Now Playing card
+/// share: the live page's state, or the remembered one while the tab sleeps.
+pub fn tab_muted(tab: uuid::Uuid, view: Option<&objc2_web_kit::WKWebView>) -> bool {
+    view.and_then(onyx_engine_webkit::private::is_audio_muted).unwrap_or_else(|| remembered_muted(tab))
+}
+
+/// Flips the page-level mute of `tab`; returns whether it is muted now. A sleeping tab (no
+/// `view`) can only be unmuted, for when it wakes.
+pub fn toggle_tab_mute(tab: uuid::Uuid, view: Option<&objc2_web_kit::WKWebView>) -> bool {
+    // Asleep: flip the remembered mute, applied when it wakes.
+    let Some(view) = view else {
+        let now = !remembered_muted(tab);
+        remember_muted(tab, now);
+        return now;
+    };
+    let muted = tab_muted(tab, Some(view));
+    if onyx_engine_webkit::private::set_audio_muted(view, !muted) {
+        remember_muted(tab, !muted);
+        return !muted;
+    }
+    muted
+}
+
 /// The system beep, unless headless (a test instance must make no sound at all).
 pub fn beep() {
     if !headless() {
