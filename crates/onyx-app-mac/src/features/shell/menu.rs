@@ -3,7 +3,7 @@
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
-use objc2_app_kit::{NSEventModifierFlags, NSMenu, NSMenuItem};
+use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::NSString;
 use onyx_core::shortcuts::{Action, Registry};
 
@@ -130,6 +130,21 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
         let app = &menus[0].1;
         app.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), onyx_items);
     }
+
+    // Window and Help, last, as in every Mac app (macOS fills the window list and the Help search).
+    let window = submenu(mtm, &bar, "Window");
+    add(mtm, &window, "Minimize", Some(sel!(performMiniaturize:)), "m", None);
+    add(mtm, &window, "Zoom", Some(sel!(performZoom:)), "", None);
+    window.addItem(&NSMenuItem::separatorItem(mtm));
+    add(mtm, &window, "Bring all to front", Some(sel!(arrangeInFront:)), "", None);
+    let help = submenu(mtm, &bar, "Help");
+    let tour = add(mtm, &help, "Replay the welcome tour", Some(sel!(featureAction:)), "", Some(actions));
+    let action = NSString::from_str("show-tour");
+    // SAFETY: `featureAction:` reads the represented object back as an NSString.
+    unsafe { tour.setRepresentedObject(Some(&action as &AnyObject)) };
+    let app = NSApplication::sharedApplication(mtm);
+    app.setWindowsMenu(Some(&window));
+    app.setHelpMenu(Some(&help));
     bar
 }
 
