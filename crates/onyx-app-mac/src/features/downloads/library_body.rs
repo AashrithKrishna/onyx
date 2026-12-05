@@ -92,16 +92,19 @@ pub fn confirm_clear_all(cx: &AppContext) {
     if !clear_all_needs_confirmation() {
         return;
     }
+    let mtm = cx.mtm;
     let a = NSAlert::new(cx.mtm);
     a.setMessageText(&NSString::from_str(CLEAR_ALL_TITLE));
     a.setInformativeText(&NSString::from_str(CLEAR_ALL_DETAIL));
     a.addButtonWithTitle(&NSString::from_str("Clear all"));
     a.addButtonWithTitle(&NSString::from_str("Cancel"));
-    if a.runModal() == NSAlertFirstButtonReturn {
-        store_io::with(|m| m.list.clear_finished());
-        store_io::schedule_save();
-        super::refresh();
-    }
+    crate::features::window::sheet::alert(&a, mtm, |response| {
+        if response == NSAlertFirstButtonReturn {
+            store_io::with(|m| m.list.clear_finished());
+            store_io::schedule_save();
+            super::refresh();
+        }
+    });
 }
 
 #[cfg(test)]

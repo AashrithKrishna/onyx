@@ -77,10 +77,7 @@ pub(super) fn refresh() {
 }
 
 fn alert(mtm: MainThreadMarker, title: &str, text: &str) {
-    let a = NSAlert::new(mtm);
-    a.setMessageText(&NSString::from_str(title));
-    a.setInformativeText(&NSString::from_str(text));
-    a.runModal();
+    crate::features::window::sheet::notice(mtm, title, Some(text));
 }
 
 fn now() -> u64 {
@@ -124,26 +121,28 @@ pub(super) fn start() {
             a.setInformativeText(&NSString::from_str(&text));
             a.addButtonWithTitle(&NSString::from_str("Add extension"));
             a.addButtonWithTitle(&NSString::from_str("Cancel"));
-            // NSAlertFirstButtonReturn.
-            if a.runModal() != 1000 {
-                BUSY.set(false);
-                refresh();
-                return;
-            }
-            std::thread::spawn(move || {
-                let installed = webstore::install_crx(&data_dir, &id, &crx, now());
-                dispatch2::DispatchQueue::main().exec_async(move || {
-                    let mtm = MainThreadMarker::new().expect("main queue");
+            crate::features::window::sheet::alert(&a, mtm, move |response| {
+                // NSAlertFirstButtonReturn.
+                if response != 1000 {
                     BUSY.set(false);
                     refresh();
-                    match installed {
-                        Ok(i) => {
-                            if let Some(c) = existing() {
-                                c.install(&i);
+                    return;
+                }
+                std::thread::spawn(move || {
+                    let installed = webstore::install_crx(&data_dir, &id, &crx, now());
+                    dispatch2::DispatchQueue::main().exec_async(move || {
+                        let mtm = MainThreadMarker::new().expect("main queue");
+                        BUSY.set(false);
+                        refresh();
+                        match installed {
+                            Ok(i) => {
+                                if let Some(c) = existing() {
+                                    c.install(&i);
+                                }
                             }
+                            Err(e) => alert(mtm, "Couldn't install the extension", &e.to_string()),
                         }
-                        Err(e) => alert(mtm, "Couldn't install the extension", &e.to_string()),
-                    }
+                    });
                 });
             });
         });

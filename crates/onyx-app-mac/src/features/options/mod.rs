@@ -345,6 +345,14 @@ impl Feature for Options {
         alert.addButtonWithTitle(&NSString::from_str("Quit"));
         alert.addButtonWithTitle(&NSString::from_str("Cancel"));
         hide_if_headless(&alert.window());
-        alert.runModal() == NSAlertFirstButtonReturn
+        // A sheet on the window, so the other windows stay usable while it is up: this quit is
+        // cancelled now and, on "Quit", started again without asking.
+        let mtm = cx.mtm;
+        crate::features::window::sheet::alert(&alert, mtm, move |response| {
+            if response == NSAlertFirstButtonReturn {
+                crate::features::shell::quit_without_asking(mtm);
+            }
+        });
+        false
     }
 }

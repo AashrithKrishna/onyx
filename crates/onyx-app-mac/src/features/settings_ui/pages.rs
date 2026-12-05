@@ -7,7 +7,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSApplication, NSButton,
-    NSModalResponseOK, NSOpenPanel, NSSavePanel, NSView, NSWorkspace,
+    NSOpenPanel, NSSavePanel, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSString, NSURL};
 use onyx_core::theme::file::{FORMAT, MAX_THEME_FILE, ThemeFile};
@@ -106,9 +106,7 @@ pub fn extras_to_changes(e: &ThemeExtras) -> Vec<(&'static str, Value)> {
 }
 
 fn alert(mtm: MainThreadMarker, text: &str) {
-    let a = NSAlert::new(mtm);
-    a.setMessageText(&NSString::from_str(text));
-    a.runModal();
+    crate::features::window::sheet::notice(mtm, text, None);
 }
 
 fn save_theme(cx: &AppContext) {
@@ -135,16 +133,16 @@ fn save_theme(cx: &AppContext) {
     panel.setMessage(Some(&NSString::from_str(
         "Save this space's theme with your fonts, app icon and layout",
     )));
-    if panel.runModal() != NSModalResponseOK {
-        return;
-    }
-    let Some(path) = panel.URL().and_then(|u| u.path()) else {
-        return;
-    };
-    if let Err(err) = std::fs::write(path.to_string(), file.to_bytes()) {
-        eprintln!("onyx: couldn't save the theme: {err}");
-        alert(cx.mtm, "Onyx couldn't save the theme there.");
-    }
+    let (mtm, shown) = (cx.mtm, panel.clone());
+    crate::features::window::sheet::panel(&panel, mtm, move |chosen| {
+        let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else {
+            return;
+        };
+        if let Err(err) = std::fs::write(path.to_string(), file.to_bytes()) {
+            eprintln!("onyx: couldn't save the theme: {err}");
+            alert(mtm, "Onyx couldn't save the theme there.");
+        }
+    });
 }
 
 fn read_capped(path: &str) -> std::io::Result<Vec<u8>> {
@@ -162,13 +160,21 @@ fn load_theme(cx: &AppContext) {
     panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(false);
     panel.setMessage(Some(&NSString::from_str("Choose a .theme file")));
-    if panel.runModal() != NSModalResponseOK {
-        return;
-    }
-    let Some(path) = panel.URL().and_then(|u| u.path()) else {
-        return;
-    };
-    let file = match read_capped(&path.to_string()) {
+    let shown = panel.clone();
+    crate::features::window::sheet::panel(&panel, mtm, move |chosen| {
+        let Some(path) = chosen.then(|| shown.URL().and_then(|u| u.path())).flatten() else {
+            return;
+        };
+        if let Some(cx) = crate::context::context() {
+            load_theme_from(&cx, &path.to_string());
+        }
+    });
+}
+
+/// Reads the `.theme` at `path` onto the current space, asking about its extras.
+fn load_theme_from(cx: &AppContext, path: &str) {
+    let mtm = cx.mtm;
+    let file = match read_capped(path) {
         Ok(bytes) => ThemeFile::parse(&bytes),
         Err(_) => return alert(mtm, "Onyx couldn't read that file."),
     };
@@ -194,14 +200,17 @@ fn load_theme(cx: &AppContext) {
     ));
     a.addButtonWithTitle(&NSString::from_str("Apply"));
     a.addButtonWithTitle(&NSString::from_str("Keep mine"));
-    if a.runModal() != NSAlertFirstButtonReturn {
-        return;
-    }
-    for (key, v) in extras_to_changes(&extras) {
-        if cx.settings.borrow().contains(key) {
-            super::set(cx, key, v);
+    crate::features::window::sheet::alert(&a, mtm, move |response| {
+        let Some(cx) = crate::context::context() else { return };
+        if response != NSAlertFirstButtonReturn {
+            return;
         }
-    }
+        for (key, v) in extras_to_changes(&extras) {
+            if cx.settings.borrow().contains(key) {
+                super::set(&cx, key, v);
+            }
+        }
+    });
 }
 
 /// Whether macOS opens web links with this app bundle.
@@ -277,14 +286,17 @@ define_class!(
             )));
             a.addButtonWithTitle(&NSString::from_str("Reset"));
             a.addButtonWithTitle(&NSString::from_str("Cancel"));
-            if a.runModal() != NSAlertFirstButtonReturn {
-                return;
-            }
-            for key in changed {
-                cx.settings.borrow_mut().reset(key);
-                super::window::changed(&cx, key);
-            }
-            super::window::refresh();
+            crate::features::window::sheet::alert(&a, cx.mtm, move |response| {
+                let Some(cx) = crate::context::context() else { return };
+                if response != NSAlertFirstButtonReturn {
+                    return;
+                }
+                for key in changed {
+                    cx.settings.borrow_mut().reset(key);
+                    super::window::changed(&cx, key);
+                }
+                super::window::refresh();
+            });
         }
 
         #[unsafe(method(makeDefault:))]

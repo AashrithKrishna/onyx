@@ -13,8 +13,7 @@ use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAlert, NSEventModifierFlags};
-use objc2_foundation::NSString;
+use objc2_app_kit::NSEventModifierFlags;
 use onyx_settings::Registry as Settings;
 
 use crate::context::AppContext;
@@ -71,12 +70,11 @@ fn auto_setting(cx: &AppContext) -> bool {
 }
 
 fn unavailable(mtm: MainThreadMarker) {
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Updates aren't available in this build"));
-    alert.setInformativeText(&NSString::from_str(
-        "Install Onyx from the Releases page to get automatic updates.",
-    ));
-    alert.runModal();
+    crate::features::window::sheet::notice(
+        mtm,
+        "Updates aren't available in this build",
+        Some("Install Onyx from the Releases page to get automatic updates."),
+    );
 }
 
 impl Feature for Updates {

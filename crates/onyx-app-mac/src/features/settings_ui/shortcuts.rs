@@ -310,23 +310,28 @@ fn set_binding(cx: &AppContext, action: Action, new: Binding) {
     let mtm = cx.mtm;
     match with_reg(cx, |reg| check(reg, action, new)) {
         Err(Refusal::Reserved) => {
-            alert(mtm, "macOS uses this one.", None);
-            return refresh_buttons(cx);
+            alert(mtm, "macOS uses this one.", None, Box::new(refresh_buttons));
         }
         Err(Refusal::NeedsModifier) => {
-            alert(mtm, "Use Command or Control in a shortcut.", None);
-            return refresh_buttons(cx);
+            alert(mtm, "Use Command or Control in a shortcut.", None, Box::new(refresh_buttons));
         }
         Err(Refusal::Taken(other)) => {
             let msg = format!("Already used by {}. Replace it?", label(other));
-            if !alert(mtm, &msg, Some("Replace")) {
-                return refresh_buttons(cx);
-            }
+            alert(
+                mtm,
+                &msg,
+                Some("Replace"),
+                Box::new(move |cx| {
+                    with_reg(cx, |reg| replace(reg, action, new));
+                    saved(cx);
+                }),
+            );
         }
-        Ok(()) => {}
+        Ok(()) => {
+            with_reg(cx, |reg| replace(reg, action, new));
+            saved(cx);
+        }
     }
-    with_reg(cx, |reg| replace(reg, action, new));
-    saved(cx);
 }
 
 /// After a change: menus, file and buttons.
@@ -336,14 +341,25 @@ fn saved(cx: &AppContext) {
     refresh_buttons(cx);
 }
 
-fn alert(mtm: MainThreadMarker, msg: &str, confirm: Option<&str>) -> bool {
+/// A sheet; with `confirm`, `on_yes` runs when it is chosen, else (a notice, or Cancel) the
+/// buttons are refreshed. `on_yes` gets the context.
+fn alert(mtm: MainThreadMarker, msg: &str, confirm: Option<&str>, on_yes: Box<dyn FnOnce(&AppContext)>) {
     let a = NSAlert::new(mtm);
+    let notice_only = confirm.is_none();
     a.setMessageText(&NSString::from_str(msg));
     if let Some(c) = confirm {
         a.addButtonWithTitle(&NSString::from_str(c));
         a.addButtonWithTitle(&NSString::from_str("Cancel"));
     }
-    a.runModal() == NSAlertFirstButtonReturn
+    crate::features::window::sheet::alert(&a, mtm, move |response| {
+        let Some(cx) = crate::context::context() else { return };
+        // A notice (no confirm button) always runs `on_yes` (it refreshes); a question only on yes.
+        if notice_only || response == NSAlertFirstButtonReturn {
+            on_yes(&cx);
+        } else {
+            refresh_buttons(&cx);
+        }
+    });
 }
 
 fn refresh_buttons(cx: &AppContext) {
