@@ -1413,6 +1413,16 @@ pub fn windows() -> Vec<Step> {
                 format!("awake={awake} covered={covered}"),
             )
         }),
+        step("split view", "the stand-in carries the space's theme", 100, || {
+            let Some(z2) = first_tab_with("t=SZ2") else {
+                return fail("SZ2 missing");
+            };
+            let dir = with(|r| r.dir.clone());
+            match crate::features::pager::probe_tab_stand_in(&cx(), z2, &dir) {
+                Ok(m) => pass(m),
+                Err(m) => fail(m),
+            }
+        }),
         step("split view", "click the sleeping pane", 100, || {
             let Some(z2) = first_tab_with("t=SZ2") else {
                 return fail("SZ2 missing");

@@ -119,7 +119,10 @@ pub(super) struct PageSpec {
 
 /// Gathers what to draw for `space`'s selected tab (the main thread's part).
 pub(super) fn page_spec(cx: &AppContext, space: Uuid, size: NSSize) -> Option<PageSpec> {
-    let tab = selected_tab(cx, space);
+    page_spec_for(cx, space, selected_tab(cx, space), size)
+}
+
+fn page_spec_for(cx: &AppContext, space: Uuid, tab: Option<Item>, size: NSSize) -> Option<PageSpec> {
     let icon = tab.as_ref().and_then(icon_of).or_else(|| {
         NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str("globe"), None)
             .and_then(|g| detached(&g))
@@ -130,6 +133,17 @@ pub(super) fn page_spec(cx: &AppContext, space: Uuid, size: NSSize) -> Option<Pa
         icon: Hand(icon),
         title: page_title(cx, space, tab.as_ref()),
     })
+}
+
+/// A split pane's stand-in for the sleeping `tab`: the page stand-in drawn at once, on the
+/// main thread, from the space's resolved theme (the same picture as the pager's, so it does
+/// not depend on a window's layer-backed backdrop being displayed).
+pub(super) fn tab_stand_in(cx: &AppContext, tab: Uuid, size: NSSize) -> Option<Retained<NSImage>> {
+    let (item, space) = {
+        let c = cx.controller.borrow();
+        (c.tree().item(tab)?.clone(), c.tree().space_id_of(tab)?)
+    };
+    render_page(page_spec_for(cx, space, Some(item), size)?)
 }
 
 /// A bitmap of `size` points (one pixel to a point) to draw into, and the draw.
@@ -239,6 +253,34 @@ pub(super) fn render_page(spec: PageSpec) -> Option<Retained<NSImage>> {
             true,
         );
     })
+}
+
+/// The self-test's look at a split pane's stand-in: draws it for `tab`, saves it as a PNG in
+/// `dir`, and says whether its top-left pixel carries the theme's gradient (the same alpha the
+/// theme's own raster has there), which it would not if only the icon and name were drawn.
+pub(crate) fn probe_tab_stand_in(cx: &AppContext, tab: Uuid, dir: &std::path::Path) -> Result<String, String> {
+    let size = NSSize::new(400.0, 300.0);
+    let space = cx.controller.borrow().tree().space_id_of(tab).ok_or("no space")?;
+    let theme = resolved(cx, space).ok_or("no theme")?;
+    let (gw, gh) = image_size_for(size.width, size.height);
+    let expected = rasterize(&theme, gw, gh).get(3).copied().ok_or("empty raster")?;
+    let image = tab_stand_in(cx, tab, size).ok_or("no stand-in")?;
+    let rep = image
+        .TIFFRepresentation()
+        .and_then(|t| NSBitmapImageRep::imageRepWithData(&t))
+        .ok_or("no bitmap")?;
+    // SAFETY: a plain conversion of a bitmap to PNG bytes.
+    if let Some(png) = unsafe {
+        rep.representationUsingType_properties(objc2_app_kit::NSBitmapImageFileType::PNG, &NSDictionary::new())
+    } {
+        let _ = std::fs::write(dir.join("split-stand-in.png"), png.to_vec());
+    }
+    let got = rep.colorAtX_y(0, 0).map_or(0.0, |c| c.alphaComponent() * 255.0);
+    if (got - f64::from(expected)).abs() <= 6.0 {
+        Ok(format!("corner alpha {got:.0}, the theme's {expected}"))
+    } else {
+        Err(format!("corner alpha {got:.0}, the theme's {expected}"))
+    }
 }
 
 /// Everything the drawing thread needs for a sidebar stand-in.

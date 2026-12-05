@@ -11,6 +11,24 @@ mod frame_test;
 pub mod picture;
 mod placeholder;
 
+/// The picture a split pane shows for a sleeping tab (see `placeholder::tab_stand_in`).
+pub(crate) fn tab_stand_in(
+    cx: &crate::context::AppContext,
+    tab: uuid::Uuid,
+    size: objc2_foundation::NSSize,
+) -> Option<objc2::rc::Retained<objc2_app_kit::NSImage>> {
+    placeholder::tab_stand_in(cx, tab, size)
+}
+
+/// The self-test's check of a split stand-in's theme (see `placeholder::probe_tab_stand_in`).
+pub(crate) fn probe_tab_stand_in(
+    cx: &crate::context::AppContext,
+    tab: uuid::Uuid,
+    dir: &std::path::Path,
+) -> Result<String, String> {
+    placeholder::probe_tab_stand_in(cx, tab, dir)
+}
+
 /// Writes sample page and sidebar stand-ins (dark and light) as PNGs, for the self-test.
 pub fn write_stand_in_samples(dir: &std::path::Path) {
     placeholder::write_samples(dir);

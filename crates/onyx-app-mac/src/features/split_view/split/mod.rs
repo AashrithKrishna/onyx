@@ -475,56 +475,17 @@ pub(crate) fn on_page_event(cx: &AppContext, tab: Uuid, event: &onyx_engine::Pag
 }
 
 /// What a sleeping tab's pane shows: its last snapshot, else its space's theme with the tab's
-/// icon and name.
+/// icon and name (drawn by the pager's page stand-in, which paints the theme itself).
 fn stand_in(b: &crate::features::window::Browser, tab: Uuid, w: f64, h: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
     use objc2::AnyThread;
-    use objc2_app_kit::{NSBitmapImageRep, NSColor, NSFont, NSImage, NSImageScaling, NSImageView, NSTextAlignment, NSTextField};
-    use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
+    use objc2_app_kit::NSImage;
+    use objc2_foundation::{NSData, NSSize};
     if let Some(jpeg) = b.pages.borrow().cache().snapshot(tab)
         && let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&jpeg))
     {
         return Some(image);
     }
-    let mtm = b.cx.mtm;
-    let (item, theme) = {
-        let c = b.controller.borrow();
-        let item = c.tree().item(tab)?.clone();
-        let space = c.tree().space_id_of(tab)?;
-        (item, onyx_browser::tint::space_theme(c.tree().space(space)?))
-    };
-    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(w.max(1.0), h.max(1.0)));
-    let root = NSView::initWithFrame(mtm.alloc::<NSView>(), frame);
-    let backdrop = look::Backdrop::new(mtm, frame);
-    backdrop.set_theme(theme, crate::features::themes::env(&b.cx));
-    root.addSubview(&backdrop);
-    let text = backdrop.resolved().map_or((0.0, 0.0, 0.0), |r| (r.text.0, r.text.1, r.text.2));
-    let ink = NSColor::colorWithSRGBRed_green_blue_alpha(text.0 / 255.0, text.1 / 255.0, text.2 / 255.0, 0.85);
-    let (mid_x, mid_y) = (w / 2.0, h / 2.0);
-    let icon = match item.url() {
-        Some(u) => b.favicons().image_or_monogram(u, 40.0),
-        None => NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str("globe"), None)?,
-    };
-    let view = NSImageView::new(mtm);
-    view.setImage(Some(&icon));
-    view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-    view.setContentTintColor(Some(&ink));
-    view.setFrame(NSRect::new(NSPoint::new(mid_x - 20.0, mid_y + 6.0), NSSize::new(40.0, 40.0)));
-    root.addSubview(&view);
-    let title = item.display_title();
-    let title = if title.is_empty() { item.url().and_then(|u| u.host_str()).unwrap_or("New tab") } else { title };
-    let width = (w - 24.0).clamp(40.0, 420.0);
-    let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-    label.setFont(Some(&NSFont::systemFontOfSize(15.0)));
-    label.setTextColor(Some(&ink));
-    label.setAlignment(NSTextAlignment::Center);
-    label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
-    label.setFrame(NSRect::new(NSPoint::new(mid_x - width / 2.0, mid_y - 28.0), NSSize::new(width, 22.0)));
-    root.addSubview(&label);
-    let rep: Retained<NSBitmapImageRep> = root.bitmapImageRepForCachingDisplayInRect(frame)?;
-    root.cacheDisplayInRect_toBitmapImageRep(frame, &rep);
-    let image = NSImage::initWithSize(NSImage::alloc(), frame.size);
-    image.addRepresentation(&rep);
-    Some(image)
+    crate::features::pager::tab_stand_in(&b.cx, tab, NSSize::new(w.max(1.0), h.max(1.0)))
 }
 
 /// Presses `tab`'s stand-in through its accessibility action (the self-test's click).
