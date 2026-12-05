@@ -543,6 +543,53 @@ pub fn steps() -> Vec<Step> {
                 )
             })
         }),
+        step(f, "background cache: several images stay decoded, a miss is decoded off the main thread", 100, || {
+            run(|| {
+                use crate::features::themes::background::{DECODES, cached_or_warm, load};
+                use onyx_core::theme::overrides::{Background, Fit};
+                use std::sync::atomic::Ordering;
+                let a = adv().ok_or("no editor")?;
+                let c = cx();
+                let mut bgs = Vec::new();
+                for n in 0..4u8 {
+                    let mut bytes = preview_png_bytes(&a)?;
+                    bytes.push(n);
+                    let image = background::store(&c.data_dir, &bytes)?;
+                    bgs.push(Background { image, fit: Fit::Cover, blur: 6.0 + f64::from(n), dim: 0.0 });
+                }
+                for bg in &bgs[..3] {
+                    load(c.mtm, &c.data_dir, bg).ok_or("an image didn't load")?;
+                }
+                let first = DECODES.load(Ordering::Relaxed);
+                for bg in &bgs[..3] {
+                    load(c.mtm, &c.data_dir, bg).ok_or("an image didn't reload")?;
+                }
+                let reused = DECODES.load(Ordering::Relaxed) == first;
+                let hits = bgs[..3].iter().all(|bg| cached_or_warm(&c.data_dir, bg, || {}).is_some());
+                let miss = cached_or_warm(&c.data_dir, &bgs[3], || {}).is_none();
+                with(|r| r.strs.insert("bg_warm", bgs[3].image.clone()));
+                with(|r| r.strs.insert("bg_warm_blur", bgs[3].blur.to_string()));
+                check(
+                    reused && hits && miss,
+                    "three images served from the cache, a fourth answered None and was queued",
+                    format!("reused={reused} hits={hits} miss={miss}"),
+                )
+            })
+        }),
+        step(f, "background cache: the queued image arrives", 600, || {
+            use onyx_core::theme::overrides::{Background, Fit};
+            let bg = Background {
+                image: got("bg_warm"),
+                fit: Fit::Cover,
+                blur: got("bg_warm_blur").parse().unwrap_or(9.0),
+                dim: 0.0,
+            };
+            expect(
+                crate::features::themes::background::is_cached(&bg),
+                "decoded on a worker and cached",
+                "still not cached",
+            )
+        }),
         step(f, "editor closes and the theme is stored on the space", 100, || {
             if let Some(a) = adv() {
                 a.window.close();

@@ -2,7 +2,12 @@
 //! from its content, drawn behind the gradient with a fit, a blur and a dim.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use dispatch2::DispatchQueue;
+use onyx_browser::favicons::Lru;
 
 use objc2::rc::Retained;
 use objc2::{AllocAnyThread, MainThreadMarker};
@@ -152,12 +157,27 @@ pub struct Paint {
     pub dim: f64,
 }
 
-/// The image last loaded, with the file name and blur it was made from.
-type Loaded = ((String, u64), Retained<NSImage>);
+/// Decoded (and blurred) images kept for the spaces around the current one.
+const CACHE_CAP: usize = 8;
 
 thread_local! {
-    static CACHE: RefCell<Option<Loaded>> = const { RefCell::new(None) };
+    static CACHE: RefCell<Lru<Retained<NSImage>>> = RefCell::new(Lru::new(CACHE_CAP));
+    /// Keys being decoded on a worker thread.
+    static PENDING: RefCell<HashSet<String>> = RefCell::default();
 }
+
+/// How many images have been decoded, for the self-test.
+pub static DECODES: AtomicUsize = AtomicUsize::new(0);
+
+fn key(bg: &Background) -> String {
+    format!("{}|{}", bg.image, bg.blur.to_bits())
+}
+
+/// An image built on a worker thread and handed to the main thread whole.
+struct Ready(Retained<NSImage>);
+// SAFETY: the image is fully decoded (or backed by a finished bitmap) before it is sent, and
+// the worker keeps no reference to it, so only one thread ever touches it.
+unsafe impl Send for Ready {}
 
 /// Draws `image` into a premultiplied RGBA8 bitmap `w` by `h`.
 fn rasterize(image: &NSImage, w: usize, h: usize) -> Option<Vec<u8>> {
@@ -193,43 +213,91 @@ fn rasterize(image: &NSImage, w: usize, h: usize) -> Option<Vec<u8>> {
     Some(unsafe { std::slice::from_raw_parts(data, w * h * 4) }.to_vec())
 }
 
-/// The paint for `bg`, or `None` when its file is missing or unreadable.
-pub fn load(_mtm: MainThreadMarker, data_dir: &Path, bg: &Background) -> Option<Paint> {
-    let key = (bg.image.clone(), bg.blur.to_bits());
-    let cached = CACHE.with(|c| {
-        c.borrow()
-            .as_ref()
-            .filter(|(k, _)| *k == key)
-            .map(|(_, i)| i.clone())
-    });
-    let image = match cached {
-        Some(i) => i,
-        None => {
-            let file = path(data_dir, &bg.image)?;
-            let original =
-                NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&file.to_string_lossy()))?;
-            let size = original.size();
-            let image = if bg.blur > 0.0 && size.width >= 1.0 && size.height >= 1.0 {
-                let w = (size.width as u32).clamp(1, WORK_WIDTH);
-                let h = ((size.height * f64::from(w) / size.width).round() as u32).max(1);
-                let mut px = rasterize(&original, w as usize, h as usize)?;
-                box_blur(&mut px, w as usize, h as usize, blur_radius(bg.blur, w));
-                let blurred = rgba_image(w, h, &px)?;
-                // Keep the original's aspect, so the fit maths sees the same shape.
-                blurred.setSize(NSSize::new(f64::from(w), f64::from(h)));
-                blurred
-            } else {
-                original
-            };
-            CACHE.with(|c| *c.borrow_mut() = Some((key, image.clone())));
-            image
-        }
-    };
-    Some(Paint {
+/// Reads and (for a blur) blurs the image; safe on any thread.
+fn make(data_dir: &Path, bg: &Background) -> Option<Retained<NSImage>> {
+    let file = path(data_dir, &bg.image)?;
+    let original =
+        NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&file.to_string_lossy()))?;
+    DECODES.fetch_add(1, Ordering::Relaxed);
+    let size = original.size();
+    if bg.blur > 0.0 && size.width >= 1.0 && size.height >= 1.0 {
+        let w = (size.width as u32).clamp(1, WORK_WIDTH);
+        let h = ((size.height * f64::from(w) / size.width).round() as u32).max(1);
+        let mut px = rasterize(&original, w as usize, h as usize)?;
+        box_blur(&mut px, w as usize, h as usize, blur_radius(bg.blur, w));
+        let blurred = rgba_image(w, h, &px)?;
+        // Keep the original's aspect, so the fit maths sees the same shape.
+        blurred.setSize(NSSize::new(f64::from(w), f64::from(h)));
+        Some(blurred)
+    } else {
+        // SAFETY: a null proposed rect asks for the image's own size; no context or hints.
+        // Asking for the bitmap decodes it now, not on the first draw.
+        let _ = unsafe { original.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) };
+        Some(original)
+    }
+}
+
+fn paint_of(image: Retained<NSImage>, bg: &Background) -> Paint {
+    Paint {
         image,
         fit: bg.fit,
         dim: bg.dim.clamp(0.0, onyx_core::theme::overrides::DIM_MAX),
-    })
+    }
+}
+
+/// The paint for `bg`, or `None` when its file is missing or unreadable. Decodes here on a
+/// cache miss: for an image the user just chose or is editing.
+pub fn load(_mtm: MainThreadMarker, data_dir: &Path, bg: &Background) -> Option<Paint> {
+    let k = key(bg);
+    let cached = CACHE.with(|c| c.borrow_mut().get(&k));
+    let image = match cached {
+        Some(i) => i,
+        None => {
+            let image = make(data_dir, bg)?;
+            CACHE.with(|c| c.borrow_mut().put(k, image.clone()));
+            image
+        }
+    };
+    Some(paint_of(image, bg))
+}
+
+/// The paint for `bg` only if it is already decoded; otherwise starts decoding it on a worker
+/// (`done` runs on the main thread when it lands) and answers `None`. A space switch uses
+/// this, so it never waits for a decode.
+pub fn cached_or_warm(data_dir: &Path, bg: &Background, done: fn()) -> Option<Paint> {
+    let hit = CACHE.with(|c| c.borrow_mut().get(&key(bg)));
+    match hit {
+        Some(image) => Some(paint_of(image, bg)),
+        None => {
+            warm(data_dir, bg, done);
+            None
+        }
+    }
+}
+
+/// Whether `bg` is decoded and ready.
+pub fn is_cached(bg: &Background) -> bool {
+    CACHE.with(|c| c.borrow_mut().get(&key(bg)).is_some())
+}
+
+/// Decodes `bg` on a worker thread unless it is cached or already being decoded; `done` runs
+/// on the main thread once it is in the cache.
+pub fn warm(data_dir: &Path, bg: &Background, done: fn()) {
+    let k = key(bg);
+    if is_cached(bg) || !PENDING.with(|p| p.borrow_mut().insert(k.clone())) {
+        return;
+    }
+    let (data_dir, bg) = (data_dir.to_path_buf(), bg.clone());
+    std::thread::spawn(move || {
+        let made = make(&data_dir, &bg).map(Ready);
+        DispatchQueue::main().exec_async(move || {
+            PENDING.with(|p| p.borrow_mut().remove(&k));
+            if let Some(Ready(image)) = made {
+                CACHE.with(|c| c.borrow_mut().put(k, image));
+                done();
+            }
+        });
+    });
 }
 
 #[cfg(test)]

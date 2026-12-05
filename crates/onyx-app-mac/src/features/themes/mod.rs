@@ -230,7 +230,7 @@ impl Feature for Themes {
                 {
                     a.window.close();
                 }
-                apply_current(cx);
+                apply_current_with(cx, true);
             }
             Event::TreeChanged => apply_current(cx),
             _ => {}
@@ -369,6 +369,12 @@ pub(crate) fn env(cx: &AppContext) -> Env {
 /// Paints the current space: the editor's live theme while it edits this space, else the
 /// space's own theme (or one made from its accent).
 fn apply_current(cx: &AppContext) {
+    apply_current_with(cx, false);
+}
+
+/// With `switching`, a background image that isn't decoded yet is decoded off the main thread
+/// and appears when ready, so a space switch never stalls on it.
+fn apply_current_with(cx: &AppContext, switching: bool) {
     let Some(b) = browser() else { return };
     let space = cx.controller.borrow().current_space();
     let theme = match (editor::current(), advanced::current()) {
@@ -383,16 +389,53 @@ fn apply_current(cx: &AppContext) {
         }
     };
     // The overrides first: the backdrop's resolve reads them for the sidebar's scrim.
-    apply_look(cx, &b, &theme);
+    apply_look(cx, &b, &theme, switching);
     b.backdrop.set_theme(theme, env(cx));
     if let Some(r) = b.backdrop.resolved() {
         on_resolved(&r);
+    }
+    warm_ring(cx);
+}
+
+/// Decodes the images of the spaces within two places of the current one, off the main thread,
+/// so swiping to them finds the picture ready.
+fn warm_ring(cx: &AppContext) {
+    let c = cx.controller.borrow();
+    let ordered = c.tree().ordered_spaces();
+    let Some(at) = ordered.iter().position(|s| s.id == c.current_space()) else {
+        return;
+    };
+    for s in &ordered[at.saturating_sub(2)..(at + 3).min(ordered.len())] {
+        if let Some(bg) = s.theme.as_ref().and_then(|t| t.overrides.background.as_ref()) {
+            background::warm(&cx.data_dir, bg, image_ready);
+        }
+    }
+}
+
+/// A warmed image landed: shows it if it is the current space's and isn't up yet.
+fn image_ready() {
+    let (Some(cx), Some(b)) = (crate::context::context(), browser()) else {
+        return;
+    };
+    let wanted = {
+        let c = cx.controller.borrow();
+        c.tree()
+            .space(c.current_space())
+            .and_then(|s| s.theme.as_ref()?.overrides.background.clone())
+    };
+    if wanted.is_some_and(|bg| background::is_cached(&bg)) && !b.backdrop.has_background() {
+        apply_current_with(&cx, true);
     }
 }
 
 /// Everything a theme's overrides change besides the gradient: tones, row height, radius,
 /// the sidebar tint, the background image and the interface font.
-fn apply_look(cx: &AppContext, b: &crate::features::window::Browser, theme: &SpaceTheme) {
+fn apply_look(
+    cx: &AppContext,
+    b: &crate::features::window::Browser,
+    theme: &SpaceTheme,
+    switching: bool,
+) {
     let next = Look::from(&theme.overrides);
     let changed = next != look();
     set_look(next);
@@ -401,7 +444,13 @@ fn apply_look(cx: &AppContext, b: &crate::features::window::Browser, theme: &Spa
         .overrides
         .background
         .as_ref()
-        .and_then(|bg| background::load(cx.mtm, &cx.data_dir, bg));
+        .and_then(|bg| {
+            if switching {
+                background::cached_or_warm(&cx.data_dir, bg, image_ready)
+            } else {
+                background::load(cx.mtm, &cx.data_dir, bg)
+            }
+        });
     b.backdrop.set_background(paint);
     STATE.with(|st| {
         if let Some(st) = &*st.borrow() {
