@@ -29,7 +29,18 @@ pub struct Log {
     pub regrabs: Vec<Regrab>,
     #[serde(default)]
     pub landings: Vec<Landing>,
+    #[serde(default)]
+    pub visible_windows: u32,
+    #[serde(default)]
+    pub switch_work_ms: Vec<f64>,
 }
+
+/// The settle phase's budget: the main thread builds the new space while the spring runs on
+/// the render server, so no one frame there may be stalled longer than this (ms) ...
+pub const SETTLE_GAP_BUDGET_MS: f64 = 80.0;
+/// ... and no single piece of switch work (one event's sidebar rebuild or page adoption) may take
+/// longer than this (ms).
+pub const SWITCH_WORK_BUDGET_MS: f64 = 50.0;
 
 /// Where a settle ended: was the new space's theme fully in place?
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +93,10 @@ pub struct FrameReport {
     pub settle_late_frames: usize,
     /// Settles that landed on another space without its theme fully in place.
     pub theme_late: usize,
+    /// The longest gap between two frames while settling, in ms.
+    pub worst_settle_gap_ms: f64,
+    /// The longest piece of switch work (ms).
+    pub worst_switch_work_ms: f64,
     /// The longest lift-to-landing time, in ms.
     pub worst_settle_ms: f64,
     pub verdict: Verdict,
@@ -95,6 +110,7 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
     let mut late = 0;
     let mut worst: f64 = 0.0;
     let mut settle_late = 0;
+    let mut worst_settle: f64 = 0.0;
     for pair in log.frames.windows(2) {
         let gap = pair[1].t - pair[0].t;
         // The frames with the fingers down count, and the first one after a lift (a swipe that
@@ -105,8 +121,11 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
             if gap > limit {
                 late += 1;
             }
-        } else if pair[0].phase == "settle" && pair[1].phase == "settle" && gap > limit {
-            settle_late += 1;
+        } else if pair[0].phase == "settle" && pair[1].phase == "settle" {
+            worst_settle = worst_settle.max(gap);
+            if gap > limit {
+                settle_late += 1;
+            }
         }
     }
     let jumps = log
@@ -132,6 +151,8 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
         Verdict::Skipped(format!(
             "the screen runs at {hz} Hz; pass --allow-60hz for a provisional run"
         ))
+    } else if log.visible_windows > 0 {
+        Verdict::Fail(format!("{} window(s) were on screen", log.visible_windows))
     } else if track_frames == 0 {
         Verdict::Fail("no frames were recorded while the fingers were down".into())
     } else if late > 0 {
@@ -143,6 +164,19 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
         Verdict::Fail(format!("{jumps} re-grab(s) jumped"))
     } else if !counters_ok {
         Verdict::Fail(format!("work happened mid-swipe: {c:?}"))
+    } else if worst_settle * 1000.0 > SETTLE_GAP_BUDGET_MS {
+        Verdict::Fail(format!(
+            "a frame was stalled {:.0} ms while settling (budget {SETTLE_GAP_BUDGET_MS} ms)",
+            worst_settle * 1000.0
+        ))
+    } else if log
+        .switch_work_ms
+        .iter()
+        .any(|&w| w > SWITCH_WORK_BUDGET_MS)
+    {
+        Verdict::Fail(format!(
+            "switch work took over {SWITCH_WORK_BUDGET_MS} ms in one piece"
+        ))
     } else if theme_late > 0 {
         Verdict::Fail(format!(
             "{theme_late} landing(s) without the new theme in place"
@@ -158,6 +192,8 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
         offset_jumps: jumps,
         counters_ok,
         settle_late_frames: settle_late,
+        worst_settle_gap_ms: worst_settle * 1000.0,
+        worst_switch_work_ms: log.switch_work_ms.iter().copied().fold(0.0, f64::max),
         theme_late,
         worst_settle_ms,
         verdict,
@@ -380,11 +416,14 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
         c.blank_neighbours
     );
     println!(
-        "settles          {} landed / {} theme not in place / worst lift-to-landing {:.0} ms / {} late frames while settling",
+        "settles          {} landed / {} theme not in place / worst lift-to-landing {:.0} ms",
         log.landings.len(),
         report.theme_late,
         report.worst_settle_ms,
-        report.settle_late_frames
+    );
+    println!(
+        "settle budget    worst settle gap {:.0} ms (budget {SETTLE_GAP_BUDGET_MS}) / {} late settle frames / worst switch work {:.1} ms (budget {SWITCH_WORK_BUDGET_MS})",
+        report.worst_settle_gap_ms, report.settle_late_frames, report.worst_switch_work_ms
     );
     println!("(b) hitches      {hitches_line}");
     println!("(a) verdict      {:?}", report.verdict);

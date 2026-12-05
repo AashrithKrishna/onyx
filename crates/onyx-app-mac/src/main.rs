@@ -127,6 +127,18 @@ pub fn show_window(window: &objc2_app_kit::NSWindow) {
         window.setAlphaValue(0.0);
         window.setIgnoresMouseEvents(true);
         window.orderBack(None);
+        // Far outside every screen (AppKit keeps a normal window's title bar on a screen
+        // unless it is told where to go after the fact).
+        // A borderless window is not held on a screen.
+        window.setStyleMask(objc2_app_kit::NSWindowStyleMask::Borderless);
+        let frame = window.frame();
+        window.setFrame_display(
+            objc2_foundation::NSRect::new(
+                objc2_foundation::NSPoint::new(-30000.0, frame.origin.y),
+                frame.size,
+            ),
+            false,
+        );
     } else {
         window.makeKeyAndOrderFront(None);
     }

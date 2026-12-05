@@ -47,6 +47,11 @@ pub fn is_moving() -> bool {
     pager().is_some_and(|p| p.is_moving())
 }
 
+/// Main-thread time (ms) the window spent building a switch the pager made at lift.
+pub fn note_switch_work(ms: f64) {
+    frame_test::on_switch_work(ms);
+}
+
 /// The window built the sidebar and page of a switch the pager made at lift.
 pub fn commit_built() {
     if let Some(p) = pager() {
@@ -162,7 +167,20 @@ impl Feature for Pager {
                 return false;
             }
         }
-        let input = input_of(event);
+        run_gesture(cx, &p, input_of(event))
+    }
+
+    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+        pager_controller_event(cx, event);
+    }
+}
+
+/// One scroll event of a swipe that is the pager's (after `on_event` has checked it is):
+/// feeds the gesture and does what it asks. The frame test calls this directly with the
+/// events it plays, so it needs no window on screen. Returns whether the event is swallowed.
+pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInput) -> bool {
+    let dragging = p.gesture.borrow().is_dragging();
+    {
         if input.phase == Phase::Changed {
             frame_test::on_finger(input.dx);
         }
@@ -184,14 +202,19 @@ impl Feature for Pager {
             .flatten();
         let command = p.gesture.borrow_mut().handle(&input, settling_at);
         let ours = p.apply(cx, command);
+        if p.gesture.borrow_mut().take_handoff() {
+            p.end_passed_scroll();
+        }
         let followup = p.gesture.borrow_mut().take_followup();
         if let Some(next) = followup {
             p.apply(cx, next);
         }
         ours
     }
+}
 
-    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+fn pager_controller_event(cx: &AppContext, event: &Event) {
+    {
         let Some(p) = pager() else {
             return;
         };

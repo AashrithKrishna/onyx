@@ -771,7 +771,9 @@ fn deliver_when_still(me: u64, event: Event, serial: u64) {
     if let Some(b) = crate::features::window::find(me) {
         let built = matches!(event, Event::SelectionChanged(_));
         if !stale {
+            let t = std::time::Instant::now();
             b.on_controller(event);
+            crate::features::pager::note_switch_work(t.elapsed().as_secs_f64() * 1000.0);
         }
         if built {
             crate::features::pager::commit_built();

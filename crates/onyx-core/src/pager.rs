@@ -21,9 +21,10 @@ pub const ADD_SPACE_FRACTION: f64 = 0.4;
 /// Wheel paging waits this long between pages (Nook's cooldown).
 const WHEEL_COOLDOWN: f64 = 0.25;
 const SAMPLE_STEP: f64 = 1.0 / 240.0;
-/// A gesture's axis is decided once its first movement adds up to this many points; a first
-/// event with no (or hardly any) movement leaves it open instead of passing the whole swipe.
-const LOCK_DISTANCE: f64 = 1.5;
+/// A gesture's axis is decided once its first movement adds up to this many points (landing
+/// jitter is a point or two); a first event with no (or hardly any) movement leaves it open
+/// instead of passing the whole swipe.
+const LOCK_DISTANCE: f64 = 4.0;
 /// A grab's overshoot past the band eases back with this time constant (seconds), by at most
 /// [`CARRY_STEP`] points per move (so the strip never moves more than the fingers do, plus this).
 const CARRY_TAU: f64 = 0.12;
@@ -96,20 +97,43 @@ pub fn target(position: f64, velocity: f64, width: f64, count: usize, adopted: b
     pick.max(floor - 1).max(0).min(floor + 1).min(last) as usize
 }
 
-/// Zen's success threshold: a slow release this far (times the width) from the page the swipe
-/// started on still moves to the neighbour (`ZenSpacesSwipe.SUCCESS_THRESHOLD`).
+/// Zen's success threshold: a release judged at this fraction of a page from the page the
+/// swipe started on moves to the neighbour (`ZenSpacesSwipe.SUCCESS_THRESHOLD`).
 pub const SUCCESS_FRACTION: f64 = 0.25;
+/// How much of the release velocity counts toward that (`SUCCESS_VELOCITY_CONTRIBUTION`).
+pub const SUCCESS_VELOCITY_CONTRIBUTION: f64 = 0.5;
 
-/// Where a release that would snap back to `from` goes instead: one page its way once the strip
-/// is [`SUCCESS_FRACTION`] of a page from `from`, so a deliberate but slow swipe never snaps back.
-pub fn past_threshold(to: usize, from: usize, position: f64, width: f64, count: usize) -> usize {
+/// The progress Zen judges: the fraction of a page the strip is from where the swipe started,
+/// plus [`SUCCESS_VELOCITY_CONTRIBUTION`] of the velocity, taken as how many pages the strip
+/// would travel in [`VELOCITY_WINDOW`] at that speed (Gecko's swipe tracker normalises both to
+/// the page width). Signed: positive toward the next page.
+pub fn swipe_progress(moved: f64, velocity: f64, width: f64) -> f64 {
+    if width <= 0.0 {
+        return 0.0;
+    }
+    (moved + SUCCESS_VELOCITY_CONTRIBUTION * velocity * VELOCITY_WINDOW) / width
+}
+
+/// Where a release that would snap back to `from` goes instead: one page its way once
+/// [`swipe_progress`] reaches [`SUCCESS_FRACTION`], so a deliberate but slow swipe never snaps
+/// back, while a flick back toward the start after a long drag still returns there.
+pub fn past_threshold(
+    to: usize,
+    from: usize,
+    position: f64,
+    velocity: f64,
+    width: f64,
+    count: usize,
+) -> usize {
     if to != from || count == 0 || width <= 0.0 {
         return to;
     }
     let moved = position - from as f64 * width;
-    if moved >= SUCCESS_FRACTION * width {
+    let progress = swipe_progress(moved, velocity, width);
+    // The drag must lean the way the progress does: a flick back from a drag is no success.
+    if progress >= SUCCESS_FRACTION && moved > 0.0 {
         (from + 1).min(count - 1)
-    } else if moved <= -SUCCESS_FRACTION * width {
+    } else if progress <= -SUCCESS_FRACTION && moved < 0.0 {
         from.saturating_sub(1)
     } else {
         to
@@ -268,6 +292,9 @@ pub struct PagerGesture {
     last_wheel: f64,
     /// A command to run right after the one `handle` returned (the move that decided a swipe).
     followup: Option<Command>,
+    /// Events of the gesture went to the app (undecided) before the pager took it over.
+    passed: bool,
+    handoff: bool,
 }
 
 impl PagerGesture {
@@ -285,6 +312,8 @@ impl PagerGesture {
             pulling: false,
             last_wheel: f64::NEG_INFINITY,
             followup: None,
+            passed: false,
+            handoff: false,
         }
     }
 
@@ -318,6 +347,13 @@ impl PagerGesture {
     /// on a later event than its first is begun and then tracked to where that event moved it).
     pub fn take_followup(&mut self) -> Option<Command> {
         self.followup.take()
+    }
+
+    /// Whether the swipe just begun had already shown its first events to the app (it was
+    /// undecided): the app then ends the scroll sequence it was given, so nothing under the
+    /// pointer waits for an `Ended` that the pager swallows.
+    pub fn take_handoff(&mut self) -> bool {
+        std::mem::take(&mut self.handoff)
     }
 
     /// Whether the next sideways movement can still start a swipe (no gesture owns it).
@@ -380,6 +416,8 @@ impl PagerGesture {
         match input.phase {
             Phase::Began => {
                 self.followup = None;
+                self.passed = false;
+                self.handoff = false;
                 if self.width <= 0.0 || (self.count <= 1 && !self.leading) {
                     self.state = State::Passing;
                     return Command::Pass;
@@ -444,12 +482,15 @@ impl PagerGesture {
         let (tx, ty) = (ax + input.dx, ay + input.dy);
         if tx.abs() + ty.abs() < LOCK_DISTANCE {
             self.state = State::Undecided { dx: tx, dy: ty };
+            self.passed = true;
             return Command::Pass;
         }
         if tx.abs() <= ty.abs() {
             self.state = State::Passing;
+            self.passed = false;
             return Command::Pass;
         }
+        self.handoff = std::mem::take(&mut self.passed);
         let adopted = settling_at.is_some();
         let reach = GRAB_REACH;
         self.raw = match settling_at {
@@ -545,7 +586,7 @@ impl PagerGesture {
             return Command::AddSpace;
         }
         let to = target(self.raw, v, self.width, self.count, adopted);
-        let to = past_threshold(to, self.selected, self.raw, self.width, self.count);
+        let to = past_threshold(to, self.selected, self.raw, v, self.width, self.count);
         let goal = to as f64 * self.width;
         // Carry the flick into the spring only when it heads for the target.
         if (v >= 0.0) == (goal < self.raw) {
@@ -631,13 +672,56 @@ mod tests {
     #[test]
     fn slow_quarter_swipe_still_moves() {
         // From page 1 of 3: a quarter page either way moves; less snaps back; ends clamp.
-        assert_eq!(past_threshold(1, 1, W + 0.25 * W, W, 3), 2);
-        assert_eq!(past_threshold(1, 1, W - 0.25 * W, W, 3), 0);
-        assert_eq!(past_threshold(1, 1, W + 0.2 * W, W, 3), 1);
-        assert_eq!(past_threshold(2, 2, 2.3 * W, W, 3), 2);
-        assert_eq!(past_threshold(0, 0, -0.3 * W, W, 3), 0);
+        assert_eq!(past_threshold(1, 1, W + 0.25 * W, 0.0, W, 3), 2);
+        assert_eq!(past_threshold(1, 1, W - 0.25 * W, 0.0, W, 3), 0);
+        assert_eq!(past_threshold(1, 1, W + 0.2 * W, 0.0, W, 3), 1);
+        assert_eq!(past_threshold(2, 2, 2.3 * W, 0.0, W, 3), 2);
+        assert_eq!(past_threshold(0, 0, -0.3 * W, 0.0, W, 3), 0);
         // A release already heading elsewhere is left alone.
-        assert_eq!(past_threshold(2, 1, 1.6 * W, W, 3), 2);
+        assert_eq!(past_threshold(2, 1, 1.6 * W, 0.0, W, 3), 2);
+        // A hair of drift the other way does not undo a quarter page.
+        assert_eq!(past_threshold(1, 1, W + 0.3 * W, -3.0, W, 3), 2);
+    }
+
+    #[test]
+    fn flick_back_after_a_long_drag_returns_to_the_start() {
+        // Dragged 0.3 page toward the next space, then flicked back: lifting at 0.26 page.
+        assert_eq!(past_threshold(1, 1, W + 0.26 * W, -1000.0, W, 3), 1);
+        assert_eq!(past_threshold(1, 1, W - 0.26 * W, 1000.0, W, 3), 1);
+        // Through the whole state machine: the release velocity is the flick's.
+        let mut g = PagerGesture::new(3, 1, W, false);
+        g.handle(&ev(Phase::Began, -2.0, 0.0), None);
+        let mut t = 0.0;
+        // 0.3 page forward (each event of -40 moves the strip 20 pt, so 4 events = 80 pt)...
+        for _ in 0..4 {
+            t += 0.008;
+            g.handle(&ev(Phase::Changed, -40.0, t), None);
+        }
+        // ... then back at 20 pt per 8 ms (2500 pt/s) for 3 events: 20 pt short of start+0.3.
+        for _ in 0..3 {
+            t += 0.008;
+            g.handle(&ev(Phase::Changed, 40.0, t), None);
+        }
+        let Command::Settle { to, .. } = g.handle(&ev(Phase::Ended, 0.0, t + 0.001), None) else {
+            panic!("expected a settle")
+        };
+        assert_eq!(to, 1, "a flick back must cancel the swipe");
+    }
+
+    #[test]
+    fn flick_forward_from_a_short_drag_moves() {
+        // 0.1 page and a flick forward: the fling rule takes it, and so does the progress.
+        assert!(swipe_progress(0.1 * W, 1500.0, W) >= SUCCESS_FRACTION);
+        assert_eq!(target(W + 0.1 * W, 1500.0, W, 3, false), 2);
+        assert_eq!(past_threshold(1, 1, W + 0.1 * W, 1500.0, W, 3), 2);
+    }
+
+    #[test]
+    fn progress_counts_half_the_velocity_over_the_window() {
+        assert_eq!(swipe_progress(0.0, 0.0, W), 0.0);
+        // 2600 pt/s over a 260 pt page: 10 pages/s, half of 0.1 s of it is 0.5 page.
+        assert!((swipe_progress(0.0, 2600.0, W) - 0.5).abs() < 1e-12);
+        assert!((swipe_progress(0.1 * W, -2600.0, W) + 0.4).abs() < 1e-12);
     }
 
     #[test]
@@ -804,20 +888,56 @@ mod tests {
     #[test]
     fn tiny_first_events_add_up() {
         let mut g = PagerGesture::new(3, 1, W, false);
-        g.handle(&ev(Phase::Began, -0.5, 0.0), None);
+        g.handle(&ev(Phase::Began, -1.0, 0.0), None);
         assert_eq!(
-            g.handle(&ev(Phase::Changed, -0.5, 0.008), None),
+            g.handle(&ev(Phase::Changed, -1.0, 0.008), None),
             Command::Pass
         );
         assert!(matches!(
-            g.handle(&ev(Phase::Changed, -1.0, 0.016), None),
+            g.handle(&ev(Phase::Changed, -2.5, 0.016), None),
             Command::Begin { .. }
         ));
         let Some(Command::Track { shown, .. }) = g.take_followup() else {
             panic!("expected a track")
         };
-        // Both Changed moves count (the Began's own tiny move does not).
-        assert!((shown - (W + 1.0)).abs() < 0.6 + 1e-9, "{shown}");
+        // The Began's own move counts with the two Changed ones: -4.5 in all, +2.25 on the strip.
+        assert!((shown - (W + 2.25)).abs() < 1e-9, "{shown}");
+    }
+
+    #[test]
+    fn landing_jitter_does_not_lock_the_axis() {
+        // Fingers settling on the pad: (dx -1, dy 2), then the swipe proper goes sideways.
+        let mut g = PagerGesture::new(3, 1, W, false);
+        let mut jitter = ev(Phase::Began, -1.0, 0.0);
+        jitter.dy = 2.0;
+        assert_eq!(g.handle(&jitter, None), Command::Pass);
+        assert!(g.can_start(), "still undecided");
+        let mut more = ev(Phase::Changed, -5.0, 0.008);
+        more.dy = 1.0;
+        assert!(matches!(g.handle(&more, None), Command::Begin { .. }));
+        assert!(g.is_dragging());
+    }
+
+    #[test]
+    fn passed_events_are_reported_when_the_pager_takes_over() {
+        // The page under the pointer saw the gesture's first events; the app must close its
+        // scroll sequence once the pager has the swipe.
+        let mut g = PagerGesture::new(3, 1, W, false);
+        g.handle(&ev(Phase::Began, 0.0, 0.0), None);
+        g.handle(&ev(Phase::Changed, -1.0, 0.004), None);
+        assert!(matches!(
+            g.handle(&ev(Phase::Changed, -6.0, 0.008), None),
+            Command::Begin { .. }
+        ));
+        assert!(g.take_handoff());
+        assert!(!g.take_handoff());
+        // A swipe that starts at once hands nothing off.
+        let mut g = PagerGesture::new(3, 1, W, false);
+        assert!(matches!(
+            g.handle(&ev(Phase::Began, -8.0, 0.0), None),
+            Command::Begin { .. }
+        ));
+        assert!(!g.take_handoff());
     }
 
     #[test]
@@ -921,7 +1041,7 @@ mod tests {
     fn grab_mid_spring_adopts_presentation_offset() {
         let mut g = PagerGesture::new(3, 1, W, false);
         for presented in [300.0, 600.0, -40.0] {
-            let Command::Begin { from } = g.handle(&ev(Phase::Began, -2.0, 0.0), Some(presented))
+            let Command::Begin { from } = g.handle(&ev(Phase::Began, -6.0, 0.0), Some(presented))
             else {
                 panic!("expected a begin")
             };
@@ -946,7 +1066,7 @@ mod tests {
         let upper = 2.0 * W;
         let presented = upper + 268.0;
         let mut g = PagerGesture::new(3, 2, W, false);
-        let Command::Begin { from } = g.handle(&ev(Phase::Began, -2.0, 0.0), Some(presented))
+        let Command::Begin { from } = g.handle(&ev(Phase::Began, -6.0, 0.0), Some(presented))
         else {
             panic!("expected a begin")
         };

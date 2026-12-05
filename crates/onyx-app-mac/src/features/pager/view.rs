@@ -162,11 +162,6 @@ impl SpacePager {
         self.settling.get()
     }
 
-    /// The sidebar, which the pictures cover while moving.
-    pub(super) fn view(&self) -> Retained<NSView> {
-        Retained::into_super(self.sidebar.clone())
-    }
-
     /// Whether any part of the live sidebar is waiting to lay out (for the frame test).
     pub(super) fn live_needs_layout(&self) -> bool {
         self.sidebar
@@ -593,6 +588,26 @@ impl SpacePager {
         self.images.borrow_mut().insert(space, image);
     }
 
+    /// The first events of the swipe (too small to tell its axis) went to the sidebar's scroll
+    /// view, which is now never told the gesture ended: give it an `Ended` so its scroller does
+    /// not wait for one.
+    pub(super) fn end_passed_scroll(&self) {
+        use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
+        let Some(scroll) = find_scroll_view(&self.sidebar) else {
+            return;
+        };
+        let Some(event) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, 0, 0)
+        else {
+            return;
+        };
+        CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventIsContinuous, 1);
+        // kCGScrollPhaseEnded.
+        CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventScrollPhase, 4);
+        if let Some(ns) = objc2_app_kit::NSEvent::eventWithCGEvent(&event) {
+            scroll.scrollWheel(&ns);
+        }
+    }
+
     /// The middle slot is the selected space (the strip is at rest).
     pub(super) fn set_center_from_gesture(&self) {
         self.center.set(self.gesture.borrow().selected());
@@ -669,6 +684,19 @@ impl SpacePager {
             }
         });
     }
+}
+
+/// The scroll view inside `view`, if any.
+fn find_scroll_view(view: &NSView) -> Option<Retained<objc2_app_kit::NSScrollView>> {
+    for sub in view.subviews().iter() {
+        if let Ok(scroll) = sub.clone().downcast::<objc2_app_kit::NSScrollView>() {
+            return Some(scroll);
+        }
+        if let Some(found) = find_scroll_view(&sub) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// The spaces in sidebar order.
