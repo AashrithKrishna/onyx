@@ -867,18 +867,24 @@ impl Browser {
     /// Redraws the sidebar and repaints the backdrop in the current space's accent.
     /// `reload_sidebar` with the space buttons redrawn in a turn after the rest.
     fn reload_sidebar_split(&self) {
-        self.sidebar.reload_without_bottom();
+        self.sidebar.reload_top();
         self.backdrop.set_accent(&self.accent_hex());
         let me = self.id;
         crate::later(2, move || {
-            if let Some(b) = find(me) {
-                let t = std::time::Instant::now();
-                b.sidebar.reload_bottom();
-                crate::features::pager::note_piece(
-                    "space buttons",
-                    t.elapsed().as_secs_f64() * 1000.0,
-                );
-            }
+            let Some(b) = find(me) else { return };
+            let t = std::time::Instant::now();
+            b.sidebar.reload_outline();
+            crate::features::pager::note_piece("outline", t.elapsed().as_secs_f64() * 1000.0);
+            crate::later(2, move || {
+                if let Some(b) = find(me) {
+                    let t = std::time::Instant::now();
+                    b.sidebar.reload_bottom();
+                    crate::features::pager::note_piece(
+                        "space buttons",
+                        t.elapsed().as_secs_f64() * 1000.0,
+                    );
+                }
+            });
         });
     }
 

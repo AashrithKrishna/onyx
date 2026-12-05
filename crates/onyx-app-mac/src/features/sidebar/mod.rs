@@ -380,10 +380,15 @@ impl Sidebar {
         self.reload_with(true);
     }
 
-    /// `reload` without the bottom bar (the space buttons), which [`Sidebar::reload_bottom`]
-    /// redraws in a turn of its own: a space switch made at a swipe's lift does the two apart.
-    pub fn reload_without_bottom(&self) {
-        self.reload_with(false);
+    /// The favourites grid and the header alone (a swipe's switch does this, the outline and
+    /// the space buttons each in a turn of their own).
+    pub fn reload_top(&self) {
+        self.reload_parts(true, false, false);
+    }
+
+    /// The tab outline alone.
+    pub fn reload_outline(&self) {
+        self.reload_parts(false, true, false);
     }
 
     /// Redraws the bottom bar (the space buttons) alone.
@@ -408,6 +413,10 @@ impl Sidebar {
     }
 
     fn reload_with(&self, bottom: bool) {
+        self.reload_parts(true, true, bottom);
+    }
+
+    fn reload_parts(&self, top: bool, outline: bool, bottom: bool) {
         let mtm = self.source.mtm();
         self.new_tab_height.setConstant(row_height());
         let ivars = self.source.ivars();
@@ -415,14 +424,18 @@ impl Sidebar {
         let tree = controller.tree();
         let device = controller.device();
         let space = controller.current_space();
-        ivars.reloading.set(true);
-
         // Favourites grid, space header and bottom bar (step 4, `features/spaces`).
         let parts = self.bar_parts();
-        crate::features::spaces::bar::render_top(mtm, &controller, &parts, &ivars.favicons);
+        if top {
+            crate::features::spaces::bar::render_top(mtm, &controller, &parts, &ivars.favicons);
+        }
         if bottom {
             crate::features::spaces::bar::render_bottom(mtm, &controller, &parts);
         }
+        if !outline {
+            return;
+        }
+        ivars.reloading.set(true);
         ivars.hovered.set(-1);
 
         // Outline: sections stay open; folders follow `device.open_folders`.
