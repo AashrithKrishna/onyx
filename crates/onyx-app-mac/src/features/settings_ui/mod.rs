@@ -2,6 +2,7 @@
 
 pub mod model;
 pub mod pages;
+pub mod present;
 pub mod shortcuts;
 pub mod window;
 

@@ -5,9 +5,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSApplication, NSButton, NSColor,
-    NSLayoutAttribute, NSModalResponseOK, NSOpenPanel, NSSavePanel, NSStackView, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSWorkspace,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAppearance, NSApplication, NSButton,
+    NSModalResponseOK, NSOpenPanel, NSSavePanel, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSString, NSURL};
 use onyx_core::theme::file::{FORMAT, MAX_THEME_FILE, ThemeFile};
@@ -15,7 +14,7 @@ use onyx_core::theme_extras::{self, ThemeExtras, ThemeFonts, ThemeIcon, ThemeLay
 use onyx_settings::{Registry, Tab};
 use serde_json::Value;
 
-use crate::context::{AppContext, Typography, font_settings};
+use crate::context::{AppContext, font_settings};
 
 /// `ui.appearance` to an `NSAppearance` name; `auto` follows the system.
 pub fn appearance_name(value: &str) -> Option<&'static str> {
@@ -204,6 +203,18 @@ fn load_theme(cx: &AppContext) {
     }
 }
 
+/// Whether macOS opens web links with this app bundle.
+fn is_default_browser() -> bool {
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|e| Some(e.parent()?.parent()?.parent()?.to_path_buf()));
+    let handler = NSURL::URLWithString(&NSString::from_str("https://example.com"))
+        .and_then(|u| NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&u))
+        .and_then(|u| u.path())
+        .map(|p| std::path::PathBuf::from(p.to_string()));
+    matches!((app, handler), (Some(a), Some(h)) if a == h)
+}
+
 /// Asks macOS to make Onyx the default for web links; macOS shows its own confirmation.
 fn make_default_browser() {
     // Contents/MacOS/onyx → Onyx.app
@@ -307,26 +318,15 @@ fn button(mtm: MainThreadMarker, title: &str, action: objc2::runtime::Sel) -> Re
     b
 }
 
-fn section(mtm: MainThreadMarker, title: &str, note: &str, views: &[&NSView]) -> Retained<NSView> {
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(NSLayoutAttribute::Leading);
-    let t = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-    t.setFont(Some(&Typography.font(13.0, true)));
-    stack.addArrangedSubview(&t);
-    if !note.is_empty() {
-        let n = NSTextField::wrappingLabelWithString(&NSString::from_str(note), mtm);
-        n.setFont(Some(&Typography.font(11.0, false)));
-        n.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        stack.addArrangedSubview(&n);
-    }
-    let row = NSStackView::new(mtm);
-    row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-    for v in views {
-        row.addArrangedSubview(v);
-    }
-    stack.addArrangedSubview(&row);
-    Retained::into_super(stack)
+/// A titled card with one row: `title`, a grey `note` and the `views` on the right.
+fn section(
+    mtm: MainThreadMarker,
+    title: &str,
+    row_title: &str,
+    note: &str,
+    views: &[&NSView],
+) -> Retained<NSView> {
+    super::window::titled_card(mtm, title, &[super::window::simple_row(mtm, row_title, note, views)])
 }
 
 /// Keys with a saved value that differs from the default.
@@ -344,12 +344,12 @@ pub fn contribute_all() {
         Tab::General,
         Box::new(|cx| {
             let b = button(cx.mtm, "Make Onyx the default browser", sel!(makeDefault:));
-            section(
-                cx.mtm,
-                "Default browser",
-                "macOS asks you to confirm.",
-                &[&b],
-            )
+            let note = if is_default_browser() {
+                "Onyx is your default browser."
+            } else {
+                "Onyx isn't your default browser. macOS asks you to confirm."
+            };
+            section(cx.mtm, "Default browser", note, "", &[&b])
         }),
     );
     super::contribute(Tab::Shortcuts, Box::new(super::shortcuts::body));
@@ -357,7 +357,7 @@ pub fn contribute_all() {
         Tab::Advanced,
         Box::new(|cx| {
             let b = button(cx.mtm, "Reset all changed settings…", sel!(resetAllChanged:));
-            section(cx.mtm, "Reset", "", &[&b])
+            section(cx.mtm, "Reset", "Put every changed setting back to its default", "", &[&b])
         }),
     );
     super::contribute(
@@ -368,7 +368,8 @@ pub fn contribute_all() {
             section(
                 cx.mtm,
                 "Theme files",
-                "A theme file holds this space's colours plus your fonts, app icon and layout.",
+                "Share this space's look",
+                "A theme file holds its colours plus your fonts, app icon and layout.",
                 &[&save, &load],
             )
         }),
