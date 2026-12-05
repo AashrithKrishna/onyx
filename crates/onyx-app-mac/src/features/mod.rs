@@ -253,6 +253,7 @@ features! {
     updates,
     about,
     ax_smoke,
+    options,
 }
 
 /// Whether a feature opened `url` itself (see [`Feature::on_new_tab_request`]).
@@ -292,6 +293,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 27);
+        assert_eq!(FEATURES.len(), 28);
     }
 }

@@ -14,7 +14,7 @@ pub mod site_settings;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -135,9 +135,23 @@ impl Env for WindowEnv {
         }
     }
     fn downloads_dir(&self) -> PathBuf {
-        std::env::home_dir()
-            .map(|h| h.join("Downloads"))
-            .unwrap_or_else(|| self.data_dir.clone())
+        match find(self.id) {
+            Some(b) => crate::features::options::downloads_dir(&b.cx),
+            None => crate::features::options::model::default_downloads(&self.data_dir),
+        }
+    }
+    fn choose_destination(
+        &self,
+        file: &str,
+        dir: &Path,
+        reply: Box<dyn FnOnce(Option<PathBuf>)>,
+    ) {
+        match find(self.id) {
+            Some(b) if crate::features::options::ask_where_to_save(&b.cx) => {
+                prompts::choose_destination(&b.window, file, dir, reply)
+            }
+            _ => reply(Some(onyx_security::downloads::unique_destination(file, dir))),
+        }
     }
     fn notify(&self, text: &str) {
         if let Some(b) = find(self.id) {

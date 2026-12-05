@@ -1,0 +1,205 @@
+//! Options that need app code beyond the Settings window: what is in front at startup, which
+//! tabs load then, the warning before quitting, what a new tab shows, the Home action and the
+//! download folder. The keys are registered in `onyx-settings/src/wired.rs`; the pure parts
+//! (and their tests) are in `model`.
+
+pub mod model;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSEventModifierFlags};
+use objc2_foundation::NSString;
+use onyx_engine::PageView;
+use url::Url;
+
+use crate::context::AppContext;
+use crate::features::window::{browser, find, for_context, windows};
+use crate::features::{Feature, MenuItem};
+use model::{NewTabPage, Startup};
+
+pub struct Options;
+
+pub static FEATURE: Options = Options;
+
+const HOME: &str = "options.home";
+
+fn text(cx: &AppContext, key: &str) -> String {
+    cx.settings
+        .borrow()
+        .value_json(key)
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn flag(cx: &AppContext, key: &str) -> bool {
+    cx.settings
+        .borrow()
+        .value_json(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+}
+
+fn number(cx: &AppContext, key: &str, default: usize) -> usize {
+    cx.settings
+        .borrow()
+        .value_json(key)
+        .and_then(|v| v.as_u64())
+        .map_or(default, |n| n as usize)
+}
+
+/// The homepage, if the setting holds a usable address.
+fn homepage(cx: &AppContext) -> Option<Url> {
+    model::homepage_url(&text(cx, "general.homepage"))
+}
+
+/// Where downloads go (`downloads.folder`, else the Downloads folder).
+pub fn downloads_dir(cx: &AppContext) -> PathBuf {
+    model::downloads_folder(&text(cx, "downloads.folder"), &cx.data_dir)
+}
+
+/// [`downloads_dir`] for code with no context in hand.
+pub fn downloads_dir_now() -> Option<PathBuf> {
+    crate::context::context().map(|cx| downloads_dir(&cx))
+}
+
+/// Whether to show a save sheet for each download.
+pub fn ask_where_to_save(cx: &AppContext) -> bool {
+    flag(cx, "downloads.ask_where")
+}
+
+/// Opens the new tab page in `cx`'s window: true when the homepage or a blank page opened, false
+/// when the command bar should (it is what "The command bar" means).
+fn open_new_tab_page(cx: &AppContext) -> bool {
+    let Some(b) = for_context(cx) else {
+        return false;
+    };
+    match NewTabPage::parse(&text(cx, "general.new_tab_page")) {
+        NewTabPage::CommandBar => false,
+        NewTabPage::Homepage => match homepage(cx) {
+            Some(url) => {
+                b.open_tab(url);
+                true
+            }
+            None => false,
+        },
+        NewTabPage::Blank => {
+            if let Ok(url) = Url::parse("about:blank") {
+                b.open_tab(url);
+                b.focus_address();
+            }
+            true
+        }
+    }
+}
+
+/// Navigate, Home: the homepage in the current tab (or a new one when none shows).
+fn go_home(cx: &AppContext) {
+    let Some(b) = browser() else { return };
+    let Some(url) = homepage(cx) else {
+        return b.toast("Set a homepage in Settings first.");
+    };
+    match b.shown_page() {
+        Some(page) => page.load(&url),
+        None => b.open_tab(url),
+    }
+}
+
+/// Brings up the tabs the startup options ask for, one runloop turn at a time so the window
+/// stays responsive.
+fn wake_startup_tabs(cx: &AppContext) {
+    let (all, pinned) = (
+        flag(cx, "session.load_all_tabs"),
+        flag(cx, "session.load_pinned"),
+    );
+    let Some(b) = for_context(cx) else { return };
+    let tabs = b.controller.borrow().startup_tabs(all, pinned);
+    let window = b.id;
+    for id in tabs {
+        DispatchQueue::main().exec_async(move || {
+            if let Some(b) = find(window)
+                && !b.is_awake(id)
+            {
+                let _ = b.page_for(id);
+            }
+        });
+    }
+}
+
+fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
+    if let Ok(when) = DispatchTime::try_from(delay) {
+        let _ = DispatchQueue::main().after(when, f);
+    }
+}
+
+impl Feature for Options {
+    fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        vec![MenuItem {
+            menu: "Navigate",
+            title: "Home".into(),
+            key: "h".into(),
+            modifiers: NSEventModifierFlags::Command | NSEventModifierFlags::Shift,
+            action: HOME,
+        }]
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action == HOME {
+            go_home(cx);
+            return true;
+        }
+        false
+    }
+
+    fn on_new_tab_intent(&self, cx: &AppContext) -> bool {
+        open_new_tab_page(cx)
+    }
+
+    fn on_launched(&self, cx: &AppContext, opened_urls: bool) {
+        // After the first frame, so the window comes up showing the selected tab first.
+        after(Duration::from_millis(800), || {
+            if let Some(cx) = crate::context::context() {
+                wake_startup_tabs(&cx);
+            }
+        });
+        if opened_urls {
+            return; // links the app was opened with are what the user wants in front
+        }
+        match Startup::parse(&text(cx, "session.startup")) {
+            Startup::Restore => {}
+            Startup::NewTab => after(Duration::from_millis(300), || {
+                if let Some(cx) = crate::context::context()
+                    && !crate::features::new_tab_intent(&cx)
+                {
+                    crate::features::command_bar::open_bar();
+                }
+            }),
+            Startup::Homepage => {
+                if let (Some(url), Some(b)) = (homepage(cx), for_context(cx)) {
+                    b.open_tab(url);
+                }
+            }
+        }
+    }
+
+    fn should_quit(&self, cx: &AppContext) -> bool {
+        if !flag(cx, "session.ask_before_quit") {
+            return true;
+        }
+        let all = windows();
+        let loaded: usize = all.iter().map(|b| b.pages.borrow().ids().len()).sum();
+        let limit = number(cx, "session.quit_warn_tabs", 5);
+        let Some(message) = model::quit_warning(all.len(), loaded, limit) else {
+            return true;
+        };
+        let alert = NSAlert::new(cx.mtm);
+        alert.setMessageText(&NSString::from_str("Quit Onyx?"));
+        alert.setInformativeText(&NSString::from_str(&format!(
+            "{message} Your tabs are saved and come back next time."
+        )));
+        alert.addButtonWithTitle(&NSString::from_str("Quit"));
+        alert.addButtonWithTitle(&NSString::from_str("Cancel"));
+        alert.runModal() == NSAlertFirstButtonReturn
+    }
+}

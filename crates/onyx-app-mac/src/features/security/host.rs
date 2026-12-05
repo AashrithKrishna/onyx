@@ -30,6 +30,16 @@ pub trait Env {
     fn confirm_download(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(bool)>);
     fn allow_more_downloads(&self, host: &str, reply: Box<dyn FnOnce(bool)>);
     fn downloads_dir(&self) -> PathBuf;
+    /// Where `file` is saved: by default a free name in `dir`; a window that asks the user
+    /// answers with their choice, or `None` for cancel.
+    fn choose_destination(
+        &self,
+        file: &str,
+        dir: &Path,
+        reply: Box<dyn FnOnce(Option<PathBuf>)>,
+    ) {
+        reply(Some(unique_destination(file, dir)));
+    }
     fn notify(&self, text: &str);
     fn cosmetic(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>);
     /// Seconds on a monotonic clock, for the prompt limiter.
@@ -238,12 +248,18 @@ impl PageHost for TabHost {
                 return reply(DownloadAnswer::Cancel);
             }
             let file = name.clone();
+            let chooser = env.clone();
             let go = move |yes: bool| {
-                reply(if yes {
-                    DownloadAnswer::Save(unique_destination(&file, &dir))
-                } else {
-                    DownloadAnswer::Cancel
-                })
+                if !yes {
+                    return reply(DownloadAnswer::Cancel);
+                }
+                chooser.choose_destination(
+                    &file,
+                    &dir,
+                    Box::new(move |path| {
+                        reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
+                    }),
+                );
             };
             match danger {
                 Danger::Safe => go(true),
@@ -321,6 +337,8 @@ mod tests {
         confirms: Asked<bool>,
         more: Asked<bool>,
         notes: RefCell<Vec<String>>,
+        /// What the user picks in "Ask where to save": `None` picks nothing special.
+        chosen: RefCell<Option<Option<PathBuf>>>,
     }
 
     impl Env for FakeEnv {
@@ -338,6 +356,17 @@ mod tests {
         }
         fn downloads_dir(&self) -> PathBuf {
             self.dir.clone()
+        }
+        fn choose_destination(
+            &self,
+            file: &str,
+            dir: &Path,
+            reply: Box<dyn FnOnce(Option<PathBuf>)>,
+        ) {
+            match self.chosen.borrow().clone() {
+                Some(choice) => reply(choice),
+                None => reply(Some(unique_destination(file, dir))),
+            }
         }
         fn notify(&self, text: &str) {
             self.notes.borrow_mut().push(text.into());
@@ -542,6 +571,19 @@ mod tests {
         let got = download(&h, "notes.pdf", true);
         assert!(r.env.confirms.borrow().is_empty());
         assert!(matches!(*got.borrow(), Some(DownloadAnswer::Save(_))));
+    }
+
+    #[test]
+    fn download_destination_can_be_chosen_or_cancelled() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let picked = r.env.dir.join("elsewhere").join("renamed.pdf");
+        *r.env.chosen.borrow_mut() = Some(Some(picked.clone()));
+        let got = download(&h, "notes.pdf", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Save(picked)));
+        *r.env.chosen.borrow_mut() = Some(None);
+        let got = download(&h, "notes.pdf", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
     }
 
     #[test]

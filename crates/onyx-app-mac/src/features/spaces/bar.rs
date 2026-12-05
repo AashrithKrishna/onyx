@@ -518,8 +518,8 @@ pub fn run(cmd: &str) {
         ("new-space", _) => new_space(&b),
         ("profiles", _) => super::profiles::show(&b),
         ("downloads", _) => {
-            if let Some(home) = std::env::home_dir() {
-                let url = NSURL::fileURLWithPath(&NSString::from_str(&home.join("Downloads").to_string_lossy()));
+            if let Some(dir) = crate::features::options::downloads_dir_now() {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
                 NSWorkspace::sharedWorkspace().openURL(&url);
             }
         }

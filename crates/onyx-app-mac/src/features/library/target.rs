@@ -221,8 +221,7 @@ define_class!(
 
         #[unsafe(method(showDownloads:))]
         fn show_downloads(&self, _sender: Option<&AnyObject>) {
-            if let Some(home) = std::env::var_os("HOME") {
-                let path = std::path::Path::new(&home).join("Downloads");
+            if let Some(path) = crate::features::options::downloads_dir_now() {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
                 NSWorkspace::sharedWorkspace().openURL(&url);
             }
