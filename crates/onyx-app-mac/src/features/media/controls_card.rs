@@ -244,6 +244,11 @@ impl Card {
         }
     }
 
+    /// The mute button's label while the card is showing ("Mute" or "Unmute"), for the self-test.
+    pub fn shown_mute_label(&self) -> Option<String> {
+        (!self.view.isHidden()).then(|| self.mute.accessibilityLabel().map(|l| l.to_string()).unwrap_or_default())
+    }
+
     /// Shows `state` (or hides the card when there is none or the setting is off).
     pub fn show(&self, controls_on: bool, state: Option<&MediaState>) {
         let visible = card_visible(controls_on, state);

@@ -91,7 +91,7 @@ pub fn tab_muted(tab: uuid::Uuid, view: Option<&objc2_web_kit::WKWebView>) -> bo
 }
 
 /// Flips the page-level mute of `tab`; returns whether it is muted now. A sleeping tab (no
-/// `view`) can only be unmuted, for when it wakes.
+/// `view`) flips the remembered mute, applied when it wakes.
 pub fn toggle_tab_mute(tab: uuid::Uuid, view: Option<&objc2_web_kit::WKWebView>) -> bool {
     // Asleep: flip the remembered mute, applied when it wakes.
     let Some(view) = view else {
