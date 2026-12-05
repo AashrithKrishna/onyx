@@ -149,6 +149,7 @@ impl Feature for Themes {
         }
         STATE.with(|s| *s.borrow_mut() = Some(State { tint, scrim, target }));
         apply_current(cx);
+        #[cfg(debug_assertions)]
         debug_hooks(cx);
         if crate::features::settings_ui::is_main(cx) {
             schedule::start();
@@ -272,6 +273,8 @@ fn settings_body(cx: &AppContext) -> Retained<NSView> {
 
 /// For checking the paint and the editor without sending input: `ONYX_DEBUG_THEME=<file>`
 /// loads a `.theme` onto the current space; `ONYX_DEBUG_THEME_EDITOR=1` opens the editor.
+/// Debug builds only: a stray variable must not write a theme onto a user's space.
+#[cfg(debug_assertions)]
 fn debug_hooks(cx: &AppContext) {
     if let Some(path) = std::env::var_os("ONYX_DEBUG_THEME") {
         let space = cx.controller.borrow().current_space();
