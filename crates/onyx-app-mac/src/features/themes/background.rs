@@ -1,0 +1,246 @@
+//! A theme's background image: kept in `theme-images/` in the data folder under a name made
+//! from its content, drawn behind the gradient with a fit, a blur and a dim.
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+
+use objc2::rc::Retained;
+use objc2::{AllocAnyThread, MainThreadMarker};
+use objc2_app_kit::{
+    NSBitmapImageRep, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
+};
+use objc2_foundation::{NSRect, NSSize, NSString};
+use onyx_core::theme::overrides::{BLUR_MAX, Background, Fit};
+use onyx_core::theme::package::{ImageKind, MAX_IMAGE_SIDE, sniff_image};
+
+use crate::features::window::look::rgba_image;
+
+const DIR: &str = "theme-images";
+/// A blurred image is made at most this wide: a blur hides the detail anyway.
+const WORK_WIDTH: u32 = 640;
+
+fn extension(kind: ImageKind) -> &'static str {
+    match kind {
+        ImageKind::Png => "png",
+        ImageKind::Jpeg => "jpg",
+        ImageKind::Heic => "heic",
+    }
+}
+
+/// FNV-1a, 64 bit: a stable name for the same bytes.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Checks `bytes` (PNG, JPEG or HEIC, at most 4096 px a side) and keeps them in the store.
+/// Returns the stored file's name.
+pub fn store(data_dir: &Path, bytes: &[u8]) -> Result<String, String> {
+    let (kind, w, h) = sniff_image(bytes)?;
+    if w == 0 || h == 0 || w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE {
+        return Err(format!("The image is {w} by {h} pixels; the most is {MAX_IMAGE_SIDE}."));
+    }
+    let name = format!("{:016x}.{}", fnv(bytes), extension(kind));
+    let dir = data_dir.join(DIR);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(&name);
+    if !path.exists() {
+        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    }
+    Ok(name)
+}
+
+pub fn path(data_dir: &Path, name: &str) -> Option<PathBuf> {
+    onyx_core::theme::overrides::safe_file_name(name).then(|| data_dir.join(DIR).join(name))
+}
+
+pub fn read(data_dir: &Path, name: &str) -> Option<Vec<u8>> {
+    std::fs::read(path(data_dir, name)?).ok()
+}
+
+/// Where `image` (w, h) is drawn inside `bounds` (w, h), as (x, y, w, h) with y up.
+pub fn fit_rect(fit: Fit, image: (f64, f64), bounds: (f64, f64)) -> (f64, f64, f64, f64) {
+    let (iw, ih) = (image.0.max(1.0), image.1.max(1.0));
+    let (bw, bh) = bounds;
+    let scale = match fit {
+        Fit::Stretch => return (0.0, 0.0, bw, bh),
+        Fit::Cover => (bw / iw).max(bh / ih),
+        Fit::Contain => (bw / iw).min(bh / ih),
+        Fit::Center => 1.0,
+    };
+    let (w, h) = (iw * scale, ih * scale);
+    ((bw - w) / 2.0, (bh - h) / 2.0, w, h)
+}
+
+/// A separable box blur of premultiplied RGBA8, three passes (close to a gaussian).
+pub fn box_blur(px: &mut [u8], w: usize, h: usize, radius: usize) {
+    if radius == 0 || w == 0 || h == 0 || px.len() != w * h * 4 {
+        return;
+    }
+    let mut tmp = vec![0u8; px.len()];
+    for _ in 0..3 {
+        pass(px, &mut tmp, w, h, radius, true);
+        pass(&tmp, px, w, h, radius, false);
+    }
+}
+
+fn pass(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, horizontal: bool) {
+    let (len, lines) = if horizontal { (w, h) } else { (h, w) };
+    let idx = |line: usize, i: usize| {
+        if horizontal { (line * w + i) * 4 } else { (i * w + line) * 4 }
+    };
+    for line in 0..lines {
+        for c in 0..4 {
+            for i in 0..len {
+                let lo = i.saturating_sub(r);
+                let hi = (i + r).min(len - 1);
+                let sum: u32 = (lo..=hi).map(|j| u32::from(src[idx(line, j) + c])).sum();
+                dst[idx(line, i) + c] = (sum / (hi - lo + 1) as u32) as u8;
+            }
+        }
+    }
+}
+
+/// The blur radius in pixels of a `blur` (0–40) on an image `width` px wide.
+pub fn blur_radius(blur: f64, width: u32) -> usize {
+    (blur.clamp(0.0, BLUR_MAX) / BLUR_MAX * 0.06 * f64::from(width)).round() as usize
+}
+
+/// What the backdrop draws.
+#[derive(Clone)]
+pub struct Paint {
+    pub image: Retained<NSImage>,
+    pub fit: Fit,
+    pub dim: f64,
+}
+
+thread_local! {
+    /// The last image loaded, with what it was made from.
+    static CACHE: RefCell<Option<((String, u64), Retained<NSImage>)>> = const { RefCell::new(None) };
+}
+
+/// Draws `image` into a premultiplied RGBA8 bitmap `w` by `h`.
+fn rasterize(image: &NSImage, w: usize, h: usize) -> Option<Vec<u8>> {
+    // SAFETY: null planes ask AppKit to allocate the buffer; 8-bit RGBA, premultiplied.
+    let rep = unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(),
+            std::ptr::null_mut(),
+            w as isize,
+            h as isize,
+            8,
+            4,
+            true,
+            false,
+            NSDeviceRGBColorSpace,
+            (w * 4) as isize,
+            32,
+        )
+    }?;
+    let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&ctx));
+    image.drawInRect(NSRect::new(
+        objc2_foundation::NSPoint::ZERO,
+        NSSize::new(w as f64, h as f64),
+    ));
+    NSGraphicsContext::restoreGraphicsState_class();
+    let data = rep.bitmapData();
+    if data.is_null() {
+        return None;
+    }
+    // SAFETY: AppKit allocated w * h pixels of 4 bytes each for this rep.
+    Some(unsafe { std::slice::from_raw_parts(data, w * h * 4) }.to_vec())
+}
+
+/// The paint for `bg`, or `None` when its file is missing or unreadable.
+pub fn load(_mtm: MainThreadMarker, data_dir: &Path, bg: &Background) -> Option<Paint> {
+    let key = (bg.image.clone(), bg.blur.to_bits());
+    let cached = CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, i)| i.clone())
+    });
+    let image = match cached {
+        Some(i) => i,
+        None => {
+            let file = path(data_dir, &bg.image)?;
+            let original =
+                NSImage::initWithContentsOfFile(NSImage::alloc(), &NSString::from_str(&file.to_string_lossy()))?;
+            let size = original.size();
+            let image = if bg.blur > 0.0 && size.width >= 1.0 && size.height >= 1.0 {
+                let w = (size.width as u32).clamp(1, WORK_WIDTH);
+                let h = ((size.height * f64::from(w) / size.width).round() as u32).max(1);
+                let mut px = rasterize(&original, w as usize, h as usize)?;
+                box_blur(&mut px, w as usize, h as usize, blur_radius(bg.blur, w));
+                let blurred = rgba_image(w, h, &px)?;
+                // Keep the original's aspect, so the fit maths sees the same shape.
+                blurred.setSize(NSSize::new(f64::from(w), f64::from(h)));
+                blurred
+            } else {
+                original
+            };
+            CACHE.with(|c| *c.borrow_mut() = Some((key, image.clone())));
+            image
+        }
+    };
+    Some(Paint {
+        image,
+        fit: bg.fit,
+        dim: bg.dim.clamp(0.0, onyx_core::theme::overrides::DIM_MAX),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        b.extend(w.to_be_bytes());
+        b.extend(h.to_be_bytes());
+        b.extend([8, 6, 0, 0, 0, 0, 0, 0, 0]);
+        b
+    }
+
+    #[test]
+    fn store_names_by_content_and_refuses_bad_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = store(dir.path(), &png(10, 10)).unwrap();
+        assert_eq!(a, store(dir.path(), &png(10, 10)).unwrap());
+        assert_ne!(a, store(dir.path(), &png(11, 10)).unwrap());
+        assert!(a.ends_with(".png"));
+        assert_eq!(read(dir.path(), &a).unwrap(), png(10, 10));
+        assert!(store(dir.path(), &png(5000, 10)).is_err());
+        assert!(store(dir.path(), b"hello").is_err());
+        assert!(path(dir.path(), "../x.png").is_none());
+    }
+
+    #[test]
+    fn fit_rects() {
+        let img = (200.0, 100.0);
+        let b = (100.0, 100.0);
+        assert_eq!(fit_rect(Fit::Stretch, img, b), (0.0, 0.0, 100.0, 100.0));
+        assert_eq!(fit_rect(Fit::Cover, img, b), (-50.0, 0.0, 200.0, 100.0));
+        assert_eq!(fit_rect(Fit::Contain, img, b), (0.0, 25.0, 100.0, 50.0));
+        assert_eq!(fit_rect(Fit::Center, img, b), (-50.0, 0.0, 200.0, 100.0));
+    }
+
+    #[test]
+    fn blur_spreads_a_point_and_keeps_a_flat_image_flat() {
+        let (w, h) = (9, 9);
+        let mut px = vec![0u8; w * h * 4];
+        let mid = (4 * w + 4) * 4;
+        px[mid..mid + 4].copy_from_slice(&[255; 4]);
+        box_blur(&mut px, w, h, 2);
+        assert!(px[mid] < 255 && px[mid] > 0);
+        assert!(px[(4 * w + 2) * 4] > 0);
+        let mut flat = vec![100u8; w * h * 4];
+        box_blur(&mut flat, w, h, 3);
+        assert!(flat.iter().all(|&v| v == 100));
+        assert_eq!(blur_radius(0.0, 640), 0);
+        assert!(blur_radius(40.0, 640) > blur_radius(10.0, 640));
+    }
+}

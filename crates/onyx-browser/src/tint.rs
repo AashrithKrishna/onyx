@@ -79,6 +79,17 @@ fn opaque(stop: Option<&Stop>, under: onyx_core::theme::Rgb) -> Rgb {
 }
 
 fn tint_for_theme(theme: &SpaceTheme) -> Tint {
+    // A sidebar tint the user picked is the bar's tint too, with whichever text reads better.
+    if let Some(c) = theme.overrides.sidebar_tint {
+        let [r, g, b] = c.to_u8();
+        let t = Rgb(r, g, b);
+        let (white, black) = (Rgb(255, 255, 255), Rgb(0, 0, 0));
+        return Tint {
+            g1: t,
+            g2: t,
+            light_text: contrast_ratio(white, t) >= contrast_ratio(black, t),
+        };
+    }
     let resolved = theme.resolve(&Env::default());
     let stops = &resolved.background;
     let (mut g1, mut g2) = (
@@ -129,6 +140,17 @@ mod tests {
         for p in PRESETS {
             assert!(text_reads(tint_for_theme(&p.theme())), "{:?}", p.rgb);
         }
+    }
+
+    #[test]
+    fn a_picked_sidebar_tint_is_the_bars_tint() {
+        let mut t = theme_from_accent("#2AA6A0");
+        t.overrides.sidebar_tint = onyx_core::theme::Rgb::from_hex("#101820");
+        let tint = tint_for_theme(&t);
+        assert_eq!((tint.g1, tint.g2), (Rgb(16, 24, 32), Rgb(16, 24, 32)));
+        assert!(tint.light_text);
+        t.overrides.sidebar_tint = onyx_core::theme::Rgb::from_hex("#F5F5F0");
+        assert!(!tint_for_theme(&t).light_text);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! theme editor from the View menu and each space's context menu. A `.theme` file dropped on the
 //! sidebar applies to the current space.
 
+pub(crate) mod background;
 pub(crate) mod editor;
 pub(crate) mod model;
 pub(crate) mod store;
@@ -29,13 +30,16 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSSize, NSString};
 use onyx_browser::Event;
 use onyx_core::theme::contrast::{WCAG_AA, WCAG_AAA};
+use onyx_core::theme::SpaceTheme;
 use onyx_core::theme::gradient::{Env, Resolved};
 use onyx_settings::{Key, Registry as Settings};
 use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::features::window::look::rounded_box;
-use crate::features::window::theme_look::{scrim, set_increase_contrast};
+use crate::features::window::look::{round_corners, rounded_box};
+use crate::features::window::theme_look::{
+    Look, look, scrim, set_increase_contrast, set_look, text_warnings,
+};
 use crate::features::window::browser;
 use crate::features::{Feature, MenuItem};
 
@@ -60,6 +64,8 @@ fn keys() -> &'static Keys {
 }
 
 struct State {
+    /// The theme's sidebar tint, under the scrim.
+    tint: Retained<NSBox>,
     /// Under the sidebar's text when the gradient needs it.
     scrim: Retained<NSBox>,
     target: Retained<Target>,
@@ -102,14 +108,20 @@ impl Feature for Themes {
         let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
         let scrim = rounded_box(mtm, &NSColor::clearColor(), 0.0, NSSize::ZERO);
         scrim.setHidden(true);
+        let tint = rounded_box(mtm, &NSColor::clearColor(), 0.0, NSSize::ZERO);
+        tint.setHidden(true);
         if let Some(b) = browser() {
             let sidebar = b.sidebar.view();
-            scrim.setFrame(sidebar.bounds());
-            scrim.setAutoresizingMask(
-                NSAutoresizingMaskOptions::ViewWidthSizable
-                    | NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            sidebar.addSubview_positioned_relativeTo(&scrim, NSWindowOrderingMode::Below, None);
+            for v in [&tint, &scrim] {
+                v.setFrame(sidebar.bounds());
+                v.setAutoresizingMask(
+                    NSAutoresizingMaskOptions::ViewWidthSizable
+                        | NSAutoresizingMaskOptions::ViewHeightSizable,
+                );
+            }
+            // Below everything: the tint first, then the scrim over it.
+            sidebar.addSubview_positioned_relativeTo(&tint, NSWindowOrderingMode::Below, None);
+            sidebar.addSubview_positioned_relativeTo(&scrim, NSWindowOrderingMode::Above, Some(&tint));
             b.backdrop.set_on_resolved(Box::new(on_resolved));
         }
         // A `.theme` file dropped on the sidebar (the page's web view takes its own drops).
@@ -130,7 +142,7 @@ impl Feature for Themes {
                     None,
                 );
         }
-        STATE.with(|s| *s.borrow_mut() = Some(State { scrim, target }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { tint, scrim, target }));
         apply_current(cx);
         debug_hooks(cx);
     }
@@ -239,7 +251,59 @@ fn apply_current(cx: &AppContext) {
             }
         }
     };
+    // The overrides first: the backdrop's resolve reads them for the sidebar's scrim.
+    apply_look(cx, &b, &theme);
     b.backdrop.set_theme(theme, env(cx));
+    if let Some(r) = b.backdrop.resolved() {
+        on_resolved(&r);
+    }
+}
+
+/// Everything a theme's overrides change besides the gradient: tones, row height, radius,
+/// the sidebar tint, the background image and the interface font.
+fn apply_look(cx: &AppContext, b: &crate::features::window::Browser, theme: &SpaceTheme) {
+    let next = Look::from(&theme.overrides);
+    let changed = next != look();
+    set_look(next);
+    round_corners(&b.content, next.radius);
+    let paint = theme
+        .overrides
+        .background
+        .as_ref()
+        .and_then(|bg| background::load(cx.mtm, &cx.data_dir, bg));
+    b.backdrop.set_background(paint);
+    STATE.with(|st| {
+        if let Some(st) = &*st.borrow() {
+            match next.tint {
+                Some(t) => {
+                    st.tint.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                        t[0],
+                        t[1],
+                        t[2],
+                        next.tint_alpha,
+                    ));
+                    st.tint.setHidden(false);
+                }
+                None => st.tint.setHidden(true),
+            }
+        }
+    });
+    crate::context::set_theme_font(theme.overrides.font.clone());
+    crate::features::fonts::apply(cx);
+    if changed {
+        b.sidebar.reload();
+        redraw(&b.sidebar.view());
+    }
+}
+
+/// Warnings about text colours the user picked: (what, worst ratio) under 4.5:1.
+pub(crate) fn contrast_warnings() -> Vec<(&'static str, f64)> {
+    let Some(b) = browser() else { return Vec::new() };
+    let Some(r) = b.backdrop.resolved() else {
+        return Vec::new();
+    };
+    let width = b.window.frame().size.width.max(1.0);
+    text_warnings(&r, (SIDEBAR_MAX / width).min(1.0), &look())
 }
 
 fn set_dark_style(key: &str) {
@@ -279,7 +343,7 @@ fn on_resolved(resolved: &Resolved) {
     set_increase_contrast(high);
     let width = b.window.frame().size.width.max(1.0);
     let target = if high { WCAG_AAA } else { WCAG_AA };
-    let s = scrim(resolved, (SIDEBAR_MAX / width).min(1.0), target);
+    let s = scrim(resolved, (SIDEBAR_MAX / width).min(1.0), target, &look());
     STATE.with(|st| {
         if let Some(st) = &*st.borrow() {
             match s {

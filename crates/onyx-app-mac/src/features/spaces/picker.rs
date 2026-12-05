@@ -349,7 +349,7 @@ impl IconPicker {
                 unsafe {
                     let layer: Option<Retained<AnyObject>> = msg_send![&*b, layer];
                     if let Some(layer) = layer {
-                        let cg = NSColor::controlAccentColor().CGColor();
+                        let cg = crate::features::window::look::accent().CGColor();
                         let () = msg_send![&*layer, setBorderColor: &*cg];
                         let () = msg_send![&*layer, setBorderWidth: 2.0f64];
                         let () = msg_send![&*layer, setCornerRadius: 9.0f64];

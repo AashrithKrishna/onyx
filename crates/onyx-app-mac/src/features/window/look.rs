@@ -11,19 +11,33 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace, NSCompositingOperation,
-    NSDeviceRGBColorSpace, NSImage, NSRectFillUsingOperation, NSSplitView, NSTitlePosition, NSView,
+    NSBezierPath, NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace, NSCompositingOperation,
+    NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSRectFillUsingOperation, NSSplitView, NSTitlePosition, NSView,
     NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSRect, NSSize};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use onyx_core::theme::gradient::{Env, Resolved, rasterize};
 use onyx_core::theme::texture::texture_tile;
 use onyx_core::theme::{SpaceTheme, Texture};
 
 use super::theme_look::{Tone, image_size_for, tone};
+use crate::features::themes::background::{Paint, fit_rect};
 
 pub(crate) const GAP: f64 = 8.0;
-pub(crate) const PAGE_RADIUS: f64 = 10.0;
+pub(crate) const PAGE_RADIUS: f64 = onyx_core::theme::overrides::BASE_RADIUS;
+
+/// The corner radius of the page and rows now (the theme's override, else 10).
+pub(crate) fn page_radius() -> f64 {
+    super::theme_look::look().radius
+}
+
+/// The theme's accent when it has one, else the system's.
+pub(crate) fn accent() -> Retained<NSColor> {
+    match super::theme_look::look().accent {
+        Some(c) => NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], 1.0),
+        None => NSColor::controlAccentColor(),
+    }
+}
 
 /// True when `appearance` (or the current drawing appearance) is dark.
 pub(crate) fn is_dark(appearance: &NSAppearance) -> bool {
@@ -96,6 +110,8 @@ pub struct BackdropIvars {
     texture: RefCell<Option<(Texture, u32, Retained<NSColor>)>>,
     /// Called with each new resolution, so the sidebar can follow its light or dark and scrim.
     on_resolved: RefCell<Option<OnResolved>>,
+    /// The theme's background image, drawn under the gradient.
+    background: RefCell<Option<Paint>>,
 }
 
 define_class!(
@@ -124,6 +140,24 @@ define_class!(
                 let u = resolved.underlay;
                 ns_color(([u.0 / 255.0, u.1 / 255.0, u.2 / 255.0], 1.0)).set();
                 NSRectFillUsingOperation(dirty, NSCompositingOperation::SourceOver);
+            }
+            if let Some(bg) = self.ivars().background.borrow().as_ref() {
+                let size = bg.image.size();
+                let (x, y, w, h) =
+                    fit_rect(bg.fit, (size.width, size.height), (bounds.size.width, bounds.size.height));
+                NSGraphicsContext::saveGraphicsState_class();
+                NSBezierPath::clipRect(bounds);
+                bg.image.drawInRect_fromRect_operation_fraction(
+                    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
+                    NSRect::ZERO,
+                    NSCompositingOperation::SourceOver,
+                    1.0,
+                );
+                if bg.dim > 0.0 {
+                    ns_color(([0.0; 3], bg.dim)).set();
+                    NSRectFillUsingOperation(bounds, NSCompositingOperation::SourceOver);
+                }
+                NSGraphicsContext::restoreGraphicsState_class();
             }
             if let Some(image) = self.gradient_image(&resolved) {
                 image.drawInRect_fromRect_operation_fraction(
@@ -156,6 +190,7 @@ impl Backdrop {
             image: RefCell::default(),
             texture: RefCell::default(),
             on_resolved: RefCell::default(),
+            background: RefCell::default(),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
@@ -184,6 +219,17 @@ impl Backdrop {
             *self.ivars().theme.borrow_mut() = Some((theme, env));
             self.refresh();
         }
+    }
+
+    /// Sets or clears the background image.
+    pub(crate) fn set_background(&self, paint: Option<Paint>) {
+        *self.ivars().background.borrow_mut() = paint;
+        self.setNeedsDisplay(true);
+    }
+
+    /// The image behind the gradient, if the theme has one.
+    pub(crate) fn has_background(&self) -> bool {
+        self.ivars().background.borrow().is_some()
     }
 
     /// The paint now on screen.

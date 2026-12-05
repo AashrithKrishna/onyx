@@ -28,6 +28,13 @@ use crate::context::Typography;
 pub const WIDTH: f64 = 620.0;
 const TOP_GAP: f64 = 86.0;
 const RADIUS: f64 = 16.0;
+
+/// The bar's corner radius: the theme's override when it has one (scaled up, as the bar's 16
+/// is to the rows' 10), else 16.
+fn bar_radius() -> f64 {
+    let r = crate::features::window::theme_look::look().radius;
+    if (r - onyx_core::theme::overrides::BASE_RADIUS).abs() < f64::EPSILON { RADIUS } else { r * 1.6 }
+}
 const FIELD_H: f64 = 58.0;
 const FOOT_H: f64 = 38.0;
 const HEADER_H: f64 = 26.0;
@@ -65,6 +72,9 @@ struct Ink {
 
 impl Ink {
     fn color(self, alpha: f64) -> Retained<NSColor> {
+        if let Some(c) = crate::features::window::theme_look::look().ink {
+            return NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], alpha);
+        }
         let (r, g, b) = if self.light {
             (234.0, 242.0, 241.0)
         } else {
@@ -277,7 +287,7 @@ impl Panel {
         panel.setFloatingPanel(true);
         panel.setAccessibilityLabel(Some(ns_string!("Search bar")));
 
-        let tint = TintView::new(mtm, RADIUS);
+        let tint = TintView::new(mtm, bar_radius());
         panel.setContentView(Some(&tint));
 
         let glass = NSImageView::new(mtm);
@@ -580,11 +590,14 @@ impl Panel {
                         NSSize::new(WIDTH - 2.0 * PAD, ROW_H),
                     );
                     let bg = if *selected {
-                        ink.glass(0.14)
+                        match crate::features::window::theme_look::look().selected {
+                            Some(c) => NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], 0.55),
+                            None => ink.glass(0.14),
+                        }
                     } else {
                         NSColor::clearColor()
                     };
-                    let cell = fill_box(mtm, rect, &bg, 10.0);
+                    let cell = fill_box(mtm, rect, &bg, crate::features::window::theme_look::look().radius);
                     let text_alpha = if *enabled { 1.0 } else { 0.6 };
                     let tile = fill_box(
                         mtm,

@@ -101,7 +101,7 @@ impl Pane {
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.setWantsLayer(true);
         if let Some(layer) = this.layer() {
-            layer.setCornerRadius(crate::features::window::look::PAGE_RADIUS);
+            layer.setCornerRadius(crate::features::window::look::page_radius());
             layer.setMasksToBounds(true);
         }
         this.setAccessibilityElement(true);
@@ -168,7 +168,7 @@ impl Pane {
         }
         if let Some(layer) = self.layer() {
             layer.setBorderWidth(if focused { 2.0 } else { 0.0 });
-            let accent = NSColor::controlAccentColor().CGColor();
+            let accent = crate::features::window::look::accent().CGColor();
             // SAFETY: -[CALayer setBorderColor:] takes a CGColor, which the layer retains.
             let () = unsafe { msg_send![&*layer, setBorderColor: &*accent] };
         }

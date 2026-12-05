@@ -41,11 +41,18 @@ const TABS: &str = "tabs";
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
 const LABEL_SIZE: f64 = 12.0;
-/// 13 pt text plus 7 pt above and below, as in the mockup.
-const ROW_HEIGHT: f64 = 38.0;
+/// The row height before a theme's override: 13 pt text plus 7 pt above and below, as in the
+/// mockup.
+const ROW_HEIGHT: f64 = onyx_core::theme::overrides::BASE_ROW_HEIGHT;
 const GROUP_HEIGHT: f64 = 26.0;
+/// The row height now: the theme's override, with its density.
+fn row_height() -> f64 {
+    crate::features::window::theme_look::look().row_height
+}
 /// Where a row's 16 pt icon and title sit, centred in the row.
-const Y: f64 = (ROW_HEIGHT - 16.0) / 2.0;
+fn y() -> f64 {
+    (row_height() - 16.0) / 2.0
+}
 /// The hover moon button's identifier prefix (the sidebar command it runs).
 const SLEEP_CMD: &str = "sleep:";
 /// Tag of a close button that shows only while the row is hovered.
@@ -397,7 +404,7 @@ fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSBut
     b.setToolTip(Some(&NSString::from_str("Put tab to sleep")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Put tab to sleep")));
     b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), Y - 2.0),
+        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), y() - 2.0),
         NSSize::new(20.0, 20.0),
     ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
@@ -423,7 +430,7 @@ fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSBut
     b.setToolTip(Some(&NSString::from_str("Close tab")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Close tab")));
     b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT, Y - 2.0),
+        NSPoint::new(200.0 - SLOT, y() - 2.0),
         NSSize::new(20.0, 20.0),
     ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
@@ -649,7 +656,7 @@ define_class!(
 
         #[unsafe(method(outlineView:heightOfRowByItem:))]
         fn row_height(&self, _o: &NSOutlineView, item: &AnyObject) -> f64 {
-            if uuid_of(item).is_some() { ROW_HEIGHT } else { GROUP_HEIGHT }
+            if uuid_of(item).is_some() { row_height() } else { GROUP_HEIGHT }
         }
 
         #[unsafe(method(outlineView:isGroupItem:))]
@@ -901,7 +908,7 @@ impl Source {
         };
         let c = self.ivars().controller.borrow();
         let item = c.tree().item(id)?;
-        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, ROW_HEIGHT));
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, row_height()));
         let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
         let icon = match item.url() {
             Some(url) if !item.is_folder() => {
@@ -918,7 +925,7 @@ impl Source {
         let image = NSImageView::imageViewWithImage(&icon, mtm);
         image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
         image.setContentTintColor(Some(&color(Tone::Ink2)));
-        image.setFrame(NSRect::new(NSPoint::new(4.0, Y), NSSize::new(16.0, 16.0)));
+        image.setFrame(NSRect::new(NSPoint::new(4.0, y()), NSSize::new(16.0, 16.0)));
         let title = row_title(&c, item);
         let text = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
         crate::context::Typography.set_role_font(
@@ -934,7 +941,7 @@ impl Source {
             250.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
         );
-        text.setFrame(NSRect::new(NSPoint::new(29.0, Y), NSSize::new(170.0, 16.0)));
+        text.setFrame(NSRect::new(NSPoint::new(29.0, y()), NSSize::new(170.0, 16.0)));
         text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         // A sleeping tab (no live page, not selected) is drawn faded, like Nook and Zen.
         let asleep = !item.is_folder()
@@ -964,7 +971,7 @@ impl Source {
             cell.addSubview(&close_button(mtm, id, always));
             if always {
                 text.setFrame(NSRect::new(
-                    NSPoint::new(29.0, Y),
+                    NSPoint::new(29.0, y()),
                     NSSize::new(170.0 - SLOT, 16.0),
                 ));
             }
@@ -989,12 +996,12 @@ impl Source {
             b.setTextColor(Some(&color(Tone::Ink2)));
             b.setAlignment(objc2_app_kit::NSTextAlignment::Right);
             b.setFrame(NSRect::new(
-                NSPoint::new(200.0 - TRAILING - 30.0, Y + 1.0),
+                NSPoint::new(200.0 - TRAILING - 30.0, y() + 1.0),
                 NSSize::new(28.0, 14.0),
             ));
             b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             text.setFrame(NSRect::new(
-                NSPoint::new(29.0, Y),
+                NSPoint::new(29.0, y()),
                 NSSize::new(170.0 - TRAILING - 32.0, 16.0),
             ));
             cell.addSubview(&b);
@@ -1006,12 +1013,12 @@ impl Source {
             let mark = NSImageView::imageViewWithImage(&symbol(name), mtm);
             mark.setContentTintColor(Some(&color(Tone::Ink3)));
             mark.setFrame(NSRect::new(
-                NSPoint::new(180.0, Y + 1.0),
+                NSPoint::new(180.0, y() + 1.0),
                 NSSize::new(14.0, 14.0),
             ));
             mark.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             mark.setAccessibilityElement(false);
-            text.setFrame(NSRect::new(NSPoint::new(29.0, Y), NSSize::new(150.0, 16.0)));
+            text.setFrame(NSRect::new(NSPoint::new(29.0, y()), NSSize::new(150.0, 16.0)));
             cell.addSubview(&mark);
             label.push_str(&extra);
         }
@@ -1117,13 +1124,14 @@ impl RowView {
 
     fn fill(&self, tone: Tone) {
         color(tone).setFill();
+        let r = crate::features::window::theme_look::look().radius;
         // Inset so neighbouring rows' fills keep a gap between them.
         let b = self.bounds();
         let rect = NSRect::new(
             NSPoint::new(b.origin.x, b.origin.y + 2.0),
             NSSize::new(b.size.width, b.size.height - 4.0),
         );
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, 10.0, 10.0).fill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, r, r).fill();
     }
 }
 

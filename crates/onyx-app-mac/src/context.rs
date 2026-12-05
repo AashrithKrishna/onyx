@@ -31,6 +31,16 @@ pub const ROLE_IDS: [(&str, Role); 3] = [
     ("onyx.font.heading", Role::Heading),
 ];
 
+thread_local! {
+    /// The current space's theme font, if it sets one.
+    static THEME_FONT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Sets the theme's interface font; the fonts feature re-reads the settings afterwards.
+pub fn set_theme_font(family: Option<String>) {
+    THEME_FONT.with(|f| *f.borrow_mut() = family);
+}
+
 /// `FontSettings` from the registry; a key that is not registered keeps its default.
 pub fn font_settings(settings: &Settings) -> FontSettings {
     let text = |k: &str| {
@@ -49,8 +59,13 @@ pub fn font_settings(settings: &Settings) -> FontSettings {
         default_size: num("fonts.web.default_size").map_or(d.web.default_size, |n| n as u32),
         fixed_size: num("fonts.web.fixed_size").map_or(d.web.fixed_size, |n| n as u32),
     };
+    // The theme's font fills in the interface font while the user hasn't chosen one.
+    let ui = match (text("ui.font").unwrap_or(d.ui), THEME_FONT.with(|f| f.borrow().clone())) {
+        (FontChoice::System, Some(family)) => FontChoice::Family(family),
+        (ui, _) => ui,
+    };
     FontSettings {
-        ui: text("ui.font").unwrap_or(d.ui),
+        ui,
         tab_titles: text("fonts.tab_titles").unwrap_or(d.tab_titles),
         url_bar: text("fonts.url_bar").unwrap_or(d.url_bar),
         headings: text("fonts.headings").unwrap_or(d.headings),

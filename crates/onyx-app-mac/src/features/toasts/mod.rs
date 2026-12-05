@@ -76,6 +76,7 @@ pub fn add_banners(mtm: MainThreadMarker, typography: &Typography, content: &NSV
 impl Browser {
     /// Shows "Brought over N spaces and M tabs from Nook" for a few seconds.
     pub fn toast(&self, text: &str) {
+        style_toast(&self.toast);
         self.toast.setStringValue(&NSString::from_str(text));
         self.toast.sizeToFit();
         self.toast.setHidden(false);
@@ -86,6 +87,20 @@ impl Browser {
                 b.toast.setHidden(true);
             }
         });
+    }
+}
+
+/// The toast in the theme's look: its sidebar tint, its text colour and its corner radius,
+/// each only when the theme sets one.
+pub(crate) fn style_toast(toast: &NSTextField) {
+    let l = crate::features::window::theme_look::look();
+    let srgb = |c: [f64; 3]| NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], 1.0);
+    toast.setBackgroundColor(Some(&l.tint.map_or_else(NSColor::windowBackgroundColor, srgb)));
+    toast.setTextColor(Some(&l.ink.map_or_else(NSColor::labelColor, srgb)));
+    toast.setWantsLayer(true);
+    if let Some(layer) = toast.layer() {
+        layer.setCornerRadius(if l.custom_radius { l.radius } else { 0.0 });
+        layer.setMasksToBounds(l.custom_radius);
     }
 }
 
