@@ -188,7 +188,16 @@ impl Feature for Library {
 
     fn on_window_event(&self, cx: &AppContext, event: WindowEvent) {
         if event == WindowEvent::WillClose {
-            PANELS.with(|m| m.borrow_mut().remove(&cx.window.windowNumber()));
+            use crate::features::window::{persists, windows};
+            // The last normal window stays in the window list when closed (a URL sent to a
+            // closed Onyx lands in it), so its Library must stay too.
+            let me = windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx));
+            let stays = me.is_some_and(|me| {
+                persists(me.kind) && !windows().iter().any(|w| persists(w.kind) && !std::ptr::eq(&**w, &*me))
+            });
+            if !stays {
+                PANELS.with(|m| m.borrow_mut().remove(&cx.window.windowNumber()));
+            }
         }
     }
 
