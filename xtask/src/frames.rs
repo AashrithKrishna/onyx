@@ -33,6 +33,8 @@ pub struct Log {
     pub visible_windows: u32,
     #[serde(default)]
     pub switch_work_ms: Vec<f64>,
+    #[serde(default = "yes")]
+    pub pager_in_remaining_window: bool,
     #[serde(default)]
     pub handoffs: u32,
     #[serde(default)]
@@ -41,6 +43,10 @@ pub struct Log {
 
 /// The settle phase's budget: the main thread builds the new space while the spring runs on
 /// the render server, so no one frame there may be stalled longer than this (ms) ...
+fn yes() -> bool {
+    true
+}
+
 pub const SETTLE_GAP_BUDGET_MS: f64 = 80.0;
 /// ... and no single piece of switch work (one event's sidebar rebuild or page adoption) may take
 /// longer than this (ms).
@@ -155,6 +161,8 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
         Verdict::Skipped(format!(
             "the screen runs at {hz} Hz; pass --allow-60hz for a provisional run"
         ))
+    } else if !log.pager_in_remaining_window {
+        Verdict::Fail("the pager was not moved to the window that remained".into())
     } else if log.handoffs != log.handoff_ended {
         Verdict::Fail(format!(
             "{} swipe(s) taken over after the page saw them, but the scroll view got {} Ended",
@@ -488,6 +496,7 @@ mod tests {
             landings: Vec::new(),
             visible_windows: 0,
             switch_work_ms: Vec::new(),
+            pager_in_remaining_window: true,
             handoffs: 0,
             handoff_ended: 0,
         }
@@ -516,6 +525,13 @@ mod tests {
         let mut f = frames("track", 0.0, 10, HZ120);
         f.extend(frames("settle", 1.0, 5, 0.05));
         assert_eq!(analyse(&log(f), false).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn a_pager_left_behind_in_a_closed_window_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.pager_in_remaining_window = false;
+        assert!(matches!(analyse(&l, false).verdict, Verdict::Fail(_)));
     }
 
     #[test]
