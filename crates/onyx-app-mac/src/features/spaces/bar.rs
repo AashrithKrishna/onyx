@@ -454,17 +454,17 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !it.is_folder() {
         item(mtm, &m, "Reload tab", &format!("reload-tab:{id}"));
         item(mtm, &m, "Duplicate tab", &format!("duplicate:{id}"));
+        item(mtm, &m, "Rename tab", &format!("rename:{id}"));
         // A sleeping tab makes no sound, but a mute the user chose stays until they undo it.
         let live = b
             .pages
             .borrow()
             .get(id)
             .and_then(|p| onyx_engine_webkit::private::is_audio_muted(p.web_view()));
-        let muted = live.or_else(|| crate::features::options::remembered_muted(id).then_some(true));
-        if let Some(muted) = muted {
-            let title = if muted { "Unmute tab" } else { "Mute tab" };
-            item(mtm, &m, title, &format!("mute:{id}"));
-        }
+        // A sleeping tab can be muted too: the mute is remembered and applied when it wakes.
+        let muted = live.unwrap_or_else(|| crate::features::options::remembered_muted(id));
+        let title = if muted { "Unmute tab" } else { "Mute tab" };
+        item(mtm, &m, title, &format!("mute:{id}"));
         m.addItem(&NSMenuItem::separatorItem(mtm));
     }
     if it.is_folder() {
@@ -473,7 +473,7 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         if !private {
             item(mtm, &m, "Convert to space", &format!("to-space:{id}"));
         }
-        item(mtm, &m, "Rename…", &format!("rename:{id}"));
+        item(mtm, &m, "Rename folder", &format!("rename:{id}"));
     } else {
         match section {
             Some(Parent::Favorites { .. } | Parent::Pinned { .. }) => {
@@ -725,11 +725,14 @@ pub fn run(cmd: &str) {
         ("unpack", Some(id)) => report("unpack the folder", ctl.borrow_mut().unpack_folder(id)),
         ("to-space", Some(id)) => report("turn the folder into a space", ctl.borrow_mut().folder_to_space(id).map(|_| ())),
         ("rename", Some(id)) => {
-            let title = ctl.borrow().tree().item(id).map(|i| i.display_title().to_string()).unwrap_or_default();
-            let c = ctl.clone();
-            ask_text(&b, "Rename folder", &title, "Rename", Box::new(move |t| {
-                report("rename", c.borrow_mut().rename(id, &t));
-            }));
+            // In the row, like Vivaldi and Nook; the sheet only when the row is not on screen.
+            if !b.sidebar.begin_rename(id) {
+                let title = ctl.borrow().tree().item(id).map(|i| i.display_title().to_string()).unwrap_or_default();
+                let c = ctl.clone();
+                ask_text(&b, "Rename", &title, "Rename", Box::new(move |t| {
+                    report("rename", c.borrow_mut().rename(id, &t));
+                }));
+            }
         }
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
@@ -756,8 +759,11 @@ pub fn run(cmd: &str) {
                         crate::features::options::remember_muted(id, !muted);
                     }
                 }
-                // Asleep with a remembered mute: unmute for when it wakes.
-                None => crate::features::options::remember_muted(id, false),
+                // Asleep: flip the remembered mute, applied when it wakes.
+                None => {
+                    let now = crate::features::options::remembered_muted(id);
+                    crate::features::options::remember_muted(id, !now);
+                }
             }
         }
         ("close-others", Some(id)) => {
