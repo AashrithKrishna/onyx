@@ -127,7 +127,7 @@ impl Spaces {
                     index: i,
                     count: spaces.len(),
                     name: &space.name,
-                    icon: &space.icon,
+                    icon: space.icon_value(),
                     current: space.id == current,
                 },
                 &table,
@@ -237,7 +237,7 @@ struct ColumnLook<'a> {
     index: usize,
     count: usize,
     name: &'a str,
-    icon: &'a str,
+    icon: onyx_core::icon::Icon,
     current: bool,
 }
 
@@ -292,11 +292,11 @@ fn column_view(
     header.setTag(look.index as isize);
     header.setFont(Some(&cx.typography.font(14.0, true)));
     header.setContentTintColor(Some(&ink(1.0)));
-    if let Some(image) = style::symbol(look.icon).or_else(|| style::symbol("square.on.square")) {
-        header.setImage(Some(&image));
-        header.setImagePosition(NSCellImagePosition::ImageLeading);
-        header.setImageHugsTitle(true);
-    }
+    // The space's own icon, as the sidebar header draws it (a coloured dot when it has none).
+    let dir = crate::features::spaces::icons::icons_dir(&crate::data_dir());
+    header.setImage(Some(&crate::features::spaces::icons::image(&look.icon, 16.0, &dir, false)));
+    header.setImagePosition(NSCellImagePosition::ImageLeading);
+    header.setImageHugsTitle(true);
     header.setAccessibilityLabel(Some(&NSString::from_str(&format!("Switch to {}", look.name))));
     stack.addView_inGravity(&header, NSStackViewGravity::Top);
     stack.setCustomSpacing_afterView(8.0, &header);
