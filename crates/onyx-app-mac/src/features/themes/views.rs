@@ -247,7 +247,8 @@ impl Wheel {
     fn hit(&self, p: Point) -> Option<usize> {
         let theme = self.ivars().theme.borrow();
         let at = self.to_view(p);
-        let mut order: Vec<usize> = (0..theme.dots.len()).collect();
+        // Custom colours are not on the wheel (Zen), so they cannot be grabbed there.
+        let mut order: Vec<usize> = (0..theme.dots.len()).filter(|&i| !theme.dots[i].custom).collect();
         order.sort_by_key(|&i| !theme.dots[i].primary);
         order.into_iter().find(|&i| {
             let d = &theme.dots[i];
@@ -356,7 +357,11 @@ impl Wheel {
             y += 6.0;
         }
         // The wheel the primary's colour comes from.
-        let primary = theme.dots.iter().find(|d| d.primary);
+        let primary = theme
+            .dots
+            .iter()
+            .find(|d| d.primary && !d.custom)
+            .or_else(|| theme.dots.iter().find(|d| !d.custom));
         let (kind, lightness) = primary.map_or((DotKind::Wheel, 50), |d| (d.kind, d.lightness));
         if let Some(image) = self.wheel_image(kind, lightness) {
             // SAFETY: no hints dictionary; the rects and operation are plain values.
@@ -375,7 +380,7 @@ impl Wheel {
         if let Some(p) = primary {
             let from = self.to_view(p.position);
             ns([1.0; 3], 0.6).setStroke();
-            for d in theme.dots.iter().filter(|d| !d.primary) {
+            for d in theme.dots.iter().filter(|d| !d.primary && !d.custom) {
                 let line = NSBezierPath::bezierPath();
                 line.moveToPoint(from);
                 line.lineToPoint(self.to_view(d.position));
@@ -387,7 +392,7 @@ impl Wheel {
             .window()
             .and_then(|w| w.firstResponder())
             .is_some_and(|r| std::ptr::eq(&*r as *const _ as *const (), self as *const _ as *const ()));
-        let mut order: Vec<usize> = (0..theme.dots.len()).collect();
+        let mut order: Vec<usize> = (0..theme.dots.len()).filter(|&i| !theme.dots[i].custom).collect();
         order.sort_by_key(|&i| theme.dots[i].primary);
         for i in order {
             let d = &theme.dots[i];

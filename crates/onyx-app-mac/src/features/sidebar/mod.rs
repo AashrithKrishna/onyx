@@ -363,7 +363,23 @@ fn symbol(name: &str) -> Retained<NSImage> {
         .expect("SF Symbol exists")
 }
 
-/// The title a row shows: a pinned tab's short name, else the display title, else the URL.
+thread_local! {
+    static RELOAD_QUEUED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Redraws every sidebar once on the next main-queue turn, however many icons arrive meanwhile.
+fn reload_soon() {
+    if RELOAD_QUEUED.with(|q| q.replace(true)) {
+        return;
+    }
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        RELOAD_QUEUED.with(|q| q.set(false));
+        for b in crate::features::window::windows() {
+            b.sidebar.reload();
+        }
+    });
+}
+
 /// The hidden-until-hover "Put tab to sleep" button at a row's trailing end.
 fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSButton> {
     // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
@@ -429,24 +445,60 @@ fn close_always() -> bool {
     })
 }
 
-/// Shows or hides the moon button in `row`'s cell, if it has one.
+/// Shows or hides a row's hover controls (the moon and a hover-only close button). While they
+/// show, the row's trailing badge steps aside and the title ends before them, so nothing overlaps.
 fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
-    let Some(cell) = outline.viewAtColumn_row_makeIfNecessary(0, row, false) else {
+    let Some(cell) = outline
+        .viewAtColumn_row_makeIfNecessary(0, row, false)
+        .and_then(|v| v.downcast::<NSTableCellView>().ok())
+    else {
         return;
     };
-    for v in cell.subviews() {
-        let is_moon = v
-            .identifier()
-            .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD));
-        let hover_close = v
-            .downcast_ref::<NSButton>()
-            .is_some_and(|b| b.tag() == HOVER_TAG);
-        if is_moon || hover_close {
-            v.setHidden(!on);
+    let is_moon = |v: &NSView| {
+        v.identifier()
+            .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD))
+    };
+    let is_close = |v: &NSView| {
+        v.identifier()
+            .is_some_and(|i| i.to_string().starts_with("close:"))
+    };
+    let hover_only = |v: &NSView| {
+        is_moon(v)
+            || v.downcast_ref::<NSButton>()
+                .is_some_and(|b| b.tag() == HOVER_TAG)
+    };
+    let views = cell.subviews();
+    if !views.iter().any(|v| hover_only(&v)) {
+        return;
+    }
+    // SAFETY: weak outlets read on the main thread; `cell` keeps both views alive.
+    let (text, image) = unsafe { (cell.textField(), cell.imageView()) };
+    let same = |a: &NSView, b: &NSView| std::ptr::eq(a, b);
+    let mut end = cell.bounds().size.width;
+    for v in views.iter() {
+        let own = text.as_deref().is_some_and(|t| same(t, &v))
+            || image.as_deref().is_some_and(|i| same(i, &v));
+        if own {
+            continue;
         }
+        if hover_only(&v) {
+            v.setHidden(!on);
+        } else if !is_close(&v) {
+            // A trailing badge or mark steps aside while the hover controls show.
+            v.setHidden(on);
+        }
+        if !v.isHidden() {
+            end = end.min(v.frame().origin.x);
+        }
+    }
+    if let Some(t) = text {
+        let mut f = t.frame();
+        f.size.width = (end - f.origin.x - 4.0).max(20.0);
+        t.setFrame(f);
     }
 }
 
+/// The title a row shows: a pinned tab's short name, else the display title, else the URL.
 fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
     if let Some(name) = crate::features::pinned_names::display_name(c, item) {
         return name;
@@ -855,11 +907,7 @@ impl Source {
             Some(url) if !item.is_folder() => {
                 let icon = self.ivars().favicons.image(url);
                 if icon.is_none() {
-                    self.ivars().favicons.warm(url, || {
-                        for b in crate::features::window::windows() {
-                            b.sidebar.reload();
-                        }
-                    });
+                    self.ivars().favicons.warm(url, reload_soon);
                 }
                 icon
             }
@@ -899,7 +947,14 @@ impl Source {
         cell.addSubview(&image);
         cell.addSubview(&text);
         // An awake tab other than the selected one gets a moon button, shown on hover.
-        let awake_other = !item.is_folder() && !asleep && c.selected() != Some(id);
+        // The sidebar reloads before the page area updates `shown` on a selection change, so the
+        // shown tab is not checked here (the selected-tab test covers it); the click re-checks.
+        let awake_other = !item.is_folder()
+            && !asleep
+            && c.selected() != Some(id)
+            && self
+                .browser()
+                .is_some_and(|b| b.pages.borrow().sleepable_if_hidden(id));
         let close = !item.is_folder();
         if awake_other {
             cell.addSubview(&moon_button(mtm, id, if close { 1.0 } else { 0.0 }));

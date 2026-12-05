@@ -31,8 +31,9 @@ pub fn scheme(a: Appearance) -> Scheme {
     }
 }
 
-/// A space theme from a tour theme: its middle two gradient stops as wheel dots. They paint
-/// exactly as shown in the tour until the user drags them, and "+" and harmonies still work.
+/// A space theme from a tour theme: its middle two gradient stops as custom dots, so the space
+/// paints exactly as the tour did. The theme editor lists them as custom colours (off the
+/// wheel, as Zen does); a click on the wheel adds a wheel colour.
 pub fn theme_for(id: ThemeId, appearance: Appearance) -> SpaceTheme {
     let [_, a, b, _] = id.colours();
     let dot = |hex: &str, x: f64, y: f64, primary: bool| Dot {
@@ -41,7 +42,7 @@ pub fn theme_for(id: ThemeId, appearance: Appearance) -> SpaceTheme {
         primary,
         lightness: 50,
         kind: DotKind::Wheel,
-        custom: false,
+        custom: true,
     };
     SpaceTheme {
         dots: vec![dot(a, 0.35, 0.4, true), dot(b, 0.65, 0.6, false)],
@@ -110,12 +111,12 @@ mod tests {
     }
 
     #[test]
-    fn tour_themes_become_editable_non_pink_space_themes() {
+    fn tour_themes_become_custom_non_pink_space_themes() {
         for t in ThemeId::ALL {
             let th = theme_for(*t, Appearance::Dark);
             assert_eq!(th.scheme, Scheme::Dark);
             assert_eq!(th.dots.len(), 2);
-            assert!(th.dots.iter().all(|d| !d.custom && !is_excluded_hue(d.rgb)));
+            assert!(th.dots.iter().all(|d| d.custom && !is_excluded_hue(d.rgb)));
         }
     }
 }

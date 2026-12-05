@@ -51,6 +51,11 @@ impl Browser {
         self.pages.borrow().get(tab).is_some()
     }
 
+    /// Whether `tab` may be put to sleep by hand: awake, not on screen, not in the split on screen.
+    pub(crate) fn can_sleep(&self, tab: Uuid) -> bool {
+        self.pages.borrow().sleepable().contains(&tab)
+    }
+
     fn arm_sleeper(&self) {
         let generation = self.timer_gen.get() + 1;
         self.timer_gen.set(generation);
