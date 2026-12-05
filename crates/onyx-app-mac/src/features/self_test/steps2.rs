@@ -1,3 +1,4 @@
+#![allow(clippy::let_and_return, clippy::type_complexity, clippy::collapsible_if)]
 //! More checks: pages, settings, windows, library and the rest of the feature list.
 
 use std::rc::Rc;
@@ -7,105 +8,227 @@ use onyx_engine::PageView as _;
 use onyx_engine::caps::PageCapture as _;
 use uuid::Uuid;
 
-use super::steps::{b, cmd, ctl, cx, eval, got, history_db, id1, menu_do, open, space, switch_to, texts};
+use super::steps::{
+    b, cmd, ctl, cx, eval, got, history_db, id1, menu_do, open, space, switch_to, texts,
+};
 use super::ui;
 use super::*;
 
 fn first_tab_with(query: &str) -> Option<Uuid> {
     let c = ctl();
     let c = c.borrow();
-    c.tree().items.iter().find(|i| i.deleted_at.is_none() && i.url().is_some_and(|u| u.query() == Some(query))).map(|i| i.id)
+    c.tree()
+        .items
+        .iter()
+        .find(|i| i.deleted_at.is_none() && i.url().is_some_and(|u| u.query() == Some(query)))
+        .map(|i| i.id)
 }
 
 fn window_texts() -> Vec<String> {
-    b().window.contentView().map(|v| texts(&v)).unwrap_or_default()
+    b().window
+        .contentView()
+        .map(|v| texts(&v))
+        .unwrap_or_default()
 }
 
 fn labels_main() -> Vec<String> {
-    b().window.contentView().map(|v| ui::controls(&v).into_iter().map(|c| c.0).filter(|l| !l.is_empty()).collect()).unwrap_or_default()
+    b().window
+        .contentView()
+        .map(|v| {
+            ui::controls(&v)
+                .into_iter()
+                .map(|c| c.0)
+                .filter(|l| !l.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn pages() -> Vec<Step> {
     vec![
         step("ad blocker", "rule lists compiled and active", 4000, || {
             let active = cx().data_dir.join("ContentBlocker/active.json");
-            expect(active.exists(), "active.json written", "ad-block lists were not compiled within ~15 s of launch")
+            expect(
+                active.exists(),
+                "active.json written",
+                "ad-block lists were not compiled within ~15 s of launch",
+            )
         }),
         step("ad blocker", "open the ad test page", 100, || {
             clear_hits();
             let port = with(|r| r.port);
             let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse(&format!("http://localhost:{port}/ads")).unwrap(), "Ads", SidebarSection::Tabs);
+            let _ = c.borrow_mut().new_tab(
+                url::Url::parse(&format!("http://localhost:{port}/ads")).unwrap(),
+                "Ads",
+                SidebarSection::Tabs,
+            );
             pass("opened /ads on localhost")
         }),
-        step("ad blocker", "ad scripts blocked, local script loads", 7000, || {
-            shot("adblock");
-            let body = hits_for("/b?ads=").first().map(|x| x.path.clone()).unwrap_or_default();
-            let blocked = body.contains("ga%22%3A%22blocked") && body.contains("dc%22%3A%22blocked");
-            let ok = body.contains("ok%22%3A%22loaded");
-            expect(blocked && ok, format!("googlesyndication+doubleclick blocked, local script loaded: {body}"), format!("ad result: {body:?}"))
-        }),
-        step("ad blocker", "per-site allowlist: setting accepted", 100, || {
-            let ok = crate::features::settings_ui::set(&cx(), "adblock.allowlist", serde_json::json!(["localhost"]));
-            clear_hits();
-            if let Some(p) = b().shown_page() {
-                p.reload();
-            }
-            expect(ok, "allowlist accepted; page reloaded", "adblock.allowlist refused the entry")
-        }),
-        step("ad blocker", "allowlisted page (reloaded) loads the ad script", 7000, || {
-            let body = hits_for("/b?ads=").first().map(|x| x.path.clone()).unwrap_or_default();
-            expect(body.contains("ga%22%3A%22loaded"), format!("allowlisted: {body}"), format!("after allowlisting localhost and reloading, ads are still blocked: {body:?}"))
-        }),
-        step("ad blocker", "allowlisted site in a NEW tab loads the ad script", 100, || {
-            clear_hits();
-            let port = with(|r| r.port);
-            let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse(&format!("http://localhost:{port}/ads")).unwrap(), "Ads2", SidebarSection::Tabs);
-            pass("opened")
-        }),
+        step(
+            "ad blocker",
+            "ad scripts blocked, local script loads",
+            7000,
+            || {
+                shot("adblock");
+                let body = hits_for("/b?ads=")
+                    .first()
+                    .map(|x| x.path.clone())
+                    .unwrap_or_default();
+                let blocked =
+                    body.contains("ga%22%3A%22blocked") && body.contains("dc%22%3A%22blocked");
+                let ok = body.contains("ok%22%3A%22loaded");
+                expect(
+                    blocked && ok,
+                    format!("googlesyndication+doubleclick blocked, local script loaded: {body}"),
+                    format!("ad result: {body:?}"),
+                )
+            },
+        ),
+        step(
+            "ad blocker",
+            "per-site allowlist: setting accepted",
+            100,
+            || {
+                let ok = crate::features::settings_ui::set(
+                    &cx(),
+                    "adblock.allowlist",
+                    serde_json::json!(["localhost"]),
+                );
+                clear_hits();
+                if let Some(p) = b().shown_page() {
+                    p.reload();
+                }
+                expect(
+                    ok,
+                    "allowlist accepted; page reloaded",
+                    "adblock.allowlist refused the entry",
+                )
+            },
+        ),
+        step(
+            "ad blocker",
+            "allowlisted page (reloaded) loads the ad script",
+            7000,
+            || {
+                let body = hits_for("/b?ads=")
+                    .first()
+                    .map(|x| x.path.clone())
+                    .unwrap_or_default();
+                expect(
+                    body.contains("ga%22%3A%22loaded"),
+                    format!("allowlisted: {body}"),
+                    format!(
+                        "after allowlisting localhost and reloading, ads are still blocked: {body:?}"
+                    ),
+                )
+            },
+        ),
+        step(
+            "ad blocker",
+            "allowlisted site in a NEW tab loads the ad script",
+            100,
+            || {
+                clear_hits();
+                let port = with(|r| r.port);
+                let c = ctl();
+                let _ = c.borrow_mut().new_tab(
+                    url::Url::parse(&format!("http://localhost:{port}/ads")).unwrap(),
+                    "Ads2",
+                    SidebarSection::Tabs,
+                );
+                pass("opened")
+            },
+        ),
         step("ad blocker", "new tab result", 7000, || {
-            let body = hits_for("/b?ads=").first().map(|x| x.path.clone()).unwrap_or_default();
+            let body = hits_for("/b?ads=")
+                .first()
+                .map(|x| x.path.clone())
+                .unwrap_or_default();
             crate::features::settings_ui::set(&cx(), "adblock.allowlist", serde_json::json!([]));
-            expect(body.contains("ga%22%3A%22loaded"), format!("allowlisted new tab: {body}"), format!("even a new tab on an allowlisted site blocks ads: {body:?}"))
+            expect(
+                body.contains("ga%22%3A%22loaded"),
+                format!("allowlisted new tab: {body}"),
+                format!("even a new tab on an allowlisted site blocks ads: {body:?}"),
+            )
         }),
-        step("ad blocker", "turning the blocker off in Settings loads ads on a new tab", 100, || {
-            clear_hits();
-            crate::features::settings_ui::set(&cx(), "adblock.enabled", serde_json::json!(false));
-            let port = with(|r| r.port);
-            let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse(&format!("http://127.0.0.1:{port}/ads")).unwrap(), "Ads3", SidebarSection::Tabs);
-            pass("blocker off; opened /ads")
-        }),
+        step(
+            "ad blocker",
+            "turning the blocker off in Settings loads ads on a new tab",
+            100,
+            || {
+                clear_hits();
+                crate::features::settings_ui::set(
+                    &cx(),
+                    "adblock.enabled",
+                    serde_json::json!(false),
+                );
+                let port = with(|r| r.port);
+                let c = ctl();
+                let _ = c.borrow_mut().new_tab(
+                    url::Url::parse(&format!("http://127.0.0.1:{port}/ads")).unwrap(),
+                    "Ads3",
+                    SidebarSection::Tabs,
+                );
+                pass("blocker off; opened /ads")
+            },
+        ),
         step("ad blocker", "blocker-off result", 7000, || {
-            let body = hits_for("/b?ads=").first().map(|x| x.path.clone()).unwrap_or_default();
+            let body = hits_for("/b?ads=")
+                .first()
+                .map(|x| x.path.clone())
+                .unwrap_or_default();
             crate::features::settings_ui::set(&cx(), "adblock.enabled", serde_json::json!(true));
-            expect(body.contains("ga%22%3A%22loaded"), format!("ads loaded with the blocker off: {body}"), format!("with adblock.enabled=false ads are still blocked: {body:?}"))
+            expect(
+                body.contains("ga%22%3A%22loaded"),
+                format!("ads loaded with the blocker off: {body}"),
+                format!("with adblock.enabled=false ads are still blocked: {body:?}"),
+            )
         }),
         step("ad blocker", "YouTube video loads and plays", 100, || {
             let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse("https://www.youtube.com/watch?v=jNQXAC9IVRw").unwrap(), "YouTube", SidebarSection::Tabs);
+            let _ = c.borrow_mut().new_tab(
+                url::Url::parse("https://www.youtube.com/watch?v=jNQXAC9IVRw").unwrap(),
+                "YouTube",
+                SidebarSection::Tabs,
+            );
             pass("opened")
         }),
         step("ad blocker", "YouTube video state", 14000, || {
             // No click is available to start playback; the page is muted, so this is silent.
             if let Some(p) = b().shown_page() {
                 // SAFETY: WebKit configuration calls on the main thread.
-                unsafe { p.web_view().configuration().setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::empty()) };
+                unsafe {
+                    p.web_view()
+                        .configuration()
+                        .setMediaTypesRequiringUserActionForPlayback(
+                            objc2_web_kit::WKAudiovisualMediaTypes::empty(),
+                        )
+                };
             }
-            eval("yt", "(()=>{const v=document.querySelector('video');if(v){v.muted=true;v.play().catch(()=>{});}return JSON.stringify({video:!!v,ready:v&&v.readyState,err:v&&v.error&&v.error.code,adShowing:!!document.querySelector('.ad-showing')})})()");
+            eval(
+                "yt",
+                "(()=>{const v=document.querySelector('video');if(v){v.muted=true;v.play().catch(()=>{});}return JSON.stringify({video:!!v,ready:v&&v.readyState,err:v&&v.error&&v.error.code,adShowing:!!document.querySelector('.ad-showing')})})()",
+            );
             pass("asked")
         }),
         step("ad blocker", "YouTube playback progresses", 4000, || {
             let first = got("yt");
-            eval("yt2", "String(document.querySelector('video')&&document.querySelector('video').currentTime)");
+            eval(
+                "yt2",
+                "String(document.querySelector('video')&&document.querySelector('video').currentTime)",
+            );
             pass(first)
         }),
         step("ad blocker", "YouTube verdict", 500, || {
             shot("youtube");
             let (a, t) = (got("yt"), got("yt2"));
             let ok = a.contains("\"video\":true") && t.parse::<f64>().is_ok_and(|v| v > 0.2);
-            expect(ok, format!("{a} currentTime={t}"), format!("{a} currentTime={t}"))
+            expect(
+                ok,
+                format!("{a} currentTime={t}"),
+                format!("{a} currentTime={t}"),
+            )
         }),
         step("pages", "zoom page", 100, || {
             open("/zoom", "Zoom");
@@ -119,29 +242,67 @@ pub fn pages() -> Vec<Step> {
             eval("dpr1", "String(devicePixelRatio)");
             pass("asked")
         }),
-        step("pages", "zoom changes the page scale and resets", 600, || {
-            let (a, z) = (got("dpr0"), got("dpr1"));
-            menu_do("View", "Actual size");
-            expect(a != z && z != "<no answer>", format!("devicePixelRatio {a} -> {z}"), format!("devicePixelRatio {a} -> {z}: zoom did nothing"))
-        }),
+        step(
+            "pages",
+            "zoom changes the page scale and resets",
+            600,
+            || {
+                let (a, z) = (got("dpr0"), got("dpr1"));
+                menu_do("View", "Actual size");
+                expect(
+                    a != z && z != "<no answer>",
+                    format!("devicePixelRatio {a} -> {z}"),
+                    format!("devicePixelRatio {a} -> {z}: zoom did nothing"),
+                )
+            },
+        ),
         step("pages", "find bar opens (Edit > Find in page)", 100, || {
-            let before = b().window.contentView().map(|v| ui::controls(&v).len()).unwrap_or(0);
+            let before = b()
+                .window
+                .contentView()
+                .map(|v| ui::controls(&v).len())
+                .unwrap_or(0);
             with(|r| r.strs.insert("labels_before", before.to_string()));
             pass(format!("menu found: {}", menu_do("Edit", "Find in page…")))
         }),
-        step("pages", "find bar is visible and not clipped by the window", 600, || {
-            shot("find-bar");
-            let br = b();
-            let Some(root) = br.window.contentView() else { return fail("no content view") };
-            let Some(field) = ui::find(&root, "Find in page") else { return fail("no find field after Edit > Find in page") };
-            let frame_in_window = field.convertRect_toView(field.bounds(), None);
-            let win_w = root.bounds().size.width;
-            let hidden = field.isHiddenOrHasHiddenAncestor();
-            expect(!hidden && frame_in_window.origin.x + frame_in_window.size.width <= win_w + 0.5, format!("find field x {:.0}..{:.0} of {win_w:.0}", frame_in_window.origin.x, frame_in_window.origin.x + frame_in_window.size.width), format!("find field spans x {:.0}..{:.0} but the window is {win_w:.0} wide (hidden={hidden}): the find bar is clipped", frame_in_window.origin.x, frame_in_window.origin.x + frame_in_window.size.width))
-        }),
+        step(
+            "pages",
+            "find bar is visible and not clipped by the window",
+            600,
+            || {
+                shot("find-bar");
+                let br = b();
+                let Some(root) = br.window.contentView() else {
+                    return fail("no content view");
+                };
+                let Some(field) = ui::find(&root, "Find in page") else {
+                    return fail("no find field after Edit > Find in page");
+                };
+                let frame_in_window = field.convertRect_toView(field.bounds(), None);
+                let win_w = root.bounds().size.width;
+                let hidden = field.isHiddenOrHasHiddenAncestor();
+                expect(
+                    !hidden && frame_in_window.origin.x + frame_in_window.size.width <= win_w + 0.5,
+                    format!(
+                        "find field x {:.0}..{:.0} of {win_w:.0}",
+                        frame_in_window.origin.x,
+                        frame_in_window.origin.x + frame_in_window.size.width
+                    ),
+                    format!(
+                        "find field spans x {:.0}..{:.0} but the window is {win_w:.0} wide (hidden={hidden}): the find bar is clipped",
+                        frame_in_window.origin.x,
+                        frame_in_window.origin.x + frame_in_window.size.width
+                    ),
+                )
+            },
+        ),
         step("pages", "error page for a refused connection", 100, || {
             let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse("http://127.0.0.1:1/").unwrap(), "Refused", SidebarSection::Tabs);
+            let _ = c.borrow_mut().new_tab(
+                url::Url::parse("http://127.0.0.1:1/").unwrap(),
+                "Refused",
+                SidebarSection::Tabs,
+            );
             pass("opened")
         }),
         step("pages", "error page shows its reason", 4000, || {
@@ -151,86 +312,186 @@ pub fn pages() -> Vec<Step> {
             let failure = shown.and_then(|t| br.pages.borrow().failure(t));
             let visible = !br.error.isHidden();
             let t = texts(&br.error);
-            expect(failure.is_some() && visible, format!("failure recorded, error view visible, text {t:?}"), format!("failure {failure:?}, error view visible={visible}"))
+            expect(
+                failure.is_some() && visible,
+                format!("failure recorded, error view visible, text {t:?}"),
+                format!("failure {failure:?}, error view visible={visible}"),
+            )
         }),
-        step("pages", "HTTPS-first: typing a bare host gives https", 0, || {
-            let n = onyx_core::url_input::interpret("example.com", crate::features::window::SEARCH_TEMPLATE);
-            let ok = format!("{n:?}").contains("scheme: \"https\"") && format!("{n:?}").contains("example.com");
-            expect(ok, "typing example.com gives an https address", format!("typing example.com gives {n:?}"))
-        }),
-        step("pages", "HTTPS-first: clicking a plain http link upgrades it", 100, || {
-            open("/p?t=LinkPage", "LinkPage");
-            pass("opened")
-        }),
+        step(
+            "pages",
+            "HTTPS-first: typing a bare host gives https",
+            0,
+            || {
+                let n = onyx_core::url_input::interpret(
+                    "example.com",
+                    crate::features::window::SEARCH_TEMPLATE,
+                );
+                let ok = format!("{n:?}").contains("scheme: \"https\"")
+                    && format!("{n:?}").contains("example.com");
+                expect(
+                    ok,
+                    "typing example.com gives an https address",
+                    format!("typing example.com gives {n:?}"),
+                )
+            },
+        ),
+        step(
+            "pages",
+            "HTTPS-first: clicking a plain http link upgrades it",
+            100,
+            || {
+                open("/p?t=LinkPage", "LinkPage");
+                pass("opened")
+            },
+        ),
         step("pages", "click the link", 2500, || {
-            eval("click", "(()=>{const a=document.createElement('a');a.href='http://example.com/';a.textContent='x';document.body.appendChild(a);a.click();return 'clicked'})()");
+            eval(
+                "click",
+                "(()=>{const a=document.createElement('a');a.href='http://example.com/';a.textContent='x';document.body.appendChild(a);a.click();return 'clicked'})()",
+            );
             pass("asked")
         }),
         step("pages", "HTTPS-first result", 7000, || {
             let br = b();
             let shown = br.pages.borrow().shown();
-            let u = shown.and_then(|t| br.pages.borrow().page_info(t)).and_then(|(u, _)| u);
+            let u = shown
+                .and_then(|t| br.pages.borrow().page_info(t))
+                .and_then(|(u, _)| u);
             shot("https-first");
-            expect(u.as_ref().is_some_and(|u| u.scheme() == "https" && u.host_str() == Some("example.com")), format!("final url {u:?}"), format!("final url {u:?} is not https://example.com"))
+            expect(
+                u.as_ref()
+                    .is_some_and(|u| u.scheme() == "https" && u.host_str() == Some("example.com")),
+                format!("final url {u:?}"),
+                format!("final url {u:?} is not https://example.com"),
+            )
         }),
-        step("pages", "JS alert shows a sheet and OK answers the page", 100, || {
-            let replied: Rc<std::cell::RefCell<Option<Option<String>>>> = Rc::default();
-            let r2 = replied.clone();
-            crate::features::page_area::sheets::js_dialog(
-                onyx_engine::JsDialog { message: "QA alert".into(), origin: "127.0.0.1".into(), kind: onyx_engine::JsDialogKind::Alert },
-                Box::new(move |a| *r2.borrow_mut() = Some(a)),
-            );
-            let w = b().window.clone();
-            let Some(sheet) = w.attachedSheet() else { return fail("no sheet shown for a JS alert") };
-            shot("js-alert");
-            let ok = sheet.contentView().and_then(|v| ui::controls(&v).into_iter().find(|(l, _)| l == "OK").map(|c| c.1));
-            let Some(ok) = ok else { return fail("no OK button in the alert") };
-            ui::press(&ok);
-            JSREPLY.with(|j| *j.borrow_mut() = Some(replied));
-            pass("sheet shown, OK pressed")
-        }),
+        step(
+            "pages",
+            "JS alert shows a sheet and OK answers the page",
+            100,
+            || {
+                let replied: Rc<std::cell::RefCell<Option<Option<String>>>> = Rc::default();
+                let r2 = replied.clone();
+                crate::features::page_area::sheets::js_dialog(
+                    onyx_engine::JsDialog {
+                        message: "QA alert".into(),
+                        origin: "127.0.0.1".into(),
+                        kind: onyx_engine::JsDialogKind::Alert,
+                    },
+                    Box::new(move |a| *r2.borrow_mut() = Some(a)),
+                );
+                let w = b().window.clone();
+                let Some(sheet) = w.attachedSheet() else {
+                    return fail("no sheet shown for a JS alert");
+                };
+                shot("js-alert");
+                let ok = sheet.contentView().and_then(|v| {
+                    ui::controls(&v)
+                        .into_iter()
+                        .find(|(l, _)| l == "OK")
+                        .map(|c| c.1)
+                });
+                let Some(ok) = ok else {
+                    return fail("no OK button in the alert");
+                };
+                ui::press(&ok);
+                JSREPLY.with(|j| *j.borrow_mut() = Some(replied));
+                pass("sheet shown, OK pressed")
+            },
+        ),
         step("pages", "JS alert reply arrived", 400, || {
-            let r = JSREPLY.with(|j| j.borrow().as_ref().map(|r| r.borrow().clone())).flatten();
-            expect(r == Some(Some(String::new())), format!("page got {r:?}"), format!("page got {r:?}, expected OK"))
+            let r = JSREPLY
+                .with(|j| j.borrow().as_ref().map(|r| r.borrow().clone()))
+                .flatten();
+            expect(
+                r == Some(Some(String::new())),
+                format!("page got {r:?}"),
+                format!("page got {r:?}, expected OK"),
+            )
         }),
         step("pages", "JS confirm Cancel and prompt text", 100, || {
             let c: Rc<std::cell::RefCell<Option<Option<String>>>> = Rc::default();
             let c2 = c.clone();
             crate::features::page_area::sheets::js_dialog(
-                onyx_engine::JsDialog { message: "QA confirm".into(), origin: "127.0.0.1".into(), kind: onyx_engine::JsDialogKind::Confirm },
+                onyx_engine::JsDialog {
+                    message: "QA confirm".into(),
+                    origin: "127.0.0.1".into(),
+                    kind: onyx_engine::JsDialogKind::Confirm,
+                },
                 Box::new(move |a| *c2.borrow_mut() = Some(a)),
             );
             let w = b().window.clone();
-            let Some(sheet) = w.attachedSheet() else { return fail("no sheet for a confirm") };
-            let cancel = sheet.contentView().and_then(|v| ui::controls(&v).into_iter().find(|(l, _)| l == "Cancel").map(|c| c.1));
-            if let Some(cn) = cancel { ui::press(&cn); } else { return fail("no Cancel button in the confirm") }
+            let Some(sheet) = w.attachedSheet() else {
+                return fail("no sheet for a confirm");
+            };
+            let cancel = sheet.contentView().and_then(|v| {
+                ui::controls(&v)
+                    .into_iter()
+                    .find(|(l, _)| l == "Cancel")
+                    .map(|c| c.1)
+            });
+            if let Some(cn) = cancel {
+                ui::press(&cn);
+            } else {
+                return fail("no Cancel button in the confirm");
+            }
             JSREPLY.with(|j| *j.borrow_mut() = Some(c));
             pass("confirm cancelled")
         }),
         step("pages", "confirm gave Cancel; now a prompt", 400, || {
-            let r = JSREPLY.with(|j| j.borrow().as_ref().map(|r| r.borrow().clone())).flatten();
-            if r != Some(None) { return fail(format!("confirm Cancel gave {r:?}")); }
+            let r = JSREPLY
+                .with(|j| j.borrow().as_ref().map(|r| r.borrow().clone()))
+                .flatten();
+            if r != Some(None) {
+                return fail(format!("confirm Cancel gave {r:?}"));
+            }
             let p: Rc<std::cell::RefCell<Option<Option<String>>>> = Rc::default();
             let p2 = p.clone();
             crate::features::page_area::sheets::js_dialog(
-                onyx_engine::JsDialog { message: "QA prompt".into(), origin: "127.0.0.1".into(), kind: onyx_engine::JsDialogKind::Prompt { default: "dflt".into() } },
+                onyx_engine::JsDialog {
+                    message: "QA prompt".into(),
+                    origin: "127.0.0.1".into(),
+                    kind: onyx_engine::JsDialogKind::Prompt {
+                        default: "dflt".into(),
+                    },
+                },
                 Box::new(move |a| *p2.borrow_mut() = Some(a)),
             );
             let w = b().window.clone();
-            let Some(sheet) = w.attachedSheet() else { return fail("no sheet for a prompt") };
+            let Some(sheet) = w.attachedSheet() else {
+                return fail("no sheet for a prompt");
+            };
             let root = sheet.contentView();
-            let Some(root) = root else { return fail("no sheet content") };
+            let Some(root) = root else {
+                return fail("no sheet content");
+            };
             if let Some(f) = ui::find(&root, "Your answer") {
-                if let Some(tf) = f.downcast_ref::<objc2_app_kit::NSTextField>() { tf.setStringValue(&objc2_foundation::NSString::from_str("typed answer")); }
+                if let Some(tf) = f.downcast_ref::<objc2_app_kit::NSTextField>() {
+                    tf.setStringValue(&objc2_foundation::NSString::from_str("typed answer"));
+                }
             }
-            let ok = ui::controls(&root).into_iter().find(|(l, _)| l == "OK").map(|c| c.1);
-            if let Some(o) = ok { ui::press(&o); } else { return fail("no OK in the prompt") }
+            let ok = ui::controls(&root)
+                .into_iter()
+                .find(|(l, _)| l == "OK")
+                .map(|c| c.1);
+            if let Some(o) = ok {
+                ui::press(&o);
+            } else {
+                return fail("no OK in the prompt");
+            }
             JSREPLY.with(|j| *j.borrow_mut() = Some(p));
             pass("prompt answered")
         }),
         step("pages", "prompt reply", 400, || {
-            let r = JSREPLY.with(|j| j.borrow().as_ref().map(|r| r.borrow().clone())).flatten();
-            expect(r == Some(Some("typed answer".into())), format!("page got {r:?}"), format!("page got {r:?}, expected the typed answer"))
+            let r = JSREPLY
+                .with(|j| j.borrow().as_ref().map(|r| r.borrow().clone()))
+                .flatten();
+            expect(
+                r == Some(Some("typed answer".into())),
+                format!("page got {r:?}"),
+                format!("page got {r:?}, expected the typed answer"),
+            )
         }),
         step("pages", "print panel opens as a sheet", 100, || {
             let _ = menu_do("File", "Print…");
@@ -244,81 +505,176 @@ pub fn pages() -> Vec<Step> {
             if let Some(sh) = sheet {
                 w.endSheet(&sh);
             }
-            expect(ok, "print sheet attached to the window", "no print sheet after File > Print…")
+            expect(
+                ok,
+                "print sheet attached to the window",
+                "no print sheet after File > Print…",
+            )
         }),
-        step("pages", "page can be turned into a PDF and a screenshot", 100, || {
-            let Some(p) = b().shown_page() else { return fail("no page") };
-            let sizes = Rc::new(std::cell::RefCell::new((0usize, 0usize)));
-            let (s1, s2) = (sizes.clone(), sizes.clone());
-            p.pdf(Box::new(move |d| s1.borrow_mut().0 = d.map_or(0, |d| d.len())));
-            p.snapshot_visible(None, Box::new(move |d| s2.borrow_mut().1 = d.map_or(0, |d| d.len())));
-            set_id("capture", Uuid::nil());
-            with(|r| r.strs.insert("capture_ptr", "pending".into()));
-            // Read the sizes in the next step.
-            std::mem::forget(sizes.clone());
-            CAPTURE.with(|c| *c.borrow_mut() = Some(sizes));
-            pass("requested")
-        }),
+        step(
+            "pages",
+            "page can be turned into a PDF and a screenshot",
+            100,
+            || {
+                let Some(p) = b().shown_page() else {
+                    return fail("no page");
+                };
+                let sizes = Rc::new(std::cell::RefCell::new((0usize, 0usize)));
+                let (s1, s2) = (sizes.clone(), sizes.clone());
+                p.pdf(Box::new(move |d| {
+                    s1.borrow_mut().0 = d.map_or(0, |d| d.len())
+                }));
+                p.snapshot_visible(
+                    None,
+                    Box::new(move |d| s2.borrow_mut().1 = d.map_or(0, |d| d.len())),
+                );
+                set_id("capture", Uuid::nil());
+                with(|r| r.strs.insert("capture_ptr", "pending".into()));
+                // Read the sizes in the next step.
+                std::mem::forget(sizes.clone());
+                CAPTURE.with(|c| *c.borrow_mut() = Some(sizes));
+                pass("requested")
+            },
+        ),
         step("pages", "pdf and screenshot bytes", 2500, || {
-            let (pdf, png) = CAPTURE.with(|c| c.borrow().as_ref().map(|s| *s.borrow())).unwrap_or((0, 0));
-            expect(pdf > 1000 && png > 1000, format!("pdf {pdf} bytes, screenshot {png} bytes"), format!("pdf {pdf} bytes, screenshot {png} bytes"))
+            let (pdf, png) = CAPTURE
+                .with(|c| c.borrow().as_ref().map(|s| *s.borrow()))
+                .unwrap_or((0, 0));
+            expect(
+                pdf > 1000 && png > 1000,
+                format!("pdf {pdf} bytes, screenshot {png} bytes"),
+                format!("pdf {pdf} bytes, screenshot {png} bytes"),
+            )
         }),
-        step("pages", "share and picture-in-picture menu items run without a crash", 100, || {
-            let a = menu_do("File", "Share…");
-            let p = menu_do("View", "Picture in picture");
-            let toast = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
-            pass(format!("share item {a}, pip item {p}; toast: {toast:?}"))
-        }),
+        step(
+            "pages",
+            "share and picture-in-picture menu items run without a crash",
+            100,
+            || {
+                let a = menu_do("File", "Share…");
+                let p = menu_do("View", "Picture in picture");
+                let toast = crate::features::window::normal()
+                    .map(|n| n.toast.stringValue().to_string())
+                    .unwrap_or_default();
+                pass(format!("share item {a}, pip item {p}; toast: {toast:?}"))
+            },
+        ),
         step("pages", "translate page gives feedback", 100, || {
             let found = menu_do("View", "Translate page");
             pass(format!("menu found {found}"))
         }),
         step("pages", "translate feedback text", 2500, || {
-            let t = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
+            let t = crate::features::window::normal()
+                .map(|n| n.toast.stringValue().to_string())
+                .unwrap_or_default();
             let sheet = b().window.attachedSheet().is_some();
             shot("translate");
-            expect(!t.is_empty() || sheet, format!("toast {t:?} sheet {sheet}"), "Translate page did nothing visible (no toast, no sheet)")
+            expect(
+                !t.is_empty() || sheet,
+                format!("toast {t:?} sheet {sheet}"),
+                "Translate page did nothing visible (no toast, no sheet)",
+            )
         }),
-        step("pages", "developer tools: asks for the setting, then works", 100, || {
-            let found = menu_do("View", "Show developer tools");
-            pass(format!("menu found {found}"))
-        }),
+        step(
+            "pages",
+            "developer tools: asks for the setting, then works",
+            100,
+            || {
+                let found = menu_do("View", "Show developer tools");
+                pass(format!("menu found {found}"))
+            },
+        ),
         step("pages", "developer tools feedback", 2500, || {
-            let t = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
-            crate::features::settings_ui::set(&cx(), "developer.web_inspector", serde_json::json!(true));
+            let t = crate::features::window::normal()
+                .map(|n| n.toast.stringValue().to_string())
+                .unwrap_or_default();
+            crate::features::settings_ui::set(
+                &cx(),
+                "developer.web_inspector",
+                serde_json::json!(true),
+            );
             let _ = menu_do("View", "Show developer tools");
-            expect(!t.is_empty(), format!("first press said {t:?}"), "developer tools gave no feedback when the setting was off")
+            expect(
+                !t.is_empty(),
+                format!("first press said {t:?}"),
+                "developer tools gave no feedback when the setting was off",
+            )
         }),
-        step("pages", "history: visited pages recorded with their text", 3000, || {
-            let Some(db) = history_db() else { return fail("history db will not open") };
-            let rows = db.search_history("One", 10).unwrap_or_default();
-            let text = db.search_page_text("zebracrossingOne", 5).unwrap_or_default();
-            expect(!rows.is_empty() && !text.is_empty(), format!("{} history row(s), {} page-text hit(s)", rows.len(), text.len()), format!("history rows {} page-text hits {}", rows.len(), text.len()))
-        }),
-        step("pages", "privacy: clear this site's cookies (cookie set first)", 100, || {
-            switch_to(id1());
-            let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse("https://example.org/").unwrap(), "CookieSite", SidebarSection::Tabs);
-            pass("opened example.org")
-        }),
+        step(
+            "pages",
+            "history: visited pages recorded with their text",
+            3000,
+            || {
+                let Some(db) = history_db() else {
+                    return fail("history db will not open");
+                };
+                let rows = db.search_history("One", 10).unwrap_or_default();
+                let text = db
+                    .search_page_text("zebracrossingOne", 5)
+                    .unwrap_or_default();
+                expect(
+                    !rows.is_empty() && !text.is_empty(),
+                    format!(
+                        "{} history row(s), {} page-text hit(s)",
+                        rows.len(),
+                        text.len()
+                    ),
+                    format!("history rows {} page-text hits {}", rows.len(), text.len()),
+                )
+            },
+        ),
+        step(
+            "pages",
+            "privacy: clear this site's cookies (cookie set first)",
+            100,
+            || {
+                switch_to(id1());
+                let c = ctl();
+                let _ = c.borrow_mut().new_tab(
+                    url::Url::parse("https://example.org/").unwrap(),
+                    "CookieSite",
+                    SidebarSection::Tabs,
+                );
+                pass("opened example.org")
+            },
+        ),
         step("pages", "privacy: set a cookie with JS", 6000, || {
-            eval("ck_set", "(()=>{document.cookie='qa=1; path=/; max-age=3600';return document.cookie})()");
+            eval(
+                "ck_set",
+                "(()=>{document.cookie='qa=1; path=/; max-age=3600';return document.cookie})()",
+            );
             pass("asked")
         }),
-        step("pages", "privacy: cookie is there; ask to clear", 700, || {
-            let before = got("ck_set");
-            with(|r| r.strs.insert("ck_before", before.clone()));
-            let found = menu_do("Privacy", "Clear cookies for this site…");
-            pass(format!("cookie before: {before:?}; menu found {found}"))
-        }),
-        step("pages", "privacy: read the cookie again (the confirmation is auto-accepted here)", 3000, || {
-            eval("ck_after", "document.cookie");
-            pass("asked")
-        }),
+        step(
+            "pages",
+            "privacy: cookie is there; ask to clear",
+            700,
+            || {
+                let before = got("ck_set");
+                with(|r| r.strs.insert("ck_before", before.clone()));
+                let found = menu_do("Privacy", "Clear cookies for this site…");
+                pass(format!("cookie before: {before:?}; menu found {found}"))
+            },
+        ),
+        step(
+            "pages",
+            "privacy: read the cookie again (the confirmation is auto-accepted here)",
+            3000,
+            || {
+                eval("ck_after", "document.cookie");
+                pass("asked")
+            },
+        ),
         step("pages", "privacy: verdict", 700, || {
             let (before, after) = (got("ck_before"), got("ck_after"));
-            let toast = crate::features::window::normal().map(|n| n.toast.stringValue().to_string()).unwrap_or_default();
-            expect(before.contains("qa=1") && !after.contains("qa=1"), format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"), format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"))
+            let toast = crate::features::window::normal()
+                .map(|n| n.toast.stringValue().to_string())
+                .unwrap_or_default();
+            expect(
+                before.contains("qa=1") && !after.contains("qa=1"),
+                format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"),
+                format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"),
+            )
         }),
         step("profiles", "cookie set in profile A", 100, || {
             switch_to(id1());
@@ -330,53 +686,116 @@ pub fn pages() -> Vec<Step> {
             open("/readck?sameprofile", "ReadSame");
             pass("opened /readck in the same space")
         }),
-        step("profiles", "separate-login space does not see it", 2500, || {
-            let other = id("space2").unwrap();
-            switch_to(other);
-            open("/readck?otherprofile", "ReadOther");
-            pass("opened /readck in the separate-login space")
-        }),
+        step(
+            "profiles",
+            "separate-login space does not see it",
+            2500,
+            || {
+                let other = id("space2").unwrap();
+                switch_to(other);
+                open("/readck?otherprofile", "ReadOther");
+                pass("opened /readck in the separate-login space")
+            },
+        ),
         step("profiles", "cookie isolation verdict", 3000, || {
-            let same = hits_for("/readck?sameprofile").first().and_then(|h| h.cookie.clone());
+            let same = hits_for("/readck?sameprofile")
+                .first()
+                .and_then(|h| h.cookie.clone());
             let other = hits_for("/readck?otherprofile");
             let other_cookie = other.first().and_then(|h| h.cookie.clone());
-            expect(same.as_deref() == Some("qa=profileA") && other.len() == 1 && other_cookie.is_none(), format!("same profile sent {same:?}; separate profile sent {other_cookie:?}"), format!("same profile sent {same:?}; separate profile sent {other_cookie:?} (hits {})", other.len()))
+            expect(
+                same.as_deref() == Some("qa=profileA")
+                    && other.len() == 1
+                    && other_cookie.is_none(),
+                format!("same profile sent {same:?}; separate profile sent {other_cookie:?}"),
+                format!(
+                    "same profile sent {same:?}; separate profile sent {other_cookie:?} (hits {})",
+                    other.len()
+                ),
+            )
         }),
-        step("downloads", "page download lands in ~/Downloads", 100, || {
-            switch_to(id1());
-            open("/p?t=DL", "DL");
-            pass("opened")
-        }),
+        step(
+            "downloads",
+            "page download lands in ~/Downloads",
+            100,
+            || {
+                switch_to(id1());
+                open("/p?t=DL", "DL");
+                pass("opened")
+            },
+        ),
         step("downloads", "start download", 2500, || {
-            let Some(p) = b().shown_page() else { return fail("no page") };
+            let Some(p) = b().shown_page() else {
+                return fail("no page");
+            };
             p.download_url(&url("/dl"));
             pass("download_url called")
         }),
         step("downloads", "file written and cleaned up", 3500, || {
-            let dir = std::env::home_dir().map(|h| h.join("Downloads")).unwrap_or_default();
-            let found: Vec<_> = std::fs::read_dir(&dir).map(|d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("qa-download")).collect()).unwrap_or_default();
-            let body = found.first().and_then(|e| std::fs::read_to_string(e.path()).ok()).unwrap_or_default();
+            let dir = std::env::home_dir()
+                .map(|h| h.join("Downloads"))
+                .unwrap_or_default();
+            let found: Vec<_> = std::fs::read_dir(&dir)
+                .map(|d| {
+                    d.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with("qa-download"))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let body = found
+                .first()
+                .and_then(|e| std::fs::read_to_string(e.path()).ok())
+                .unwrap_or_default();
             for e in &found {
                 let _ = std::fs::remove_file(e.path());
             }
             shot("downloads");
-            expect(body.contains("self test download"), format!("{} file(s) written to ~/Downloads and removed again", found.len()), format!("no downloaded file in ~/Downloads (found {})", found.len()))
+            expect(
+                body.contains("self test download"),
+                format!(
+                    "{} file(s) written to ~/Downloads and removed again",
+                    found.len()
+                ),
+                format!("no downloaded file in ~/Downloads (found {})", found.len()),
+            )
         }),
-        step("pages", "media: audio page plays and is reported", 100, || {
-            open("/media", "Media");
-            pass("opened")
-        }),
-        step("pages", "media: allow playback without a click, then play", 2500, || {
-            // A web page may not start sound without a click; the test has no click to give.
-            if let Some(p) = b().shown_page() {
-                // SAFETY: WebKit configuration calls on the main thread.
-                unsafe { p.web_view().configuration().setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::empty()) };
-            }
-            eval("play", "(()=>{const a=document.getElementById('a');a.play().then(()=>fetch('/b?playok=1')).catch(e=>fetch('/b?playerr2='+e.name));return 'played'})()");
-            pass("asked")
-        }),
+        step(
+            "pages",
+            "media: audio page plays and is reported",
+            100,
+            || {
+                open("/media", "Media");
+                pass("opened")
+            },
+        ),
+        step(
+            "pages",
+            "media: allow playback without a click, then play",
+            2500,
+            || {
+                // A web page may not start sound without a click; the test has no click to give.
+                if let Some(p) = b().shown_page() {
+                    // SAFETY: WebKit configuration calls on the main thread.
+                    unsafe {
+                        p.web_view()
+                            .configuration()
+                            .setMediaTypesRequiringUserActionForPlayback(
+                                objc2_web_kit::WKAudiovisualMediaTypes::empty(),
+                            )
+                    };
+                }
+                eval(
+                    "play",
+                    "(()=>{const a=document.getElementById('a');a.play().then(()=>fetch('/b?playok=1')).catch(e=>fetch('/b?playerr2='+e.name));return 'played'})()",
+                );
+                pass("asked")
+            },
+        ),
         step("pages", "media: playing state", 4000, || {
-            eval("audio", "(()=>{const a=document.getElementById('a');return a?String(!a.paused&&a.currentTime>0):'none'})()");
+            eval(
+                "audio",
+                "(()=>{const a=document.getElementById('a');return a?String(!a.paused&&a.currentTime>0):'none'})()",
+            );
             pass("asked")
         }),
         step("pages", "media verdict", 800, || {
@@ -384,20 +803,40 @@ pub fn pages() -> Vec<Step> {
             let media = b().shown_page().map(|p| p.media().audio);
             let js = got("audio");
             let err = hits_for("/b?playerr=").first().map(|h| h.path.clone());
-            expect(js == "true" && media == Some(true), format!("page audio playing {js}, engine says audio={media:?}"), format!("page audio playing {js}, engine says audio={media:?}; play() error {err:?}"))
+            expect(
+                js == "true" && media == Some(true),
+                format!("page audio playing {js}, engine says audio={media:?}"),
+                format!(
+                    "page audio playing {js}, engine says audio={media:?}; play() error {err:?}"
+                ),
+            )
         }),
-        step("extensions", "Chrome Web Store page offers Add to Onyx", 100, || {
-            let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse("https://chromewebstore.google.com/detail/bitwarden-password-manager/nngceckbapebfimnlniiiahkandclblb").unwrap(), "Bitwarden", SidebarSection::Tabs);
-            pass("opened")
-        }),
-        step("extensions", "Add to Onyx button appears on the store page", 14000, || {
-            shot("cws");
-            let labels = labels_main();
-            let has = labels.iter().any(|l| l.contains("to Onyx"));
-            let t = window_texts();
-            expect(has || t.iter().any(|x| x.contains("Add to Onyx")), "the toolbar offers Add to Onyx on the Chrome Web Store page", format!("no Add to Onyx control; labels {labels:?}"))
-        }),
+        step(
+            "extensions",
+            "Chrome Web Store page offers Add to Onyx",
+            100,
+            || {
+                let c = ctl();
+                let _ = c.borrow_mut().new_tab(url::Url::parse("https://chromewebstore.google.com/detail/bitwarden-password-manager/nngceckbapebfimnlniiiahkandclblb").unwrap(), "Bitwarden", SidebarSection::Tabs);
+                pass("opened")
+            },
+        ),
+        step(
+            "extensions",
+            "Add to Onyx button appears on the store page",
+            14000,
+            || {
+                shot("cws");
+                let labels = labels_main();
+                let has = labels.iter().any(|l| l.contains("to Onyx"));
+                let t = window_texts();
+                expect(
+                    has || t.iter().any(|x| x.contains("Add to Onyx")),
+                    "the toolbar offers Add to Onyx on the Chrome Web Store page",
+                    format!("no Add to Onyx control; labels {labels:?}"),
+                )
+            },
+        ),
     ]
 }
 
@@ -413,7 +852,9 @@ pub fn settings() -> Vec<Step> {
             let entries = c.settings.borrow().entries();
             let mut tested = 0;
             let mut bad = Vec::new();
-            for e in entries.iter().filter(|e| matches!(e.info.widget, onyx_settings::Widget::Switch) && e.info.applied) {
+            for e in entries.iter().filter(|e| {
+                matches!(e.info.widget, onyx_settings::Widget::Switch) && e.info.applied
+            }) {
                 let old = e.value.clone();
                 let flipped = serde_json::json!(!old.as_bool().unwrap_or(false));
                 let ok = crate::features::settings_ui::set(&c, e.key, flipped.clone());
@@ -424,7 +865,11 @@ pub fn settings() -> Vec<Step> {
                 crate::features::settings_ui::set(&c, e.key, old);
                 tested += 1;
             }
-            expect(bad.is_empty(), format!("{tested} switches flipped and restored"), format!("{} of {tested} would not change: {bad:?}", bad.len()))
+            expect(
+                bad.is_empty(),
+                format!("{tested} switches flipped and restored"),
+                format!("{} of {tested} would not change: {bad:?}", bad.len()),
+            )
         }),
         step("settings", "window opens", 100, || {
             crate::features::dispatch_action(&cx(), "settings.open");
@@ -433,85 +878,202 @@ pub fn settings() -> Vec<Step> {
         step("settings", "window is up with controls", 800, || {
             shot("settings-open");
             let Some(w) = ui::window_titled("Settings") else {
-                let titles: Vec<String> = ui::windows().iter().map(|w| w.title().to_string()).collect();
+                let titles: Vec<String> = ui::windows()
+                    .iter()
+                    .map(|w| w.title().to_string())
+                    .collect();
                 return fail(format!("no window titled Settings; windows {titles:?}"));
             };
             let n = w.contentView().map(|v| ui::controls(&v).len()).unwrap_or(0);
-            expect(w.isVisible() && n > 5, format!("visible, {n} controls"), format!("visible={} controls={n}", w.isVisible()))
+            expect(
+                w.isVisible() && n > 5,
+                format!("visible, {n} controls"),
+                format!("visible={} controls={n}", w.isVisible()),
+            )
         }),
-        step("settings", "each tab opens through its deep link and shows its rows", 100, || {
-            let c = cx();
-            let mut report = Vec::new();
-            let mut bad = Vec::new();
-            let mut tabs_seen: Vec<String> = Vec::new();
-            let entries = c.settings.borrow().entries();
-            for e in entries.iter().filter(|e| e.info.applied) {
-                let tab = format!("{:?}", e.info.tab);
-                if tabs_seen.contains(&tab) {
-                    continue;
+        step(
+            "settings",
+            "each tab opens through its deep link and shows its rows",
+            100,
+            || {
+                let c = cx();
+                let mut report = Vec::new();
+                let mut bad = Vec::new();
+                let mut tabs_seen: Vec<String> = Vec::new();
+                let entries = c.settings.borrow().entries();
+                for e in entries.iter().filter(|e| e.info.applied) {
+                    let tab = format!("{:?}", e.info.tab);
+                    if tabs_seen.contains(&tab) {
+                        continue;
+                    }
+                    tabs_seen.push(tab.clone());
+                    crate::features::dispatch_action(&c, &format!("settings.open:{}", e.key));
+                    let Some(w) = ui::window_titled("Settings") else {
+                        bad.push(format!("{tab}: no window"));
+                        continue;
+                    };
+                    let Some(root) = w.contentView() else {
+                        continue;
+                    };
+                    // The Fonts page words some rows shorter than the setting's label.
+                    let label = match e.key {
+                        "fonts.tab_titles" => "tab titles".to_string(),
+                        _ => e.label.to_lowercase(),
+                    };
+                    let found = ui::controls(&root)
+                        .into_iter()
+                        .any(|(l, _)| l.to_lowercase().contains(&label));
+                    report.push(format!(
+                        "{tab}:{}",
+                        if found { "ok" } else { "ROW MISSING" }
+                    ));
+                    if !found {
+                        bad.push(format!("{tab} (looked for {:?})", e.label));
+                    }
+                    super::shot(&format!("settings-tab-{}", tab.to_lowercase()));
                 }
-                tabs_seen.push(tab.clone());
-                crate::features::dispatch_action(&c, &format!("settings.open:{}", e.key));
-                let Some(w) = ui::window_titled("Settings") else { bad.push(format!("{tab}: no window")); continue };
-                let Some(root) = w.contentView() else { continue };
-                // The Fonts page words some rows shorter than the setting's label.
-                let label = match e.key { "fonts.tab_titles" => "tab titles".to_string(), _ => e.label.to_lowercase() };
-                let found = ui::controls(&root).into_iter().any(|(l, _)| l.to_lowercase().contains(&label));
-                report.push(format!("{tab}:{}", if found { "ok" } else { "ROW MISSING" }));
-                if !found {
-                    bad.push(format!("{tab} (looked for {:?})", e.label));
-                }
-                super::shot(&format!("settings-tab-{}", tab.to_lowercase()));
-            }
-            expect(bad.is_empty(), report.join(" "), format!("tabs where the row for the deep-linked key was not on screen: {bad:?}; all: {}", report.join(" ")))
-        }),
-        step("settings", "pressing a switch in the window changes its setting (Privacy)", 400, || {
-            let c = cx();
-            crate::features::dispatch_action(&c, "settings.open:privacy.strip_tracking_params");
-            let Some(w) = ui::window_titled("Settings") else { return fail("no settings window") };
-            let Some(root) = w.contentView() else { return fail("no content") };
-            let key = "privacy.strip_tracking_params";
-            let Some(label) = c.settings.borrow().entries().into_iter().find(|e| e.key == key).map(|e| e.label) else { return skip("key not registered") };
-            let before = c.settings.borrow().value_json(key);
-            let found = ui::controls(&root).into_iter().find(|(l, _)| l.to_lowercase().contains(&label.to_lowercase()));
-            let Some((_, sw)) = found else { return fail(format!("no control labelled like {label:?}")) };
-            ui::press(&sw);
-            let after = c.settings.borrow().value_json(key);
-            expect(before != after, format!("{key}: {before:?} -> {after:?}"), format!("{key} unchanged ({before:?}) after pressing its switch"))
-        }),
-        step("settings", "pressing a switch in the window changes its setting (Layout/Tabs)", 400, || {
-            let c = cx();
-            let key = "tabs.select_recent_on_close";
-            crate::features::dispatch_action(&c, &format!("settings.open:{key}"));
-            let Some(w) = ui::window_titled("Settings") else { return fail("no settings window") };
-            let Some(root) = w.contentView() else { return fail("no content") };
-            let Some(label) = c.settings.borrow().entries().into_iter().find(|e| e.key == key).map(|e| e.label) else { return skip("key not registered") };
-            let before = c.settings.borrow().value_json(key);
-            let found = ui::controls(&root).into_iter().find(|(l, _)| l.to_lowercase().contains(&label.to_lowercase()));
-            let Some((_, sw)) = found else { return fail(format!("no control labelled like {label:?}")) };
-            ui::press(&sw);
-            let after = c.settings.borrow().value_json(key);
-            ui::press(&sw);
-            expect(before != after, format!("{key}: {before:?} -> {after:?}"), format!("{key} unchanged after pressing its switch"))
-        }),
-        step("settings", "sidebar width setting resizes the sidebar", 100, || {
-            let c = cx();
-            let w0 = b().sidebar.view().frame().size.width;
-            with(|r| r.strs.insert("sw0", format!("{w0}")));
-            crate::features::settings_ui::set(&c, "layout.sidebar_width", serde_json::json!(260));
-            pass(format!("was {w0}"))
-        }),
+                expect(
+                    bad.is_empty(),
+                    report.join(" "),
+                    format!(
+                        "tabs where the row for the deep-linked key was not on screen: {bad:?}; all: {}",
+                        report.join(" ")
+                    ),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "pressing a switch in the window changes its setting (Privacy)",
+            400,
+            || {
+                let c = cx();
+                crate::features::dispatch_action(&c, "settings.open:privacy.strip_tracking_params");
+                let Some(w) = ui::window_titled("Settings") else {
+                    return fail("no settings window");
+                };
+                let Some(root) = w.contentView() else {
+                    return fail("no content");
+                };
+                let key = "privacy.strip_tracking_params";
+                let Some(label) = c
+                    .settings
+                    .borrow()
+                    .entries()
+                    .into_iter()
+                    .find(|e| e.key == key)
+                    .map(|e| e.label)
+                else {
+                    return skip("key not registered");
+                };
+                let before = c.settings.borrow().value_json(key);
+                let found = ui::controls(&root)
+                    .into_iter()
+                    .find(|(l, _)| l.to_lowercase().contains(&label.to_lowercase()));
+                let Some((_, sw)) = found else {
+                    return fail(format!("no control labelled like {label:?}"));
+                };
+                ui::press(&sw);
+                let after = c.settings.borrow().value_json(key);
+                expect(
+                    before != after,
+                    format!("{key}: {before:?} -> {after:?}"),
+                    format!("{key} unchanged ({before:?}) after pressing its switch"),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "pressing a switch in the window changes its setting (Layout/Tabs)",
+            400,
+            || {
+                let c = cx();
+                let key = "tabs.select_recent_on_close";
+                crate::features::dispatch_action(&c, &format!("settings.open:{key}"));
+                let Some(w) = ui::window_titled("Settings") else {
+                    return fail("no settings window");
+                };
+                let Some(root) = w.contentView() else {
+                    return fail("no content");
+                };
+                let Some(label) = c
+                    .settings
+                    .borrow()
+                    .entries()
+                    .into_iter()
+                    .find(|e| e.key == key)
+                    .map(|e| e.label)
+                else {
+                    return skip("key not registered");
+                };
+                let before = c.settings.borrow().value_json(key);
+                let found = ui::controls(&root)
+                    .into_iter()
+                    .find(|(l, _)| l.to_lowercase().contains(&label.to_lowercase()));
+                let Some((_, sw)) = found else {
+                    return fail(format!("no control labelled like {label:?}"));
+                };
+                ui::press(&sw);
+                let after = c.settings.borrow().value_json(key);
+                ui::press(&sw);
+                expect(
+                    before != after,
+                    format!("{key}: {before:?} -> {after:?}"),
+                    format!("{key} unchanged after pressing its switch"),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "sidebar width setting resizes the sidebar",
+            100,
+            || {
+                let c = cx();
+                let w0 = b().sidebar.view().frame().size.width;
+                with(|r| r.strs.insert("sw0", format!("{w0}")));
+                crate::features::settings_ui::set(
+                    &c,
+                    "layout.sidebar_width",
+                    serde_json::json!(260),
+                );
+                pass(format!("was {w0}"))
+            },
+        ),
         step("settings", "sidebar width after", 1000, || {
             let w1 = b().sidebar.view().frame().size.width;
-            expect((w1 - 260.0).abs() < 3.0, format!("sidebar {} -> {w1}", got("sw0")), format!("sidebar {} -> {w1} after layout.sidebar_width=260 (live resize missing)", got("sw0")))
+            expect(
+                (w1 - 260.0).abs() < 3.0,
+                format!("sidebar {} -> {w1}", got("sw0")),
+                format!(
+                    "sidebar {} -> {w1} after layout.sidebar_width=260 (live resize missing)",
+                    got("sw0")
+                ),
+            )
         }),
-        step("settings", "tabs.sleep.mode setting is honoured by the sleeper", 100, || {
-            let c = cx();
-            let ok = crate::features::settings_ui::set(&c, "tabs.sleep.mode", serde_json::json!("performance"));
-            let v = c.settings.borrow().value_json("tabs.sleep.mode");
-            crate::features::settings_ui::set(&c, "tabs.sleep.mode", serde_json::json!("standard"));
-            expect(ok && v == Some(serde_json::json!("performance")), "mode accepted", format!("set ok={ok} value {v:?}"))
-        }),
+        step(
+            "settings",
+            "tabs.sleep.mode setting is honoured by the sleeper",
+            100,
+            || {
+                let c = cx();
+                let ok = crate::features::settings_ui::set(
+                    &c,
+                    "tabs.sleep.mode",
+                    serde_json::json!("performance"),
+                );
+                let v = c.settings.borrow().value_json("tabs.sleep.mode");
+                crate::features::settings_ui::set(
+                    &c,
+                    "tabs.sleep.mode",
+                    serde_json::json!("standard"),
+                );
+                expect(
+                    ok && v == Some(serde_json::json!("performance")),
+                    "mode accepted",
+                    format!("set ok={ok} value {v:?}"),
+                )
+            },
+        ),
         step("settings", "close settings", 100, || {
             if let Some(w) = ui::window_titled("Settings") {
                 w.close();
@@ -528,98 +1090,208 @@ pub fn windows() -> Vec<Step> {
             open("/p?t=SB", "SB");
             pass("two tabs open")
         }),
-        step("split view", "split-with makes a 2 pane group", 2500, || {
-            let Some(first) = first_tab_with("t=SA") else { return fail("tab SA missing") };
-            cmd(&format!("split-with:{first}"));
-            let n = crate::features::split_view::split::group_len(&cx());
-            shot("split-2");
-            expect(n == 2, format!("{n} panes"), format!("{n} panes after split-with"))
-        }),
+        step(
+            "split view",
+            "split-with makes a 2 pane group",
+            2500,
+            || {
+                let Some(first) = first_tab_with("t=SA") else {
+                    return fail("tab SA missing");
+                };
+                cmd(&format!("split-with:{first}"));
+                let n = crate::features::split_view::split::group_len(&cx());
+                shot("split-2");
+                expect(
+                    n == 2,
+                    format!("{n} panes"),
+                    format!("{n} panes after split-with"),
+                )
+            },
+        ),
         step("split view", "grow to 4 panes", 100, || {
             let mut counts = vec![];
             for i in 0..3 {
                 let t = open(&format!("/p?t=SX{i}"), "SX");
-                let Some(first) = first_tab_with("t=SA") else { return fail("SA gone") };
+                let Some(first) = first_tab_with("t=SA") else {
+                    return fail("SA gone");
+                };
                 cmd(&format!("select:{first}"));
                 cmd(&format!("split-with:{t}"));
                 counts.push(crate::features::split_view::split::group_len(&cx()));
             }
-            expect(counts.iter().max() == Some(&4), format!("pane counts {counts:?}"), format!("pane counts {counts:?}: never reached 4"))
+            expect(
+                counts.iter().max() == Some(&4),
+                format!("pane counts {counts:?}"),
+                format!("pane counts {counts:?}: never reached 4"),
+            )
         }),
         step("split view", "4 pane picture and unsplit", 2500, || {
             shot("split-4");
             let n = crate::features::split_view::split::group_len(&cx());
             crate::features::dispatch_action(&cx(), "split.unsplit");
-            expect(n == 4, format!("{n} panes shown"), format!("{n} panes shown, expected 4"))
+            expect(
+                n == 4,
+                format!("{n} panes shown"),
+                format!("{n} panes shown, expected 4"),
+            )
         }),
         step("split view", "unsplit leaves one pane", 600, || {
             let n = crate::features::split_view::split::group_len(&cx());
-            expect(n <= 1, format!("{n} panes after unsplit"), format!("{n} panes after unsplit"))
+            expect(
+                n <= 1,
+                format!("{n} panes after unsplit"),
+                format!("{n} panes after unsplit"),
+            )
         }),
         step("peek", "peek opens over the page", 100, || {
-            let sel = { let c = ctl(); let s = c.borrow().selected(); s };
-            let Some(sel) = sel else { return fail("no selected tab to peek from") };
+            let sel = {
+                let c = ctl();
+                let s = c.borrow().selected();
+                s
+            };
+            let Some(sel) = sel else {
+                return fail("no selected tab to peek from");
+            };
             clear_hits();
             crate::features::split_view::peek::open(&cx(), url("/p?t=Peek"), sel);
             pass("open() called")
         }),
-        step("peek", "peek card is open and its page fetched", 2500, || {
-            shot("peek");
-            let open = crate::features::split_view::peek::is_open(&cx());
-            let fetched = !hits_for("/p?t=Peek").is_empty();
-            crate::features::split_view::peek::close(&cx());
-            expect(open && fetched, "peek card open and its page fetched", format!("open={open} fetched={fetched}"))
-        }),
+        step(
+            "peek",
+            "peek card is open and its page fetched",
+            2500,
+            || {
+                shot("peek");
+                let open = crate::features::split_view::peek::is_open(&cx());
+                let fetched = !hits_for("/p?t=Peek").is_empty();
+                crate::features::split_view::peek::close(&cx());
+                expect(
+                    open && fetched,
+                    "peek card open and its page fetched",
+                    format!("open={open} fetched={fetched}"),
+                )
+            },
+        ),
         step("compact mode", "toggle on", 100, || {
             crate::features::dispatch_action(&cx(), "compact.toggle");
             pass("toggled")
         }),
         step("compact mode", "sidebar collapsed", 1500, || {
-            let collapsed = b().split.splitViewItems().firstObject().is_some_and(|i| i.isCollapsed());
+            let collapsed = b()
+                .split
+                .splitViewItems()
+                .firstObject()
+                .is_some_and(|i| i.isCollapsed());
             shot("compact-on");
             crate::features::dispatch_action(&cx(), "compact.toggle");
-            expect(collapsed, "sidebar collapsed in compact mode", "sidebar still docked after compact.toggle")
+            expect(
+                collapsed,
+                "sidebar collapsed in compact mode",
+                "sidebar still docked after compact.toggle",
+            )
         }),
         step("compact mode", "sidebar returns", 1500, || {
-            let collapsed = b().split.splitViewItems().firstObject().is_some_and(|i| i.isCollapsed());
-            expect(!collapsed, "sidebar docked again", "sidebar still collapsed after toggling off")
+            let collapsed = b()
+                .split
+                .splitViewItems()
+                .firstObject()
+                .is_some_and(|i| i.isCollapsed());
+            expect(
+                !collapsed,
+                "sidebar docked again",
+                "sidebar still collapsed after toggling off",
+            )
         }),
         step("windows", "new synced window shares the tabs", 100, || {
             let n0 = crate::features::window::windows().len();
             let main = ctl();
-            let w = crate::features::window::open_window(crate::features::window::SyncKind::Synced, None);
+            let w = crate::features::window::open_window(
+                crate::features::window::SyncKind::Synced,
+                None,
+            );
             let n1 = crate::features::window::windows().len();
             let same = w.as_ref().is_some_and(|w| Rc::ptr_eq(&w.controller, &main));
-            let r = expect(n1 == n0 + 1 && same, format!("{n0} -> {n1} windows, same controller"), format!("{n0} -> {n1} windows, shared controller={same}"));
+            let r = expect(
+                n1 == n0 + 1 && same,
+                format!("{n0} -> {n1} windows, same controller"),
+                format!("{n0} -> {n1} windows, shared controller={same}"),
+            );
             if let Some(w) = w {
                 w.window.close();
             }
             r
         }),
-        step("windows", "new unsynced window has its own tabs", 400, || {
-            let main = ctl();
-            let w = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None);
-            let own = w.as_ref().is_some_and(|w| !Rc::ptr_eq(&w.controller, &main));
-            if let Some(w) = w {
-                w.window.close();
-            }
-            expect(own, "unsynced window has a separate controller", "unsynced window shares the main controller (or did not open)")
-        }),
-        step("private window", "open a page in a private window", 400, || {
-            let Some(w) = crate::features::window::open_window(crate::features::window::SyncKind::Private, None) else { return fail("no private window") };
-            let _ = w.controller.borrow_mut().new_tab(url("/p?t=PrivateOnly"), "PrivateOnly", SidebarSection::Tabs);
-            pass("loading a page in the private window")
-        }),
+        step(
+            "windows",
+            "new unsynced window has its own tabs",
+            400,
+            || {
+                let main = ctl();
+                let w = crate::features::window::open_window(
+                    crate::features::window::SyncKind::Unsynced,
+                    None,
+                );
+                let own = w
+                    .as_ref()
+                    .is_some_and(|w| !Rc::ptr_eq(&w.controller, &main));
+                if let Some(w) = w {
+                    w.window.close();
+                }
+                expect(
+                    own,
+                    "unsynced window has a separate controller",
+                    "unsynced window shares the main controller (or did not open)",
+                )
+            },
+        ),
+        step(
+            "private window",
+            "open a page in a private window",
+            400,
+            || {
+                let Some(w) = crate::features::window::open_window(
+                    crate::features::window::SyncKind::Private,
+                    None,
+                ) else {
+                    return fail("no private window");
+                };
+                let _ = w.controller.borrow_mut().new_tab(
+                    url("/p?t=PrivateOnly"),
+                    "PrivateOnly",
+                    SidebarSection::Tabs,
+                );
+                pass("loading a page in the private window")
+            },
+        ),
         step("private window", "history has no private row", 3500, || {
-            let Some(db) = history_db() else { return fail("history db will not open") };
+            let Some(db) = history_db() else {
+                return fail("history db will not open");
+            };
             let rows = db.search_history("PrivateOnly", 10).unwrap_or_default();
-            let text = db.search_page_text("zebracrossingPrivateOnly", 5).unwrap_or_default();
+            let text = db
+                .search_page_text("zebracrossingPrivateOnly", 5)
+                .unwrap_or_default();
             let fetched = !hits_for("/p?t=PrivateOnly").is_empty();
-            let privates: Vec<_> = crate::features::window::windows().into_iter().filter(|w| w.controller.borrow().is_private()).collect();
+            let privates: Vec<_> = crate::features::window::windows()
+                .into_iter()
+                .filter(|w| w.controller.borrow().is_private())
+                .collect();
             for w in privates {
                 w.window.close();
             }
-            expect(fetched && rows.is_empty() && text.is_empty(), format!("private page was fetched; {} history rows, {} text rows", rows.len(), text.len()), format!("fetched={fetched}; history rows {} text rows {}", rows.len(), text.len()))
+            expect(
+                fetched && rows.is_empty() && text.is_empty(),
+                format!(
+                    "private page was fetched; {} history rows, {} text rows",
+                    rows.len(),
+                    text.len()
+                ),
+                format!(
+                    "fetched={fetched}; history rows {} text rows {}",
+                    rows.len(),
+                    text.len()
+                ),
+            )
         }),
         step("little window", "opens", 300, || {
             let n0 = ui::windows().len();
@@ -631,68 +1303,148 @@ pub fn windows() -> Vec<Step> {
             let n0 = id("little_n0").map(|u| u.as_u128()).unwrap_or(0) as usize;
             let n1 = ui::windows().len();
             shot("little-window");
-            expect(n1 > n0, format!("{n0} -> {n1} visible windows"), format!("{n0} -> {n1}: Little window did not appear"))
+            expect(
+                n1 > n0,
+                format!("{n0} -> {n1} visible windows"),
+                format!("{n0} -> {n1}: Little window did not appear"),
+            )
         }),
         step("windows", "link from another app opens a tab", 100, || {
             clear_hits();
-            if let Some(n) = crate::features::window::normal() { n.open_urls(&[url("/p?t=Ext").to_string()]); }
+            if let Some(n) = crate::features::window::normal() {
+                n.open_urls(&[url("/p?t=Ext").to_string()]);
+            }
             pass("open_urls called")
         }),
-        step("windows", "external link tab exists and loaded", 3000, || {
-            let c = ctl();
-            let n = c.borrow().tree().items.iter().filter(|i| i.deleted_at.is_none() && i.url().is_some_and(|u| u.query() == Some("t=Ext"))).count();
-            let hit = !hits_for("/p?t=Ext").is_empty();
-            expect(n == 1 && hit, "tab created and page fetched", format!("tabs {n}, fetched {hit}"))
-        }),
-        step("site rules", "a rule sends a site to its space", 100, || {
-            let sp2 = id("space2").unwrap();
-            let dir = cx().data_dir.clone();
-            let mut t = crate::features::boosts::routing::load(&dir);
-            let ok = crate::features::boosts::routing::add_rule(&mut t, "example.org", sp2).is_some();
-            let saved = crate::features::boosts::routing::save(&dir, &t).is_ok();
-            if !(ok && saved) {
-                return fail(format!("could not add/save the rule ({ok}/{saved})"));
-            }
-            switch_to(id1());
-            if let Some(n) = crate::features::window::normal() { n.open_urls(&["https://example.org/?t=Routed".to_string()]); }
-            pass("rule saved, link opened")
-        }),
-        step("site rules", "the routing hook itself honours the rule", 100, || {
-            switch_to(id1());
-            let u = url::Url::parse("https://example.org/?t=Hook").unwrap();
-            let took = crate::features::new_tab_request(&cx(), &u);
-            with(|r| r.strs.insert("hook_took", took.to_string()));
-            pass(format!("new_tab_request returned {took}"))
-        }),
+        step(
+            "windows",
+            "external link tab exists and loaded",
+            3000,
+            || {
+                let c = ctl();
+                let n = c
+                    .borrow()
+                    .tree()
+                    .items
+                    .iter()
+                    .filter(|i| {
+                        i.deleted_at.is_none()
+                            && i.url().is_some_and(|u| u.query() == Some("t=Ext"))
+                    })
+                    .count();
+                let hit = !hits_for("/p?t=Ext").is_empty();
+                expect(
+                    n == 1 && hit,
+                    "tab created and page fetched",
+                    format!("tabs {n}, fetched {hit}"),
+                )
+            },
+        ),
+        step(
+            "site rules",
+            "a rule sends a site to its space",
+            100,
+            || {
+                let sp2 = id("space2").unwrap();
+                let dir = cx().data_dir.clone();
+                let mut t = crate::features::boosts::routing::load(&dir);
+                let ok = crate::features::boosts::routing::add_rule(&mut t, "example.org", sp2)
+                    .is_some();
+                let saved = crate::features::boosts::routing::save(&dir, &t).is_ok();
+                if !(ok && saved) {
+                    return fail(format!("could not add/save the rule ({ok}/{saved})"));
+                }
+                switch_to(id1());
+                if let Some(n) = crate::features::window::normal() {
+                    n.open_urls(&["https://example.org/?t=Routed".to_string()]);
+                }
+                pass("rule saved, link opened")
+            },
+        ),
+        step(
+            "site rules",
+            "the routing hook itself honours the rule",
+            100,
+            || {
+                switch_to(id1());
+                let u = url::Url::parse("https://example.org/?t=Hook").unwrap();
+                let took = crate::features::new_tab_request(&cx(), &u);
+                with(|r| r.strs.insert("hook_took", took.to_string()));
+                pass(format!("new_tab_request returned {took}"))
+            },
+        ),
         step("site rules", "hook result", 1500, || {
             let sp2 = id("space2").unwrap();
             let took = got("hook_took");
-            let at = first_tab_with("t=Hook").and_then(|t| { let c = ctl(); let s = c.borrow().tree().space_id_of(t); s });
-            expect(took == "true" && at == Some(sp2), format!("hook took the link and opened it in the rule's space"), format!("new_tab_request took={took}, tab in {at:?}, rule space {sp2}"))
+            let at = first_tab_with("t=Hook").and_then(|t| {
+                let c = ctl();
+                let s = c.borrow().tree().space_id_of(t);
+                s
+            });
+            expect(
+                took == "true" && at == Some(sp2),
+                "hook took the link and opened it in the rule's space",
+                format!("new_tab_request took={took}, tab in {at:?}, rule space {sp2}"),
+            )
         }),
-        step("site rules", "routed tab landed in the rule's space", 2500, || {
-            let sp2 = id("space2").unwrap();
-            let table = crate::features::boosts::routing::load(&cx().data_dir);
-            let current = space();
-            let route = table.route(&url::Url::parse("https://example.org/?t=Routed").unwrap());
-            let live: std::collections::HashSet<Uuid> = { let c = ctl(); let l = c.borrow().tree().ordered_spaces().iter().map(|s| s.id).collect(); l };
-            let target = crate::features::boosts::routing::target(&table, &url::Url::parse("https://example.org/?t=Routed").unwrap(), current, &live, false);
-            with(|r| r.strs.insert("route_diag", format!("rules {} route {route:?} target {target:?} live {} current {current} windows {}", table.rules.len(), live.len(), crate::features::window::windows().len())));
-            let Some(t) = first_tab_with("t=Routed") else { return fail("routed tab not found") };
-            let _ = (&t, &sp2);
-            let at = { let c = ctl(); let s = c.borrow().tree().space_id_of(t); s };
-            expect(at == Some(sp2), "tab opened in the rule's space", format!("a link opened from another app ignored the site rule: tab is in {at:?}, rule says {sp2}; {}", got("route_diag")))
-        }),
-        step("link catching", "site icons: a real site's icon appears for its row", 100, || {
-            let c = ctl();
-            let _ = c.borrow_mut().new_tab(url::Url::parse("https://www.wikipedia.org/").unwrap(), "Wikipedia", SidebarSection::Tabs);
-            pass("opened wikipedia.org")
-        }),
+        step(
+            "site rules",
+            "a link opened from another app obeys the rule",
+            2500,
+            || {
+                let sp2 = id("space2").unwrap();
+                let c = ctl();
+                let (in_rule, elsewhere) = {
+                    let c = c.borrow();
+                    let tabs: Vec<_> = c
+                        .tree()
+                        .items
+                        .iter()
+                        .filter(|i| {
+                            i.deleted_at.is_none()
+                                && i.url().is_some_and(|u| u.query() == Some("t=Routed"))
+                        })
+                        .map(|i| i.id)
+                        .collect();
+                    let in_rule = tabs
+                        .iter()
+                        .filter(|t| c.tree().space_id_of(**t) == Some(sp2))
+                        .count();
+                    (in_rule, tabs.len() - in_rule)
+                };
+                expect(
+                    in_rule >= 1 && elsewhere == 0,
+                    format!("{in_rule} tab(s) in the rule's space, none elsewhere"),
+                    format!(
+                        "{in_rule} tab(s) in the rule's space and {elsewhere} in other spaces: a link opened from another app ignored or duplicated the site rule; {}",
+                        got("route_diag")
+                    ),
+                )
+            },
+        ),
+        step(
+            "link catching",
+            "site icons: a real site's icon appears for its row",
+            100,
+            || {
+                let c = ctl();
+                let _ = c.borrow_mut().new_tab(
+                    url::Url::parse("https://www.wikipedia.org/").unwrap(),
+                    "Wikipedia",
+                    SidebarSection::Tabs,
+                );
+                pass("opened wikipedia.org")
+            },
+        ),
         step("link catching", "site icon cached", 9000, || {
             let u = url::Url::parse("https://www.wikipedia.org/").unwrap();
             let img = b().favicons().image(&u);
             shot("site-icons");
-            expect(img.is_some(), "favicon stored for the site", "no favicon stored after loading wikipedia.org")
+            expect(
+                img.is_some(),
+                "favicon stored for the site",
+                "no favicon stored after loading wikipedia.org",
+            )
         }),
     ]
 }
@@ -700,12 +1452,17 @@ pub fn windows() -> Vec<Step> {
 pub fn library_bar() -> Vec<Step> {
     use onyx_core::library::LibraryTab::*;
     vec![
-        step("library", "close a tab so Archive has something", 100, || {
-            switch_to(id1());
-            let t = open("/p?t=ArchMe", "ArchMe");
-            set_id("arch", t);
-            pass("opened")
-        }),
+        step(
+            "library",
+            "close a tab so Archive has something",
+            100,
+            || {
+                switch_to(id1());
+                let t = open("/p?t=ArchMe", "ArchMe");
+                set_id("arch", t);
+                pass("opened")
+            },
+        ),
         step("library", "close it", 2500, || {
             let t = id("arch").unwrap();
             cmd(&format!("close:{t}"));
@@ -719,9 +1476,25 @@ pub fn library_bar() -> Vec<Step> {
             shot("library-spaces");
             let t = window_texts();
             let c = ctl();
-            let names: Vec<String> = c.borrow().tree().ordered_spaces().iter().map(|s| s.name.clone()).collect();
-            let missing: Vec<&String> = names.iter().filter(|n| !t.iter().any(|x| x.contains(n.as_str()))).collect();
-            expect(crate::features::library::is_open() && missing.is_empty(), format!("open; shows {names:?}"), format!("open={}; space names not shown: {missing:?}; texts {t:?}", crate::features::library::is_open()))
+            let names: Vec<String> = c
+                .borrow()
+                .tree()
+                .ordered_spaces()
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            let missing: Vec<&String> = names
+                .iter()
+                .filter(|n| !t.iter().any(|x| x.contains(n.as_str())))
+                .collect();
+            expect(
+                crate::features::library::is_open() && missing.is_empty(),
+                format!("open; shows {names:?}"),
+                format!(
+                    "open={}; space names not shown: {missing:?}; texts {t:?}",
+                    crate::features::library::is_open()
+                ),
+            )
         }),
         step("library", "History section", 100, || {
             crate::features::library::select(History);
@@ -730,7 +1503,11 @@ pub fn library_bar() -> Vec<Step> {
         step("library", "History shows visited pages", 2500, || {
             shot("library-history");
             let t = window_texts().join(" | ");
-            expect(t.contains("One") || t.contains("Zoom"), "visited page titles listed", format!("history text: {}", t.chars().take(300).collect::<String>()))
+            expect(
+                t.contains("One") || t.contains("Zoom"),
+                "visited page titles listed",
+                format!("history text: {}", t.chars().take(300).collect::<String>()),
+            )
         }),
         step("library", "Archive section", 100, || {
             crate::features::library::select(Archive);
@@ -739,24 +1516,47 @@ pub fn library_bar() -> Vec<Step> {
         step("library", "Archive lists the closed tab", 2500, || {
             shot("library-archive");
             let t = window_texts().join(" | ");
-            expect(t.contains("ArchMe"), "closed tab appears in the archive", format!("archive text: {}", t.chars().take(300).collect::<String>()))
+            expect(
+                t.contains("ArchMe"),
+                "closed tab appears in the archive",
+                format!("archive text: {}", t.chars().take(300).collect::<String>()),
+            )
         }),
         step("library", "Downloads section", 100, || {
             crate::features::library::select(Downloads);
             pass("selected")
         }),
-        step("library", "Downloads lists the file we downloaded", 2500, || {
-            shot("library-downloads");
-            let t = window_texts().join(" | ");
-            expect(t.contains("qa-download"), "download listed", format!("downloads text: {}", t.chars().take(300).collect::<String>()))
-        }),
+        step(
+            "library",
+            "Downloads lists the file we downloaded",
+            2500,
+            || {
+                shot("library-downloads");
+                let t = window_texts().join(" | ");
+                expect(
+                    t.contains("qa-download"),
+                    "download listed",
+                    format!(
+                        "downloads text: {}",
+                        t.chars().take(300).collect::<String>()
+                    ),
+                )
+            },
+        ),
         step("library", "Media section", 100, || {
             crate::features::library::select(Media);
             pass("selected")
         }),
         step("library", "Media section picture", 1200, || {
             shot("library-media");
-            pass(format!("texts: {}", window_texts().join(" | ").chars().take(200).collect::<String>()))
+            pass(format!(
+                "texts: {}",
+                window_texts()
+                    .join(" | ")
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            ))
         }),
         step("library", "Boosts section", 100, || {
             crate::features::library::select(Boosts);
@@ -764,7 +1564,14 @@ pub fn library_bar() -> Vec<Step> {
         }),
         step("library", "Boosts section picture", 1200, || {
             shot("library-boosts");
-            pass(format!("texts: {}", window_texts().join(" | ").chars().take(200).collect::<String>()))
+            pass(format!(
+                "texts: {}",
+                window_texts()
+                    .join(" | ")
+                    .chars()
+                    .take(200)
+                    .collect::<String>()
+            ))
         }),
         step("library", "Site rules section", 100, || {
             crate::features::library::select(SiteRules);
@@ -774,39 +1581,93 @@ pub fn library_bar() -> Vec<Step> {
             shot("library-site-rules");
             let t = window_texts().join(" | ");
             crate::features::library::close();
-            expect(t.contains("example.org"), "rule listed", format!("site rules text: {}", t.chars().take(300).collect::<String>()))
+            expect(
+                t.contains("example.org"),
+                "rule listed",
+                format!(
+                    "site rules text: {}",
+                    t.chars().take(300).collect::<String>()
+                ),
+            )
         }),
     ]
 }
 
 pub fn extras() -> Vec<Step> {
     vec![
-        step("settings", "every shown setting key is read by some code (list written to applied-keys.txt)", 0, || {
-            let keys: Vec<&str> = cx().settings.borrow().entries().iter().filter(|e| e.info.applied).map(|e| e.key).collect::<Vec<_>>().into_iter().collect();
-            let path = with(|r| r.dir.join("applied-keys.txt"));
-            let _ = std::fs::write(&path, keys.join("\n"));
-            pass(format!("{} keys listed", keys.len()))
-        }),
-        step("command bar", "bar opens with typed text and shows results", 100, || {
-            crate::features::command_bar::test_open_with("zebra");
-            pass("opened with 'zebra'")
-        }),
-        step("command bar", "history by page text appears in the bar", 1500, || {
-            shot("command-bar-text");
-            let panel = ui::windows().into_iter().find(|w| (w.frame().size.width - 620.0).abs() < 2.0);
-            let Some(p) = panel else { return fail("no bar panel") };
-            let t = p.contentView().map(|v| texts(&v)).unwrap_or_default();
-            expect(t.iter().any(|x| x.contains("zebracrossing") || x.contains("One") || x.contains("Two")), format!("bar rows: {t:?}"), format!("page-text match for 'zebra' not shown; bar texts {t:?}"))
-        }),
-        step("command bar", "open tab switching: typing a tab title lists it", 100, || {
-            crate::features::command_bar::test_open_with("SA");
-            pass("opened with 'SA'")
-        }),
+        step(
+            "settings",
+            "every shown setting key is read by some code (list written to applied-keys.txt)",
+            0,
+            || {
+                let keys: Vec<&str> = cx()
+                    .settings
+                    .borrow()
+                    .entries()
+                    .iter()
+                    .filter(|e| e.info.applied)
+                    .map(|e| e.key)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .collect();
+                let path = with(|r| r.dir.join("applied-keys.txt"));
+                let _ = std::fs::write(&path, keys.join("\n"));
+                pass(format!("{} keys listed", keys.len()))
+            },
+        ),
+        step(
+            "command bar",
+            "bar opens with typed text and shows results",
+            100,
+            || {
+                crate::features::command_bar::test_open_with("zebra");
+                pass("opened with 'zebra'")
+            },
+        ),
+        step(
+            "command bar",
+            "history by page text appears in the bar",
+            1500,
+            || {
+                shot("command-bar-text");
+                let panel = ui::windows()
+                    .into_iter()
+                    .find(|w| (w.frame().size.width - 620.0).abs() < 2.0);
+                let Some(p) = panel else {
+                    return fail("no bar panel");
+                };
+                let t = p.contentView().map(|v| texts(&v)).unwrap_or_default();
+                expect(
+                    t.iter().any(|x| {
+                        x.contains("zebracrossing") || x.contains("One") || x.contains("Two")
+                    }),
+                    format!("bar rows: {t:?}"),
+                    format!("page-text match for 'zebra' not shown; bar texts {t:?}"),
+                )
+            },
+        ),
+        step(
+            "command bar",
+            "open tab switching: typing a tab title lists it",
+            100,
+            || {
+                crate::features::command_bar::test_open_with("SA");
+                pass("opened with 'SA'")
+            },
+        ),
         step("command bar", "open tab row shown", 1200, || {
             shot("command-bar-tabs");
-            let panel = ui::windows().into_iter().find(|w| (w.frame().size.width - 620.0).abs() < 2.0);
-            let t = panel.and_then(|p| p.contentView().map(|v| texts(&v))).unwrap_or_default();
-            expect(t.iter().any(|x| x.contains("SA")), format!("bar rows: {t:?}"), format!("bar texts {t:?}"))
+            let panel = ui::windows()
+                .into_iter()
+                .find(|w| (w.frame().size.width - 620.0).abs() < 2.0);
+            let t = panel
+                .and_then(|p| p.contentView().map(|v| texts(&v)))
+                .unwrap_or_default();
+            expect(
+                t.iter().any(|x| x.contains("SA")),
+                format!("bar rows: {t:?}"),
+                format!("bar texts {t:?}"),
+            )
         }),
         step("command bar", "site search: yt then Tab hint", 100, || {
             crate::features::command_bar::test_open_with("yt");
@@ -814,12 +1675,25 @@ pub fn extras() -> Vec<Step> {
         }),
         step("command bar", "site search hint shown", 1000, || {
             shot("command-bar-yt");
-            let panel = ui::windows().into_iter().find(|w| (w.frame().size.width - 620.0).abs() < 2.0);
-            let t = panel.and_then(|p| p.contentView().map(|v| texts(&v))).unwrap_or_default();
-            if let Some(p) = ui::windows().into_iter().find(|w| (w.frame().size.width - 620.0).abs() < 2.0) {
+            let panel = ui::windows()
+                .into_iter()
+                .find(|w| (w.frame().size.width - 620.0).abs() < 2.0);
+            let t = panel
+                .and_then(|p| p.contentView().map(|v| texts(&v)))
+                .unwrap_or_default();
+            if let Some(p) = ui::windows()
+                .into_iter()
+                .find(|w| (w.frame().size.width - 620.0).abs() < 2.0)
+            {
                 p.orderOut(None);
             }
-            expect(t.iter().any(|x| x.to_lowercase().contains("youtube")), format!("bar texts {t:?}"), format!("typing yt shows the generic hint 'Search a site' and Google suggestions instead of naming YouTube: {t:?}"))
+            expect(
+                t.iter().any(|x| x.to_lowercase().contains("youtube")),
+                format!("bar texts {t:?}"),
+                format!(
+                    "typing yt shows the generic hint 'Search a site' and Google suggestions instead of naming YouTube: {t:?}"
+                ),
+            )
         }),
         step("command bar", "Ctrl+Tab card shows tabs", 100, || {
             let ok = crate::features::command_bar::test_card();
@@ -827,14 +1701,21 @@ pub fn extras() -> Vec<Step> {
         }),
         step("command bar", "Ctrl+Tab card picture", 1200, || {
             shot("ctrl-tab-card");
-            let wins: Vec<(String, f64)> = ui::windows().iter().map(|w| (w.title().to_string(), w.frame().size.width)).collect();
+            let wins: Vec<(String, f64)> = ui::windows()
+                .iter()
+                .map(|w| (w.title().to_string(), w.frame().size.width))
+                .collect();
             pass(format!("windows {wins:?}"))
         }),
-        step("shortcuts", "Option+2 switches to the second space (key event handler)", 100, || {
-            use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
-            switch_to(id1());
-            let c = cx();
-            let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        step(
+            "shortcuts",
+            "Option+2 switches to the second space (key event handler)",
+            100,
+            || {
+                use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
+                switch_to(id1());
+                let c = cx();
+                let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                 NSEventType::KeyDown,
                 objc2_foundation::NSPoint::ZERO,
                 NSEventModifierFlags::Option,
@@ -846,45 +1727,88 @@ pub fn extras() -> Vec<Step> {
                 false,
                 19,
             );
-            let Some(ev) = ev else { return fail("could not build the event") };
-            let handled = crate::features::FEATURES.iter().any(|f| f.on_event(&c, &ev));
-            let now = space();
-            expect(handled && now != id1(), format!("handled; now in space {now}"), format!("handled={handled}; still in the first space"))
-        }),
-        step("import", "import flow reads a fixture Chrome profile", 100, || {
-            let flow = crate::features::import_tour::import::flow(&cx());
-            let cards = flow.cards();
-            let ids: Vec<String> = cards.iter().map(|c| c.id.clone()).collect();
-            if !ids.iter().any(|i| i == "chrome") {
-                return fail(format!("fixture Chrome not detected; cards {ids:?}"));
-            }
-            let spaces0 = { let c = ctl(); let n = c.borrow().tree().ordered_spaces().len(); n };
-            set_id("import_spaces0", Uuid::from_u128(spaces0 as u128));
-            let sink: Rc<dyn Fn(onyx_onboarding::msg::Outbound)> = Rc::new(|_| {});
-            flow.start(vec![onyx_onboarding::sources::Source::Browser(onyx_importers::BrowserKind::Chrome)], sink);
-            pass(format!("started; cards {ids:?}"))
-        }),
-        step("import", "imported bookmarks became a folder; no secrets copied", 4000, || {
-            let c = ctl();
-            let found = c.borrow().tree().items.iter().filter(|i| i.is_folder() && i.deleted_at.is_none()).map(|i| i.display_title().to_string()).collect::<Vec<_>>();
-            let has = found.iter().any(|t| t.contains("Bookmarks") || t.contains("Reading") || t.contains("Chrome"));
-            // Passwords and cookies must never be copied anywhere under the data dir.
-            let dir = cx().data_dir.clone();
-            let mut leaked = false;
-            fn scan(p: &std::path::Path, leaked: &mut bool) {
-                if let Ok(rd) = std::fs::read_dir(p) {
-                    for e in rd.flatten() {
-                        let path = e.path();
-                        if path.is_dir() {
-                            scan(&path, leaked);
-                        } else if std::fs::read(&path).is_ok_and(|b| b.windows(6).any(|w| w == b"SECRET")) {
-                            *leaked = true;
+                let Some(ev) = ev else {
+                    return fail("could not build the event");
+                };
+                let handled = crate::features::FEATURES
+                    .iter()
+                    .any(|f| f.on_event(&c, &ev));
+                let now = space();
+                expect(
+                    handled && now != id1(),
+                    format!("handled; now in space {now}"),
+                    format!("handled={handled}; still in the first space"),
+                )
+            },
+        ),
+        step(
+            "import",
+            "import flow reads a fixture Chrome profile",
+            100,
+            || {
+                let flow = crate::features::import_tour::import::flow(&cx());
+                let cards = flow.cards();
+                let ids: Vec<String> = cards.iter().map(|c| c.id.clone()).collect();
+                if !ids.iter().any(|i| i == "chrome") {
+                    return fail(format!("fixture Chrome not detected; cards {ids:?}"));
+                }
+                let spaces0 = {
+                    let c = ctl();
+                    let n = c.borrow().tree().ordered_spaces().len();
+                    n
+                };
+                set_id("import_spaces0", Uuid::from_u128(spaces0 as u128));
+                let sink: Rc<dyn Fn(onyx_onboarding::msg::Outbound)> = Rc::new(|_| {});
+                flow.start(
+                    vec![onyx_onboarding::sources::Source::Browser(
+                        onyx_importers::BrowserKind::Chrome,
+                    )],
+                    sink,
+                );
+                pass(format!("started; cards {ids:?}"))
+            },
+        ),
+        step(
+            "import",
+            "imported bookmarks became a folder; no secrets copied",
+            4000,
+            || {
+                let c = ctl();
+                let found = c
+                    .borrow()
+                    .tree()
+                    .items
+                    .iter()
+                    .filter(|i| i.is_folder() && i.deleted_at.is_none())
+                    .map(|i| i.display_title().to_string())
+                    .collect::<Vec<_>>();
+                let has = found.iter().any(|t| {
+                    t.contains("Bookmarks") || t.contains("Reading") || t.contains("Chrome")
+                });
+                // Passwords and cookies must never be copied anywhere under the data dir.
+                let dir = cx().data_dir.clone();
+                let mut leaked = false;
+                fn scan(p: &std::path::Path, leaked: &mut bool) {
+                    if let Ok(rd) = std::fs::read_dir(p) {
+                        for e in rd.flatten() {
+                            let path = e.path();
+                            if path.is_dir() {
+                                scan(&path, leaked);
+                            } else if std::fs::read(&path)
+                                .is_ok_and(|b| b.windows(6).any(|w| w == b"SECRET"))
+                            {
+                                *leaked = true;
+                            }
                         }
                     }
                 }
-            }
-            scan(&dir, &mut leaked);
-            expect(has && !leaked, format!("folders {found:?}; no secret strings in the data dir"), format!("folders {found:?}; secret strings leaked={leaked}"))
-        }),
+                scan(&dir, &mut leaked);
+                expect(
+                    has && !leaked,
+                    format!("folders {found:?}; no secret strings in the data dir"),
+                    format!("folders {found:?}; secret strings leaked={leaked}"),
+                )
+            },
+        ),
     ]
 }

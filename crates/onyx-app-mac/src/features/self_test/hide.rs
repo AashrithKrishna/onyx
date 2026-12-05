@@ -30,7 +30,10 @@ pub struct Rect {
 /// Whether `window` overlaps any of `screens`.
 pub fn intersects_any(window: Rect, screens: &[Rect]) -> bool {
     screens.iter().any(|s| {
-        window.x < s.x + s.w && s.x < window.x + window.w && window.y < s.y + s.h && s.y < window.y + window.h
+        window.x < s.x + s.w
+            && s.x < window.x + window.w
+            && window.y < s.y + s.h
+            && s.y < window.y + window.h
     })
 }
 
@@ -58,9 +61,17 @@ fn orig<T>(slot: &AtomicUsize) -> T {
 }
 
 type SetAlpha = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, f64);
-type InitFn = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, usize, usize, bool) -> *mut AnyObject;
-type InitScreenFn =
-    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, usize, usize, bool, *mut AnyObject) -> *mut AnyObject;
+type InitFn =
+    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, usize, usize, bool) -> *mut AnyObject;
+type InitScreenFn = unsafe extern "C-unwind" fn(
+    *mut AnyObject,
+    Sel,
+    NSRect,
+    usize,
+    usize,
+    bool,
+    *mut AnyObject,
+) -> *mut AnyObject;
 type SetFrame = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, bool);
 type SetFrameAnim = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, bool, bool);
 type SetPoint = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSPoint);
@@ -70,7 +81,14 @@ unsafe extern "C-unwind" fn set_alpha(this: *mut AnyObject, cmd: Sel, _v: f64) {
     unsafe { orig::<SetAlpha>(&SET_ALPHA)(this, cmd, 0.0) }
 }
 
-unsafe extern "C-unwind" fn init(this: *mut AnyObject, cmd: Sel, r: NSRect, style: usize, backing: usize, defer: bool) -> *mut AnyObject {
+unsafe extern "C-unwind" fn init(
+    this: *mut AnyObject,
+    cmd: Sel,
+    r: NSRect,
+    style: usize,
+    backing: usize,
+    defer: bool,
+) -> *mut AnyObject {
     // SAFETY: the original designated initialiser, with a parked frame.
     let w = unsafe { orig::<InitFn>(&INIT)(this, cmd, parked(r), style, backing, defer) };
     if !w.is_null() {
@@ -90,7 +108,9 @@ unsafe extern "C-unwind" fn init_screen(
     screen: *mut AnyObject,
 ) -> *mut AnyObject {
     // SAFETY: the original initialiser, with a parked frame.
-    let w = unsafe { orig::<InitScreenFn>(&INIT_SCREEN)(this, cmd, parked(r), style, backing, defer, screen) };
+    let w = unsafe {
+        orig::<InitScreenFn>(&INIT_SCREEN)(this, cmd, parked(r), style, backing, defer, screen)
+    };
     if !w.is_null() {
         // SAFETY: as in `init`.
         let () = unsafe { msg_send![w, setAlphaValue: 0.0f64] };
@@ -103,7 +123,13 @@ unsafe extern "C-unwind" fn set_frame(this: *mut AnyObject, cmd: Sel, r: NSRect,
     unsafe { orig::<SetFrame>(&SET_FRAME)(this, cmd, parked(r), display) }
 }
 
-unsafe extern "C-unwind" fn set_frame_anim(this: *mut AnyObject, cmd: Sel, r: NSRect, display: bool, _animate: bool) {
+unsafe extern "C-unwind" fn set_frame_anim(
+    this: *mut AnyObject,
+    cmd: Sel,
+    r: NSRect,
+    display: bool,
+    _animate: bool,
+) {
     // SAFETY: the original setter, with a parked frame and no animation.
     unsafe { orig::<SetFrameAnim>(&SET_FRAME_ANIM)(this, cmd, parked(r), display, false) }
 }
@@ -133,7 +159,11 @@ type OrderOne = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject)
 type OrderNone = unsafe extern "C-unwind" fn(*mut AnyObject, Sel);
 type OrderWindow = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, isize, isize);
 
-unsafe extern "C-unwind" fn order_front_key(this: *mut AnyObject, cmd: Sel, sender: *mut AnyObject) {
+unsafe extern "C-unwind" fn order_front_key(
+    this: *mut AnyObject,
+    cmd: Sel,
+    sender: *mut AnyObject,
+) {
     // SAFETY: the original, then parked again.
     unsafe {
         orig::<OrderOne>(&ORDER_FRONT_KEY)(this, cmd, sender);
@@ -157,7 +187,12 @@ unsafe extern "C-unwind" fn order_regardless(this: *mut AnyObject, cmd: Sel) {
     }
 }
 
-unsafe extern "C-unwind" fn order_window(this: *mut AnyObject, cmd: Sel, mode: isize, other: isize) {
+unsafe extern "C-unwind" fn order_window(
+    this: *mut AnyObject,
+    cmd: Sel,
+    mode: isize,
+    other: isize,
+) {
     // SAFETY: the original, then parked again.
     unsafe {
         orig::<OrderWindow>(&ORDER_WINDOW)(this, cmd, mode, other);
@@ -165,7 +200,12 @@ unsafe extern "C-unwind" fn order_window(this: *mut AnyObject, cmd: Sel, mode: i
     }
 }
 
-unsafe extern "C-unwind" fn constrain(_this: *mut AnyObject, _cmd: Sel, r: NSRect, _screen: *mut AnyObject) -> NSRect {
+unsafe extern "C-unwind" fn constrain(
+    _this: *mut AnyObject,
+    _cmd: Sel,
+    r: NSRect,
+    _screen: *mut AnyObject,
+) -> NSRect {
     r
 }
 
@@ -173,13 +213,19 @@ unsafe extern "C-unwind" fn center(_this: *mut AnyObject, _cmd: Sel) {}
 
 /// Replaces `sel` on NSWindow with `new`, remembering the original in `slot` when given.
 fn swap(sel: Sel, new: Imp, slot: Option<&AtomicUsize>) {
-    let Some(class) = AnyClass::get(c"NSWindow") else { return };
-    let Some(method) = class.instance_method(sel) else { return };
+    let Some(class) = AnyClass::get(c"NSWindow") else {
+        return;
+    };
+    let Some(method) = class.instance_method(sel) else {
+        return;
+    };
     // SAFETY: `new` has the same argument and return types as the method it replaces.
     let old = unsafe { method.set_implementation(new) };
     if let Some(slot) = slot {
-        // SAFETY: an `Imp` is a function pointer; stored as an integer.
-        slot.store(unsafe { std::mem::transmute::<Imp, usize>(old) }, Ordering::SeqCst);
+        slot.store(
+            old as usize,
+            Ordering::SeqCst,
+        );
     }
 }
 
@@ -191,23 +237,68 @@ pub fn install() {
             unsafe { std::mem::transmute::<$t, Imp>($f) }
         };
     }
-    swap(sel!(setAlphaValue:), imp!(set_alpha as SetAlpha, SetAlpha), Some(&SET_ALPHA));
-    swap(sel!(initWithContentRect:styleMask:backing:defer:), imp!(init as InitFn, InitFn), Some(&INIT));
+    swap(
+        sel!(setAlphaValue:),
+        imp!(set_alpha as SetAlpha, SetAlpha),
+        Some(&SET_ALPHA),
+    );
+    swap(
+        sel!(initWithContentRect:styleMask:backing:defer:),
+        imp!(init as InitFn, InitFn),
+        Some(&INIT),
+    );
     swap(
         sel!(initWithContentRect:styleMask:backing:defer:screen:),
         imp!(init_screen as InitScreenFn, InitScreenFn),
         Some(&INIT_SCREEN),
     );
-    swap(sel!(setFrame:display:), imp!(set_frame as SetFrame, SetFrame), Some(&SET_FRAME));
-    swap(sel!(setFrame:display:animate:), imp!(set_frame_anim as SetFrameAnim, SetFrameAnim), Some(&SET_FRAME_ANIM));
-    swap(sel!(setFrameOrigin:), imp!(set_origin as SetPoint, SetPoint), Some(&SET_ORIGIN));
-    swap(sel!(setFrameTopLeftPoint:), imp!(set_top_left as SetPoint, SetPoint), Some(&SET_TOP_LEFT));
-    type Constrain = unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
-    swap(sel!(constrainFrameRect:toScreen:), imp!(constrain as Constrain, Constrain), None);
-    swap(sel!(makeKeyAndOrderFront:), imp!(order_front_key as OrderOne, OrderOne), Some(&ORDER_FRONT_KEY));
-    swap(sel!(orderFront:), imp!(order_front as OrderOne, OrderOne), Some(&ORDER_FRONT));
-    swap(sel!(orderFrontRegardless), imp!(order_regardless as OrderNone, OrderNone), Some(&ORDER_REGARDLESS));
-    swap(sel!(orderWindow:relativeTo:), imp!(order_window as OrderWindow, OrderWindow), Some(&ORDER_WINDOW));
+    swap(
+        sel!(setFrame:display:),
+        imp!(set_frame as SetFrame, SetFrame),
+        Some(&SET_FRAME),
+    );
+    swap(
+        sel!(setFrame:display:animate:),
+        imp!(set_frame_anim as SetFrameAnim, SetFrameAnim),
+        Some(&SET_FRAME_ANIM),
+    );
+    swap(
+        sel!(setFrameOrigin:),
+        imp!(set_origin as SetPoint, SetPoint),
+        Some(&SET_ORIGIN),
+    );
+    swap(
+        sel!(setFrameTopLeftPoint:),
+        imp!(set_top_left as SetPoint, SetPoint),
+        Some(&SET_TOP_LEFT),
+    );
+    type Constrain =
+        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, NSRect, *mut AnyObject) -> NSRect;
+    swap(
+        sel!(constrainFrameRect:toScreen:),
+        imp!(constrain as Constrain, Constrain),
+        None,
+    );
+    swap(
+        sel!(makeKeyAndOrderFront:),
+        imp!(order_front_key as OrderOne, OrderOne),
+        Some(&ORDER_FRONT_KEY),
+    );
+    swap(
+        sel!(orderFront:),
+        imp!(order_front as OrderOne, OrderOne),
+        Some(&ORDER_FRONT),
+    );
+    swap(
+        sel!(orderFrontRegardless),
+        imp!(order_regardless as OrderNone, OrderNone),
+        Some(&ORDER_REGARDLESS),
+    );
+    swap(
+        sel!(orderWindow:relativeTo:),
+        imp!(order_window as OrderWindow, OrderWindow),
+        Some(&ORDER_WINDOW),
+    );
     type Center = unsafe extern "C-unwind" fn(*mut AnyObject, Sel);
     swap(sel!(center), imp!(center as Center, Center), None);
     guard();
@@ -223,17 +314,29 @@ fn guard() {
 }
 
 fn check() {
-    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return;
+    };
     let screens: Vec<Rect> = NSScreen::screens(mtm)
         .iter()
         .map(|s| {
             let f = s.frame();
-            Rect { x: f.origin.x, y: f.origin.y, w: f.size.width, h: f.size.height }
+            Rect {
+                x: f.origin.x,
+                y: f.origin.y,
+                w: f.size.width,
+                h: f.size.height,
+            }
         })
         .collect();
     for w in NSApplication::sharedApplication(mtm).windows().iter() {
         let f = w.frame();
-        let r = Rect { x: f.origin.x, y: f.origin.y, w: f.size.width, h: f.size.height };
+        let r = Rect {
+            x: f.origin.x,
+            y: f.origin.y,
+            w: f.size.width,
+            h: f.size.height,
+        };
         if intersects_any(r, &screens) {
             eprintln!(
                 "self-test: window {:?} ({}) intersects a screen at {:?}; aborting",
@@ -253,27 +356,85 @@ fn _size(_: NSSize) {}
 mod tests {
     use super::*;
 
-    const SCREEN: Rect = Rect { x: 0.0, y: 0.0, w: 1470.0, h: 956.0 };
+    const SCREEN: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 1470.0,
+        h: 956.0,
+    };
 
     #[test]
     fn a_window_on_a_screen_intersects_it() {
-        assert!(intersects_any(Rect { x: 95.0, y: 48.0, w: 1280.0, h: 800.0 }, &[SCREEN]));
+        assert!(intersects_any(
+            Rect {
+                x: 95.0,
+                y: 48.0,
+                w: 1280.0,
+                h: 800.0
+            },
+            &[SCREEN]
+        ));
         // A sliver across the edge counts too.
-        assert!(intersects_any(Rect { x: -1279.0, y: 10.0, w: 1280.0, h: 10.0 }, &[SCREEN]));
+        assert!(intersects_any(
+            Rect {
+                x: -1279.0,
+                y: 10.0,
+                w: 1280.0,
+                h: 10.0
+            },
+            &[SCREEN]
+        ));
     }
 
     #[test]
     fn a_parked_window_intersects_nothing() {
-        let parked = Rect { x: OFF, y: OFF, w: 1280.0, h: 800.0 };
-        assert!(!intersects_any(parked, &[SCREEN, Rect { x: 1470.0, y: 0.0, w: 1920.0, h: 1080.0 }]));
+        let parked = Rect {
+            x: OFF,
+            y: OFF,
+            w: 1280.0,
+            h: 800.0,
+        };
+        assert!(!intersects_any(
+            parked,
+            &[
+                SCREEN,
+                Rect {
+                    x: 1470.0,
+                    y: 0.0,
+                    w: 1920.0,
+                    h: 1080.0
+                }
+            ]
+        ));
         // Touching an edge is not overlapping.
-        assert!(!intersects_any(Rect { x: -100.0, y: 0.0, w: 100.0, h: 100.0 }, &[SCREEN]));
+        assert!(!intersects_any(
+            Rect {
+                x: -100.0,
+                y: 0.0,
+                w: 100.0,
+                h: 100.0
+            },
+            &[SCREEN]
+        ));
     }
 
     #[test]
     fn the_parking_spot_is_outside_any_realistic_arrangement() {
         // Even an 8K screen 20000 points to the left of the origin is clear of it.
-        let far_left = Rect { x: -20000.0, y: -20000.0, w: 7680.0, h: 4320.0 };
-        assert!(!intersects_any(Rect { x: OFF, y: OFF, w: 1280.0, h: 800.0 }, &[far_left]));
+        let far_left = Rect {
+            x: -20000.0,
+            y: -20000.0,
+            w: 7680.0,
+            h: 4320.0,
+        };
+        assert!(!intersects_any(
+            Rect {
+                x: OFF,
+                y: OFF,
+                w: 1280.0,
+                h: 800.0
+            },
+            &[far_left]
+        ));
     }
 }

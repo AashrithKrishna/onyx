@@ -10,7 +10,10 @@ pub fn controls(root: &NSView) -> Vec<(String, Retained<NSControl>)> {
     let mut out = Vec::new();
     fn walk(v: &NSView, out: &mut Vec<(String, Retained<NSControl>)>) {
         if let Some(c) = v.downcast_ref::<NSControl>() {
-            let label = c.accessibilityLabel().map(|l| l.to_string()).unwrap_or_default();
+            let label = c
+                .accessibilityLabel()
+                .map(|l| l.to_string())
+                .unwrap_or_default();
             out.push((label, c.retain()));
         }
         for sub in v.subviews().iter() {
@@ -24,7 +27,10 @@ pub fn controls(root: &NSView) -> Vec<(String, Retained<NSControl>)> {
 /// The first control whose label contains `needle` (case-insensitive).
 pub fn find(root: &NSView, needle: &str) -> Option<Retained<NSControl>> {
     let n = needle.to_lowercase();
-    controls(root).into_iter().find(|(l, _)| l.to_lowercase().contains(&n)).map(|(_, c)| c)
+    controls(root)
+        .into_iter()
+        .find(|(l, _)| l.to_lowercase().contains(&n))
+        .map(|(_, c)| c)
 }
 
 /// Presses the control (`performClick:`).
@@ -35,13 +41,20 @@ pub fn press(c: &NSControl) {
 
 /// Onyx's visible windows (every window of this process).
 pub fn windows() -> Vec<Retained<NSWindow>> {
-    let Some(mtm) = objc2::MainThreadMarker::new() else { return vec![] };
-    NSApplication::sharedApplication(mtm).windows().iter().collect()
+    let Some(mtm) = objc2::MainThreadMarker::new() else {
+        return vec![];
+    };
+    NSApplication::sharedApplication(mtm)
+        .windows()
+        .iter()
+        .collect()
 }
 
 /// The window titled `title`.
 pub fn window_titled(title: &str) -> Option<Retained<NSWindow>> {
-    windows().into_iter().find(|w| w.title().to_string() == title)
+    windows()
+        .into_iter()
+        .find(|w| w.title().to_string() == title)
 }
 
 /// Mutes every web view in every window (the welcome tour's page included).

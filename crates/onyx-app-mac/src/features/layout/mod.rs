@@ -23,7 +23,9 @@ fn apply(cx: &AppContext, changed: bool) {
         let s = cx.settings.borrow();
         (s.is_set(KEY), s.value_json(KEY).and_then(|v| v.as_f64()))
     };
-    let Some(width) = width_from(value).filter(|_| set || changed) else { return };
+    let Some(width) = width_from(value).filter(|_| set || changed) else {
+        return;
+    };
     if let Some(b) = for_context(cx) {
         b.split.splitView().setPosition_ofDividerAtIndex(width, 0);
     }

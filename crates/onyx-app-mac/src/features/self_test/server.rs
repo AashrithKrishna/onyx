@@ -35,13 +35,23 @@ fn handle(mut s: TcpStream, log: &Hits) {
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
     let cookie = head
         .lines()
-        .find_map(|l| l.strip_prefix("Cookie: ").or_else(|| l.strip_prefix("cookie: ")))
+        .find_map(|l| {
+            l.strip_prefix("Cookie: ")
+                .or_else(|| l.strip_prefix("cookie: "))
+        })
         .map(|c| c.trim().to_string());
-    log.lock().unwrap().push(Hit { path: path.clone(), cookie, at: Some(std::time::Instant::now()) });
+    log.lock().unwrap().push(Hit {
+        path: path.clone(),
+        cookie,
+        at: Some(std::time::Instant::now()),
+    });
     let (route, query) = path.split_once('?').unwrap_or((&path, ""));
     if route == "/tone.wav" {
         let wav = tone();
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n", wav.len());
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n",
+            wav.len()
+        );
         let _ = s.write_all(head.as_bytes());
         let _ = s.write_all(&wav);
         return;
@@ -76,7 +86,12 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
             (
                 html,
                 String::new(),
-                page(t, &format!("<p>needle-{t} zebracrossing{t}</p><script>fetch('/b?loaded='+document.title+'&cookie='+encodeURIComponent(document.cookie))</script>")),
+                page(
+                    t,
+                    &format!(
+                        "<p>needle-{t} zebracrossing{t}</p><script>fetch('/b?loaded='+document.title+'&cookie='+encodeURIComponent(document.cookie))</script>"
+                    ),
+                ),
             )
         }
         "/ads" => (
@@ -98,7 +113,10 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
         "/media" => (
             html,
             String::new(),
-            page("Media", "<audio id=a src=/tone.wav loop></audio><script>const a=document.getElementById('a');a.play().catch(e=>fetch('/b?playerr='+e.name));</script>"),
+            page(
+                "Media",
+                "<audio id=a src=/tone.wav loop></audio><script>const a=document.getElementById('a');a.play().catch(e=>fetch('/b?playerr='+e.name));</script>",
+            ),
         ),
         "/zoom" => (
             html,

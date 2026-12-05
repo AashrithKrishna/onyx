@@ -133,12 +133,33 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
 
     // Window and Help, last, as in every Mac app (macOS fills the window list and the Help search).
     let window = submenu(mtm, &bar, "Window");
-    add(mtm, &window, "Minimize", Some(sel!(performMiniaturize:)), "m", None);
+    add(
+        mtm,
+        &window,
+        "Minimize",
+        Some(sel!(performMiniaturize:)),
+        "m",
+        None,
+    );
     add(mtm, &window, "Zoom", Some(sel!(performZoom:)), "", None);
     window.addItem(&NSMenuItem::separatorItem(mtm));
-    add(mtm, &window, "Bring all to front", Some(sel!(arrangeInFront:)), "", None);
+    add(
+        mtm,
+        &window,
+        "Bring all to front",
+        Some(sel!(arrangeInFront:)),
+        "",
+        None,
+    );
     let help = submenu(mtm, &bar, "Help");
-    let tour = add(mtm, &help, "Replay the welcome tour", Some(sel!(featureAction:)), "", Some(actions));
+    let tour = add(
+        mtm,
+        &help,
+        "Replay the welcome tour",
+        Some(sel!(featureAction:)),
+        "",
+        Some(actions),
+    );
     let action = NSString::from_str("show-tour");
     // SAFETY: `featureAction:` reads the represented object back as an NSString.
     unsafe { tour.setRepresentedObject(Some(&action as &AnyObject)) };

@@ -61,7 +61,10 @@ pub fn run(args: &[String], bundle: impl FnOnce() -> Result<PathBuf>) -> Result<
         bail!("self-test timed out after {timeout}s (the app was stopped); no report");
     };
     if !report.exists() {
-        bail!("Onyx exited ({status}) without writing {}", report.display());
+        bail!(
+            "Onyx exited ({status}) without writing {}",
+            report.display()
+        );
     }
     let records: Vec<Record> = serde_json::from_slice(&std::fs::read(&report)?)?;
     summarise(&records, &out);
@@ -86,5 +89,11 @@ fn summarise(records: &[Record], out: &Path) {
         }
     }
     let n = |k: &str| records.iter().filter(|r| r.result == k).count();
-    println!("\n{} pass, {} fail, {} skip; report and pictures in {}", n("pass"), n("fail"), n("skip"), out.display());
+    println!(
+        "\n{} pass, {} fail, {} skip; report and pictures in {}",
+        n("pass"),
+        n("fail"),
+        n("skip"),
+        out.display()
+    );
 }
