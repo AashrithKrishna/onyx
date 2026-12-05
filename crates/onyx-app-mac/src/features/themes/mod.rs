@@ -7,9 +7,13 @@
 //! theme editor from the View menu and each space's context menu. A `.theme` file dropped on the
 //! sidebar applies to the current space.
 
+pub(crate) mod advanced;
 pub(crate) mod background;
+pub(crate) mod dev;
 pub(crate) mod editor;
 pub(crate) mod model;
+pub(crate) mod preview;
+pub(crate) mod schedule;
 pub(crate) mod store;
 mod views;
 
@@ -223,6 +227,13 @@ fn debug_hooks(cx: &AppContext) {
             }
         });
     }
+}
+
+/// The space an editor (the popover or the full window) is editing, if one is open.
+pub(crate) fn editing_space() -> Option<Uuid> {
+    editor::current()
+        .map(|e| e.space)
+        .or_else(|| advanced::current().map(|a| a.space))
 }
 
 pub(crate) fn env(cx: &AppContext) -> Env {

@@ -67,7 +67,7 @@ pub fn font_menu(installed: &[String], bundled: &[&str], include_inherit: bool) 
 }
 
 /// Bundled families whose files are in the app (a missing download is not offered).
-fn bundled_available() -> Vec<&'static str> {
+pub(crate) fn bundled_available() -> Vec<&'static str> {
     let dir = load::fonts_dir();
     BUNDLED
         .iter()

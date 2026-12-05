@@ -141,6 +141,11 @@ pub(crate) fn tone(t: Tone, dark: bool) -> (Rgb, f64) {
     )
 }
 
+/// A tone under an explicit `look` (the editor's preview draws with its own, not the window's).
+pub(crate) fn tone_with(l: &Look, t: Tone, dark: bool) -> (Rgb, f64) {
+    tone_for(t, dark, false, l)
+}
+
 /// With Increase Contrast every text tone is full ink, so it can reach 7:1. An override
 /// replaces the ink (and the quieter text tones) but never the Increase Contrast rule.
 fn tone_for(tone: Tone, dark: bool, high: bool, l: &Look) -> (Rgb, f64) {

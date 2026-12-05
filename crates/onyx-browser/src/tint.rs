@@ -78,7 +78,7 @@ fn opaque(stop: Option<&Stop>, under: onyx_core::theme::Rgb) -> Rgb {
     Rgb(ch(r, under.0), ch(g, under.1), ch(b, under.2))
 }
 
-fn tint_for_theme(theme: &SpaceTheme) -> Tint {
+pub fn tint_for_theme(theme: &SpaceTheme) -> Tint {
     // A sidebar tint the user picked is the bar's tint too, with whichever text reads better.
     if let Some(c) = theme.overrides.sidebar_tint {
         let [r, g, b] = c.to_u8();
