@@ -154,7 +154,45 @@ pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &F
             .constraintEqualToAnchor_constant(&parts.favorites.widthAnchor(), -8.0)
             .setActive(true);
     }
-    parts.favorites.setHidden(favorites.is_empty() && more == 0);
+    if favorites.is_empty() && more == 0 && !private {
+        // Nook's empty state: a hint that doubles as the place to drop the first favourite.
+        let star = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            ns_string!("star"),
+            None,
+        )
+        .expect("SF Symbol exists");
+        let icon = objc2_app_kit::NSImageView::imageViewWithImage(&star, mtm);
+        icon.setContentTintColor(Some(&color(Tone::Ink3)));
+        let hint = NSTextField::labelWithString(ns_string!("Drag a tab here to add a favourite"), mtm);
+        hint.setFont(Some(parts.small_font));
+        hint.setTextColor(Some(&color(Tone::Ink3)));
+        hint.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        hint.setContentCompressionResistancePriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        let row = NSStackView::new(mtm);
+        row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        row.setSpacing(8.0);
+        row.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 0.0, left: 12.0, bottom: 0.0, right: 12.0 });
+        row.addArrangedSubview(&icon);
+        row.addArrangedSubview(&hint);
+        let hollow = rounded_box(mtm, &color(Tone::Glass), 11.0, NSSize::ZERO);
+        hollow.setContentView(Some(&row));
+        hollow.heightAnchor().constraintEqualToConstant(TILE_HEIGHT - 8.0).setActive(true);
+        hollow.setAccessibilityElement(true);
+        hollow.setAccessibilityLabel(Some(ns_string!("Favourites: drag a tab here to add one")));
+        let drop = DropView::new(mtm, "fav-add:", "");
+        drop.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(DRAG_TYPE), url_type()]));
+        pin(&hollow, &drop);
+        parts.favorites.addArrangedSubview(&drop);
+        drop.widthAnchor()
+            .constraintEqualToAnchor_constant(&parts.favorites.widthAnchor(), -8.0)
+            .setActive(true);
+        parts.favorites.setHidden(false);
+    } else {
+        parts.favorites.setHidden(favorites.is_empty() && more == 0);
+    }
 
     // Header: icon tile, space name, profile name.
     clear(parts.header);
