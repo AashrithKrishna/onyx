@@ -38,6 +38,9 @@ pub(crate) struct Spare {
     page: Rc<WebKitPage>,
 }
 
+/// The most spares kept at once: one empty web content process each.
+const MAX_SPARES: usize = 4;
+
 /// Snapshot width in pixels (spec §3: about 700 px).
 pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
 
@@ -101,7 +104,12 @@ impl Browser {
                 self.back.setEnabled(false);
                 self.forward.setEnabled(false);
                 self.cover_with_snapshot(id);
-                if defer {
+                if !defer && crate::features::pager::is_moving() && !self.has_spare_for(id) {
+                    // A swipe's switch with no spare web view: the snapshot (or the strip's
+                    // stand-in) stays up and the page is made when the swipe has landed and all
+                    // is still, never inside the landing frame.
+                    self.create_when_quiet(id, url, 80);
+                } else if defer {
                     let me = self.id;
                     DispatchQueue::main().exec_async(move || {
                         if let Some(b) = crate::features::window::find(me) {
@@ -114,6 +122,31 @@ impl Browser {
             }
         }
         self.run_sleeper();
+    }
+
+    /// Whether a spare is waiting for tab `id`'s profile.
+    fn has_spare_for(&self, id: Uuid) -> bool {
+        let store = crate::features::spaces::store_for(self, id);
+        self.spares
+            .borrow()
+            .iter()
+            .any(|s| std::ptr::eq(&*s.store, &*store))
+    }
+
+    /// [`Browser::create_page`] once the pager is quiet (looks again every 60 ms, `tries` times).
+    fn create_when_quiet(&self, id: Uuid, url: Url, tries: u32) {
+        let me = self.id;
+        crate::later(60, move || {
+            let Some(b) = crate::features::window::find(me) else {
+                return;
+            };
+            if !crate::features::pager::is_quiet_for(std::time::Duration::from_millis(100))
+                && tries > 0
+            {
+                return b.create_when_quiet(id, url, tries - 1);
+            }
+            b.create_page(id, url);
+        });
     }
 
     /// Makes the tab's web view, restoring its saved history, else loading its URL.
@@ -243,39 +276,63 @@ impl Browser {
                 return;
             };
             // Never while the fingers are down or the strip moves: try again soon.
-            // A web view is made on the main thread (tens of milliseconds): only after the
-            // pager has been still for 1.5 s, which also keeps it 300 ms clear of any event.
-            if !crate::features::pager::is_quiet_for(std::time::Duration::from_millis(1500)) {
-                return b.schedule_spares(250);
+            // A web view is made on the main thread (tens of milliseconds): only once the
+            // pager has been still for 300 ms (the settle is over and a frame has passed), so
+            // never within 300 ms of a scroll event. Spares are refilled as soon as that is so.
+            if !crate::features::pager::is_quiet_for(std::time::Duration::from_millis(300)) {
+                return b.schedule_spares(100);
             }
             b.ensure_spares();
         });
     }
 
-    /// The data stores of the previous and next space's selected tabs that have no page yet.
+    /// The data stores that want a spare, nearest first: the previous and next space's whose
+    /// selected tab has no page yet (the next swipe's first visit), then one for every profile
+    /// used by the spaces within two places (a reserve, for a quick second swipe, a new tab or a
+    /// new space), at most [`MAX_SPARES`] in all.
     fn spare_stores(&self) -> Vec<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>> {
-        let tabs: Vec<Uuid> = {
+        // (space, its selected tab, whether that is a neighbour one place away), nearest first.
+        let spaces: Vec<(Uuid, Option<Uuid>, bool)> = {
             let c = self.controller.borrow();
             let order: Vec<Uuid> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
             let Some(at) = order.iter().position(|&s| s == c.current_space()) else {
                 return Vec::new();
             };
             let selected = &c.device().windows[0].selected_item_by_space;
-            [at.checked_sub(1), Some(at + 1)]
-                .into_iter()
-                .flatten()
-                .filter_map(|i| order.get(i))
-                .filter_map(|s| selected.get(s).copied())
+            let mut near: Vec<(usize, usize)> = (at.saturating_sub(2)
+                ..=(at + 2).min(order.len() - 1))
+                .map(|i| (i, i.abs_diff(at)))
+                .collect();
+            near.sort_by_key(|&(_, d)| d);
+            near.into_iter()
+                .map(|(i, d)| (order[i], selected.get(&order[i]).copied(), d == 1))
                 .collect()
         };
         let mut stores: Vec<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>> = Vec::new();
-        for tab in tabs {
-            if self.pages.borrow().get(tab).is_some() {
-                continue;
-            }
-            let store = crate::features::spaces::store_for(self, tab);
-            if !stores.iter().any(|s| std::ptr::eq(&**s, &*store)) {
+        let mut push = |store: objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>| {
+            if stores.len() < MAX_SPARES && !stores.iter().any(|s| std::ptr::eq(&**s, &*store)) {
                 stores.push(store);
+            }
+        };
+        // First the ones the next swipe needs.
+        for (_, tab, neighbour) in &spaces {
+            if let Some(tab) = tab.filter(|_| *neighbour)
+                && self.pages.borrow().get(tab).is_none()
+            {
+                push(crate::features::spaces::store_for(self, tab));
+            }
+        }
+        // Then a reserve for each profile in range (the tab, or the space's first tab, names it).
+        for (space, tab, _) in &spaces {
+            let named = tab.or_else(|| {
+                let c = self.controller.borrow();
+                c.tree()
+                    .children(&onyx_core::model::Parent::Tabs { space_id: *space })
+                    .first()
+                    .map(|i| i.id)
+            });
+            if let Some(tab) = named {
+                push(crate::features::spaces::store_for(self, tab));
             }
         }
         stores
@@ -320,9 +377,6 @@ impl Browser {
         }));
         for f in FEATURES {
             f.page_created(&self.cx, id, &page);
-        }
-        if !adopted {
-            crate::features::pager::mark_unspared();
         }
         crate::features::pager::note_piece(
             if adopted {

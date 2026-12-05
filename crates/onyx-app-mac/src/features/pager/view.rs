@@ -320,6 +320,10 @@ impl SpacePager {
             });
         }
         self.center.set(self.gesture.borrow().selected());
+        // Spares used by the switch are made again once things are still (300 ms).
+        if let Some(b) = crate::features::window::normal() {
+            b.schedule_spares(0);
+        }
         // The ring has new neighbours: their stand-ins now, not after the idle wait. The
         // page just left writes its snapshot a moment later: pictures are refreshed after it.
         self.ensure_stand_ins();
