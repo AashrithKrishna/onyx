@@ -256,13 +256,13 @@ fn base_mix_at(u: f64, v: f64) -> f64 {
     ((t - BASE_GRADIENT_START) / (BASE_GRADIENT_END - BASE_GRADIENT_START)).clamp(0.0, 1.0)
 }
 
+/// How strong a texture is at the knob's maximum. Nook's `themeGrainOpacity`: the speck tiles
+/// are full black and white, so anything much above 0.4 reads as noise over the sidebar text
+/// (Zen's own grain image is far fainter than ours, so its 0.7 does not carry over).
 fn texture_alpha(t: Texture) -> f64 {
-    // zen-browser-ui.css lines 39-74.
     match t {
         Texture::None => 0.0,
-        Texture::Grain => 0.7,
-        Texture::Sand => 0.3,
-        Texture::Denim | Texture::Tweed => 0.85,
+        _ => 0.4,
     }
 }
 
