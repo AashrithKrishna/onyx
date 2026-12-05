@@ -12,7 +12,7 @@ use objc2::AnyThread;
 use objc2_app_kit::{
     NSBitmapImageRep, NSColor, NSCompositingOperation, NSDeviceRGBColorSpace,
     NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage,
-    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringDrawing, NSTextAlignment, NSWorkspace,
+    NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSRectFillUsingOperation, NSStringDrawing, NSTextAlignment, NSWorkspace,
 };
 use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 use onyx_core::model::{Item, ItemKind, Parent};
@@ -148,6 +148,22 @@ fn draw_into(size: NSSize, draw: impl FnOnce()) -> Option<Retained<NSImage>> {
     Some(image)
 }
 
+/// `icon` for drawing in `ink`: a template image (a symbol, which AppKit draws black unless
+/// told otherwise) is filled with the colour; any other image is as it is.
+fn tinted(icon: &NSImage, ink: &NSColor, side: f64) -> Option<Retained<NSImage>> {
+    if !icon.isTemplate() {
+        return None;
+    }
+    let size = NSSize::new(side, side);
+    draw_into(size, || {
+        let rect = NSRect::new(NSPoint::ZERO, size);
+        icon.drawInRect_fromRect_operation_fraction(rect, NSRect::ZERO, NSCompositingOperation::SourceOver, 1.0);
+        ink.set();
+        // Keep the colour only where the symbol drew.
+        NSRectFillUsingOperation(rect, NSCompositingOperation::SourceIn);
+    })
+}
+
 /// Draws `text` in `rect` (centred or not).
 fn text_in(text: &str, rect: NSRect, font: &NSFont, ink: &NSColor, centre: bool) {
     let style = NSMutableParagraphStyle::new();
@@ -189,7 +205,8 @@ pub(super) fn render_page(spec: PageSpec) -> Option<Retained<NSImage>> {
         }
         let (mid_x, mid_y) = (size.width / 2.0, size.height / 2.0);
         if let Some(icon) = &icon.0 {
-            icon.drawInRect_fromRect_operation_fraction(
+            let shown = tinted(icon, &ink, 40.0);
+            shown.as_deref().unwrap_or(icon).drawInRect_fromRect_operation_fraction(
                 NSRect::new(NSPoint::new(mid_x - 20.0, mid_y + 6.0), NSSize::new(40.0, 40.0)),
                 NSRect::ZERO,
                 NSCompositingOperation::SourceOver,
@@ -303,4 +320,52 @@ pub(super) fn sidebar_key(cx: &AppContext, space: Uuid, size: NSSize) -> Option<
         }
     }
     Some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onyx_core::theme::SpaceTheme;
+    use onyx_core::theme::gradient::Env;
+
+    /// How far the most different pixel in the icon's box is from the page's own colour, 0 to 1.
+    fn icon_contrast(dark: bool) -> f64 {
+        let env = Env { system_dark: dark, ..Env::default() };
+        let size = NSSize::new(200.0, 160.0);
+        let spec = PageSpec {
+            size,
+            resolved: SpaceTheme::default().resolve(&env),
+            icon: Hand(NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str("globe"),
+                None,
+            )),
+            title: String::new(),
+        };
+        let image = render_page(spec).expect("a picture");
+        let tiff = image.TIFFRepresentation().expect("pixels");
+        let rep = NSBitmapImageRep::imageRepWithData(&tiff).expect("a bitmap");
+        let (w, h) = (rep.pixelsWide() as usize, rep.pixelsHigh() as usize);
+        let row = rep.bytesPerRow() as usize;
+        let spp = rep.samplesPerPixel() as usize;
+        // SAFETY: the rep owns `row * h` bytes.
+        let px = unsafe { std::slice::from_raw_parts(rep.bitmapData(), row * h) };
+        let luma = |x: usize, y: usize| {
+            let p = &px[y * row + x * spp..];
+            (0.299 * f64::from(p[0]) + 0.587 * f64::from(p[1]) + 0.114 * f64::from(p[2])) / 255.0
+        };
+        let page = luma(4, 4);
+        // The icon sits 6..46 points above the middle (rows count from the top here).
+        let (x0, x1) = (w / 2 - 20, w / 2 + 20);
+        let (y0, y1) = (h / 2 - 46, h / 2 - 6);
+        (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .map(|(x, y)| (luma(x, y) - page).abs())
+            .fold(0.0, f64::max)
+    }
+
+    #[test]
+    fn template_icons_show_on_dark_and_light_themes() {
+        assert!(icon_contrast(false) > 0.35, "light: {}", icon_contrast(false));
+        assert!(icon_contrast(true) > 0.35, "dark: {}", icon_contrast(true));
+    }
 }
