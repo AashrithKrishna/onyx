@@ -299,7 +299,12 @@ impl Controller {
         space: Uuid,
         theme: Option<onyx_core::theme::SpaceTheme>,
     ) -> Result<(), TreeError> {
-        let old = self.tree.space(space).ok_or(TreeError::MissingSpace)?.theme.clone();
+        let old = self
+            .tree
+            .space(space)
+            .ok_or(TreeError::MissingSpace)?
+            .theme
+            .clone();
         self.tree.set_space_theme(space, theme.clone(), now())?;
         for step in self.undo.iter_mut().chain(&mut self.redo) {
             if let Some(Some(record)) = step.change.spaces.get_mut(&space)

@@ -698,7 +698,10 @@ mod tests {
         // Two folders, or a folder next to a bare file, is not a wrapped theme.
         let z = zip_with(&[("a/theme.json", json.as_bytes()), ("b/x.png", b"x")]);
         assert!(read_zip(&z).is_err());
-        let z = zip_with(&[("a/theme.json", json.as_bytes()), ("theme.json", json.as_bytes())]);
+        let z = zip_with(&[
+            ("a/theme.json", json.as_bytes()),
+            ("theme.json", json.as_bytes()),
+        ]);
         assert_eq!(read_zip(&z).unwrap().name, "Quiet");
         // Validation still applies inside the folder, and deeper levels are ignored.
         let z = zip_with(&[("a/theme.json", json.as_bytes()), ("a/../evil.png", b"x")]);

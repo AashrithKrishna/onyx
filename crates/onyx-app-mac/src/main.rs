@@ -43,7 +43,9 @@ fn test_mode_refusal(
         .into_iter()
         .find(|f| args.iter().any(|a| a == f))?;
     if var.as_ref().is_none_or(|v| v.is_empty()) {
-        return Some(format!("{flag} needs ONYX_DATA_DIR set, away from your own data"));
+        return Some(format!(
+            "{flag} needs ONYX_DATA_DIR set, away from your own data"
+        ));
     }
     let chosen = data_dir_from(var, home.clone());
     let own = data_dir_from(None, home);
@@ -91,7 +93,9 @@ pub fn report_first_frame() {
 fn main() {
     // First, before any lock, window or feature touches the data folder.
     let args: Vec<String> = std::env::args().collect();
-    if let Some(why) = test_mode_refusal(&args, std::env::var_os(DATA_DIR_VAR), std::env::home_dir()) {
+    if let Some(why) =
+        test_mode_refusal(&args, std::env::var_os(DATA_DIR_VAR), std::env::home_dir())
+    {
         eprintln!("onyx: {why}");
         std::process::exit(2);
     }
