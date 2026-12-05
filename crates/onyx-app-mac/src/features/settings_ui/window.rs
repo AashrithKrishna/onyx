@@ -246,14 +246,14 @@ fn glass(alpha: f64) -> Retained<NSColor> {
     hex(0xffffff, alpha)
 }
 
-fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+pub(super) fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&Typography.font(size, false)));
     l.setTextColor(Some(&ink(0.95)));
     l
 }
 
-fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+pub(super) fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&Typography.font(size, false)));
     l.setTextColor(Some(&ink(0.6)));
@@ -575,6 +575,15 @@ pub fn refresh() {
     }
 }
 
+/// Rebuilds the page once the control action that asked for it has ended.
+pub(super) fn refresh_now() {
+    DispatchQueue::main().exec_async(|| {
+        if let Some(ui) = ui() {
+            show_tab(ui.tab.get(), None);
+        }
+    });
+}
+
 fn clear(ui: &Ui) {
     for v in ui.page.arrangedSubviews().iter() {
         ui.page.removeArrangedSubview(&v);
@@ -755,6 +764,12 @@ fn show_tab(tab: Tab, focus: Option<&str>) {
         let c = card(mtm, &rows);
         add_wide(&ui, &c);
         space_after(&ui, &c, 20.0);
+        // The custom engines editor sits right under the Search card.
+        if tab == Tab::General && g.title == "Search" {
+            let v = super::engines::card(&cx);
+            add_wide(&ui, &v);
+            space_after(&ui, &v, 20.0);
+        }
     }
     let contributions = model::contributions(tab);
     let has_contributions = !contributions.is_empty();

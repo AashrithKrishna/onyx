@@ -149,6 +149,11 @@ impl Feature for Options {
             go_home(cx);
             return true;
         }
+        if action == "settings.changed:tabs.close_button" {
+            for b in windows() {
+                b.sidebar.reload();
+            }
+        }
         false
     }
 

@@ -20,6 +20,8 @@ pub const NEW_TAB_PAGE: &[(&str, &str)] = &[
 /// The homepage a fresh install starts with.
 pub const HOMEPAGE: &str = "https://www.google.com";
 
+pub const CLOSE_BUTTON: &[(&str, &str)] = &[("hover", "On hover"), ("always", "Always")];
+
 pub fn register_wired(r: &mut Registry) {
     add(
         r,
@@ -83,6 +85,16 @@ pub fn register_wired(r: &mut Registry) {
     );
     add(
         r,
+        "tabs.close_button",
+        "hover".to_string(),
+        "Show the close button",
+        &["close", "tab", "x", "button", "hover"],
+        Some(Widget::Popup(CLOSE_BUTTON)),
+        "On a tab's row in the sidebar. Cmd-W and middle-click always close a tab.",
+        true,
+    );
+    add(
+        r,
         "downloads.folder",
         String::new(),
         "Download folder",
@@ -131,6 +143,7 @@ mod tests {
             "downloads.folder",
             "downloads.ask_where",
             "search.custom_engines",
+            "tabs.close_button",
         ] {
             let i = r.info(key);
             assert!(i.applied && !i.help.is_empty(), "{key}");

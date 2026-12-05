@@ -48,6 +48,10 @@ const GROUP_HEIGHT: f64 = 26.0;
 const Y: f64 = (ROW_HEIGHT - 16.0) / 2.0;
 /// The hover moon button's identifier prefix (the sidebar command it runs).
 const SLEEP_CMD: &str = "sleep:";
+/// Tag of a close button that shows only while the row is hovered.
+const HOVER_TAG: isize = 7101;
+/// The trailing slot a button takes in a row.
+const SLOT: f64 = 22.0;
 /// The titlebar's height: the top row's buttons line up with the traffic lights.
 const TOP_ROW: f64 = 30.0;
 
@@ -336,7 +340,7 @@ fn symbol(name: &str) -> Retained<NSImage> {
 
 /// The title a row shows: a pinned tab's short name, else the display title, else the URL.
 /// The hidden-until-hover "Put tab to sleep" button at a row's trailing end.
-fn moon_button(mtm: MainThreadMarker, id: Uuid) -> Retained<NSButton> {
+fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSButton> {
     // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
     let b = unsafe {
         NSButton::buttonWithImage_target_action(
@@ -352,12 +356,52 @@ fn moon_button(mtm: MainThreadMarker, id: Uuid) -> Retained<NSButton> {
     b.setToolTip(Some(&NSString::from_str("Put tab to sleep")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Put tab to sleep")));
     b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - 22.0, Y - 2.0),
+        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), Y - 2.0),
         NSSize::new(20.0, 20.0),
     ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
     b.setHidden(true);
     b
+}
+
+/// The close button at a tab row's trailing end: always there when `always`, else hidden until
+/// the row is hovered.
+fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSButton> {
+    // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
+    let b = unsafe {
+        NSButton::buttonWithImage_target_action(
+            &symbol("xmark"),
+            Some(crate::features::spaces::bar::target(mtm).as_ref()),
+            Some(sel!(run:)),
+            mtm,
+        )
+    };
+    b.setBordered(false);
+    b.setContentTintColor(Some(&color(Tone::Ink2)));
+    b.setIdentifier(Some(&NSString::from_str(&format!("close:{id}"))));
+    b.setToolTip(Some(&NSString::from_str("Close tab")));
+    b.setAccessibilityLabel(Some(&NSString::from_str("Close tab")));
+    b.setFrame(NSRect::new(
+        NSPoint::new(200.0 - SLOT, Y - 2.0),
+        NSSize::new(20.0, 20.0),
+    ));
+    b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+    if !always {
+        b.setTag(HOVER_TAG);
+        b.setHidden(true);
+    }
+    b
+}
+
+/// `tabs.close_button`: whether a row's close button stays visible.
+fn close_always() -> bool {
+    crate::context::context().is_some_and(|cx| {
+        cx.settings
+            .borrow()
+            .value_json("tabs.close_button")
+            .and_then(|v| v.as_str().map(|s| s == "always"))
+            == Some(true)
+    })
 }
 
 /// Shows or hides the moon button in `row`'s cell, if it has one.
@@ -369,7 +413,10 @@ fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
         let is_moon = v
             .identifier()
             .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD));
-        if is_moon {
+        let hover_close = v
+            .downcast_ref::<NSButton>()
+            .is_some_and(|b| b.tag() == HOVER_TAG);
+        if is_moon || hover_close {
             v.setHidden(!on);
         }
     }
@@ -828,8 +875,19 @@ impl Source {
         cell.addSubview(&text);
         // An awake tab other than the selected one gets a moon button, shown on hover.
         let awake_other = !item.is_folder() && !asleep && c.selected() != Some(id);
+        let close = !item.is_folder();
         if awake_other {
-            cell.addSubview(&moon_button(mtm, id));
+            cell.addSubview(&moon_button(mtm, id, if close { 1.0 } else { 0.0 }));
+        }
+        if close {
+            let always = close_always();
+            cell.addSubview(&close_button(mtm, id, always));
+            if always {
+                text.setFrame(NSRect::new(
+                    NSPoint::new(29.0, Y),
+                    NSSize::new(170.0 - SLOT, 16.0),
+                ));
+            }
         }
         // SAFETY: both are subviews of `cell`, which keeps them alive (the outlets are weak).
         unsafe {

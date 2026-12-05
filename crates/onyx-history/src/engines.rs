@@ -169,6 +169,19 @@ impl UserEngine {
     }
 }
 
+/// The engines and site searches the command bar uses: the built-ins plus `user`'s engines,
+/// whose keywords come first so one overrides a built-in with the same keyword.
+pub fn search_sets(user: &[UserEngine]) -> (EngineList, crate::site_search::SiteSearchRegistry) {
+    let mut sites = crate::site_search::SiteSearchRegistry::with_defaults();
+    let mut entries: Vec<_> = user.iter().map(UserEngine::site_entry).collect();
+    entries.append(&mut sites.entries);
+    sites.entries = entries;
+    let engines = EngineList {
+        custom: user.iter().map(UserEngine::custom).collect(),
+    };
+    (engines, sites)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomEngine {
     pub id: String,
@@ -327,6 +340,18 @@ mod tests {
         assert_eq!(
             fill_template("https://x.test/?q=%s", "a b"),
             "https://x.test/?q=a%20b"
+        );
+    }
+
+    #[test]
+    fn user_keywords_come_before_the_built_in_site_searches() {
+        let yt = user("My video site", "yt", "https://v.test/?q=%s");
+        let (engines, sites) = search_sets(std::slice::from_ref(&yt));
+        assert_eq!(sites.entries[0].name, "My video site");
+        assert!(sites.entries.len() > 1, "the defaults stay");
+        assert_eq!(
+            engines.search_url("custom:yt", "a").unwrap(),
+            "https://v.test/?q=a"
         );
     }
 

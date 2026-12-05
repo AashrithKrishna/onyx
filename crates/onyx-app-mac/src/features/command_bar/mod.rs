@@ -73,8 +73,38 @@ const PAGE_TEXT_DELAY: Duration = Duration::from_secs(2);
 const SUGGESTIONS_MAX: usize = 5;
 
 static RANKER: LazyLock<Ranker> = LazyLock::new(Ranker::default);
-static SITES: LazyLock<SiteSearchRegistry> = LazyLock::new(SiteSearchRegistry::with_defaults);
-static ENGINES: LazyLock<EngineList> = LazyLock::new(EngineList::default);
+
+type SearchSets = (EngineList, SiteSearchRegistry);
+
+thread_local! {
+    /// The engines for the `search.custom_engines` value they were built from.
+    static SEARCH: RefCell<Option<(String, &'static SearchSets)>> = const { RefCell::new(None) };
+}
+
+/// The built-in and user search engines for the setting as it is now. Built again (and the
+/// old set left behind, a few hundred bytes) only when the setting changed, because the bar
+/// session borrows it for `'static`.
+fn search_sets(cx: &AppContext) -> &'static SearchSets {
+    let raw = cx
+        .settings
+        .borrow()
+        .value_json("search.custom_engines")
+        .unwrap_or_default();
+    let key = raw.to_string();
+    SEARCH.with(|s| {
+        let mut s = s.borrow_mut();
+        if let Some((k, sets)) = &*s
+            && *k == key
+        {
+            return *sets;
+        }
+        let sets: &'static SearchSets = Box::leak(Box::new(onyx_history::search_sets(
+            &onyx_history::UserEngine::parse_list(&raw),
+        )));
+        *s = Some((key, sets));
+        sets
+    })
+}
 static COMMANDS: CommandRegistry = CommandRegistry;
 static SUPPORTED: LazyLock<HashSet<&'static str>> = LazyLock::new(supported);
 
@@ -314,14 +344,15 @@ impl Bar {
                 space.map(|s| s.name.clone()).unwrap_or_default(),
             )
         };
+        let (engines, sites) = search_sets(cx);
         let session = BarSession::open(
             BarMode::NewTab,
             index,
             BarContext {
                 history,
                 ranker: &RANKER,
-                sites: &SITES,
-                engines: &ENGINES,
+                sites,
+                engines,
                 engine_id: SearchEngine::from_id(&engine).map_or("google", SearchEngine::id),
                 commands: &COMMANDS,
                 supported: &SUPPORTED,

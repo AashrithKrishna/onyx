@@ -167,7 +167,7 @@ pub fn widget_for(e: &Entry) -> Widget {
 /// The unit a number shows after its value.
 pub fn unit(key: &str) -> &'static str {
     match key {
-        "tabs.switcher.card_size" | "tabs.sleep.max_awake" => "tabs",
+        "tabs.switcher.card_size" | "tabs.sleep.max_awake" | "session.quit_warn_tabs" => "tabs",
         "folders.max_depth" => "levels",
         "favorites.max" => "sites",
         "downloads.keep_records" => "items",
@@ -320,6 +320,8 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         // General
         ("bar.search_engine", "Search"),
         ("bar.search_suggestions", "Search"),
+        ("search.", "Search"),
+        ("general.", "New tab and home"),
         ("bar.", "Command bar"),
         ("downloads.", "Downloads"),
         ("media.", "Media"),
@@ -397,6 +399,17 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         .map_or(tab.title(), |(_, g)| g)
 }
 
+/// The order of General's cards: what happens at startup first, then opening pages, searching and
+/// downloading. A card not listed follows, in the order its first row was registered.
+const GENERAL_ORDER: &[&str] = &[
+    "Startup and quitting",
+    "New tab and home",
+    "Search",
+    "Command bar",
+    "Downloads",
+    "Media",
+];
+
 /// One card: its title and the rows in it.
 pub struct Group {
     pub title: &'static str,
@@ -416,6 +429,9 @@ pub fn groups(tab: Tab, entries: Vec<Entry>) -> Vec<Group> {
             Some(g) => g.entries.push(e),
             None => out.push(Group { title, entries: vec![e] }),
         }
+    }
+    if tab == Tab::General {
+        out.sort_by_key(|g| GENERAL_ORDER.iter().position(|t| *t == g.title).unwrap_or(usize::MAX));
     }
     if tab == Tab::Advanced {
         // Follow the sidebar's order, so Advanced reads like the other tabs end to end.
@@ -518,6 +534,23 @@ mod tests {
         let g = groups(Tab::General, es);
         let titles: Vec<_> = g.iter().map(|g| (g.title, g.entries.len())).collect();
         assert_eq!(titles, [("Search", 2), ("Downloads", 1), ("Command bar", 1)]);
+    }
+
+    #[test]
+    fn general_cards_follow_the_fixed_order() {
+        let es = vec![
+            entry("downloads.ask_where", Widget::Switch, json!(false)),
+            entry("bar.wait_to_clear_secs", Widget::Switch, json!(45)),
+            entry("general.homepage", Widget::Text, json!("")),
+            entry("search.custom_engines", Widget::Custom, json!([])),
+            entry("session.startup", Widget::Text, json!("restore")),
+        ];
+        let titles: Vec<_> = groups(Tab::General, es).iter().map(|g| g.title).collect();
+        assert_eq!(
+            titles,
+            ["Startup and quitting", "New tab and home", "Search", "Command bar", "Downloads"]
+        );
+        assert_eq!(unit("session.quit_warn_tabs"), "tabs");
     }
 
     #[test]

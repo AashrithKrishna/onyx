@@ -15,7 +15,7 @@ pub mod url_utils;
 
 pub use autofill::HostStat;
 pub use db::{HistoryDb, HistoryRow, ImportedVisit, RETENTION_DAYS, Visit};
-pub use engines::{CustomEngine, EngineList, SearchEngine, UserEngine, fill_template};
+pub use engines::{CustomEngine, EngineList, SearchEngine, UserEngine, fill_template, search_sets};
 pub use learner::LearnerScores;
 pub use library::{
     ClearRange, HistoryQuery, HistorySort, When, group_by_day, group_by_site, local_midnight,
