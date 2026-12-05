@@ -499,6 +499,12 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
         log.nearest_page_to_an_event_ms
             .map_or("-".into(), |m| format!("{m:.0}")),
     );
+    if let Some(c) = &log.cache_miss {
+        println!(
+            "cache miss       stand-in image at once {} / after the worker {} / main-thread decodes {} / worker decodes {}",
+            c.had_image_at_once, c.has_image_after_worker, c.main_decodes, c.worker_decodes
+        );
+    }
     for (name, ms) in pieces.iter().take(5) {
         println!("  switch piece   {ms:6.1} ms  {name}");
     }
