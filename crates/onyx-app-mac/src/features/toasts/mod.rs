@@ -6,11 +6,17 @@ use std::time::Duration;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2_app_kit::{NSAutoresizingMaskOptions, NSColor, NSTextField, NSView};
+use objc2_app_kit::{
+    NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSTextField, NSTitlePosition,
+    NSUserInterfaceItemIdentification, NSView,
+};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 
 use crate::context::Typography;
 use crate::features::window::Browser;
+
+/// Identifier of the pill behind the toast text.
+const PILL: &str = "toast-pill";
 
 pub struct Banners {
     pub notice: Retained<NSTextField>,
@@ -79,22 +85,69 @@ impl Browser {
         style_toast(&self.toast);
         self.toast.setStringValue(&NSString::from_str(text));
         self.toast.sizeToFit();
-        // A pill: room around the text, which a label centres in its frame.
+        // A pill: a rounded box behind the label, which sits centred in it (a label alone
+        // draws its text at the top of a taller frame).
         let s = self.toast.frame().size;
-        self.toast
-            .setAlignment(objc2_app_kit::NSTextAlignment::Center);
-        // Single-line mode centres the text vertically in the taller frame.
-        self.toast.setUsesSingleLineMode(true);
-        self.toast.setFrame(NSRect::new(
+        let (pad_x, pad_y) = (14.0, 6.0);
+        let pill_frame = NSRect::new(
             NSPoint::new(14.0, 14.0),
-            NSSize::new(s.width + 28.0, 30.0),
+            NSSize::new(s.width + 2.0 * pad_x, s.height + 2.0 * pad_y),
+        );
+        self.toast.setDrawsBackground(false);
+        self.toast.setFrame(NSRect::new(
+            NSPoint::new(pill_frame.origin.x + pad_x, pill_frame.origin.y + pad_y),
+            s,
         ));
+        if let Some(parent) = unsafe { self.toast.superview() } {
+            let pill = parent
+                .subviews()
+                .iter()
+                .find(|v| v.identifier().is_some_and(|i| i.to_string() == PILL))
+                .and_then(|v| v.downcast::<NSBox>().ok());
+            let pill = pill.unwrap_or_else(|| {
+                let b = NSBox::new(self.cx.mtm);
+                b.setBoxType(NSBoxType::Custom);
+                b.setTitlePosition(NSTitlePosition::NoTitle);
+                b.setIdentifier(Some(&NSString::from_str(PILL)));
+                parent.addSubview_positioned_relativeTo(
+                    &b,
+                    objc2_app_kit::NSWindowOrderingMode::Below,
+                    Some(&self.toast),
+                );
+                b
+            });
+            pill.setFrame(pill_frame);
+            let look = crate::features::window::theme_look::look();
+            pill.setCornerRadius(if look.custom_radius {
+                look.radius.max(10.0)
+            } else {
+                10.0
+            });
+            pill.setBorderWidth(0.5);
+            pill.setBorderColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                0.5, 0.5, 0.5, 0.45,
+            ));
+            pill.setFillColor(
+                &self
+                    .toast
+                    .backgroundColor()
+                    .unwrap_or_else(NSColor::windowBackgroundColor),
+            );
+            pill.setHidden(false);
+        }
         self.toast.setHidden(false);
         let when = DispatchTime::try_from(Duration::from_secs(6)).unwrap_or(DispatchTime::NOW);
         let me = self.id;
         let _ = DispatchQueue::main().after(when, move || {
             if let Some(b) = crate::features::window::find(me) {
                 b.toast.setHidden(true);
+                if let Some(parent) = unsafe { b.toast.superview() } {
+                    for v in parent.subviews().iter() {
+                        if v.identifier().is_some_and(|i| i.to_string() == PILL) {
+                            v.setHidden(true);
+                        }
+                    }
+                }
             }
         });
     }
@@ -109,20 +162,6 @@ pub(crate) fn style_toast(toast: &NSTextField) {
         &l.tint.map_or_else(NSColor::windowBackgroundColor, srgb),
     ));
     toast.setTextColor(Some(&l.ink.map_or_else(NSColor::labelColor, srgb)));
-    toast.setWantsLayer(true);
-    if let Some(layer) = toast.layer() {
-        layer.setCornerRadius(if l.custom_radius {
-            l.radius.max(10.0)
-        } else {
-            10.0
-        });
-        layer.setMasksToBounds(true);
-        // A hairline keeps the pill visible on a page of its own colour.
-        layer.setBorderWidth(0.5);
-        let edge = NSColor::colorWithSRGBRed_green_blue_alpha(0.5, 0.5, 0.5, 0.45).CGColor();
-        // SAFETY: -[CALayer setBorderColor:] takes a CGColor, which the layer retains.
-        let () = unsafe { objc2::msg_send![&*layer, setBorderColor: &*edge] };
-    }
 }
 
 /// Checks the store's last write about once a second and re-arms itself.

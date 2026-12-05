@@ -1364,7 +1364,12 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             field_view(text_field(mtm, ui, e, v.as_str().unwrap_or(""), false, Some(220.0)))
         }
         Widget::Text => field_view(text_field(mtm, ui, e, "", false, Some(220.0))),
-        Widget::List => field_view(text_field(mtm, ui, e, &model::list_text(v), false, None)),
+        Widget::List => {
+            let f = text_field(mtm, ui, e, &model::list_text(v), false, None);
+            // An empty list should still say what goes in it.
+            f.setPlaceholderString(Some(&NSString::from_str("example.com, news.example.org")));
+            field_view(f)
+        }
         // The one optional number: blank means no limit.
         Widget::Json if key == "tabs.sleep.max_awake" => {
             number_control(mtm, ui, e, present::range_for(key, false), true)

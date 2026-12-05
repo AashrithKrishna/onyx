@@ -205,12 +205,18 @@ fn draw(size: NSSize, st: &State) {
     text("Open Onyx documentation", (bar.origin.x + 16.0, bar.origin.y + 49.0), &small, &bar_ink(1.0));
     text("Search the web for onyx", (bar.origin.x + 16.0, bar.origin.y + 80.0), &small, &bar_ink(0.75));
 
-    // The toast.
+    // A sample toast, drawn like the real pill (rounded, padded) and kept inside the preview.
     let toast_bg = l.tint.map_or_else(NSColor::windowBackgroundColor, |t| srgb((t, 1.0)));
     let toast_ink = l.ink.map_or_else(NSColor::labelColor, |i| srgb((i, 1.0)));
-    let toast = rect(page.origin.x + 12.0, page.origin.y + page.size.height - 34.0, 150.0, 22.0);
-    rounded(toast, if l.custom_radius { l.radius } else { 0.0 }, &toast_bg);
-    text("Saved to your library", (toast.origin.x + 8.0, toast.origin.y + 4.0), &small, &toast_ink);
+    let toast = rect(page.origin.x + 14.0, page.origin.y + page.size.height - 44.0, 104.0, 30.0);
+    let toast_radius = if l.custom_radius { l.radius.max(10.0) } else { 10.0 };
+    rounded(toast, toast_radius, &toast_bg);
+    // The hairline the real pill has, so it shows on a page of its own colour.
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.5, 0.5, 0.5, 0.45).setStroke();
+    let edge = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(toast, toast_radius, toast_radius);
+    edge.setLineWidth(0.5);
+    edge.stroke();
+    text("Theme saved", (toast.origin.x + 14.0, toast.origin.y + 7.0), &small, &toast_ink);
 }
 
 /// The preview: a container holding the backdrop and the chrome over it.
