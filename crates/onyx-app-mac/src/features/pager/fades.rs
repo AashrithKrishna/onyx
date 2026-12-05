@@ -47,6 +47,8 @@ struct Fades {
     showing: Cell<Option<usize>>,
     /// The space a settle is heading for, for the announcement.
     landing: Cell<Option<Uuid>>,
+    /// Which stand-in theme a settle is fading in (0 previous, 1 next).
+    landing_slot: Cell<Option<usize>>,
 }
 
 thread_local! {
@@ -96,6 +98,7 @@ pub(super) fn install(cx: &AppContext) {
         center: Cell::new(0),
         showing: Cell::new(None),
         landing: Cell::new(None),
+        landing_slot: Cell::new(None),
     };
     FADES.with(|s| *s.borrow_mut() = Some(std::rc::Rc::new(f)));
 }
@@ -159,11 +162,33 @@ pub(super) fn paint_neighbours(cx: &AppContext) {
     }
 }
 
+/// A neighbour's background image finished decoding: paint the neighbours again (not while a
+/// swipe moves: the landing repaints them anyway).
+fn background_ready() {
+    let (Some(f), Some(cx)) = (fades(), crate::context::context()) else {
+        return;
+    };
+    if super::is_moving() {
+        return;
+    }
+    for p in &f.painted {
+        p.set(None);
+    }
+    paint_neighbours(&cx);
+}
+
 fn paint(cx: &AppContext, f: &Fades, slot: usize, space: Uuid) {
     if f.painted[slot].get() != Some(space)
         && let Some(theme) = space_theme(cx, space)
     {
+        // The theme's background image, from the cache: never decoded here (a swipe is under
+        // way, or about to be). A miss starts a worker decode and the image is put up when it
+        // lands (`background_ready`).
+        let paint = theme.overrides.background.as_ref().and_then(|bg| {
+            crate::features::themes::background::cached_or_warm(&cx.data_dir, bg, background_ready)
+        });
         f.themes[slot].set_theme(theme, crate::features::themes::env(cx));
+        f.themes[slot].set_background(paint);
         f.themes[slot].warm();
         f.painted[slot].set(Some(space));
     }
@@ -337,6 +362,7 @@ pub(super) fn on_settle(to: usize, duration: f64) {
     let center = f.center.get();
     let changes = to != center;
     f.landing.set(changes.then(|| p.space_at(to)).flatten());
+    f.landing_slot.set(changes.then_some(usize::from(to > center)));
     let slot = usize::from(to > center);
     let level = if changes { 1.0 } else { 0.0 };
     fade(
@@ -385,6 +411,13 @@ pub(super) fn after_settle(cx: &AppContext) {
 /// Whether the settle that is landing is heading for another space.
 pub(super) fn is_landing_elsewhere() -> bool {
     fades().is_some_and(|f| f.landing.get().is_some())
+}
+
+/// Whether the stand-in theme a settle is fading in has the theme's background image (`None`
+/// when the settle goes nowhere).
+pub(super) fn landing_standin_has_background() -> Option<bool> {
+    let f = fades()?;
+    f.landing_slot.get().map(|slot| f.themes[slot].has_background())
 }
 
 /// The highest opacity a stand-in theme has on screen now (the landing one's, at the end of a

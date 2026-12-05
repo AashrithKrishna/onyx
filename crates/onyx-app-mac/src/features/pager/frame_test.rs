@@ -21,6 +21,14 @@ use serde::Serialize;
 
 use crate::context::AppContext;
 
+/// A real 1 by 1 PNG, for the spaces' background image.
+const ONE_PIXEL_PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0,
+    0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c,
+    0x63, 0x64, 0x60, 0xf8, 0x5f, 0x0f, 0, 2, 0x87, 1, 0x80, 0xeb, 0x47, 0xba, 0x92, 0, 0, 0, 0, 0x49,
+    0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
 const STEP_MS: u64 = 8;
 const CHANGED: usize = 20;
 const MOMENTUM: usize = 10;
@@ -98,6 +106,10 @@ struct Landing {
     backdrop_ready: bool,
     /// The strip landed on another space (so its theme must be fully in).
     switched: bool,
+    /// The landing space's theme has a background image, and the stand-in that faded in had it
+    /// (otherwise the image pops in at landing).
+    background_expected: bool,
+    background_in_standin: bool,
     /// The cross-fading stand-in theme's opacity on screen at that moment (1 when it is the
     /// new theme in full).
     standin_alpha: f64,
@@ -207,6 +219,13 @@ pub(super) fn on_landing(cx: &AppContext) {
         settle_s: objc2_quartz_core::CACurrentMediaTime() - s.lifted.get(),
         backdrop_ready,
         switched: super::fades::is_landing_elsewhere(),
+        background_expected: cx
+            .controller
+            .borrow()
+            .tree()
+            .space(cx.controller.borrow().current_space())
+            .is_some_and(|s| s.theme.as_ref().is_some_and(|t| t.overrides.background.is_some())),
+        background_in_standin: super::fades::landing_standin_has_background().unwrap_or(false),
         standin_alpha: super::fades::standin_alpha(),
     });
 }
@@ -391,6 +410,24 @@ pub(super) fn start(cx: &AppContext) {
             if c.selected().is_none() {
                 let url = url::Url::parse(&format!("https://example.test/{i}")).expect("valid URL");
                 let _ = c.new_tab(url, "", onyx_core::model::SidebarSection::Tabs);
+            }
+        }
+        // The second and third spaces have a background image in their theme (the stand-ins of
+        // the swipes between them must carry it).
+        if let Ok(name) = crate::features::themes::background::store(&cx.data_dir, ONE_PIXEL_PNG) {
+            for id in &spaces[1..] {
+                let mut theme = c
+                    .tree()
+                    .space(*id)
+                    .map(onyx_browser::tint::space_theme)
+                    .unwrap_or_default();
+                theme.overrides.background = Some(onyx_core::theme::overrides::Background {
+                    image: name.clone(),
+                    fit: onyx_core::theme::overrides::Fit::Cover,
+                    blur: 0.0,
+                    dim: 0.0,
+                });
+                let _ = c.set_space_theme(*id, Some(theme));
             }
         }
         let _ = c.switch_space(spaces[0]);
