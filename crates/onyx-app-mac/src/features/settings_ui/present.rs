@@ -1,0 +1,538 @@
+//! How the Settings window presents keys: which group a row sits in, human-readable titles for
+//! enum values, units and ranges for numbers, short descriptions, and the sidebar tile of each
+//! tab. All pure, so the window code only draws.
+
+use onyx_settings::{Entry, Tab, Widget, tab_for};
+
+/// The welcome tour's deep teal palette (`welcome.css`): gradient stops, highlight, ink.
+pub const GRADIENT: [u32; 3] = [0x0f3b40, 0x1d5a52, 0x2a6f6a];
+pub const HIGHLIGHT: u32 = 0x7fd1c4;
+pub const INK: u32 = 0xf1f5f4;
+
+/// The tab a key shows on: its own, except working keys the registry files under Advanced,
+/// which belong with related settings.
+pub fn home_tab(key: &str, registered: Tab) -> Tab {
+    const MOVED: &[(&str, Tab)] = &[
+        ("updates.", Tab::General),
+        ("ai.", Tab::General),
+        ("translate.", Tab::General),
+        ("split.", Tab::Tabs),
+        ("sync.", Tab::Tabs),
+        ("peek.", Tab::Links),
+        ("little.", Tab::Links),
+    ];
+    if registered != Tab::Advanced {
+        return registered;
+    }
+    MOVED.iter().find(|(p, _)| key.starts_with(p)).map_or(registered, |(_, t)| *t)
+}
+
+/// Whether the sidebar leaves a gap before `tab`, splitting it into related runs.
+pub fn gap_before(tab: Tab) -> bool {
+    matches!(tab, Tab::Appearance | Tab::Spaces | Tab::AdBlocker | Tab::Tweaks | Tab::Shortcuts)
+}
+
+pub type Options = &'static [(&'static str, &'static str)];
+
+/// A coloured rounded-square tile in the sidebar: an SF Symbol name and an sRGB colour. No pink.
+pub struct Tile {
+    pub symbol: &'static str,
+    pub rgb: (f64, f64, f64),
+}
+
+const GREY: (f64, f64, f64) = (0.56, 0.56, 0.58);
+const BLUE: (f64, f64, f64) = (0.04, 0.52, 1.0);
+
+pub fn tile(tab: Tab) -> Tile {
+    let (symbol, rgb) = match tab {
+        Tab::General => ("gearshape.fill", GREY),
+        Tab::Appearance => ("paintbrush.fill", BLUE),
+        Tab::Layout => ("sidebar.left", (0.35, 0.34, 0.84)),
+        Tab::Fonts => ("textformat", (1.0, 0.58, 0.0)),
+        Tab::Spaces => ("square.stack.3d.up.fill", (0.19, 0.69, 0.78)),
+        Tab::Tabs => ("square.on.square", BLUE),
+        Tab::PinnedTabs => ("pin.fill", (0.96, 0.33, 0.22)),
+        Tab::AdBlocker => ("shield.lefthalf.filled", (0.2, 0.78, 0.35)),
+        Tab::Privacy => ("hand.raised.fill", BLUE),
+        Tab::Tweaks => ("wand.and.stars", (0.69, 0.32, 0.87)),
+        Tab::Boosts => ("paintpalette.fill", (0.9, 0.5, 0.1)),
+        Tab::Links => ("link", (0.36, 0.5, 0.64)),
+        Tab::Extensions => ("puzzlepiece.extension.fill", GREY),
+        Tab::Shortcuts => ("command", GREY),
+        Tab::Developer => ("hammer.fill", GREY),
+        Tab::Advanced => ("slider.horizontal.3", GREY),
+    };
+    Tile { symbol, rgb }
+}
+
+pub const SEARCH_ENGINES: Options = &[
+    ("google", "Google"),
+    ("duckDuckGo", "DuckDuckGo"),
+    ("bing", "Bing"),
+    ("brave", "Brave"),
+    ("yahoo", "Yahoo"),
+    ("perplexity", "Perplexity"),
+    ("unduck", "Unduck"),
+    ("ecosia", "Ecosia"),
+    ("kagi", "Kagi"),
+];
+const SLEEP_MODE: Options = &[
+    ("power_saving", "Power saving"),
+    ("standard", "Standard"),
+    ("performance", "Performance"),
+    ("custom", "Custom"),
+];
+const PINNED_CLOSE: Options = &[
+    ("close", "Close the tab"),
+    ("reset", "Reset to its pinned page"),
+    ("switch", "Switch to another tab"),
+    ("reset-switch", "Reset, then switch to another tab"),
+    ("unload-switch", "Unload, then switch to another tab"),
+    ("reset-unload-switch", "Reset, unload, then switch to another tab"),
+];
+const DARK_STYLE: Options = &[
+    ("default", "Default"),
+    ("night", "Night"),
+    ("colorful", "Colourful"),
+];
+const SPACE_KEY: Options = &[
+    ("option", "Option and a number"),
+    ("control", "Control and a number"),
+    ("off", "Off"),
+];
+const SWITCHER_ORDER: Options = &[
+    ("mru", "Most recently used"),
+    ("sidebar", "Sidebar order"),
+    ("reverse_sidebar", "Reverse sidebar order"),
+    ("recently_opened", "Recently opened"),
+];
+const SWITCHER_SCOPE: Options = &[("space", "Current space"), ("all", "All spaces")];
+const CLICK: Options = &[
+    ("none", "Off"),
+    ("shift", "Shift-click"),
+    ("alt", "Option-click"),
+    ("ctrl", "Control-click"),
+    ("accel", "Cmd-click"),
+    ("shift+alt", "Shift-Option-click"),
+    ("accel+alt", "Cmd-Option-click"),
+    ("accel+shift", "Cmd-Shift-click"),
+];
+const EXTERNAL: Options = &[("tab", "A new tab"), ("little_window", "A Little window")];
+const AI_PROVIDER: Options = &[
+    ("anthropic", "Anthropic"),
+    ("gemini", "Gemini"),
+    ("openRouter", "OpenRouter"),
+    ("ollama", "Ollama"),
+    ("openAiCompatible", "OpenAI-compatible"),
+];
+
+/// Human-readable titles for an enum key whose registry entry is plain text.
+fn options_for(key: &str) -> Option<Options> {
+    Some(match key {
+        "bar.search_engine" => SEARCH_ENGINES,
+        "tabs.sleep.mode" => SLEEP_MODE,
+        "pinned.close_behaviour" => PINNED_CLOSE,
+        "theme.dark_style" => DARK_STYLE,
+        "spaces.switch_modifier" => SPACE_KEY,
+        "tabs.switcher.order" => SWITCHER_ORDER,
+        "tabs.switcher.scope" => SWITCHER_SCOPE,
+        "links.peek_activation" | "links.split_activation" | "links.little_window_activation" => {
+            CLICK
+        }
+        "links.external_target" => EXTERNAL,
+        "ai.provider" => AI_PROVIDER,
+        _ => return None,
+    })
+}
+
+/// The control to draw for `e`: its registered widget, with enum popups, sliders and sensible
+/// number ranges filled in where the registry only says "text" or "any number".
+pub fn widget_for(e: &Entry) -> Widget {
+    if let Some(o) = options_for(e.key) {
+        return Widget::Popup(o);
+    }
+    match (e.key, e.info.widget) {
+        ("zoom.default", _) => Widget::Slider { min: 0.5, max: 2.0 },
+        ("theme.dark_mode_bias", _) => Widget::Slider { min: 0.0, max: 1.0 },
+        (key, Widget::Stepper { min, max, step }) if max >= 1e8 => {
+            let (min2, max2, step2) = range_for(key, e.default.is_f64());
+            let _ = (min, step);
+            Widget::Stepper { min: min2, max: max2, step: step2 }
+        }
+        (_, w) => w,
+    }
+}
+
+/// The unit a number shows after its value.
+pub fn unit(key: &str) -> &'static str {
+    match key {
+        "tabs.switcher.card_size" | "tabs.sleep.max_awake" => "tabs",
+        "folders.max_depth" => "levels",
+        "favorites.max" => "sites",
+        "downloads.keep_records" => "items",
+        "session.backup_hours" => "h",
+        "fonts.web.minimum_size" | "fonts.web.default_size" | "fonts.web.fixed_size" => "px",
+        "spaces.drag_switch_padding" => "px",
+        "tabs.sleep.pressure_percent" => "%",
+        _ if key.ends_with("_ms") => "ms",
+        _ if key.ends_with("_secs") => "s",
+        _ if key.ends_with("_px") => "px",
+        _ if key.ends_with("_percent") => "%",
+        _ => "",
+    }
+}
+
+/// (min, max, step) for a number the registry leaves unbounded.
+pub fn range_for(key: &str, float: bool) -> (f64, f64, f64) {
+    let r = match key {
+        "tabs.sleep.after_secs" => (60.0, 604_800.0, 60.0),
+        "tabs.sleep.pressure_percent" => (5.0, 100.0, 5.0),
+        "tabs.sleep.max_awake" => (1.0, 100.0, 1.0),
+        "favorites.max" => (1.0, 30.0, 1.0),
+        "folders.max_depth" => (1.0, 10.0, 1.0),
+        "tabs.switcher.card_size" => (3.0, 20.0, 1.0),
+        "bar.wait_to_clear_secs" => (0.0, 600.0, 5.0),
+        "session.max_backups" => (1.0, 50.0, 1.0),
+        "session.backup_hours" => (1.0, 168.0, 1.0),
+        "layout.sidebar_width" => (180.0, 480.0, 10.0),
+        "boosts.invert_channel_floor" => (0.0, 100.0, 1.0),
+        "tweaks.youtube.videos_per_row" => (0.0, 8.0, 1.0),
+        "little.width" | "little.height" => (400.0, 2000.0, 20.0),
+        "split.min_percent" => (1.0, 40.0, 1.0),
+        _ if key.ends_with("_ms") => (0.0, 10_000.0, 50.0),
+        _ if key.ends_with("_secs") => (0.0, 86_400.0, 1.0),
+        _ if key.ends_with("_px") => (0.0, 2000.0, 5.0),
+        _ if key.ends_with("_percent") => (0.0, 100.0, 1.0),
+        _ => (0.0, 100_000.0, 1.0),
+    };
+    if float && r.2 < 1.0 { (r.0, r.1, 1.0) } else { r }
+}
+
+/// A number as text: whole numbers bare, others with at most two decimals.
+pub fn fmt_number(x: f64) -> String {
+    if (x - x.round()).abs() < 1e-9 {
+        format!("{}", x.round())
+    } else {
+        format!("{x:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+}
+
+/// The label without the unit or "(custom)" tail the UI now shows another way.
+pub fn display_label(label: &str) -> &str {
+    const TAILS: [&str; 7] = [
+        " (custom)",
+        " (ms)",
+        " (px)",
+        " (seconds)",
+        " (milliseconds)",
+        " (percent)",
+        " (tabs shown)",
+    ];
+    for t in TAILS {
+        if let Some(s) = label.strip_suffix(t) {
+            return s;
+        }
+    }
+    label
+}
+
+/// The grey line under a row's label: the registered help, else a short note for common keys.
+pub fn help_for(key: &str, registered: &'static str) -> &'static str {
+    if !registered.is_empty() {
+        return registered;
+    }
+    match key {
+        "bar.search_engine" => "Used when you type a search in the address bar.",
+        "bar.search_suggestions" => "Shows suggestions from your search engine as you type.",
+        "bar.wait_to_clear_secs" => "How long the bar keeps your text after you close it.",
+        "media.controls" => "Shows play and pause controls for pages playing sound.",
+        "media.auto_pip" => "Moves a playing video into picture in picture when you leave its tab.",
+        "downloads.animation" => "Animates the file flying to the downloads button.",
+        "tabs.sleep.mode" => "Sleeping tabs free memory and wake when you open them.",
+        "tabs.sleep.after_secs" => "How long a tab sits unused before it sleeps.",
+        "tabs.sleep.max_awake" => "Leave empty for no limit.",
+        "tabs.sleep.in_background" => "Lets tabs sleep even while Onyx is not the front app.",
+        "tabs.sleep.pressure_percent" => "The share of awake tabs put to sleep when macOS warns about memory.",
+        "tabs.preview.delay_ms" => "How long to hover a tab before its preview appears.",
+        "tabs.select_recent_on_close" => "Otherwise Onyx selects the tab next to the closed one.",
+        "tabs.nest_from_links" => "A link you open appears indented under the page it came from.",
+        "tabs.switcher.favourites" => "Ctrl+Tab also cycles through your favourites.",
+        "tabs.switcher.card" => "Shows a card of tab previews while you hold Control.",
+        "favorites.shared" => "Every space shows the same favourites.",
+        "pinned.auto_name" => "Shows a short name instead of the full page title.",
+        "spaces.swipe" => "Swipe left or right with two fingers on the sidebar.",
+        "spaces.natural_scroll" => "Flips which way the swipe moves between spaces.",
+        "spaces.switch_modifier" => "Hold this key with 1 to 9 to jump to a space.",
+        "compact.enabled" => "Hides the sidebar and toolbar until you need them.",
+        "adblock.enabled" => "Blocks ads and trackers on every site except those you allow.",
+        "adblock.allowlist" => "Comma-separated sites, such as example.com.",
+        "privacy.strip_tracking_params" => "Removes utm_source and similar tags from addresses.",
+        "privacy.skip_redirects" => "Goes straight to the destination of tracking redirects.",
+        "zoom.default" => "The zoom a page starts at.",
+        "boosts.enabled" => "Turns every Boost off or on without deleting them.",
+        "boosts.disable_on_anonymous" => "New Boosts stay off in private windows.",
+        "links.peek_activation" => "Opens the link in a floating preview.",
+        "links.split_activation" => "Opens the link beside the current page.",
+        "links.little_window_activation" => "Opens the link in a small floating window.",
+        "links.external_target" => "Where links from other apps open when Onyx is your default browser.",
+        "extensions.private_windows" => "Lets installed extensions run in private windows.",
+        "fonts.web.minimum_size" => "0 lets pages use any size.",
+        "ai.provider" => "The service the assistant talks to.",
+        "ai.base_url" => "Leave empty to use the provider's own address.",
+        "sync.enabled" => "Keeps pinned tabs and open tabs in step across windows.",
+        "updates.auto_check" => "Looks for a new version of Onyx in the background.",
+        _ => "",
+    }
+}
+
+/// Whether a row is hidden given the Tab sleeping mode: the custom rules only apply there.
+pub fn hidden_by_mode(key: &str, sleep_mode: &str) -> bool {
+    matches!(
+        key,
+        "tabs.sleep.after_secs"
+            | "tabs.sleep.max_awake"
+            | "tabs.sleep.in_background"
+            | "tabs.sleep.pressure_percent"
+    ) && sleep_mode != "custom"
+}
+
+/// Whether the row shows its field under the label (long text, lists) instead of beside it.
+pub fn stacked(widget: &Widget) -> bool {
+    matches!(widget, Widget::List | Widget::Json | Widget::Custom)
+}
+
+/// The title of the card `key` sits in on `tab`.
+pub fn group_title(key: &str, tab: Tab) -> &'static str {
+    const BY_KEY: &[(&str, &str)] = &[
+        // General
+        ("bar.search_engine", "Search"),
+        ("bar.search_suggestions", "Search"),
+        ("bar.", "Command bar"),
+        ("downloads.", "Downloads"),
+        ("media.", "Media"),
+        // Appearance
+        ("ui.appearance", "Colour mode"),
+        ("theme.", "Theme"),
+        ("ui.", "Window"),
+        ("app_icon.", "App icon"),
+        // Layout
+        ("compact.enabled", "Compact mode"),
+        ("compact.hide_", "Compact mode"),
+        ("compact.show_on_hover", "Compact mode"),
+        ("compact.animate", "Compact mode"),
+        ("compact.flash", "Compact mode"),
+        ("compact.background_tab_toast", "Compact mode"),
+        ("compact.", "Timing and distances"),
+        ("layout.sidebar", "Sidebar"),
+        ("layout.", "Window"),
+        // Fonts
+        ("fonts.scale", "Interface"),
+        ("fonts.web.", "Websites"),
+        ("fonts.", "Interface"),
+        // Spaces
+        ("spaces.drag_", "Dragging tabs"),
+        ("spaces.new_tab", "Behaviour"),
+        ("spaces.", "Switching"),
+        // Tabs
+        ("tabs.sleep.", "Sleeping tabs"),
+        ("tabs.preview.", "Previews"),
+        ("tabs.switcher.", "Tab switcher (Ctrl+Tab)"),
+        ("tabs.", "Opening and closing"),
+        ("session.", "Startup and quitting"),
+        // Pinned tabs
+        ("favorites.", "Favourites"),
+        ("pinned.", "Pinned tabs"),
+        ("folders.", "Folders"),
+        // Ad blocker, privacy
+        ("adblock.allowlist", "Allowlist"),
+        ("adblock.", "Ad blocker"),
+        ("privacy.https_first", "Secure connections"),
+        ("privacy.warn_http", "Secure connections"),
+        ("privacy.remember_basic_auth", "Sign-in"),
+        ("privacy.", "Tracking protection"),
+        ("find.", "Finding in a page"),
+        ("zoom.", "Pages"),
+        // Tweaks
+        ("tweaks.youtube.sponsorblock", "SponsorBlock"),
+        ("tweaks.youtube.", "YouTube"),
+        ("tweaks.sponsorblock.", "SponsorBlock"),
+        ("tweaks.reddit.", "Reddit"),
+        ("tweaks.facebook.", "Facebook"),
+        ("tweaks.social.", "Social sites"),
+        ("boosts.", "Boosts"),
+        // Links
+        ("links.external_target", "Links from other apps"),
+        ("links.", "Click shortcuts"),
+        ("extensions.", "Extensions"),
+        ("shortcuts.", "Keyboard"),
+        ("developer.", "Developer"),
+        // Keys filed under Advanced that moved next to related settings.
+        ("updates.", "Updates"),
+        ("ai.", "Assistant"),
+        ("translate.", "Language"),
+        ("split.", "Split view"),
+        ("sync.", "Window sync"),
+        ("peek.", "Peek"),
+        ("little.", "Little window"),
+    ];
+    if tab == Tab::Advanced {
+        return tab_for(key).title();
+    }
+    BY_KEY
+        .iter()
+        .find(|(p, _)| key.starts_with(p))
+        .map_or(tab.title(), |(_, g)| g)
+}
+
+/// One card: its title and the rows in it.
+pub struct Group {
+    pub title: &'static str,
+    pub entries: Vec<Entry>,
+}
+
+/// Splits a tab's rows into cards, in the order each group first appears.
+pub fn groups(tab: Tab, entries: Vec<Entry>) -> Vec<Group> {
+    // Rows that moved here come after the tab's own.
+    let (own, moved): (Vec<_>, Vec<_>) =
+        entries.into_iter().partition(|e| tab == Tab::Advanced || e.info.tab == tab);
+    let entries: Vec<Entry> = own.into_iter().chain(moved).collect();
+    let mut out: Vec<Group> = Vec::new();
+    for e in entries {
+        let title = group_title(e.key, tab);
+        match out.iter_mut().find(|g| g.title == title) {
+            Some(g) => g.entries.push(e),
+            None => out.push(Group { title, entries: vec![e] }),
+        }
+    }
+    if tab == Tab::Advanced {
+        // Follow the sidebar's order, so Advanced reads like the other tabs end to end.
+        out.sort_by_key(|g| Tab::ALL.iter().position(|t| t.title() == g.title));
+    }
+    out
+}
+
+/// The popup items for `current`, adding the raw value as an extra item when it isn't listed.
+pub fn popup_items(options: Options, current: &str) -> (Vec<String>, usize) {
+    let mut titles: Vec<String> = options.iter().map(|(_, t)| (*t).to_string()).collect();
+    let i = options.iter().position(|(v, _)| *v == current).unwrap_or_else(|| {
+        titles.push(format!("Other ({current})"));
+        titles.len() - 1
+    });
+    (titles, i)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(key: &'static str, widget: Widget, default: serde_json::Value) -> Entry {
+        Entry {
+            key,
+            label: "x",
+            keywords: &[],
+            value: default.clone(),
+            default,
+            modified: false,
+            info: onyx_settings::Info { tab: tab_for(key), widget, help: "", applied: true },
+        }
+    }
+
+    #[test]
+    fn search_engine_options_match_the_engine_list() {
+        let ids: Vec<_> = onyx_history::SearchEngine::ALL.iter().map(|e| (e.id(), e.name())).collect();
+        assert_eq!(ids, SEARCH_ENGINES.to_vec());
+    }
+
+    #[test]
+    fn enum_text_keys_become_popups_with_titles() {
+        let e = entry("bar.search_engine", Widget::Text, json!("google"));
+        let Widget::Popup(items) = widget_for(&e) else { panic!("not a popup") };
+        assert_eq!(items[0], ("google", "Google"));
+        let (titles, i) = popup_items(items, "kagi");
+        assert_eq!(titles[i], "Kagi");
+        let (titles, i) = popup_items(items, "mystery");
+        assert_eq!(titles[i], "Other (mystery)");
+    }
+
+    #[test]
+    fn unbounded_numbers_get_ranges_and_units() {
+        let e = entry(
+            "tabs.preview.delay_ms",
+            Widget::Stepper { min: 0.0, max: 1e9, step: 1.0 },
+            json!(350),
+        );
+        assert_eq!(widget_for(&e), Widget::Stepper { min: 0.0, max: 10_000.0, step: 50.0 });
+        assert_eq!(unit("tabs.preview.delay_ms"), "ms");
+        assert_eq!(unit("bar.wait_to_clear_secs"), "s");
+        assert_eq!(unit("compact.edge_h_px"), "px");
+        assert_eq!(unit("adblock.enabled"), "");
+        // A float key never gets a sub-1 step: the field shows whole numbers.
+        assert_eq!(range_for("spaces.drag_switch_padding", true).2, 1.0);
+    }
+
+    #[test]
+    fn numbers_format_without_noise() {
+        assert_eq!(fmt_number(45.0), "45");
+        assert_eq!(fmt_number(0.30000000000000004), "0.3");
+        assert_eq!(fmt_number(1.25), "1.25");
+    }
+
+    #[test]
+    fn labels_lose_unit_and_custom_tails() {
+        assert_eq!(display_label("Sleep tabs after (custom)"), "Sleep tabs after");
+        assert_eq!(display_label("Split view drag delay (ms)"), "Split view drag delay");
+        assert_eq!(display_label("Search engine"), "Search engine");
+    }
+
+    #[test]
+    fn rows_group_in_first_seen_order() {
+        let es = vec![
+            entry("bar.search_engine", Widget::Text, json!("google")),
+            entry("downloads.animation", Widget::Switch, json!(true)),
+            entry("bar.search_suggestions", Widget::Switch, json!(true)),
+            entry("bar.wait_to_clear_secs", Widget::Switch, json!(45)),
+        ];
+        let g = groups(Tab::General, es);
+        let titles: Vec<_> = g.iter().map(|g| (g.title, g.entries.len())).collect();
+        assert_eq!(titles, [("Search", 2), ("Downloads", 1), ("Command bar", 1)]);
+    }
+
+    #[test]
+    fn advanced_groups_by_owning_tab_in_sidebar_order() {
+        let es = vec![
+            entry("zz.other", Widget::Text, json!("")),
+            entry("privacy.https_first", Widget::Switch, json!(true)),
+            entry("bar.search_engine", Widget::Text, json!("google")),
+        ];
+        let titles: Vec<_> = groups(Tab::Advanced, es).iter().map(|g| g.title).collect();
+        assert_eq!(titles, ["General", "Privacy", "Advanced"]);
+    }
+
+    #[test]
+    fn working_advanced_keys_move_next_to_related_settings() {
+        assert_eq!(home_tab("updates.auto_check", Tab::Advanced), Tab::General);
+        assert_eq!(home_tab("split.min_percent", Tab::Advanced), Tab::Tabs);
+        assert_eq!(home_tab("little.width", Tab::Advanced), Tab::Links);
+        assert_eq!(home_tab("zz.other", Tab::Advanced), Tab::Advanced);
+        assert_eq!(home_tab("adblock.enabled", Tab::AdBlocker), Tab::AdBlocker);
+        assert_eq!(group_title("little.width", Tab::Links), "Little window");
+    }
+
+    #[test]
+    fn custom_sleep_rules_show_only_in_custom_mode() {
+        assert!(hidden_by_mode("tabs.sleep.after_secs", "standard"));
+        assert!(!hidden_by_mode("tabs.sleep.after_secs", "custom"));
+        assert!(!hidden_by_mode("tabs.sleep.mode", "standard"));
+    }
+
+    #[test]
+    fn every_tab_has_a_tile_and_none_is_pink() {
+        for t in Tab::ALL {
+            let Tile { symbol, rgb: (r, g, b) } = tile(t);
+            assert!(!symbol.is_empty());
+            // Pink is red and blue well above green.
+            assert!(!(r > 0.8 && b > 0.4 && g < 0.5 && b > g), "{t:?}");
+        }
+    }
+}
