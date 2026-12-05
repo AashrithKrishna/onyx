@@ -533,7 +533,7 @@ mod tests {
         ];
         let g = groups(Tab::General, es);
         let titles: Vec<_> = g.iter().map(|g| (g.title, g.entries.len())).collect();
-        assert_eq!(titles, [("Search", 2), ("Downloads", 1), ("Command bar", 1)]);
+        assert_eq!(titles, [("Search", 2), ("Command bar", 1), ("Downloads", 1)]);
     }
 
     #[test]
