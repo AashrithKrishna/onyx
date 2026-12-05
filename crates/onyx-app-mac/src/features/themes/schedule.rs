@@ -2,7 +2,8 @@
 //! a day and a night theme that switch at set times. Kept in `theme-schedules.json` in the data
 //! folder; a timer re-checks every 20 seconds, so a change applies live without a restart.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::time::Duration;
 
@@ -35,6 +36,12 @@ pub fn load(data_dir: &Path) -> Schedules {
     try_load(data_dir).unwrap_or_default()
 }
 
+thread_local! {
+    /// The slot each scheduled space was last switched for. A tick only acts when the slot in
+    /// force changes, so an Undo of the switch (or of a hand edit) isn't re-applied 20 s later.
+    static LAST: RefCell<HashMap<Uuid, Slot>> = RefCell::default();
+}
+
 pub fn save(data_dir: &Path, all: &Schedules) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(all).map_err(std::io::Error::other)?;
     let tmp = data_dir.join(format!("{FILE}.tmp"));
@@ -47,8 +54,14 @@ pub fn get(data_dir: &Path, space: Uuid) -> Schedule {
     load(data_dir).remove(&space.to_string()).unwrap_or_default()
 }
 
-/// Stores `schedule` for `space`; an Off schedule with no themes is removed.
+/// Stores `schedule` for `space`; an Off schedule with no themes is removed. The next
+/// evaluation applies it.
 pub fn set(data_dir: &Path, space: Uuid, schedule: Schedule) {
+    LAST.with(|l| l.borrow_mut().remove(&space));
+    store_schedule(data_dir, space, schedule);
+}
+
+fn store_schedule(data_dir: &Path, space: Uuid, schedule: Schedule) {
     let mut all = load(data_dir);
     if schedule.is_on() || schedule.first.is_some() || schedule.second.is_some() {
         all.insert(space.to_string(), schedule);
@@ -87,13 +100,16 @@ pub fn evaluate_at(cx: &AppContext, now: u32, dark: bool) -> Vec<Uuid> {
         if editing == Some(space) {
             continue;
         }
-        let Some(theme) = schedule
-            .slot_at(now, dark)
-            .and_then(|s| schedule.theme(s))
-            .cloned()
-        else {
+        let Some(slot) = schedule.slot_at(now, dark) else {
             continue;
         };
+        if LAST.with(|l| l.borrow().get(&space) == Some(&slot)) {
+            continue;
+        }
+        let Some(theme) = schedule.theme(slot).cloned() else {
+            continue;
+        };
+        LAST.with(|l| l.borrow_mut().insert(space, slot));
         let stored = cx
             .controller
             .borrow()
@@ -104,7 +120,7 @@ pub fn evaluate_at(cx: &AppContext, now: u32, dark: bool) -> Vec<Uuid> {
             && cx
                 .controller
                 .borrow_mut()
-                .set_space_theme(space, Some(theme))
+                .set_space_theme_quietly(space, Some(theme))
                 .is_ok()
         {
             changed.push(space);
@@ -128,7 +144,7 @@ pub fn note_edit_at(cx: &AppContext, space: Uuid, theme: &SpaceTheme, now: u32, 
     let mut schedule = get(&cx.data_dir, space);
     if let Some(slot) = schedule.slot_at(now, dark) {
         schedule.set_theme(slot, theme.clone());
-        set(&cx.data_dir, space, schedule);
+        store_schedule(&cx.data_dir, space, schedule);
     }
 }
 

@@ -609,6 +609,31 @@ pub fn steps() -> Vec<Step> {
                 check(day && night, format!("day theme at noon (dark={day_dark:?}), night theme at 22:00"), format!("day={day} night={night}"))
             })
         }),
+        step(f, "schedule: a switch is not undoable and an Undo is not re-applied", 300, || {
+            run(|| {
+                let c = cx();
+                let sp = space();
+                let light = onyx_core::theme::presets::PRESETS[2].theme();
+                let dark = onyx_core::theme::presets::PRESETS[5].theme();
+                let mine = onyx_core::theme::presets::PRESETS[3].theme();
+                schedule::set(
+                    &c.data_dir,
+                    sp,
+                    Schedule { mode: Mode::System, first: Some(light.clone()), second: Some(dark), ..Schedule::default() },
+                );
+                let theme = || ctl().borrow().tree().space(sp).and_then(|s| s.theme.clone());
+                schedule::evaluate_at(&c, 600, false);
+                ctl().borrow_mut().set_space_theme(sp, Some(mine)).ok();
+                schedule::evaluate_at(&c, 600, true);
+                // Undo takes back the hand edit (the switch left no step) ...
+                ctl().borrow_mut().undo().ok();
+                let undone = theme() == Some(light);
+                // ... and the next tick, same slot, leaves it be.
+                schedule::evaluate_at(&c, 600, true);
+                let kept = undone && theme() == Some(onyx_core::theme::presets::PRESETS[2].theme());
+                check(undone && kept, "Undo undid the edit, and the tick left it", format!("undone={undone} kept={kept}"))
+            })
+        }),
         step(f, "schedule: cleaned up", 100, || {
             let c = cx();
             schedule::set(&c.data_dir, space(), Schedule::default());

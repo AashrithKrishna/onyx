@@ -291,6 +291,27 @@ impl Controller {
         self.edit(|tree, now| tree.set_space_theme(space, theme, now))
     }
 
+    /// Sets a space's theme without an undo step (for the theme schedule, which isn't the user's
+    /// edit). Undo records that still hold the replaced theme are updated, so an Undo of
+    /// something else doesn't bring the old theme back.
+    pub fn set_space_theme_quietly(
+        &mut self,
+        space: Uuid,
+        theme: Option<onyx_core::theme::SpaceTheme>,
+    ) -> Result<(), TreeError> {
+        let old = self.tree.space(space).ok_or(TreeError::MissingSpace)?.theme.clone();
+        self.tree.set_space_theme(space, theme.clone(), now())?;
+        for step in self.undo.iter_mut().chain(&mut self.redo) {
+            if let Some(Some(record)) = step.change.spaces.get_mut(&space)
+                && record.theme == old
+            {
+                record.theme.clone_from(&theme);
+            }
+        }
+        self.after_tree_change();
+        Ok(())
+    }
+
     /// Moves an item to the end of `parent` (pin, unpin, add to or remove from favourites).
     pub fn set_parent(&mut self, item: Uuid, parent: Parent) -> Result<(), TreeError> {
         let after = self
@@ -1347,6 +1368,25 @@ mod tests {
         assert!(c.stack_themes().contains(&a));
         c.undo().unwrap();
         assert!(c.stack_themes().contains(&b));
+    }
+
+    #[test]
+    fn quiet_theme_change_leaves_no_undo_step() {
+        let (_dir, mut c) = controller();
+        let space = c.current_space();
+        let [a, b] = [0, 1].map(|i| onyx_core::theme::presets::PRESETS[i].theme());
+        c.set_space_theme(space, Some(a.clone())).unwrap();
+        c.update_space(space, Some("Renamed"), None, None).unwrap();
+        c.set_space_theme_quietly(space, Some(b.clone())).unwrap();
+        assert_eq!(c.tree().space(space).unwrap().theme, Some(b.clone()));
+        // Undo takes back the rename, not the schedule's switch, and keeps its theme.
+        c.undo().unwrap();
+        assert_ne!(c.tree().space(space).unwrap().name, "Renamed");
+        assert_eq!(c.tree().space(space).unwrap().theme, Some(b));
+        // The user's own theme edit is still the next step, back to what it replaced.
+        c.undo().unwrap();
+        assert_ne!(c.tree().space(space).unwrap().theme, Some(a));
+        assert!(c.set_space_theme_quietly(Uuid::new_v4(), None).is_err());
     }
 
     #[test]
