@@ -174,6 +174,15 @@ define_class!(
             }
         }
 
+        #[unsafe(method(chooseFolder:))]
+        fn choose_folder(&self, sender: &NSButton) {
+            if let Some(id) = sender.identifier()
+                && let Some(key) = id.to_string().strip_prefix("folder:")
+            {
+                choose_folder(key);
+            }
+        }
+
         #[unsafe(method(searchChanged:))]
         fn search_changed(&self, sender: &NSSearchField) {
             show_search(&sender.stringValue().to_string());
@@ -954,6 +963,57 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             number_control(mtm, ui, e, present::range_for(key, false), true)
         }
         Widget::Json | Widget::Custom => field_view(text_field(mtm, ui, e, &v.to_string(), true, None)),
+        Widget::Folder => {
+            let home = std::env::home_dir();
+            let shown = present::folder_label(v.as_str().unwrap_or(""), home.as_deref());
+            let path = label(mtm, &shown, LABEL);
+            path.setTextColor(Some(&ink(0.6)));
+            path.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
+            path.widthAnchor().constraintLessThanOrEqualToConstant(240.0).setActive(true);
+            path.setAccessibilityLabel(Some(&NSString::from_str(&format!("{}, {shown}", present::display_label(e.label)))));
+            // SAFETY: `Target` implements `chooseFolder:` and lives as long as the window.
+            let b = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str("Choose…"),
+                    Some(&*ui.target as &AnyObject),
+                    Some(sel!(chooseFolder:)),
+                    mtm,
+                )
+            };
+            b.setIdentifier(Some(&NSString::from_str(&format!("folder:{key}"))));
+            b.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+                "Choose {}",
+                present::display_label(e.label).to_lowercase()
+            ))));
+            let stack = NSStackView::new(mtm);
+            stack.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+            stack.setAlignment(NSLayoutAttribute::CenterY);
+            stack.setSpacing(8.0);
+            stack.addArrangedSubview(&path);
+            stack.addArrangedSubview(&b);
+            Retained::into_super(stack)
+        }
+    }
+}
+
+/// "Choose…" on a folder row: an open panel for a folder, then the key is set to its path.
+fn choose_folder(key: &str) {
+    let Some(cx) = context() else { return };
+    let panel = objc2_app_kit::NSOpenPanel::openPanel(cx.mtm);
+    panel.setCanChooseFiles(false);
+    panel.setCanChooseDirectories(true);
+    panel.setCanCreateDirectories(true);
+    panel.setAllowsMultipleSelection(false);
+    panel.setPrompt(Some(&NSString::from_str("Choose")));
+    panel.setMessage(Some(&NSString::from_str("Choose a folder")));
+    if panel.runModal() != objc2_app_kit::NSModalResponseOK {
+        return;
+    }
+    let Some(path) = panel.URL().and_then(|u| u.path()) else { return };
+    if super::set(&cx, key, Value::from(path.to_string()))
+        && let Some(ui) = ui()
+    {
+        show_tab(ui.tab.get(), None);
     }
 }
 
@@ -1080,6 +1140,8 @@ fn read(e: &Entry, sender: &NSControl) -> Option<Value> {
             serde_json::from_str(&sender.stringValue().to_string()).ok()?
         }
         Widget::List => model::list_value(&sender.stringValue().to_string()),
+        // The Choose button sets the key itself (`choose_folder`).
+        Widget::Folder => return None,
     })
 }
 

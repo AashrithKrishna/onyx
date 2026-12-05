@@ -75,6 +75,7 @@ pub const SEARCH_ENGINES: Options = &[
     ("unduck", "Unduck"),
     ("ecosia", "Ecosia"),
     ("kagi", "Kagi"),
+    ("startpage", "Startpage"),
 ];
 const SLEEP_MODE: Options = &[
     ("power_saving", "Power saving"),
@@ -206,6 +207,18 @@ pub fn range_for(key: &str, float: bool) -> (f64, f64, f64) {
         _ => (0.0, 100_000.0, 1.0),
     };
     if float && r.2 < 1.0 { (r.0, r.1, 1.0) } else { r }
+}
+
+/// What a folder row shows: the path with `~` for the home folder, or the default's name.
+pub fn folder_label(path: &str, home: Option<&std::path::Path>) -> String {
+    if path.trim().is_empty() {
+        return "Downloads (default)".to_string();
+    }
+    match home.and_then(|h| std::path::Path::new(path).strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.to_string(),
+    }
 }
 
 /// A number as text: whole numbers bare, others with at most two decimals.
@@ -469,6 +482,15 @@ mod tests {
         assert_eq!(unit("adblock.enabled"), "");
         // A float key never gets a sub-1 step: the field shows whole numbers.
         assert_eq!(range_for("spaces.drag_switch_padding", true).2, 1.0);
+    }
+
+    #[test]
+    fn folder_rows_show_tilde_paths_and_the_default() {
+        let home = std::path::Path::new("/Users/a");
+        assert_eq!(folder_label("", Some(home)), "Downloads (default)");
+        assert_eq!(folder_label("/Users/a/Desktop/Files", Some(home)), "~/Desktop/Files");
+        assert_eq!(folder_label("/Volumes/Big/dl", Some(home)), "/Volumes/Big/dl");
+        assert_eq!(folder_label("/Users/a", Some(home)), "~");
     }
 
     #[test]

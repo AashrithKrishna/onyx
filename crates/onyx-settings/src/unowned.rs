@@ -25,18 +25,13 @@ const WINDOW_CONTROLS: &[(&str, &str)] = &[
     ("mono", "Mono"),
     ("hidden", "Hidden"),
 ];
-const STARTUP: &[(&str, &str)] = &[
-    ("nothing", "Last tab only"),
-    ("favorites", "Last tab and favourites"),
-    ("favoritesAndSpace", "Last tab, favourites and space"),
-];
 
-fn stepper(min: f64, max: f64, step: f64) -> Widget {
+pub(crate) fn stepper(min: f64, max: f64, step: f64) -> Widget {
     Widget::Stepper { min, max, step }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn add<T: Serialize + DeserializeOwned + Clone>(
+pub(crate) fn add<T: Serialize + DeserializeOwned + Clone>(
     reg: &mut Registry,
     key: &'static str,
     default: T,
@@ -397,33 +392,13 @@ pub fn register_unowned(reg: &mut Registry) {
     // Session.
     add(
         r,
-        "session.startup_mode",
-        "favoritesAndSpace".to_string(),
-        "On startup, open",
-        &["startup", "launch", "restore"],
-        Some(Widget::Popup(STARTUP)),
-        "",
-        false,
-    );
-    add(
-        r,
-        "session.continue_where_left_off",
-        true,
-        "Continue where you left off",
-        &["restore", "session", "startup"],
-        None,
-        "",
-        false,
-    );
-    add(
-        r,
         "session.ask_before_quit",
         false,
-        "Ask before quitting",
-        &["quit", "confirm"],
+        "Warn before quitting",
+        &["quit", "confirm", "cmd-q", "ask"],
         None,
-        "",
-        false,
+        "Asks first when you quit with more than one window open, or more tabs loaded than the limit below.",
+        true,
     );
     add(
         r,
@@ -455,6 +430,8 @@ pub fn register_unowned(reg: &mut Registry) {
         "",
         false,
     );
+
+    crate::wired::register_wired(r);
 
     // Shortcuts (Zen) and developer.
     add(

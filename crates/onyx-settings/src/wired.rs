@@ -1,0 +1,141 @@
+//! Keys the app applies from code outside the settings window: startup, the new tab page and
+//! home, downloads and search. `register_unowned` calls `register_wired`; each key is applied
+//! by `crates/onyx-app-mac/src/features/options`.
+
+use crate::unowned::{add, stepper};
+use crate::{Registry, Widget};
+
+pub const STARTUP: &[(&str, &str)] = &[
+    ("restore", "Continue where I left off"),
+    ("new_tab", "Open a new tab"),
+    ("homepage", "Open the homepage"),
+];
+
+pub const NEW_TAB_PAGE: &[(&str, &str)] = &[
+    ("command_bar", "The command bar"),
+    ("homepage", "The homepage"),
+    ("blank", "A blank page"),
+];
+
+/// The homepage a fresh install starts with.
+pub const HOMEPAGE: &str = "https://www.google.com";
+
+pub fn register_wired(r: &mut Registry) {
+    add(
+        r,
+        "session.startup",
+        "restore".to_string(),
+        "When Onyx starts",
+        &["startup", "launch", "restore", "session", "new tab"],
+        Some(Widget::Popup(STARTUP)),
+        "Your tabs always stay in the sidebar. This picks what is in front.",
+        true,
+    );
+    add(
+        r,
+        "session.load_all_tabs",
+        false,
+        "Load all restored tabs at startup",
+        &["startup", "restore", "lazy", "preload", "tabs"],
+        None,
+        "Off: only the tab you were on loads, and the rest load when you open them.",
+        true,
+    );
+    add(
+        r,
+        "session.load_pinned",
+        false,
+        "Always load pinned tabs at startup",
+        &["startup", "pinned", "preload"],
+        None,
+        "Loads every pinned tab in the background, so they are ready when you click them.",
+        true,
+    );
+    add(
+        r,
+        "session.quit_warn_tabs",
+        5u32,
+        "Warn when more tabs than this are loaded",
+        &["quit", "confirm", "tabs", "limit"],
+        Some(stepper(1.0, 200.0, 1.0)),
+        "Counts tabs with a live page. Applies when Warn before quitting is on.",
+        true,
+    );
+    add(
+        r,
+        "general.new_tab_page",
+        "command_bar".to_string(),
+        "New tabs open",
+        &["new tab", "cmd-t", "start page", "blank", "homepage"],
+        Some(Widget::Popup(NEW_TAB_PAGE)),
+        "What Cmd-T and the New tab button show.",
+        true,
+    );
+    add(
+        r,
+        "general.homepage",
+        HOMEPAGE.to_string(),
+        "Homepage",
+        &["home", "start page", "url"],
+        None,
+        "Opened by Navigate, Home, and by the choices above.",
+        true,
+    );
+    add(
+        r,
+        "downloads.folder",
+        String::new(),
+        "Download folder",
+        &["downloads", "save", "location", "directory"],
+        Some(Widget::Folder),
+        "Where files go. Downloads in your home folder when not set.",
+        true,
+    );
+    add(
+        r,
+        "downloads.ask_where",
+        false,
+        "Ask where to save each file",
+        &["downloads", "save", "location", "ask", "dialog"],
+        None,
+        "Shows a save dialog for every download.",
+        true,
+    );
+    add(
+        r,
+        "search.custom_engines",
+        serde_json::json!([]),
+        "Custom search engines",
+        &["search", "engine", "keyword", "shortcut", "bang"],
+        Some(Widget::Custom),
+        "A list of engines, each with a name, a keyword and an address with %s for the search.",
+        true,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wired_keys_are_registered_with_help_and_applied() {
+        let mut r = Registry::default();
+        register_wired(&mut r);
+        for key in [
+            "session.startup",
+            "session.load_all_tabs",
+            "session.load_pinned",
+            "session.quit_warn_tabs",
+            "general.new_tab_page",
+            "general.homepage",
+            "downloads.folder",
+            "downloads.ask_where",
+            "search.custom_engines",
+        ] {
+            let i = r.info(key);
+            assert!(i.applied && !i.help.is_empty(), "{key}");
+        }
+        assert_eq!(r.value_json("session.startup").unwrap(), "restore");
+        assert_eq!(r.value_json("downloads.folder").unwrap(), "");
+    }
+}
