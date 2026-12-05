@@ -461,6 +461,21 @@ fn entry_ok(name: &str) -> bool {
         && !name.split('/').any(|p| p == "..")
 }
 
+/// The one top-level folder every entry sits in (what Finder's Compress makes), with a trailing
+/// slash; `__MACOSX/` metadata doesn't count. `None` for a flat zip.
+fn shared_root<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut root: Option<&str> = None;
+    for name in names.filter(|n| !n.starts_with("__MACOSX/")) {
+        let (first, _) = name.split_once('/')?;
+        if first.is_empty() || root.is_some_and(|r| r != first) {
+            return None;
+        }
+        // A bare file at the top level (no '/') returns None above: not a wrapped theme.
+        root = Some(first);
+    }
+    root.map(|r| format!("{r}/"))
+}
+
 /// Reads a zipped theme from memory. Nothing is extracted to disk, so a hostile entry name can
 /// only make the import fail.
 pub fn read_zip(bytes: &[u8]) -> Result<Package, Vec<Problem>> {
@@ -473,6 +488,12 @@ pub fn read_zip(bytes: &[u8]) -> Result<Package, Vec<Problem>> {
     if zip.len() > MAX_ENTRIES {
         return Err(bad("This theme has too many files."));
     }
+    // A name that can't be read fails the loop below.
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(|n| n.ok().map(std::borrow::Cow::into_owned))
+        .collect();
+    let root = shared_root(names.iter().map(String::as_str));
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut total = 0u64;
     for i in 0..zip.len() {
@@ -484,9 +505,14 @@ pub fn read_zip(bytes: &[u8]) -> Result<Package, Vec<Problem>> {
         if !entry_ok(&name) {
             return Err(bad("This theme has a file with an unsafe name."));
         }
-        if f.is_dir() || f.is_symlink() {
+        if f.is_dir() || f.is_symlink() || name.starts_with("__MACOSX/") {
             continue;
         }
+        let name = root
+            .as_deref()
+            .and_then(|r| name.strip_prefix(r))
+            .map_or(name.as_str(), |n| n)
+            .to_owned();
         // Only the files the format names are read; anything else is ignored.
         if !(name == THEME_JSON || name == PREVIEW || safe_file_name(&name)) {
             continue;
@@ -652,6 +678,33 @@ mod tests {
             let t = format!(r#"{{"version":1,"background":{{"image":"{img}"}}}}"#);
             assert!(parse_theme_json(&t).is_err(), "{img}");
         }
+    }
+
+    #[test]
+    fn finder_zip_with_one_top_level_folder_imports() {
+        let p = sample();
+        let json = theme_json(&p.name, &p.theme);
+        let img = p.image.clone().unwrap();
+        let image_name = p.theme.overrides.background.as_ref().unwrap().image.clone();
+        let wrapped = format!("Quiet.onyxtheme/{image_name}");
+        let z = zip_with(&[
+            ("Quiet.onyxtheme/theme.json", json.as_bytes()),
+            (&wrapped, &img),
+            ("__MACOSX/Quiet.onyxtheme/._theme.json", b"junk"),
+        ]);
+        let back = read_zip(&z).unwrap();
+        assert_eq!(back.name, "Quiet");
+        assert_eq!(back.image, Some(img));
+        // Two folders, or a folder next to a bare file, is not a wrapped theme.
+        let z = zip_with(&[("a/theme.json", json.as_bytes()), ("b/x.png", b"x")]);
+        assert!(read_zip(&z).is_err());
+        let z = zip_with(&[("a/theme.json", json.as_bytes()), ("theme.json", json.as_bytes())]);
+        assert_eq!(read_zip(&z).unwrap().name, "Quiet");
+        // Validation still applies inside the folder, and deeper levels are ignored.
+        let z = zip_with(&[("a/theme.json", json.as_bytes()), ("a/../evil.png", b"x")]);
+        assert!(read_zip(&z).is_err());
+        let z = zip_with(&[("a/theme.json", json.as_bytes()), ("a/deeper/x.png", b"x")]);
+        assert!(read_zip(&z).is_ok());
     }
 
     #[test]
