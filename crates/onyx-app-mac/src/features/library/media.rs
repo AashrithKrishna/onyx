@@ -42,7 +42,8 @@ struct State {
 }
 
 thread_local! {
-    static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
+    /// One per window's Library.
+    static STATE: RefCell<Vec<State>> = const { RefCell::new(Vec::new()) };
 }
 
 define_class!(
@@ -64,8 +65,12 @@ define_class!(
         #[unsafe(method(openMedia:))]
         fn open_media(&self, sender: Option<&AnyObject>) {
             let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            let mine = |s: &&State| std::ptr::eq(&*s.target, self);
             let file = STATE.with(|s| {
-                s.borrow().as_ref().and_then(|s| s.files.get(b.tag() as usize).cloned().flatten())
+                s.borrow()
+                    .iter()
+                    .find(mine)
+                    .and_then(|s| s.files.get(b.tag() as usize).cloned().flatten())
             });
             if let Some(f) = file {
                 objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(
@@ -75,7 +80,8 @@ define_class!(
             }
             let url = STATE.with(|s| {
                 s.borrow()
-                    .as_ref()
+                    .iter()
+                    .find(mine)
                     .and_then(|s| s.items.get(b.tag() as usize))
                     .map(|m| m.row.url.clone())
             });
@@ -163,7 +169,7 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
         .setActive(true);
 
     STATE.with(|s| {
-        *s.borrow_mut() = Some(State {
+        s.borrow_mut().push(State {
             target,
             filter,
             grid,
@@ -178,10 +184,15 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
 
 /// Re-reads history and rebuilds the grid for the chosen filter.
 pub fn reload(cx: &AppContext) {
-    let Some((target, index, grid, root)) = STATE.with(|s| {
-        s.borrow().as_ref().map(|s| {
-            (s.target.clone(), s.filter.indexOfSelectedItem(), s.grid.clone(), s.root.clone())
-        })
+    // The Library of the window being drawn (the last one built when none matches).
+    let Some((slot, target, index, grid, root)) = STATE.with(|s| {
+        let s = s.borrow();
+        let at = s
+            .iter()
+            .position(|s| s.root.window().is_some_and(|w| std::ptr::eq(&*w, &*cx.window)))
+            .or(s.len().checked_sub(1))?;
+        let st = &s[at];
+        Some((at, st.target.clone(), st.filter.indexOfSelectedItem(), st.grid.clone(), st.root.clone()))
     }) else {
         return;
     };
@@ -203,7 +214,7 @@ pub fn reload(cx: &AppContext) {
         Some(_) => None,
     };
     // The empty state is a centred icon, title and line, like Boosts and Site rules.
-    let old = STATE.with(|s| s.borrow_mut().as_mut().and_then(|s| s.empty.take()));
+    let old = STATE.with(|s| s.borrow_mut().get_mut(slot).and_then(|s| s.empty.take()));
     if let Some(old) = old {
         old.removeFromSuperview();
     }
@@ -234,7 +245,7 @@ pub fn reload(cx: &AppContext) {
         grid.addView_inGravity(&row, NSStackViewGravity::Leading);
     }
     STATE.with(|s| {
-        if let Some(s) = s.borrow_mut().as_mut() {
+        if let Some(s) = s.borrow_mut().get_mut(slot) {
             s.items = items;
             s.files = files;
             s.empty = empty;
