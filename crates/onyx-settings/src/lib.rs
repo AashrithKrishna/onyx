@@ -11,6 +11,7 @@ pub struct Key<T> {
 pub mod bar_keys;
 pub mod catalogue;
 pub mod unowned;
+pub mod wired;
 
 /// The Settings window's tabs, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -95,6 +96,8 @@ pub enum Widget {
     Json,
     /// Drawn by the tab's own page body (a font picker); Advanced edits it as text.
     Custom,
+    /// A folder path: a label and a "Choose…" button. Empty means the setting's own default.
+    Folder,
 }
 
 /// Where and how a key shows in the Settings window.
@@ -121,7 +124,7 @@ pub fn tab_for(key: &str) -> Tab {
         ("compact.", Tab::Layout),
         ("spaces.", Tab::Spaces),
         ("tabs.", Tab::Tabs),
-        ("session.", Tab::Tabs),
+        ("session.", Tab::General),
         ("pinned.", Tab::PinnedTabs),
         ("favorites.", Tab::PinnedTabs),
         ("folders.", Tab::PinnedTabs),
@@ -138,6 +141,7 @@ pub fn tab_for(key: &str) -> Tab {
         ("general.", Tab::General),
         ("media.", Tab::General),
         ("downloads.", Tab::General),
+        ("search.", Tab::General),
     ];
     TABLE
         .iter()
@@ -619,7 +623,8 @@ mod tests {
             ("compact.x", Tab::Layout),
             ("spaces.x", Tab::Spaces),
             ("tabs.x", Tab::Tabs),
-            ("session.x", Tab::Tabs),
+            ("session.x", Tab::General),
+            ("search.x", Tab::General),
             ("pinned.x", Tab::PinnedTabs),
             ("favorites.x", Tab::PinnedTabs),
             ("folders.x", Tab::PinnedTabs),

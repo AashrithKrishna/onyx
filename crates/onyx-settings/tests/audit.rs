@@ -66,10 +66,7 @@ fn unowned_defaults_match_zen_and_nook() {
     assert_eq!(r.value_json("layout.drag_from_content_percent").unwrap(), 5);
     assert_eq!(r.value_json("fonts.scale").unwrap(), 1.0);
     assert_eq!(r.value_json("session.max_backups").unwrap(), 7);
-    assert_eq!(
-        r.value_json("session.startup_mode").unwrap(),
-        "favoritesAndSpace"
-    );
+    assert_eq!(r.value_json("session.startup").unwrap(), "restore");
     assert_eq!(r.value_json("app_icon.style").unwrap(), "gold-onyx");
 }
 

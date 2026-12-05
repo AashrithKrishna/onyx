@@ -30,7 +30,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use onyx_browser::sleeper::Rules;
 use onyx_browser::{Controller, Event};
 use onyx_core::model::SidebarSection;
-use onyx_core::url_input::{Navigation, interpret};
+use onyx_core::url_input::Navigation;
 use onyx_settings::Registry as Settings;
 use onyx_store::pages::PageCache;
 use url::Url;
@@ -48,7 +48,38 @@ use crate::features::sidebar::Sidebar;
 use crate::features::{FEATURES, WindowEvent, toasts};
 use theme_look::Tone;
 
-pub(crate) const SEARCH_TEMPLATE: &str = "https://www.google.com/search?q={q}";
+/// The engine list and the id of the search engine chosen in Settings (`bar.search_engine`, a
+/// built-in or a custom one).
+fn typed_engine() -> (onyx_history::EngineList, String) {
+    let (id, custom) = crate::context::context()
+        .map(|cx| {
+            let s = cx.settings.borrow();
+            (
+                s.value_json("bar.search_engine")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                s.value_json("search.custom_engines").unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    (
+        onyx_history::search_sets(&onyx_history::UserEngine::parse_list(&custom)).0,
+        id,
+    )
+}
+
+/// Typed text as a navigation, with the chosen engine for searches. Every place that turns
+/// typed text into a page or a search goes through this or [`typed_search_url`].
+pub(crate) fn interpret_typed(text: &str) -> onyx_core::url_input::Navigation {
+    let (engines, id) = typed_engine();
+    onyx_browser::bar::interpret_typed(text, &engines, &id)
+}
+
+/// The chosen engine's URL for searching `text` (never opens it as an address).
+pub(crate) fn typed_search_url(text: &str) -> Option<Url> {
+    let (engines, id) = typed_engine();
+    Url::parse(&engines.search_url_or_google(&id, text.trim())).ok()
+}
 
 thread_local! {
     /// Every open window: the one normal window (window sync is step 12) and any private ones.
@@ -82,8 +113,25 @@ pub fn windows() -> Vec<Rc<Browser>> {
     BROWSERS.with(|b| b.borrow().clone())
 }
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// Debug builds: the window `browser()` answers with, set by `ONYX_DEBUG_SCRIPT`'s `front`
+    /// step, because an offscreen test instance never has a key window.
+    static DEBUG_FRONT: Cell<Option<u64>> = const { Cell::new(None) };
+}
+
+/// Debug builds: makes window `id` the front window for menu actions (`None` to undo).
+#[cfg(debug_assertions)]
+pub fn debug_set_front(id: Option<u64>) {
+    DEBUG_FRONT.set(id);
+}
+
 /// The front window: the key window, else the normal one. Menu actions and clicks go here.
 pub fn browser() -> Option<Rc<Browser>> {
+    #[cfg(debug_assertions)]
+    if let Some(b) = DEBUG_FRONT.get().and_then(find) {
+        return Some(b);
+    }
     let all = windows();
     all.iter()
         .find(|b| b.window.isKeyWindow())
@@ -568,7 +616,9 @@ impl Browser {
             }
             return;
         }
-        for id in self.pages.borrow().ids() {
+        // Collected first: the borrow in the `for` header would last through the loop body.
+        let ids = self.pages.borrow().ids();
+        for id in ids {
             if let Some(page) = self.pages.borrow_mut().drop_closed(id) {
                 page.ns_view().removeFromSuperview();
             }
@@ -617,7 +667,7 @@ impl Browser {
                 eprintln!("onyx: ignoring command URL {s}");
                 continue;
             }
-            match interpret(s, SEARCH_TEMPLATE) {
+            match interpret_typed(s) {
                 Navigation::Go(u) | Navigation::Search(u) => {
                     if !crate::features::new_tab_request(&self.cx, &u) {
                         self.open_tab(u);

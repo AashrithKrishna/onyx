@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use crate::prefs::Prefs;
+use crate::prefs::{NewTabPosition, Prefs};
 use onyx_core::archive::{Archive, ArchiveEntry, ArchiveReason};
 use onyx_core::changes::Change;
 use onyx_core::device::{ClosedEntry, DeviceState, OpenPage, WindowRecord};
@@ -225,7 +225,36 @@ impl Controller {
         in_section: SidebarSection,
     ) -> Result<(), TreeError> {
         let parent = in_section.parent(self.current_space());
-        self.add_tab(url, title, parent, None).map(|_| ())
+        let (parent, after) = self.place_new_tab(parent, in_section == SidebarSection::Tabs);
+        self.add_tab(url, title, parent, after).map(|_| ())
+    }
+
+    /// Where a new tab goes under `parent`: first, last or after the selected tab, by
+    /// `new_tab_position`. Only the Tabs section follows it; pinned tabs and favourites stay first.
+    fn place_new_tab(&self, parent: Parent, in_tabs: bool) -> (Parent, Option<Uuid>) {
+        if !in_tabs {
+            return (parent, None);
+        }
+        match self.prefs.new_tab_position {
+            NewTabPosition::Top => (parent, None),
+            NewTabPosition::Bottom => {
+                let last = self.tree.children(&parent).last().map(|i| i.id);
+                (parent, last)
+            }
+            NewTabPosition::AfterCurrent => {
+                let current = self.selected().and_then(|id| self.tree.item(id));
+                match current {
+                    Some(i)
+                        if !i.is_folder()
+                            && matches!(i.parent, Parent::Tabs { .. } | Parent::Folder { .. })
+                            && self.tree.space_id_of(i.id) == Some(self.current_space()) =>
+                    {
+                        (i.parent.clone(), Some(i.id))
+                    }
+                    _ => (parent, None),
+                }
+            }
+        }
     }
 
     /// Creates a tab, stamps when it opened and selects it.
@@ -283,8 +312,74 @@ impl Controller {
         if let Some(page) = self.device.open_pages.get(&item) {
             (url, title) = (page.url.clone(), page.title.clone());
         }
-        let parent = original.parent.clone();
-        self.add_tab(url, &title, parent, Some(item))
+        // A copy of a pinned tab or favourite is an ordinary tab: pinning it twice isn't wanted
+        // and a favourite may be over the limit.
+        let (parent, after) = match self.tree.section_of(item) {
+            Some(Parent::Pinned { .. } | Parent::Favorites { .. }) => {
+                let space_id = self.tree.space_id_of(item).unwrap_or(self.current_space());
+                (Parent::Tabs { space_id }, None)
+            }
+            _ => (original.parent.clone(), Some(item)),
+        };
+        self.add_tab(url, &title, parent, after)
+    }
+
+    /// The tabs of the Tabs section (folders' tabs included, pinned tabs and favourites
+    /// excluded) of `id`'s space, in sidebar order.
+    fn section_tabs(&self, id: Uuid) -> Vec<Uuid> {
+        fn walk(tree: &TabTree, parent: &Parent, out: &mut Vec<Uuid>) {
+            for item in tree.children(parent) {
+                if item.is_folder() {
+                    walk(tree, &Parent::Folder { item_id: item.id }, out);
+                } else {
+                    out.push(item.id);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(space_id) = self.tree.space_id_of(id) {
+            walk(&self.tree, &Parent::Tabs { space_id }, &mut out);
+        }
+        out
+    }
+
+    /// "Close other tabs": every tab in `keep`'s space's Tabs section but `keep`. Pinned tabs
+    /// and favourites stay.
+    pub fn other_tabs(&self, keep: Uuid) -> Vec<Uuid> {
+        self.section_tabs(keep)
+            .into_iter()
+            .filter(|t| *t != keep)
+            .collect()
+    }
+
+    /// "Close tabs below": the tabs after `id` in the sidebar, empty for a pinned tab or
+    /// favourite (they sit above the list).
+    pub fn tabs_below(&self, id: Uuid) -> Vec<Uuid> {
+        let tabs = self.section_tabs(id);
+        match tabs.iter().position(|t| *t == id) {
+            Some(i) => tabs[i + 1..].to_vec(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Tabs to bring up at startup besides the selected one: every tab with a page when `all`,
+    /// else the pinned tabs and favourites when `pinned`.
+    pub fn startup_tabs(&self, all: bool, pinned: bool) -> Vec<Uuid> {
+        let selected = self.selected();
+        self.tree
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_none() && !i.is_folder() && i.url().is_some())
+            .filter(|i| {
+                all || (pinned
+                    && matches!(
+                        self.tree.section_of(i.id),
+                        Some(Parent::Pinned { .. } | Parent::Favorites { .. })
+                    ))
+            })
+            .map(|i| i.id)
+            .filter(|id| Some(*id) != selected)
+            .collect()
     }
 
     /// Selects the next (or previous) tab of this space in sidebar order, wrapping.
@@ -765,6 +860,146 @@ mod tests {
 
     fn second_space(c: &mut Controller) -> Uuid {
         c.new_space("School", "circle", "#7C7C7C", false).unwrap()
+    }
+
+    fn tab_titles(c: &Controller) -> Vec<String> {
+        let parent = Parent::Tabs {
+            space_id: c.current_space(),
+        };
+        c.tree()
+            .children(&parent)
+            .iter()
+            .map(|i| i.display_title().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn new_tab_position_top_bottom_and_after_current() {
+        let (_dir, mut c) = controller();
+        for t in ["A", "B", "C"] {
+            c.new_tab(url(1), t, SidebarSection::Tabs).unwrap();
+        }
+        // The default puts each new tab first.
+        // (a new controller starts with one "New Tab")
+        assert_eq!(tab_titles(&c), ["C", "B", "A", "New Tab"]);
+        let prefs = |p| Prefs {
+            new_tab_position: p,
+            ..Prefs::default()
+        };
+        c.set_prefs(prefs(NewTabPosition::Bottom));
+        c.new_tab(url(1), "D", SidebarSection::Tabs).unwrap();
+        assert_eq!(tab_titles(&c), ["C", "B", "A", "New Tab", "D"]);
+        // After the selected tab (D is selected, last); then after B once B is selected.
+        c.set_prefs(prefs(NewTabPosition::AfterCurrent));
+        c.new_tab(url(1), "E", SidebarSection::Tabs).unwrap();
+        assert_eq!(tab_titles(&c), ["C", "B", "A", "New Tab", "D", "E"]);
+        let b = c
+            .tree()
+            .items
+            .iter()
+            .find(|i| i.display_title() == "B")
+            .unwrap()
+            .id;
+        c.select(b).unwrap();
+        c.new_tab(url(1), "F", SidebarSection::Tabs).unwrap();
+        assert_eq!(tab_titles(&c), ["C", "B", "F", "A", "New Tab", "D", "E"]);
+    }
+
+    #[test]
+    fn close_other_and_close_below_use_sidebar_order_and_skip_pinned() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "Pin", SidebarSection::Pinned).unwrap();
+        let pin = c.selected().unwrap();
+        for t in ["A", "B", "C"] {
+            c.new_tab(url(1), t, SidebarSection::Tabs).unwrap();
+            c.set_prefs(Prefs {
+                new_tab_position: NewTabPosition::Bottom,
+                ..Prefs::default()
+            });
+        }
+        // Order is now: "New Tab", A, B, C (Bottom from the second tab on; A went first).
+        let order: Vec<_> = c
+            .section_tabs(pin)
+            .iter()
+            .map(|id| c.tree().item(*id).unwrap().display_title().to_string())
+            .collect();
+        assert_eq!(order.len(), 4);
+        let id_of = |c: &Controller, t: &str| {
+            c.tree()
+                .items
+                .iter()
+                .find(|i| i.display_title() == t)
+                .unwrap()
+                .id
+        };
+        let b = id_of(&c, "B");
+        let pos = |c: &Controller, id| c.section_tabs(pin).iter().position(|t| *t == id).unwrap();
+        let below = c.tabs_below(b);
+        assert!(below.iter().all(|t| pos(&c, *t) > pos(&c, b)));
+        assert_eq!(below.len(), 3 - pos(&c, b));
+        let others = c.other_tabs(b);
+        assert_eq!(others.len(), 3);
+        assert!(!others.contains(&b) && !others.contains(&pin));
+        // A pinned tab has nothing below it; "other tabs" still means the unpinned list.
+        assert!(c.tabs_below(pin).is_empty());
+        assert_eq!(c.other_tabs(pin).len(), 4);
+    }
+
+    #[test]
+    fn duplicating_a_pinned_tab_makes_an_ordinary_tab() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "Pin", SidebarSection::Pinned).unwrap();
+        let pin = c.selected().unwrap();
+        let copy = c.duplicate(pin).unwrap();
+        assert!(matches!(
+            c.tree().section_of(copy),
+            Some(Parent::Tabs { .. })
+        ));
+        assert!(matches!(
+            c.tree().section_of(pin),
+            Some(Parent::Pinned { .. })
+        ));
+        // A plain tab's copy still lands right after it.
+        let plain = c.selected().unwrap();
+        let again = c.duplicate(plain).unwrap();
+        assert_eq!(
+            c.tree().item(again).unwrap().parent,
+            c.tree().item(plain).unwrap().parent
+        );
+    }
+
+    #[test]
+    fn startup_tabs_follow_the_two_options() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "Pin", SidebarSection::Pinned).unwrap();
+        let pin = c.selected().unwrap();
+        c.new_tab(url(2), "Plain", SidebarSection::Tabs).unwrap();
+        let plain = c.selected().unwrap();
+        c.new_folder("Folder", SidebarSection::Tabs).unwrap();
+        // Neither option: nothing beyond the selected tab.
+        assert!(c.startup_tabs(false, false).is_empty());
+        // Pinned only: the pin, not the selected plain tab.
+        assert_eq!(c.startup_tabs(false, true), [pin]);
+        // All: every tab but the selected one and never a folder.
+        let all = c.startup_tabs(true, false);
+        assert!(all.contains(&pin) && !all.contains(&plain));
+        assert!(
+            all.iter()
+                .all(|id| !c.tree().item(*id).unwrap().is_folder())
+        );
+    }
+
+    #[test]
+    fn after_current_from_a_pinned_tab_falls_back_to_the_top() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "Plain", SidebarSection::Tabs).unwrap();
+        c.new_tab(url(1), "Pin", SidebarSection::Pinned).unwrap();
+        c.set_prefs(Prefs {
+            new_tab_position: NewTabPosition::AfterCurrent,
+            ..Prefs::default()
+        });
+        c.new_tab(url(1), "New", SidebarSection::Tabs).unwrap();
+        assert_eq!(tab_titles(&c), ["New", "Plain", "New Tab"]);
     }
 
     #[test]

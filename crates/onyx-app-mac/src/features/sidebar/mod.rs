@@ -27,6 +27,8 @@ use onyx_core::model::{Item, Parent};
 use onyx_core::tree::TabTree;
 use uuid::Uuid;
 
+use objc2_app_kit::NSUserInterfaceItemIdentification as _;
+
 use crate::context::Typography;
 use crate::features::FEATURES;
 use crate::features::favicons::Favicons;
@@ -40,8 +42,16 @@ pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
 const LABEL_SIZE: f64 = 12.0;
 /// 13 pt text plus 7 pt above and below, as in the mockup.
-const ROW_HEIGHT: f64 = 30.0;
+const ROW_HEIGHT: f64 = 38.0;
 const GROUP_HEIGHT: f64 = 26.0;
+/// Where a row's 16 pt icon and title sit, centred in the row.
+const Y: f64 = (ROW_HEIGHT - 16.0) / 2.0;
+/// The hover moon button's identifier prefix (the sidebar command it runs).
+const SLEEP_CMD: &str = "sleep:";
+/// Tag of a close button that shows only while the row is hovered.
+const HOVER_TAG: isize = 7101;
+/// The trailing slot a button takes in a row.
+const SLOT: f64 = 22.0;
 /// The titlebar's height: the top row's buttons line up with the traffic lights.
 const TOP_ROW: f64 = 30.0;
 
@@ -242,6 +252,31 @@ impl Sidebar {
     }
 
     /// Redraws everything from the controller and restores expansion and selection.
+    /// Debug builds: moves the row hover to `row` (-1 for none), as the mouse would.
+    #[cfg(debug_assertions)]
+    pub fn debug_hover(&self, row: NSInteger) {
+        self.source.highlight(&self.outline, row);
+    }
+
+    /// Debug builds: for each outline row that has a close button, whether it is visible.
+    #[cfg(debug_assertions)]
+    pub fn debug_close_buttons(&self) -> Vec<(NSInteger, bool)> {
+        (0..self.outline.numberOfRows())
+            .filter_map(|row| {
+                let cell = self
+                    .outline
+                    .viewAtColumn_row_makeIfNecessary(0, row, true)?;
+                cell.subviews()
+                    .iter()
+                    .find(|v| {
+                        v.identifier()
+                            .is_some_and(|i| i.to_string().starts_with("close:"))
+                    })
+                    .map(|v| (row, !v.isHidden()))
+            })
+            .collect()
+    }
+
     pub fn reload(&self) {
         let mtm = self.source.mtm();
         let ivars = self.source.ivars();
@@ -326,6 +361,141 @@ fn style_row_button(b: &NSButton, title: &str, font: &NSFont, tone: Tone) {
 fn symbol(name: &str) -> Retained<NSImage> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
         .expect("SF Symbol exists")
+}
+
+thread_local! {
+    static RELOAD_QUEUED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Redraws every sidebar once on the next main-queue turn, however many icons arrive meanwhile.
+fn reload_soon() {
+    if RELOAD_QUEUED.with(|q| q.replace(true)) {
+        return;
+    }
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        RELOAD_QUEUED.with(|q| q.set(false));
+        for b in crate::features::window::windows() {
+            b.sidebar.reload();
+        }
+    });
+}
+
+/// The hidden-until-hover "Put tab to sleep" button at a row's trailing end.
+fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSButton> {
+    // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
+    let b = unsafe {
+        NSButton::buttonWithImage_target_action(
+            &symbol("moon.zzz"),
+            Some(crate::features::spaces::bar::target(mtm).as_ref()),
+            Some(sel!(run:)),
+            mtm,
+        )
+    };
+    b.setBordered(false);
+    b.setContentTintColor(Some(&color(Tone::Ink2)));
+    b.setIdentifier(Some(&NSString::from_str(&format!("{SLEEP_CMD}{id}"))));
+    b.setToolTip(Some(&NSString::from_str("Put tab to sleep")));
+    b.setAccessibilityLabel(Some(&NSString::from_str("Put tab to sleep")));
+    b.setFrame(NSRect::new(
+        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), Y - 2.0),
+        NSSize::new(20.0, 20.0),
+    ));
+    b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+    b.setHidden(true);
+    b
+}
+
+/// The close button at a tab row's trailing end: always there when `always`, else hidden until
+/// the row is hovered.
+fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSButton> {
+    // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
+    let b = unsafe {
+        NSButton::buttonWithImage_target_action(
+            &symbol("xmark"),
+            Some(crate::features::spaces::bar::target(mtm).as_ref()),
+            Some(sel!(run:)),
+            mtm,
+        )
+    };
+    b.setBordered(false);
+    b.setContentTintColor(Some(&color(Tone::Ink2)));
+    b.setIdentifier(Some(&NSString::from_str(&format!("close:{id}"))));
+    b.setToolTip(Some(&NSString::from_str("Close tab")));
+    b.setAccessibilityLabel(Some(&NSString::from_str("Close tab")));
+    b.setFrame(NSRect::new(
+        NSPoint::new(200.0 - SLOT, Y - 2.0),
+        NSSize::new(20.0, 20.0),
+    ));
+    b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+    if !always {
+        b.setTag(HOVER_TAG);
+        b.setHidden(true);
+    }
+    b
+}
+
+/// `tabs.close_button`: whether a row's close button stays visible.
+fn close_always() -> bool {
+    crate::context::context().is_some_and(|cx| {
+        cx.settings
+            .borrow()
+            .value_json("tabs.close_button")
+            .and_then(|v| v.as_str().map(|s| s == "always"))
+            == Some(true)
+    })
+}
+
+/// Shows or hides a row's hover controls (the moon and a hover-only close button). While they
+/// show, the row's trailing badge steps aside and the title ends before them, so nothing overlaps.
+fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
+    let Some(cell) = outline
+        .viewAtColumn_row_makeIfNecessary(0, row, false)
+        .and_then(|v| v.downcast::<NSTableCellView>().ok())
+    else {
+        return;
+    };
+    let is_moon = |v: &NSView| {
+        v.identifier()
+            .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD))
+    };
+    let is_close = |v: &NSView| {
+        v.identifier()
+            .is_some_and(|i| i.to_string().starts_with("close:"))
+    };
+    let hover_only = |v: &NSView| {
+        is_moon(v)
+            || v.downcast_ref::<NSButton>()
+                .is_some_and(|b| b.tag() == HOVER_TAG)
+    };
+    let views = cell.subviews();
+    if !views.iter().any(|v| hover_only(&v)) {
+        return;
+    }
+    // SAFETY: weak outlets read on the main thread; `cell` keeps both views alive.
+    let (text, image) = unsafe { (cell.textField(), cell.imageView()) };
+    let same = |a: &NSView, b: &NSView| std::ptr::eq(a, b);
+    let mut end = cell.bounds().size.width;
+    for v in views.iter() {
+        let own = text.as_deref().is_some_and(|t| same(t, &v))
+            || image.as_deref().is_some_and(|i| same(i, &v));
+        if own {
+            continue;
+        }
+        if hover_only(&v) {
+            v.setHidden(!on);
+        } else if !is_close(&v) {
+            // A trailing badge or mark steps aside while the hover controls show.
+            v.setHidden(on);
+        }
+        if !v.isHidden() {
+            end = end.min(v.frame().origin.x);
+        }
+    }
+    if let Some(t) = text {
+        let mut f = t.frame();
+        f.size.width = (end - f.origin.x - 4.0).max(20.0);
+        t.setFrame(f);
+    }
 }
 
 /// The title a row shows: a pinned tab's short name, else the display title, else the URL.
@@ -635,6 +805,7 @@ impl Source {
             if let Some(v) = view {
                 v.ivars().hovered.set(on);
                 v.setNeedsDisplay(true);
+                show_moon(outline, r, on);
             }
         }
     }
@@ -733,7 +904,13 @@ impl Source {
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, ROW_HEIGHT));
         let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
         let icon = match item.url() {
-            Some(url) if !item.is_folder() => self.ivars().favicons.image(url),
+            Some(url) if !item.is_folder() => {
+                let icon = self.ivars().favicons.image(url);
+                if icon.is_none() {
+                    self.ivars().favicons.warm(url, reload_soon);
+                }
+                icon
+            }
             _ => None,
         };
         let icon =
@@ -741,7 +918,7 @@ impl Source {
         let image = NSImageView::imageViewWithImage(&icon, mtm);
         image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
         image.setContentTintColor(Some(&color(Tone::Ink2)));
-        image.setFrame(NSRect::new(NSPoint::new(0.0, 7.0), NSSize::new(16.0, 16.0)));
+        image.setFrame(NSRect::new(NSPoint::new(4.0, Y), NSSize::new(16.0, 16.0)));
         let title = row_title(&c, item);
         let text = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
         crate::context::Typography.set_role_font(
@@ -757,19 +934,50 @@ impl Source {
             250.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
         );
-        text.setFrame(NSRect::new(
-            NSPoint::new(25.0, 7.0),
-            NSSize::new(170.0, 16.0),
-        ));
+        text.setFrame(NSRect::new(NSPoint::new(29.0, Y), NSSize::new(170.0, 16.0)));
         text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        // A sleeping tab (no live page, not selected) is drawn faded, like Nook and Zen.
+        let asleep = !item.is_folder()
+            && c.selected() != Some(id)
+            && self.browser().is_some_and(|b| !b.is_awake(id));
+        if asleep {
+            image.setAlphaValue(0.45);
+            text.setAlphaValue(0.55);
+        }
         cell.addSubview(&image);
         cell.addSubview(&text);
+        // An awake tab other than the selected one gets a moon button, shown on hover.
+        // The sidebar reloads before the page area updates `shown` on a selection change, so the
+        // shown tab is not checked here (the selected-tab test covers it); the click re-checks.
+        let awake_other = !item.is_folder()
+            && !asleep
+            && c.selected() != Some(id)
+            && self
+                .browser()
+                .is_some_and(|b| b.pages.borrow().sleepable_if_hidden(id));
+        let close = !item.is_folder();
+        if awake_other {
+            cell.addSubview(&moon_button(mtm, id, if close { 1.0 } else { 0.0 }));
+        }
+        if close {
+            let always = close_always();
+            cell.addSubview(&close_button(mtm, id, always));
+            if always {
+                text.setFrame(NSRect::new(
+                    NSPoint::new(29.0, Y),
+                    NSSize::new(170.0 - SLOT, 16.0),
+                ));
+            }
+        }
         // SAFETY: both are subviews of `cell`, which keeps them alive (the outlets are weak).
         unsafe {
             cell.setImageView(Some(&image));
             cell.setTextField(Some(&text));
         }
         let mut label = row_label(item, c.tree(), &title);
+        if asleep {
+            label.push_str(", asleep");
+        }
         let badge = crate::context::context().and_then(|cx| {
             crate::features::FEATURES
                 .iter()
@@ -781,12 +989,12 @@ impl Source {
             b.setTextColor(Some(&color(Tone::Ink2)));
             b.setAlignment(objc2_app_kit::NSTextAlignment::Right);
             b.setFrame(NSRect::new(
-                NSPoint::new(200.0 - TRAILING - 30.0, 8.0),
+                NSPoint::new(200.0 - TRAILING - 30.0, Y + 1.0),
                 NSSize::new(28.0, 14.0),
             ));
             b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             text.setFrame(NSRect::new(
-                NSPoint::new(25.0, 7.0),
+                NSPoint::new(29.0, Y),
                 NSSize::new(170.0 - TRAILING - 32.0, 16.0),
             ));
             cell.addSubview(&b);
@@ -798,15 +1006,12 @@ impl Source {
             let mark = NSImageView::imageViewWithImage(&symbol(name), mtm);
             mark.setContentTintColor(Some(&color(Tone::Ink3)));
             mark.setFrame(NSRect::new(
-                NSPoint::new(180.0, 8.0),
+                NSPoint::new(180.0, Y + 1.0),
                 NSSize::new(14.0, 14.0),
             ));
             mark.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             mark.setAccessibilityElement(false);
-            text.setFrame(NSRect::new(
-                NSPoint::new(25.0, 7.0),
-                NSSize::new(150.0, 16.0),
-            ));
+            text.setFrame(NSRect::new(NSPoint::new(29.0, Y), NSSize::new(150.0, 16.0)));
             cell.addSubview(&mark);
             label.push_str(&extra);
         }
@@ -912,7 +1117,13 @@ impl RowView {
 
     fn fill(&self, tone: Tone) {
         color(tone).setFill();
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), 9.0, 9.0).fill();
+        // Inset so neighbouring rows' fills keep a gap between them.
+        let b = self.bounds();
+        let rect = NSRect::new(
+            NSPoint::new(b.origin.x, b.origin.y + 2.0),
+            NSSize::new(b.size.width, b.size.height - 4.0),
+        );
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, 10.0, 10.0).fill();
     }
 }
 

@@ -68,7 +68,6 @@ pub static REQUIRED: &[Required] = &[
     r("Close on back with no history", "tabs.close_on_back_without_history", PREFS, "4", true),
     r("Select the recent tab on close", "tabs.select_recent_on_close", PREFS, "4", true),
     // Spaces
-    r("Continue where you left off", "session.continue_where_left_off", UNOWNED, "10", false),
     r("New tab when the last tab closes", "spaces.new_tab_when_last_closed", PREFS, "4", true),
     r("Drag to switch padding", "spaces.drag_switch_padding", PREFS, "4", true),
     r("Drag to switch delay", "spaces.drag_switch_delay_ms", PREFS, "4", true),
@@ -99,8 +98,7 @@ pub static REQUIRED: &[Required] = &[
     r("Link status bar", "layout.link_status_bar", UNOWNED, "10", false),
     r("Compact mode", "compact.enabled", COMPACT, "9", true),
     // Session
-    r("Startup", "session.startup_mode", UNOWNED, "10", false),
-    r("Ask before quitting", "session.ask_before_quit", UNOWNED, "10", false),
+        r("Warn before quitting", "session.ask_before_quit", UNOWNED, "10", true),
     r("Maximum backups", "session.max_backups", UNOWNED, "10", false),
     r("Hours between backups", "session.backup_hours", UNOWNED, "10", false),
     r("Restore unsynced windows", "session.restore_unsynced_windows", UNOWNED, "10", false),

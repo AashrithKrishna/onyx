@@ -191,6 +191,7 @@ mod tests {
         let favicons = crate::features::favicons::Favicons::private(dir.path().join("Favicons"));
         let page = url::Url::parse("https://private-marker.invalid/").unwrap();
         favicons.refresh(&page, r#"[{"href":"/favicon.ico","rel":"icon"}]"#, || {});
+        favicons.warm(&page, || {});
         let files: Vec<_> = walk(dir.path());
         assert!(files.is_empty(), "private window wrote {files:?}");
     }

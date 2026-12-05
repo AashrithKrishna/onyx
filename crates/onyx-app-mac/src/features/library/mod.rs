@@ -44,7 +44,7 @@ use onyx_core::library::{LibraryTab, opens, shown};
 use uuid::Uuid;
 
 use crate::context::{AppContext, context};
-use crate::features::{Feature, MenuItem};
+use crate::features::{Feature, MenuItem, WindowEvent};
 use archive::ArchiveList;
 use history::History;
 use spaces::Spaces;
@@ -60,11 +60,21 @@ const RAIL_WIDTH: f64 = 96.0;
 const DURATION: f64 = 0.25;
 
 thread_local! {
-    static PANEL: RefCell<Option<Rc<Panel>>> = const { RefCell::new(None) };
+    /// One Library per window, by window number: a second window (private, synced, Little)
+    /// must not take over the first one's Library.
+    static PANELS: RefCell<std::collections::HashMap<isize, Rc<Panel>>> = RefCell::new(std::collections::HashMap::new());
 }
 
+/// The front window's Library (any window's, if none is in front).
 fn panel() -> Option<Rc<Panel>> {
-    PANEL.with(|p| p.borrow().clone())
+    let front = crate::features::window::browser().map(|b| b.window.windowNumber());
+    PANELS.with(|p| {
+        let p = p.borrow();
+        front
+            .and_then(|n| p.get(&n))
+            .or_else(|| p.values().next())
+            .cloned()
+    })
 }
 
 // MARK: - What other features call (5b's pager, menus)
@@ -150,13 +160,19 @@ pub fn release(distance: f64, velocity: f64) {
 impl Feature for Library {
     fn install(&self, cx: &AppContext) {
         let p = Panel::new(cx);
-        PANEL.with(|slot| *slot.borrow_mut() = Some(p));
+        PANELS.with(|m| m.borrow_mut().insert(cx.window.windowNumber(), p));
         // Debug builds only: `ONYX_OPEN_LIBRARY=spaces` (or `history`, …) opens it at launch,
         // so the look can be checked without driving the keyboard.
         #[cfg(debug_assertions)]
         if let Ok(name) = std::env::var("ONYX_OPEN_LIBRARY") {
             let tab = serde_json::from_value(serde_json::Value::String(name)).ok();
             dispatch2::DispatchQueue::main().exec_async(move || open(tab));
+        }
+    }
+
+    fn on_window_event(&self, cx: &AppContext, event: WindowEvent) {
+        if event == WindowEvent::WillClose {
+            PANELS.with(|m| m.borrow_mut().remove(&cx.window.windowNumber()));
         }
     }
 
@@ -539,7 +555,13 @@ impl Panel {
                 p.root.setAlphaValue(1.0);
             }
         });
-        NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
+        if crate::features::self_test::instant() {
+            self.root.setFrameOrigin(NSPoint::new(end_x, 0.0));
+            self.root.setAlphaValue(1.0);
+            done.call(());
+        } else {
+            NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
+        }
         if open && !was_open {
             self.focus();
         } else if !open && was_open {

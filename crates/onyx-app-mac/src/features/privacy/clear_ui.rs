@@ -165,6 +165,10 @@ pub fn summary_text(scope: &ClearScope, site: Option<&str>, outcome: &Outcome) -
 
 /// A warning alert with Cancel as the default button; true when "Clear" was chosen.
 pub fn confirm(mtm: MainThreadMarker, title: &str, detail: &str, button: &str) -> bool {
+    // The self-test cannot press a button in a modal alert (it would block the app for good).
+    if crate::features::self_test::instant() {
+        return true;
+    }
     let alert = NSAlert::new(mtm);
     alert.setAlertStyle(NSAlertStyle::Warning);
     alert.setMessageText(&NSString::from_str(title));

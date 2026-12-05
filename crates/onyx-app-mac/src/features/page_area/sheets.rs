@@ -22,7 +22,11 @@ const MESSAGE_LIMIT: usize = 2000;
 
 fn key_window() -> Option<(MainThreadMarker, Retained<NSWindow>)> {
     let mtm = MainThreadMarker::new()?;
-    let window = NSApplication::sharedApplication(mtm).keyWindow()?;
+    // No key window (the user is in another app): the front browser window holds the sheet until
+    // they come back, as in any Mac app, instead of the page getting an instant Cancel.
+    let window = NSApplication::sharedApplication(mtm)
+        .keyWindow()
+        .or_else(|| crate::features::window::browser().map(|b| b.window.clone()))?;
     Some((mtm, window))
 }
 

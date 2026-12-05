@@ -47,15 +47,47 @@ pub fn is_playing_audio(view: &WKWebView) -> Option<bool> {
     Some(playing)
 }
 
-/// Mutes the page's audio (WebKit's `_WKMediaAudioMuted`): `true` when WebKit took it.
-pub fn mute_audio(view: &WKWebView) -> bool {
+/// `_WKMediaAudioMuted`, the audio bit of `_WKMediaMutedState`.
+const MEDIA_AUDIO_MUTED: usize = 1;
+
+/// Mutes or unmutes the sound the page makes, leaving the other bits of `_WKMediaMutedState`
+/// (camera and microphone capture) as they are. `false` when WebKit has no such selector.
+pub fn set_audio_muted(view: &WKWebView, muted: bool) -> bool {
     if !view.respondsToSelector(sel!(_setPageMuted:)) {
         return false;
     }
-    // SAFETY: guarded by respondsToSelector; `_setPageMuted:` takes an NSUInteger option set
-    // in which bit 0 is "audio muted".
-    let () = unsafe { msg_send![view, _setPageMuted: 1usize] };
+    let current = if view.respondsToSelector(sel!(_mediaMutedState)) {
+        // SAFETY: guarded by respondsToSelector; returns a `_WKMediaMutedState` bit set.
+        let state: usize = unsafe { msg_send![view, _mediaMutedState] };
+        state
+    } else {
+        0
+    };
+    let state = with_audio_bit(current, muted);
+    // SAFETY: guarded by respondsToSelector; `_setPageMuted:` takes a `_WKMediaMutedState`
+    // bit set (an NSUInteger) and returns void.
+    let () = unsafe { msg_send![view, _setPageMuted: state] };
     true
+}
+
+/// `state` with only the audio-muted bit set or cleared.
+pub fn with_audio_bit(state: usize, muted: bool) -> usize {
+    if muted {
+        state | MEDIA_AUDIO_MUTED
+    } else {
+        state & !MEDIA_AUDIO_MUTED
+    }
+}
+
+/// Whether the page's sound is muted; `None` when WebKit has no such selector.
+pub fn is_audio_muted(view: &WKWebView) -> Option<bool> {
+    if !view.respondsToSelector(sel!(_mediaMutedState)) {
+        return None;
+    }
+    // SAFETY: guarded by respondsToSelector; `_mediaMutedState` takes no arguments and returns a
+    // `_WKMediaMutedState` bit set (an NSUInteger).
+    let state: usize = unsafe { msg_send![view, _mediaMutedState] };
+    Some(state & MEDIA_AUDIO_MUTED != 0)
 }
 
 /// Whether the page is capturing the screen or a window.
@@ -252,6 +284,14 @@ pub fn fetch_records_with_sizes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unmuting_clears_only_the_audio_bit() {
+        // Bit 0 is audio; the camera and microphone capture bits stay as they were.
+        assert_eq!(super::with_audio_bit(0b1011, false), 0b1010);
+        assert_eq!(super::with_audio_bit(0b1010, true), 0b1011);
+        assert_eq!(super::with_audio_bit(0, false), 0);
+    }
+
     use super::*;
 
     #[test]

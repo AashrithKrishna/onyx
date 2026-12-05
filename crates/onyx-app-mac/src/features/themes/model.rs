@@ -97,12 +97,14 @@ pub fn nudge(p: Point, dx: f64, dy: f64) -> Point {
     })
 }
 
+/// The wheel's primary: the primary among the wheel (non-custom) dots, else the first of them.
+/// Custom colours live off the wheel, as in Zen.
 fn primary_index(theme: &SpaceTheme) -> Option<usize> {
     theme
         .dots
         .iter()
-        .position(|d| d.primary)
-        .or((!theme.dots.is_empty()).then_some(0))
+        .position(|d| d.primary && !d.custom)
+        .or_else(|| theme.dots.iter().position(|d| !d.custom))
 }
 
 /// Re-places the companions around the primary by the theme's harmony.
@@ -140,7 +142,15 @@ pub fn click(theme: &SpaceTheme, p: Point) -> SpaceTheme {
                 custom: false,
             };
             recolour(&mut dot);
-            t.dots = vec![dot];
+            // Custom colours stay in the gradient after the new wheel colour (Zen); when the
+            // gradient is full, the last custom colour makes room.
+            if t.dots.len() >= MAX_DOTS {
+                t.dots.truncate(MAX_DOTS - 1);
+            }
+            for d in &mut t.dots {
+                d.primary = false;
+            }
+            t.dots.insert(0, dot);
             t.harmony = Harmony::Floating;
             t
         }
@@ -211,6 +221,48 @@ pub fn apply_preset(theme: &SpaceTheme, preset: &Preset) -> SpaceTheme {
     SpaceTheme {
         dots: p.dots,
         harmony: p.harmony,
+        ..theme.clone()
+    }
+}
+
+/// Zen's three-colour pages: a preset with its analogous companions.
+pub fn apply_trio(theme: &SpaceTheme, preset: &Preset) -> SpaceTheme {
+    let mut t = apply_preset(theme, preset);
+    t.harmony = Harmony::Analogous;
+    relayout(t)
+}
+
+/// The presets offered as trios: those whose three colours all stay off the excluded hues.
+pub fn trio_presets() -> Vec<usize> {
+    use onyx_core::theme::presets::{PRESETS, is_excluded_hue};
+    (0..PRESETS.len())
+        .filter(|&i| {
+            let t = apply_trio(&blank(), &PRESETS[i]);
+            t.dots.len() == 3 && t.dots.iter().all(|d| !is_excluded_hue(d.rgb))
+        })
+        .collect()
+}
+
+/// Zen's black-and-white page: nine greys from near white to black.
+pub const GREYS: [u8; 9] = [240, 224, 192, 160, 128, 96, 64, 32, 0];
+
+/// Grey `i` of Zen's black-and-white page, on the wheel's horizontal radius.
+pub fn apply_grey(theme: &SpaceTheme, i: usize) -> SpaceTheme {
+    let v = f64::from(GREYS[i.min(GREYS.len() - 1)]);
+    let pad = onyx_core::theme::harmony::PAD;
+    SpaceTheme {
+        dots: vec![Dot {
+            rgb: Rgb(v, v, v),
+            position: Point {
+                x: (360.0 - 22.5 * i as f64) / pad,
+                y: 0.5,
+            },
+            primary: true,
+            lightness: (v / 255.0 * 100.0).round() as u8,
+            kind: DotKind::BlackWhite,
+            custom: false,
+        }],
+        harmony: Harmony::Floating,
         ..theme.clone()
     }
 }
@@ -419,6 +471,22 @@ mod tests {
     }
 
     #[test]
+    fn wheel_click_on_a_custom_only_theme_adds_a_wheel_colour() {
+        let t = onyx_core::theme::presets::onyx_theme();
+        assert!(t.dots.iter().all(|d| d.custom));
+        let c = click(&t, Point { x: 0.8, y: 0.5 });
+        assert_eq!(c.dots.len(), MAX_DOTS, "a full custom gradient makes room");
+        let wheel: Vec<_> = c.dots.iter().filter(|d| !d.custom).collect();
+        assert_eq!(wheel.len(), 1);
+        assert!(wheel[0].primary);
+        assert_eq!(c.dots.iter().filter(|d| d.primary).count(), 1);
+        // A second click moves that wheel colour, it does not add another.
+        let d = click(&c, Point { x: 0.2, y: 0.5 });
+        assert_eq!(d.dots.len(), c.dots.len());
+        assert_ne!(d.dots[0].rgb, c.dots[0].rgb);
+    }
+
+    #[test]
     fn custom_colour_is_exact_and_free() {
         let t = add_custom(&one_dot(), Rgb(40.0, 150.0, 140.0));
         assert_eq!(t.dots[1].rgb, Rgb(40.0, 150.0, 140.0));
@@ -427,6 +495,26 @@ mod tests {
         // Dragging it keeps the colour.
         let moved = drag(&t, 1, Point { x: 0.1, y: 0.5 });
         assert_eq!(moved.dots[1].rgb, Rgb(40.0, 150.0, 140.0));
+    }
+
+    #[test]
+    fn trio_presets_have_three_non_pink_colours() {
+        let trios = trio_presets();
+        assert!(trios.len() >= 9, "only {} trios", trios.len());
+        for i in trios {
+            let t = apply_trio(&blank(), &PRESETS[i]);
+            assert_eq!(t.dots.len(), 3);
+            assert_eq!(t.harmony, Harmony::Analogous);
+        }
+    }
+
+    #[test]
+    fn greys_run_from_light_to_black() {
+        let first = apply_grey(&blank(), 0);
+        let last = apply_grey(&blank(), GREYS.len() - 1);
+        assert_eq!(first.dots[0].kind, DotKind::BlackWhite);
+        assert!(first.dots[0].rgb.0 > last.dots[0].rgb.0);
+        assert_eq!(last.dots[0].rgb, Rgb(0.0, 0.0, 0.0));
     }
 
     #[test]

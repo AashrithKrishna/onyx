@@ -188,6 +188,12 @@ pub trait Feature: Sync {
         false
     }
 
+    /// The user asked for a new tab (Cmd-T, the New tab button). Return true if this feature
+    /// opened what the user wants itself; otherwise the command bar opens. The first yes wins.
+    fn on_new_tab_intent(&self, _cx: &AppContext) -> bool {
+        false
+    }
+
     /// The system says memory is short: drop caches that can be rebuilt.
     fn on_memory_pressure(&self, _cx: &AppContext) {}
 
@@ -217,6 +223,17 @@ pub trait Feature: Sync {
 
     /// Onyx is quitting, after tabs are flushed.
     fn on_quit(&self, _cx: &AppContext) {}
+
+    /// Once, after the first window is built, its saved tabs are showing and any links the app
+    /// was launched with are open (`opened_urls`). Where a startup choice goes.
+    fn on_launched(&self, _cx: &AppContext, _opened_urls: bool) {}
+
+    /// The user asked to quit (Cmd-Q, Quit in the menu). Return false to keep Onyx running, after
+    /// asking the user if that is what they want. Not asked when macOS is logging out, restarting or
+    /// shutting down (the quit Apple Event's reason), nor for SIGTERM.
+    fn should_quit(&self, _cx: &AppContext) -> bool {
+        true
+    }
 }
 
 /// `features! { a, b }` declares `pub mod a; pub mod b;` and lists `a::FEATURE, b::FEATURE`.
@@ -257,11 +274,18 @@ features! {
     updates,
     about,
     ax_smoke,
+    options,
+    self_test,
 }
 
 /// Whether a feature opened `url` itself (see [`Feature::on_new_tab_request`]).
 pub fn new_tab_request(cx: &AppContext, url: &url::Url) -> bool {
     FEATURES.iter().any(|f| f.on_new_tab_request(cx, url))
+}
+
+/// Whether a feature handled a request for a new tab (see [`Feature::on_new_tab_intent`]).
+pub fn new_tab_intent(cx: &AppContext) -> bool {
+    FEATURES.iter().any(|f| f.on_new_tab_intent(cx))
 }
 
 /// Sends `action` to the features until one handles it.
@@ -291,6 +315,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 27);
+        assert_eq!(FEATURES.len(), 29);
     }
 }

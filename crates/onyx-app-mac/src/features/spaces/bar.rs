@@ -402,6 +402,22 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     let Some(it) = c.tree().item(id) else { return m };
     let private = c.is_private();
     let section = c.tree().section_of(id);
+    if !it.is_folder() {
+        item(mtm, &m, "Reload tab", &format!("reload-tab:{id}"));
+        item(mtm, &m, "Duplicate tab", &format!("duplicate:{id}"));
+        // A sleeping tab makes no sound, but a mute the user chose stays until they undo it.
+        let live = b
+            .pages
+            .borrow()
+            .get(id)
+            .and_then(|p| onyx_engine_webkit::private::is_audio_muted(p.web_view()));
+        let muted = live.or_else(|| crate::features::options::remembered_muted(id).then_some(true));
+        if let Some(muted) = muted {
+            let title = if muted { "Unmute tab" } else { "Mute tab" };
+            item(mtm, &m, title, &format!("mute:{id}"));
+        }
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+    }
     if it.is_folder() {
         item(mtm, &m, "New subfolder", &format!("new-folder:{id}"));
         item(mtm, &m, "Unpack folder", &format!("unpack:{id}"));
@@ -440,8 +456,28 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
             item(mtm, &m, "Remove from split", &format!("unsplit:{id}"));
         }
     }
+    if !it.is_folder() {
+        if it.url().is_some() {
+            item(mtm, &m, "Copy link", &format!("copy-link:{id}"));
+        }
+        let can_sleep = b.can_sleep(id);
+        let others = !b.pages.borrow().sleepable().is_empty();
+        if can_sleep || others {
+            m.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        if can_sleep {
+            item(mtm, &m, "Put tab to sleep", &format!("sleep:{id}"));
+        }
+        if others {
+            item(mtm, &m, "Put other tabs to sleep", "sleep-others");
+        }
+    }
     if !private {
         move_to_space(mtm, &c, &m, id);
+    }
+    let in_list = !it.is_folder() && matches!(section, Some(Parent::Tabs { .. }));
+    if in_list && !private {
+        item(mtm, &m, "Move to new window", &format!("new-window:{id}"));
     }
     // Items other features add (live folders' "Refresh").
     if let Some(cx) = crate::context::context() {
@@ -450,6 +486,14 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         }
     }
     m.addItem(&NSMenuItem::separatorItem(mtm));
+    if !it.is_folder() {
+        if !c.other_tabs(id).is_empty() {
+            item(mtm, &m, "Close other tabs", &format!("close-others:{id}"));
+        }
+        if !c.tabs_below(id).is_empty() {
+            item(mtm, &m, "Close tabs below", &format!("close-below:{id}"));
+        }
+    }
     item(mtm, &m, "Close", &format!("close:{id}"));
     m
 }
@@ -474,6 +518,10 @@ fn uuid(s: Option<&str>) -> Option<Uuid> {
 fn report<T>(what: &str, r: Result<T, onyx_core::model::TreeError>) {
     if let Err(e) = r {
         eprintln!("onyx: couldn't {what}: {e}");
+        // The user asked for it, so say it didn't happen.
+        if let Some(b) = browser() {
+            b.toast(&format!("Couldn't {what}: {e}"));
+        }
     }
 }
 
@@ -505,8 +553,8 @@ pub fn run(cmd: &str) {
         ("new-space", _) => new_space(&b),
         ("profiles", _) => super::profiles::show(&b),
         ("downloads", _) => {
-            if let Some(home) = std::env::home_dir() {
-                let url = NSURL::fileURLWithPath(&NSString::from_str(&home.join("Downloads").to_string_lossy()));
+            if let Some(dir) = crate::features::options::downloads_dir_now() {
+                let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
                 NSWorkspace::sharedWorkspace().openURL(&url);
             }
         }
@@ -610,8 +658,8 @@ pub fn run(cmd: &str) {
             let url = ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())).unwrap_or_default();
             let c = ctl.clone();
             ask_text(&b, "Edit pinned URL", &url, "Save", Box::new(move |s| {
-                use onyx_core::url_input::{Navigation, interpret};
-                match interpret(&s, crate::features::window::SEARCH_TEMPLATE) {
+                use onyx_core::url_input::Navigation;
+                match crate::features::window::interpret_typed(&s) {
                     Navigation::Go(u) => report("change the pinned URL", c.borrow_mut().set_home_url(id, u)),
                     _ => eprintln!("onyx: not a web address: {s:?}"),
                 }
@@ -637,8 +685,99 @@ pub fn run(cmd: &str) {
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
+        ("reload-tab", Some(id)) => {
+            use onyx_engine::PageView;
+            let page = b.pages.borrow().get(id);
+            match page {
+                Some(page) => page.reload(),
+                // A sleeping tab wakes and loads in the background; the tab you are on stays.
+                None => {
+                    let _ = b.page_for(id);
+                }
+            }
+        }
+        ("duplicate", Some(id)) => report("duplicate the tab", ctl.borrow_mut().duplicate(id).map(|_| ())),
+        ("mute", Some(id)) => {
+            let page = b.pages.borrow().get(id);
+            match page {
+                Some(page) => {
+                    let view = page.web_view();
+                    let muted = onyx_engine_webkit::private::is_audio_muted(view).unwrap_or(false);
+                    if onyx_engine_webkit::private::set_audio_muted(view, !muted) {
+                        crate::features::options::remember_muted(id, !muted);
+                    }
+                }
+                // Asleep with a remembered mute: unmute for when it wakes.
+                None => crate::features::options::remember_muted(id, false),
+            }
+        }
+        ("close-others", Some(id)) => {
+            let ids = ctl.borrow().other_tabs(id);
+            if ctl.borrow().selected() != Some(id) {
+                report("select the tab", ctl.borrow_mut().select(id));
+            }
+            close_all(ctl, ids);
+        }
+        ("close-below", Some(id)) => {
+            let ids = ctl.borrow().tabs_below(id);
+            close_all(ctl, ids);
+        }
+        ("new-window", Some(id)) => move_to_new_window(&b, id),
+        ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
+        ("sleep-others", _) => b.sleep_others(),
+        ("copy-link", Some(id)) => {
+            // The page the tab is on (a pinned tab or favourite may have left its home URL).
+            let live = b.page_url(id).or_else(|| ctl.borrow().device().open_pages.get(&id).map(|p| p.url.clone()));
+            let url = live
+                .map(|u| u.to_string())
+                .or_else(|| ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())));
+            if let Some(url) = url {
+                let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+                pb.clearContents();
+                // SAFETY: NSPasteboardTypeString is a static AppKit constant.
+                pb.setString_forType(&NSString::from_str(&url), unsafe { objc2_app_kit::NSPasteboardTypeString });
+            }
+        }
         _ => eprintln!("onyx: unknown sidebar command {cmd}"),
     }
+}
+
+/// Closes each tab (they go to the archive, so Reopen closed tab brings them back).
+fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
+    for id in ids {
+        report("close it", ctl.borrow_mut().close(id));
+    }
+}
+
+/// "Move to new window": the tab, with its live page, leaves this window for a new one with its
+/// own tab list (an unsynced window). The tab is closed here, so it can be reopened.
+fn move_to_new_window(src: &Rc<Browser>, id: Uuid) {
+    // A private tab never leaves its window, whatever asked.
+    if src.controller.borrow().is_private() {
+        return;
+    }
+    let (url, title) = {
+        let c = src.controller.borrow();
+        let item = c.tree().item(id);
+        let open = c.device().open_pages.get(&id);
+        let url = open.map(|p| p.url.clone()).or_else(|| item.and_then(|i| i.url().cloned()));
+        let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
+        (url, title.unwrap_or_default())
+    };
+    let Some(url) = src.page_url(id).or(url) else { return };
+    let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
+        return src.toast("Couldn't open a new window.");
+    };
+    let page = src.release_page(id);
+    let tab = {
+        let mut c = dst.controller.borrow_mut();
+        c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
+    };
+    if let (Some(tab), Some(page)) = (tab, page) {
+        dst.adopt_moved_page(tab, page, url);
+    }
+    report("close the moved tab", src.controller.borrow_mut().close(id));
+    dst.window.makeKeyAndOrderFront(None);
 }
 
 fn pop_up(menu: &NSMenu, view: &NSView) {
@@ -821,7 +960,7 @@ thread_local! {
     static HOVER: Cell<u64> = const { Cell::new(0) };
 }
 
-fn target(mtm: MainThreadMarker) -> Retained<Target> {
+pub(crate) fn target(mtm: MainThreadMarker) -> Retained<Target> {
     TARGET.with(|t| {
         t.borrow_mut()
             .get_or_insert_with(|| {

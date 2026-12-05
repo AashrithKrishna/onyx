@@ -16,7 +16,9 @@ pub fn visible_entries(reg: &Registry, tab: Tab) -> Vec<Entry> {
         .into_iter()
         .filter(|e| {
             tab == Tab::Advanced
-                || (e.info.tab == tab && e.info.applied && e.info.widget != Widget::Custom)
+                || (super::present::home_tab(e.key, e.info.tab) == tab
+                    && e.info.applied
+                    && e.info.widget != Widget::Custom)
         })
         .collect()
 }
@@ -54,7 +56,7 @@ pub fn search(reg: &Registry, q: &str) -> Vec<Hit> {
 /// Where `e` shows: its own tab, or Advanced when no code applies it yet.
 pub fn tab_of(e: &Entry) -> Tab {
     if e.info.applied {
-        e.info.tab
+        super::present::home_tab(e.key, e.info.tab)
     } else {
         Tab::Advanced
     }
@@ -136,7 +138,7 @@ pub fn validate(key: &str, v: &Value) -> Result<(), &'static str> {
 pub fn value_text(key: &str, widget: &Widget, v: &Value) -> String {
     let x = v.as_f64().unwrap_or(0.0);
     match widget {
-        _ if key == "fonts.scale" => format!("{}%", (x * 100.0).round()),
+        _ if key == "fonts.scale" || key == "zoom.default" => format!("{}%", (x * 100.0).round()),
         Widget::Slider { .. } if v.is_f64() => format!("{x:.2}"),
         _ => format!("{}", x.round()),
     }
@@ -315,6 +317,7 @@ mod tests {
         assert_eq!(list_text(&json!(["a", "b"])), "a, b");
         let w = Widget::Stepper { min: 0.0, max: 9.0, step: 1.0 };
         assert_eq!(value_text("fonts.scale", &w, &json!(1.2)), "120%");
+        assert_eq!(value_text("zoom.default", &w, &json!(1.0)), "100%");
         assert_eq!(value_text("x", &w, &json!(7)), "7");
     }
 }

@@ -99,7 +99,7 @@ pub fn frame_test_mode() -> bool {
 /// other window at the desktop level, fully transparent and deaf to the mouse, and the app
 /// stays unactivated, so nothing appears and nothing takes focus.
 pub fn show_window(window: &objc2_app_kit::NSWindow) {
-    if frame_test_mode() {
+    if features::options::headless() {
         window.setLevel(-2_147_483_628 + 1);
         window.setAlphaValue(0.0);
         window.setIgnoresMouseEvents(true);
@@ -127,13 +127,6 @@ pub fn later(ms: u64, f: impl FnOnce() + Send + 'static) {
     let when = dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(ms))
         .unwrap_or(dispatch2::DispatchTime::NOW);
     let _ = dispatch2::DispatchQueue::main().after(when, f);
-}
-
-/// The system beep, except in the hidden frame test, which makes no sound at all.
-pub fn beep() {
-    if !frame_test_mode() {
-        objc2_app_kit::NSBeep();
-    }
 }
 
 #[cfg(test)]

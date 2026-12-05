@@ -6,8 +6,12 @@ use std::cell::Cell;
 
 use block2::RcBlock;
 use objc2::MainThreadOnly;
-use objc2_app_kit::{NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSControlStateValueOn, NSWindow};
-use objc2_foundation::NSString;
+use objc2_app_kit::{
+    NSAccessibility, NSAlert, NSAlertSecondButtonReturn, NSControlStateValueOn, NSModalResponseOK,
+    NSSavePanel, NSWindow,
+};
+use objc2_foundation::{NSString, NSURL};
+use std::path::{Path, PathBuf};
 
 /// The user's answer to a camera or microphone prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +101,36 @@ pub fn allow_more_downloads(window: &NSWindow, host: &str, reply: Box<dyn FnOnce
         false,
         Box::new(move |yes, _| reply(yes)),
     );
+}
+
+/// "Ask where to save each file": a save sheet starting in `dir` with `file`'s name. `reply`
+/// gets the chosen path, or `None` on cancel. A file the user agrees to replace is left alone
+/// here: the host moves it aside and keeps it until the download has worked.
+pub fn choose_destination(
+    window: &NSWindow,
+    file: &str,
+    dir: &Path,
+    reply: Box<dyn FnOnce(Option<PathBuf>)>,
+) {
+    let panel = NSSavePanel::savePanel(window.mtm());
+    panel.setNameFieldStringValue(&NSString::from_str(file));
+    panel.setDirectoryURL(Some(&NSURL::fileURLWithPath(&NSString::from_str(
+        &dir.to_string_lossy(),
+    ))));
+    panel.setCanCreateDirectories(true);
+    panel.setMessage(Some(&NSString::from_str("Choose where to save the file")));
+    let reply = Cell::new(Some(reply));
+    let shown = panel.clone();
+    let handler = RcBlock::new(move |response: isize| {
+        let path = (response == NSModalResponseOK)
+            .then(|| shown.URL().and_then(|u| u.path()))
+            .flatten()
+            .map(|p| PathBuf::from(p.to_string()));
+        if let Some(r) = reply.take() {
+            r(path);
+        }
+    });
+    panel.beginSheetModalForWindow_completionHandler(window, &handler);
 }
 
 #[cfg(test)]

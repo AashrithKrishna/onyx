@@ -20,7 +20,7 @@ pub fn line(downloads: &Path, m: &Move) -> String {
 }
 
 fn downloads_dir() -> Option<PathBuf> {
-    std::env::home_dir().map(|h| h.join("Downloads"))
+    crate::features::options::downloads_dir_now()
 }
 
 fn alert(cx: &AppContext, text: &str, detail: &str, buttons: &[&str]) -> Retained<NSAlert> {

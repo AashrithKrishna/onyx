@@ -15,6 +15,9 @@ use onyx_browser::favicons::{self, IconLink, Lru};
 use onyx_store::favicons::FaviconDisk;
 use url::Url;
 
+/// How many row icons `warm` fetches at once.
+const MAX_WARM_FETCHES: usize = 4;
+
 pub struct Favicons {
     disk: Arc<FaviconDisk>,
     lru: RefCell<Lru<Retained<NSImage>>>,
@@ -24,6 +27,8 @@ pub struct Favicons {
     missing: RefCell<HashSet<String>>,
     /// A private window's: reads stored icons but never fetches or writes one.
     private: bool,
+    /// Sites `warm` already tried this session, so a site with no icon isn't asked again.
+    tried: RefCell<HashSet<String>>,
 }
 
 impl Favicons {
@@ -34,6 +39,7 @@ impl Favicons {
             pending: RefCell::default(),
             missing: RefCell::default(),
             private: false,
+            tried: RefCell::default(),
         }
     }
 
@@ -61,6 +67,21 @@ impl Favicons {
         let image = decode(&png)?;
         self.lru.borrow_mut().put(key, image.clone());
         Some(image)
+    }
+
+    /// For a row whose page hasn't loaded since its icon went missing (imported or sleeping
+    /// tabs): fetches the site's `/favicon.ico` once per session.
+    pub fn warm(&self, page: &Url, done: fn()) {
+        let Some(key) = favicons::key(page) else {
+            return;
+        };
+        // At most a few fetches at once; a row skipped now is tried again on a later redraw.
+        if self.pending.borrow().len() >= MAX_WARM_FETCHES {
+            return;
+        }
+        if self.tried.borrow_mut().insert(key) {
+            self.refresh(page, "[]", done);
+        }
     }
 
     /// After a page loads: fetches its icon unless a fresh one is stored. `done` runs on the

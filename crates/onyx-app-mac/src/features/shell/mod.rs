@@ -17,7 +17,10 @@ use uuid::Uuid;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
-use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate, NSEvent};
+use objc2_app_kit::{
+    NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
+    NSApplicationTerminateReply, NSEvent,
+};
 use objc2_foundation::{NSArray, NSNotification, NSURL};
 use onyx_browser::import_nook::{import_if_first_launch, nook_tabs_dir};
 use onyx_browser::{Controller, ImportResult};
@@ -102,6 +105,18 @@ define_class!(
         fn did_resign_active(&self, _notification: &NSNotification) {
             for b in windows() {
                 b.on_background();
+            }
+        }
+
+        #[unsafe(method(applicationShouldTerminate:))]
+        fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
+            // SIGTERM (logout, `kill`, the bench) never waits for an answer.
+            let ask = !SIGTERM_QUIT.with(std::cell::Cell::get) && !system_quit();
+            let ok = !ask || context().is_none_or(|cx| FEATURES.iter().all(|f| f.should_quit(&cx)));
+            if ok {
+                NSApplicationTerminateReply::TerminateNow
+            } else {
+                NSApplicationTerminateReply::TerminateCancel
             }
         }
 
@@ -190,7 +205,10 @@ impl AppDelegate {
                     listener.spawn(on_forwarded);
                 }
                 browser.open_urls(&urls);
-                if !crate::frame_test_mode() {
+                for f in FEATURES {
+                    f.on_launched(&browser.cx, !urls.is_empty());
+                }
+                if !crate::features::options::headless() {
                     NSApplication::sharedApplication(mtm).activate();
                 }
             }
@@ -206,7 +224,8 @@ fn load_settings(data: &std::path::Path) -> (Settings, sleeper::SleeperKeys, ser
     for f in FEATURES {
         f.register_settings(&mut settings);
     }
-    let saved = read_settings(data);
+    let mut saved = read_settings(data);
+    onyx_settings::wired::migrate(&mut saved);
     settings.load_json(&saved);
     // The tour's chosen preset fills only the settings the user never set.
     if let Some(p) = onyx_onboarding::state::load(data).preset {
@@ -366,7 +385,24 @@ fn known_tabs(c: &Controller) -> HashSet<Uuid> {
     open.chain(closed).collect()
 }
 
+/// Whether the quit being handled comes from macOS (logout, restart or shutdown), which the quit
+/// Apple Event says in its `'why?'` attribute. Never asked a question.
+fn system_quit() -> bool {
+    use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
+    const WHY: u32 = u32::from_be_bytes(*b"why?");
+    let Some(event) = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent() else {
+        return false;
+    };
+    // SAFETY: `attributeDescriptorForKeyword:` takes an AEKeyword (a four-char code, u32) and
+    // returns a descriptor or nil.
+    let why: Option<objc2::rc::Retained<NSAppleEventDescriptor>> =
+        unsafe { msg_send![&*event, attributeDescriptorForKeyword: WHY] };
+    why.is_some_and(|d| crate::features::options::model::is_system_quit_reason(d.enumCodeValue()))
+}
+
 thread_local! {
+    /// Set by SIGTERM so the quit goes straight through.
+    static SIGTERM_QUIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TERM: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
 }
 
@@ -390,6 +426,10 @@ fn quit_on_sigterm() {
 
 extern "C" fn on_sigterm(_context: *mut std::ffi::c_void) {
     let mtm = MainThreadMarker::new().expect("signal source runs on the main queue");
+    if cfg!(debug_assertions) {
+        eprintln!("onyx: SIGTERM received, quitting");
+    }
+    SIGTERM_QUIT.with(|q| q.set(true));
     NSApplication::sharedApplication(mtm).terminate(None);
 }
 
@@ -416,13 +456,26 @@ pub fn run(mtm: MainThreadMarker, mode: Mode) {
     // SAFETY: `sharedApplication` is a class method returning the (new) shared instance.
     let app: Retained<NSApplication> =
         unsafe { msg_send![OnyxApplication::class(), sharedApplication] };
+    // `--self-test` runs windowless to the user: a prohibited app never shows a window, takes
+    // focus or gets a Dock icon, yet its views still render for the test's pictures.
+    let self_test = std::env::args().any(|a| a == "--self-test");
+    if self_test {
+        // Before any window exists: park every window off screen and watch that it stays there.
+        crate::features::self_test::hide_windows();
+    }
     let policy = match mode {
         Mode::Secondary(_) => NSApplicationActivationPolicy::Prohibited,
-        // The frame test is a background process: no Dock icon, never frontmost.
-        Mode::Primary(_) if crate::frame_test_mode() => NSApplicationActivationPolicy::Accessory,
+        Mode::Primary(_) if self_test => NSApplicationActivationPolicy::Prohibited,
+        Mode::Primary(_) if crate::features::options::headless() => {
+            NSApplicationActivationPolicy::Accessory
+        }
         Mode::Primary(_) => NSApplicationActivationPolicy::Regular,
     };
     app.setActivationPolicy(policy);
+    #[cfg(debug_assertions)]
+    if crate::features::options::headless() {
+        crate::features::options::debug::hide_windows_when_ordered();
+    }
     let delegate = AppDelegate::new(mtm, mode);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     app.run();

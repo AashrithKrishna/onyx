@@ -31,8 +31,9 @@ pub fn scheme(a: Appearance) -> Scheme {
     }
 }
 
-/// A space theme from a tour theme: its middle two gradient stops as dots, custom so they
-/// paint exactly as shown in the tour.
+/// A space theme from a tour theme: its middle two gradient stops as custom dots, so the space
+/// paints exactly as the tour did. The theme editor lists them as custom colours (off the
+/// wheel, as Zen does); a click on the wheel adds a wheel colour.
 pub fn theme_for(id: ThemeId, appearance: Appearance) -> SpaceTheme {
     let [_, a, b, _] = id.colours();
     let dot = |hex: &str, x: f64, y: f64, primary: bool| Dot {
@@ -47,6 +48,9 @@ pub fn theme_for(id: ThemeId, appearance: Appearance) -> SpaceTheme {
         dots: vec![dot(a, 0.35, 0.4, true), dot(b, 0.65, 0.6, false)],
         harmony: Harmony::Floating,
         scheme: scheme(appearance),
+        // The tour page is a clean gradient, so the space it hands over has no grain either.
+        texture: 0.0,
+        texture_kind: onyx_core::theme::Texture::None,
         ..SpaceTheme::default()
     }
 }
@@ -56,6 +60,13 @@ mod tests {
     use super::*;
     use onyx_core::theme::presets::is_excluded_hue;
     use onyx_onboarding::msg::{FontId, Lesson, PresetId, Scene};
+
+    #[test]
+    fn tour_theme_has_no_grain() {
+        let t = theme_for(ThemeId::Teal, Appearance::Dark);
+        assert_eq!(t.texture, 0.0);
+        assert_eq!(t.texture_kind, onyx_core::theme::Texture::None);
+    }
 
     #[test]
     fn apply_preset_message_updates_registry_and_saves_state() {

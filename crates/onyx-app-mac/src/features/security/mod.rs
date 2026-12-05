@@ -14,7 +14,7 @@ pub mod site_settings;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -76,6 +76,14 @@ fn state_for(cx: &AppContext) -> Option<Rc<WindowState>> {
     WINDOWS.with(|w| w.borrow().get(&id).cloned())
 }
 
+/// The settings `nav_settings` reads.
+fn is_nav_key(key: &str) -> bool {
+    matches!(
+        key,
+        "adblock.enabled" | "adblock.allowlist" | "privacy.strip_tracking_params" | "privacy.skip_redirects"
+    )
+}
+
 fn nav_settings(s: &Settings) -> NavSettings {
     let k = KEYS.get().expect("security settings are registered before install");
     NavSettings {
@@ -135,9 +143,23 @@ impl Env for WindowEnv {
         }
     }
     fn downloads_dir(&self) -> PathBuf {
-        std::env::home_dir()
-            .map(|h| h.join("Downloads"))
-            .unwrap_or_else(|| self.data_dir.clone())
+        match find(self.id) {
+            Some(b) => crate::features::options::downloads_dir(&b.cx),
+            None => crate::features::options::model::default_downloads(&self.data_dir),
+        }
+    }
+    fn choose_destination(
+        &self,
+        file: &str,
+        dir: &Path,
+        reply: Box<dyn FnOnce(Option<PathBuf>)>,
+    ) {
+        match find(self.id) {
+            Some(b) if crate::features::options::ask_where_to_save(&b.cx) => {
+                prompts::choose_destination(&b.window, file, dir, reply)
+            }
+            _ => reply(Some(onyx_security::downloads::unique_destination(file, dir))),
+        }
     }
     fn notify(&self, text: &str) {
         if let Some(b) = find(self.id) {
@@ -237,7 +259,7 @@ fn open_site_settings(cx: &AppContext) {
     };
     let url = b.current.borrow().clone();
     let Some(host) = url.as_ref().and_then(|u| u.host_str()).map(site_key) else {
-        return crate::beep();
+        return crate::features::options::beep();
     };
     let allowlist = nav_settings(&cx.settings.borrow()).allowlist;
     let current = {
@@ -350,6 +372,14 @@ impl Feature for Security {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        // A change made in the Settings window reaches the navigation rules at once, not at the
+        // next launch.
+        if action.strip_prefix("settings.changed:").is_some_and(is_nav_key) {
+            if let Some(shield) = shield() {
+                shield.set_nav(nav_settings(&cx.settings.borrow()));
+            }
+            return false;
+        }
         if action != SITE_SETTINGS {
             return false;
         }
@@ -418,6 +448,15 @@ impl Feature for Security {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn navigation_settings_changed_in_the_window_are_recognised() {
+        for key in ["adblock.enabled", "adblock.allowlist", "privacy.strip_tracking_params", "privacy.skip_redirects"] {
+            assert!(super::is_nav_key(key), "{key}");
+        }
+        assert!(!super::is_nav_key("adblock.lists"));
+        assert!(!super::is_nav_key("privacy.https_first"));
+    }
+
     use super::*;
 
     fn resource(name: &str) -> String {

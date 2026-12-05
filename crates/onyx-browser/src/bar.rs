@@ -12,8 +12,8 @@ use onyx_core::url_input::{DisplayWarning, Navigation, RefusalReason, display, i
 use onyx_history::autofill::best_host;
 use onyx_history::url_utils::is_likely_url;
 use onyx_history::{
-    Candidate, EngineList, GroupKind, HostStat, LearnerScores, PageMatch, RankInput, Ranker,
-    Ranking, SiteSearchRegistry, SiteSearchState, Source, TopRow,
+    Candidate, EngineList, Group, GroupKind, HostStat, LearnerScores, PageMatch, RankInput, Ranked,
+    Ranker, Ranking, SiteSearchEntry, SiteSearchRegistry, SiteSearchState, Source, TopRow,
 };
 use onyx_settings::Registry;
 use url::Url;
@@ -137,6 +137,34 @@ pub fn row_subtitle(url: &str) -> Subtitle {
             warning: None,
         },
     }
+}
+
+/// Typed text as a navigation: a web address or host opens, anything else is a search at engine
+/// `engine_id`. Every typed-search path in the app goes through this, so they all build the same
+/// URL (`EngineList::search_url_or_google`).
+pub fn interpret_typed(text: &str, engines: &EngineList, engine_id: &str) -> Navigation {
+    match interpret(text, "") {
+        Navigation::Search(_) => {
+            match Url::parse(&engines.search_url_or_google(engine_id, text.trim())) {
+                Ok(u) => Navigation::Search(u),
+                Err(_) => Navigation::Refused(RefusalReason::Empty),
+            }
+        }
+        other => other,
+    }
+}
+
+/// The entry whose keyword is the first word of `typed` and the text after it: "w rust".
+fn keyword_search<'t>(typed: &'t str, sites: &[SiteSearchEntry]) -> Option<(usize, &'t str)> {
+    let (first, rest) = typed.split_once(char::is_whitespace)?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let i = sites
+        .iter()
+        .position(|s| s.keywords.iter().any(|k| k.eq_ignore_ascii_case(first)))?;
+    Some((i, rest))
 }
 
 pub struct BarContext<'a> {
@@ -401,14 +429,37 @@ impl<'a> BarSession<'a> {
             }
             candidates.extend(self.suggestions.iter().map(|s| Candidate::suggestion(s)));
         }
-        self.ctx.ranker.rank(&RankInput {
-            query: &self.typed,
+        let mut ranking = self.ctx.ranker.rank(&RankInput {
+            query: typed,
             candidates: &candidates,
             autofill_host: autofill.as_deref(),
             learner: &learner,
             site_search,
             now: self.ctx.now,
-        })
+        });
+        // "w rust": the plain search stays first; searching that site is the next row.
+        if self.site_active.is_none()
+            && let Some((i, rest)) = keyword_search(typed, sites)
+            && let Some(url) = sites[i].search_url(rest)
+        {
+            let title = format!("Search {} for {rest}", sites[i].name);
+            ranking.groups.insert(
+                0,
+                Group {
+                    kind: GroupKind::SiteSearch,
+                    results: vec![Ranked {
+                        candidate: Candidate::new(
+                            &format!("site:{url}"),
+                            Source::History,
+                            &title,
+                            Some(&url),
+                        ),
+                        score: 0.0,
+                    }],
+                },
+            );
+        }
+        ranking
     }
 
     /// Tab: starts searching the matched site (and clears the field), or `None` so the panel
@@ -472,19 +523,9 @@ impl<'a> BarSession<'a> {
     // MARK: - Accepting a row
 
     /// Engine template with the `{q}` placeholder `interpret` expects.
-    fn q_template(&self) -> String {
-        const GOOGLE: &str = "https://www.google.com/search?q={q}";
-        self.ctx
-            .engines
-            .template(self.ctx.engine_id)
-            .unwrap_or_else(|| GOOGLE.to_owned())
-            .replace("{query}", "{q}")
-            .replace("%@", "{q}")
-    }
-
     /// Everything that opens a page goes through `interpret`, so a refused scheme never opens.
     fn go(&self, text: &str, target: Target) -> BarOutcome {
-        match interpret(text, &self.q_template()) {
+        match interpret_typed(text, self.ctx.engines, self.ctx.engine_id) {
             Navigation::Go(url) | Navigation::Search(url) => BarOutcome::Open { url, target },
             Navigation::Refused(r) => BarOutcome::Refused(r),
         }
@@ -1291,6 +1332,50 @@ mod tests {
     }
 
     #[test]
+    fn typed_text_is_an_address_or_a_search_built_one_way() {
+        let (engines, _) = onyx_history::search_sets(&[onyx_history::UserEngine {
+            id: "k1".into(),
+            name: "Path".into(),
+            keyword: "p".into(),
+            url: "https://x.test/search/%s".into(),
+        }]);
+        // An address opens as it is; a sentence searches with %20, not +, even in a path.
+        assert!(matches!(
+            interpret_typed("example.com/a", &engines, "custom:k1"),
+            Navigation::Go(_)
+        ));
+        let Navigation::Search(u) = interpret_typed("a b+c", &engines, "custom:k1") else {
+            panic!("a search")
+        };
+        assert_eq!(u.as_str(), "https://x.test/search/a%20b%2Bc");
+        // An unknown engine id searches Google rather than failing.
+        let Navigation::Search(u) = interpret_typed("a b", &engines, "custom:gone") else {
+            panic!("a search")
+        };
+        assert_eq!(u.as_str(), "https://www.google.com/search?q=a%20b");
+        assert!(matches!(
+            interpret_typed("javascript:alert(1)", &engines, "google"),
+            Navigation::Refused(_)
+        ));
+    }
+
+    #[test]
+    fn a_custom_engine_can_be_the_default_search() {
+        let mut env = Env::new();
+        env.engines.custom.push(onyx_history::CustomEngine {
+            id: "custom:w".into(),
+            name: "Wiki".into(),
+            template: "https://wiki.test/?s={query}".into(),
+        });
+        env.engine_id = "custom:w".into();
+        let mut s = env.session(BarMode::NewTab, false);
+        s.set_query("rust lifetimes");
+        let (url, _) = open_url(s.accept(&ResultRef::Top, "rust lifetimes", false));
+        assert_eq!(url.host_str(), Some("wiki.test"));
+        assert!(url.query().unwrap().starts_with("s=rust"));
+    }
+
+    #[test]
     fn suggestion_row_opens_engine_search() {
         let env = Env::new();
         let mut s = env.session(BarMode::NewTab, false);
@@ -1315,6 +1400,38 @@ mod tests {
         assert!(url.host_str().unwrap().contains("youtube"));
         s.set_query("");
         assert_eq!(s.accept(&ResultRef::Top, "", false), BarOutcome::Nothing);
+    }
+
+    #[test]
+    fn keyword_then_text_adds_a_site_row_after_the_plain_search() {
+        let env = Env::new();
+        let mut s = env.session(BarMode::NewTab, false);
+        let v = s.set_query("yt rust talks");
+        // The plain search stays on top, so an ordinary "yt ..." sentence is never hijacked.
+        assert!(matches!(v.ranking.top, Some(TopRow::Search(_))));
+        let (url, _) = open_url(s.accept(&ResultRef::Top, "yt rust talks", false));
+        assert!(url.host_str().unwrap().contains("google"));
+        let g = group_of(&v, GroupKind::SiteSearch);
+        let (url, _) = open_url(s.accept(&ResultRef::Group(g, 0), "yt rust talks", false));
+        assert!(url.host_str().unwrap().contains("youtube"));
+        assert!(url.query().unwrap().contains("rust%20talks"));
+        // A keyword alone waits for Tab, and unknown first words add no site row.
+        let v = s.set_query("yt");
+        assert!(
+            v.ranking
+                .groups
+                .iter()
+                .all(|g| g.kind != GroupKind::SiteSearch)
+        );
+        let v = s.set_query("zzz rust");
+        assert!(
+            v.ranking
+                .groups
+                .iter()
+                .all(|g| g.kind != GroupKind::SiteSearch)
+        );
+        let v = s.set_query("so long and thanks");
+        assert!(matches!(v.ranking.top, Some(TopRow::Search(_))));
     }
 
     #[test]

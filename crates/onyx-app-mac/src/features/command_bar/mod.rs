@@ -10,7 +10,7 @@ mod glue;
 mod panel;
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -22,7 +22,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AnyThread, msg_send};
 use objc2_app_kit::{
-    NSAppearance, NSApplication, NSBeep, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
+    NSAppearance, NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
     NSImage, NSPasteboard, NSPasteboardTypeString,
 };
 use objc2_foundation::{NSData, NSString};
@@ -73,8 +73,31 @@ const PAGE_TEXT_DELAY: Duration = Duration::from_secs(2);
 const SUGGESTIONS_MAX: usize = 5;
 
 static RANKER: LazyLock<Ranker> = LazyLock::new(Ranker::default);
-static SITES: LazyLock<SiteSearchRegistry> = LazyLock::new(SiteSearchRegistry::with_defaults);
-static ENGINES: LazyLock<EngineList> = LazyLock::new(EngineList::default);
+
+type SearchSets = (EngineList, SiteSearchRegistry);
+
+thread_local! {
+    /// Every engine set built so far, by the usable engines it was built from.
+    static SEARCH: RefCell<HashMap<String, &'static SearchSets>> = RefCell::default();
+}
+
+/// The built-in and user search engines for the setting as it is now. The bar session borrows
+/// them for `'static`, so a set is kept for good, but only one per distinct list of usable
+/// engines: editing a row that isn't usable yet, or reopening the bar, builds nothing new.
+fn search_sets(cx: &AppContext) -> &'static SearchSets {
+    let raw = cx
+        .settings
+        .borrow()
+        .value_json("search.custom_engines")
+        .unwrap_or_default();
+    let usable = onyx_history::UserEngine::parse_list(&raw);
+    let key = serde_json::to_string(&usable).unwrap_or_default();
+    SEARCH.with(|s| {
+        *s.borrow_mut()
+            .entry(key)
+            .or_insert_with(|| Box::leak(Box::new(onyx_history::search_sets(&usable))))
+    })
+}
 static COMMANDS: CommandRegistry = CommandRegistry;
 static SUPPORTED: LazyLock<HashSet<&'static str>> = LazyLock::new(supported);
 
@@ -314,15 +337,26 @@ impl Bar {
                 space.map(|s| s.name.clone()).unwrap_or_default(),
             )
         };
+        let (engines, sites) = search_sets(cx);
+        let engine_id = SearchEngine::from_id(&engine)
+            .map(SearchEngine::id)
+            .or_else(|| {
+                engines
+                    .custom
+                    .iter()
+                    .find(|c| c.id == engine)
+                    .map(|c| c.id.as_str())
+            })
+            .unwrap_or("google");
         let session = BarSession::open(
             BarMode::NewTab,
             index,
             BarContext {
                 history,
                 ranker: &RANKER,
-                sites: &SITES,
-                engines: &ENGINES,
-                engine_id: SearchEngine::from_id(&engine).map_or("google", SearchEngine::id),
+                sites,
+                engines,
+                engine_id,
                 commands: &COMMANDS,
                 supported: &SUPPORTED,
                 command_ctx,
@@ -796,6 +830,11 @@ fn with_bar<T>(f: impl FnOnce(&mut Bar, &Browser) -> T) -> Option<T> {
     BAR.with(|bar| bar.borrow_mut().as_mut().map(|bar| f(bar, &b)))
 }
 
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub(crate) fn bar_is_open() -> bool {
+    bar_open()
+}
+
 fn bar_open() -> bool {
     BAR.with(|bar| bar.borrow().as_ref().is_some_and(|b| b.live.is_some()))
 }
@@ -852,7 +891,7 @@ fn on_suggestions(token: u64, list: Vec<String>) {
 fn finish(b: &Browser, after: After) {
     match after {
         After::Nothing => {}
-        After::Beep => crate::beep(),
+        After::Beep => crate::features::options::beep(),
         After::Toast(t) => b.toast(&t),
         After::Copy(s) => copy(b, &s),
         After::Outcome(o) => match o {
@@ -891,7 +930,7 @@ fn run_command(b: &Browser, id: &'static str) {
         RunOutcome::Done => return,
         RunOutcome::Failed(e) => {
             eprintln!("onyx: command {id} failed: {e:?}");
-            return NSBeep();
+            return crate::features::options::beep();
         }
         RunOutcome::NeedsUi(id) => ui_command(id),
     };
@@ -913,7 +952,7 @@ fn run_command(b: &Browser, id: &'static str) {
             let url = b.current.borrow().as_ref().map(Url::to_string);
             match url {
                 Some(u) => copy(b, &u),
-                None => NSBeep(),
+                None => crate::features::options::beep(),
             }
         }
         Some(UiCommand::Settings) => {
@@ -942,7 +981,7 @@ fn toggle_setting(b: &Browser, key: &'static str) {
         (flipped, s.search_hits("").into_iter().find(|h| h.key == key))
     };
     if !flipped {
-        return NSBeep();
+        return crate::features::options::beep();
     }
     let path = onyx_store::settings_file(&cx.data_dir);
     let saved = std::fs::read(&path)
@@ -1283,6 +1322,29 @@ fn handle_event(event: &NSEvent, b: &Browser) -> bool {
         return true;
     }
     false
+}
+
+/// Self-test hook: opens the bar with `text` typed and queried.
+pub(crate) fn test_open_with(text: &str) {
+    open_bar();
+    with_bar(|bar, b| {
+        bar.panel.show(&b.window, text, false);
+        bar.query(b, text);
+    });
+}
+
+/// Self-test hook: the Ctrl+Tab card, as `ONYX_DEBUG_CARD` shows it.
+pub(crate) fn test_card() -> bool {
+    let Some(b) = browser() else { return false };
+    let items = {
+        let c = b.controller.borrow();
+        let opts = SwitcherOptions::default();
+        switcher_items(c.tree(), c.device(), c.current_space(), c.selected(), &opts, &AppRuntime::new(&b))
+    };
+    let Some(state) = SwitcherState::start(items, 1) else { return false };
+    SWITCH.with(|s| *s.borrow_mut() = Some(Switch { state, monitor: None, generation: 0 }));
+    present_card(0);
+    true
 }
 
 /// Debug builds only: `ONYX_DEBUG_BAR=<text>` opens the bar with `<text>` typed, and

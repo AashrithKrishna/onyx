@@ -23,6 +23,55 @@ use uuid::Uuid;
 
 use super::prompts::CaptureAnswer;
 
+fn sidecar(backup: &Path) -> PathBuf {
+    let mut name = backup.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    name.push(".len");
+    backup.with_file_name(name)
+}
+
+/// Puts right what a killed download left in `dir`: a hidden `.<name>.onyx-old` copy of a file
+/// it was replacing (`active` are the ones downloads running now are keeping).
+/// - target missing, or smaller than the size the download expected (a partial file): the
+///   partial goes and the original comes back;
+/// - target as big as expected: the download finished, so the old copy is deleted;
+/// - size unknown and a target exists: both stay, the original coming back under a free name.
+///
+/// Returns how many it dealt with.
+pub fn recover_orphans(dir: &Path, active: &std::collections::HashSet<PathBuf>) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let mut done = 0;
+    for entry in entries.filter_map(Result::ok) {
+        let backup = entry.path();
+        let file = entry.file_name().to_string_lossy().into_owned();
+        // `.name.onyx-old` or `.name.onyx-old-N`
+        let Some(rest) = file.strip_prefix('.') else { continue };
+        let Some((name, suffix)) = rest.rsplit_once(".onyx-old") else { continue };
+        if (!suffix.is_empty() && !suffix.starts_with('-')) || active.contains(&backup) {
+            continue;
+        }
+        let target = dir.join(name);
+        let expected: Option<u64> =
+            std::fs::read_to_string(sidecar(&backup)).ok().and_then(|t| t.trim().parse().ok());
+        let have = std::fs::metadata(&target).ok().map(|m| m.len());
+        let restored = match (have, expected) {
+            (None, _) => std::fs::rename(&backup, &target).is_ok(),
+            (Some(n), Some(e)) if n < e => {
+                let _ = std::fs::remove_file(&target);
+                std::fs::rename(&backup, &target).is_ok()
+            }
+            (Some(_), Some(_)) => std::fs::remove_file(&backup).is_ok(),
+            (Some(_), None) => {
+                std::fs::rename(&backup, unique_destination(name, dir)).is_ok()
+            }
+        };
+        if restored {
+            let _ = std::fs::remove_file(sidecar(&backup));
+            done += 1;
+        }
+    }
+    done
+}
+
 /// What a host needs from its window.
 pub trait Env {
     fn selected_tab(&self) -> Option<Uuid>;
@@ -30,6 +79,16 @@ pub trait Env {
     fn confirm_download(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(bool)>);
     fn allow_more_downloads(&self, host: &str, reply: Box<dyn FnOnce(bool)>);
     fn downloads_dir(&self) -> PathBuf;
+    /// Where `file` is saved: by default a free name in `dir`; a window that asks the user
+    /// answers with their choice, or `None` for cancel.
+    fn choose_destination(
+        &self,
+        file: &str,
+        dir: &Path,
+        reply: Box<dyn FnOnce(Option<PathBuf>)>,
+    ) {
+        reply(Some(unique_destination(file, dir)));
+    }
     fn notify(&self, text: &str);
     fn cosmetic(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>);
     /// Seconds on a monotonic clock, for the prompt limiter.
@@ -54,6 +113,8 @@ pub struct Shield {
     limiter: RefCell<PromptLimiter>,
     queue: RefCell<PromptQueue<Pending>>,
     gates: RefCell<HashMap<Uuid, DownloadGate>>,
+    /// Files a download is replacing: the path, and where the old file waits meanwhile.
+    backups: RefCell<HashMap<PathBuf, PathBuf>>,
     nav: RefCell<NavPolicy>,
 }
 
@@ -66,12 +127,59 @@ impl Shield {
             limiter: RefCell::new(PromptLimiter::new()),
             queue: RefCell::new(PromptQueue::new()),
             gates: RefCell::default(),
+            backups: RefCell::default(),
             nav: RefCell::new(NavPolicy::new(nav)),
         }
     }
 
     pub fn set_nav(&self, nav: NavSettings) {
         *self.nav.borrow_mut() = NavPolicy::new(nav);
+    }
+
+    /// Before a download writes to `path`: an existing file there moves aside (a download needs a
+    /// free path) and is kept until [`Shield::settle`] says how the download ended. `Err` when it
+    /// can't be moved, and the download should not start.
+    pub fn reserve(&self, path: &Path, expected_len: Option<u64>) -> std::io::Result<()> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let backup = (0..)
+            .map(|n| match n {
+                0 => path.with_file_name(format!(".{name}.onyx-old")),
+                n => path.with_file_name(format!(".{name}.onyx-old-{n}")),
+            })
+            .find(|b| !b.exists())
+            .expect("an unbounded range has a free name");
+        std::fs::rename(path, &backup)?;
+        // What a finished download weighs, so a later launch can tell it from a partial one.
+        if let Some(len) = expected_len {
+            let _ = std::fs::write(sidecar(&backup), len.to_string());
+        }
+        self.backups.borrow_mut().insert(path.to_path_buf(), backup);
+        Ok(())
+    }
+
+    /// The backup files of downloads running now.
+    pub fn active_backups(&self) -> std::collections::HashSet<PathBuf> {
+        self.backups.borrow().values().cloned().collect()
+    }
+
+    /// A download to `path` ended. A file it replaced is deleted when the download worked; when
+    /// it failed or was cancelled, the partial file goes and the original comes back.
+    pub fn settle(&self, path: &Path, ok: bool) {
+        let Some(backup) = self.backups.borrow_mut().remove(path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(sidecar(&backup));
+        if ok {
+            let _ = std::fs::remove_file(backup);
+        } else {
+            let _ = std::fs::remove_file(path);
+            if let Err(e) = std::fs::rename(&backup, path) {
+                eprintln!("onyx: couldn't put back {}: {e}", path.display());
+            }
+        }
     }
 
     /// Whether the interstitial may offer "Proceed" for `host` (never for HSTS hosts).
@@ -232,18 +340,32 @@ impl PageHost for TabHost {
         let danger = classify(&name, req.mime.as_deref());
         let dir = self.env.downloads_dir();
         let env = self.env.clone();
+        let shield_for_reserve = self.shield.clone();
+        let expected = req.expected_len;
+        // A download killed earlier may have left a file waiting to be put back.
+        recover_orphans(&dir, &self.shield.active_backups());
         // After the gate: warn for a dangerous type, then pick a free name.
         let save = move |ok: bool| {
             if !ok {
                 return reply(DownloadAnswer::Cancel);
             }
             let file = name.clone();
+            let chooser = env.clone();
+            let reserve_in = shield_for_reserve.clone();
             let go = move |yes: bool| {
-                reply(if yes {
-                    DownloadAnswer::Save(unique_destination(&file, &dir))
-                } else {
-                    DownloadAnswer::Cancel
-                })
+                if !yes {
+                    return reply(DownloadAnswer::Cancel);
+                }
+                let shield = reserve_in.clone();
+                chooser.choose_destination(
+                    &file,
+                    &dir,
+                    Box::new(move |path| {
+                        // A file the user chose to replace waits until the download ends.
+                        let path = path.filter(|p| shield.reserve(p, expected).is_ok());
+                        reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
+                    }),
+                );
             };
             match danger {
                 Danger::Safe => go(true),
@@ -277,6 +399,7 @@ impl PageHost for TabHost {
     }
 
     fn download_finished(&self, path: &Path, result: Result<(), String>) {
+        self.shield.settle(path, result.is_ok());
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -321,6 +444,8 @@ mod tests {
         confirms: Asked<bool>,
         more: Asked<bool>,
         notes: RefCell<Vec<String>>,
+        /// What the user picks in "Ask where to save": `None` picks nothing special.
+        chosen: RefCell<Option<Option<PathBuf>>>,
     }
 
     impl Env for FakeEnv {
@@ -338,6 +463,17 @@ mod tests {
         }
         fn downloads_dir(&self) -> PathBuf {
             self.dir.clone()
+        }
+        fn choose_destination(
+            &self,
+            file: &str,
+            dir: &Path,
+            reply: Box<dyn FnOnce(Option<PathBuf>)>,
+        ) {
+            match self.chosen.borrow().clone() {
+                Some(choice) => reply(choice),
+                None => reply(Some(unique_destination(file, dir))),
+            }
         }
         fn notify(&self, text: &str) {
             self.notes.borrow_mut().push(text.into());
@@ -542,6 +678,82 @@ mod tests {
         let got = download(&h, "notes.pdf", true);
         assert!(r.env.confirms.borrow().is_empty());
         assert!(matches!(*got.borrow(), Some(DownloadAnswer::Save(_))));
+    }
+
+    #[test]
+    fn download_destination_can_be_chosen_or_cancelled() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let picked = r.env.dir.join("elsewhere").join("renamed.pdf");
+        *r.env.chosen.borrow_mut() = Some(Some(picked.clone()));
+        let got = download(&h, "notes.pdf", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Save(picked)));
+        *r.env.chosen.borrow_mut() = Some(None);
+        let got = download(&h, "notes.pdf", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
+    }
+
+    #[test]
+    fn a_replaced_file_survives_until_the_download_works() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        let target = r.env.dir.join("report.pdf");
+        std::fs::write(&target, b"precious").unwrap();
+        *r.env.chosen.borrow_mut() = Some(Some(target.clone()));
+        let got = download(&h, "report.pdf", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Save(target.clone())));
+        // The path is free for WebKit, and the old file is not gone: it waits beside it.
+        assert!(!target.exists());
+        let backup = r.env.dir.join(".report.pdf.onyx-old");
+        assert_eq!(std::fs::read(&backup).unwrap(), b"precious");
+        // The connection drops: the partial file goes and the original returns.
+        std::fs::write(&target, b"half").unwrap();
+        h.download_finished(&target, Err("network".into()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"precious");
+        assert!(!backup.exists());
+        // Next time it works: the new file stays and the old one is deleted.
+        let _ = download(&h, "report.pdf", true);
+        std::fs::write(&target, b"new").unwrap();
+        h.download_finished(&target, Ok(()));
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(!backup.exists());
+    }
+
+    #[test]
+    fn orphaned_copies_are_put_right_after_a_killed_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let none = std::collections::HashSet::new();
+        let put = |name: &str, body: &str| std::fs::write(d.join(name), body).unwrap();
+        // 1: killed before anything was written: the original comes back.
+        put(".a.txt.onyx-old", "orig-a");
+        // 2: a partial file (smaller than the 10 expected bytes): partial goes, original back.
+        put(".b.txt.onyx-old", "orig-b");
+        put(".b.txt.onyx-old.len", "10");
+        put("b.txt", "part");
+        // 3: it had finished (size matches): the new file stays, the old copy is deleted.
+        put(".c.txt.onyx-old", "orig-c");
+        put(".c.txt.onyx-old.len", "3");
+        put("c.txt", "new");
+        // 4: size unknown and a file is there: nothing is lost, the original gets a free name.
+        put(".e.txt.onyx-old", "orig-e");
+        put("e.txt", "who knows");
+        // 5: a download running now keeps its copy.
+        put(".f.txt.onyx-old", "orig-f");
+        let active = std::iter::once(d.join(".f.txt.onyx-old")).collect();
+        assert_eq!(recover_orphans(d, &active), 4);
+        let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
+        assert_eq!(read("a.txt"), "orig-a");
+        assert_eq!(read("b.txt"), "orig-b");
+        assert_eq!(read("c.txt"), "new");
+        assert_eq!(read("e.txt"), "who knows");
+        assert_eq!(read("e (1).txt"), "orig-e");
+        assert!(d.join(".f.txt.onyx-old").exists());
+        for gone in [".a.txt.onyx-old", ".b.txt.onyx-old", ".b.txt.onyx-old.len", ".c.txt.onyx-old", ".c.txt.onyx-old.len", ".e.txt.onyx-old"] {
+            assert!(!d.join(gone).exists(), "{gone}");
+        }
+        // Running it again finds nothing new.
+        assert_eq!(recover_orphans(d, &none.union(&active).cloned().collect()), 0);
     }
 
     #[test]

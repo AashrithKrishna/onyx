@@ -134,7 +134,7 @@ impl WebKitPage {
 
     /// Silences the page for good (the hidden frame test uses this).
     pub fn mute(&self) {
-        private::mute_audio(&self.view);
+        private::set_audio_muted(&self.view, true);
     }
 
     pub fn ns_view(&self) -> Retained<NSView> {

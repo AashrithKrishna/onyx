@@ -25,12 +25,35 @@ impl Browser {
         if !ids.is_empty() {
             eprintln!("onyx: putting {} tabs to sleep", ids.len());
         }
+        let mut slept = false;
         for id in ids {
             let page = self.pages.borrow_mut().take(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
+                slept = true;
             }
         }
+        // Sleeping rows are drawn dimmed, so redraw them.
+        if slept {
+            self.sidebar.reload();
+        }
+    }
+
+    /// Puts every live tab to sleep except the one on screen (and its split).
+    pub(crate) fn sleep_others(&self) {
+        let ids = self.pages.borrow().sleepable();
+        self.sleep(ids);
+        self.arm_sleeper();
+    }
+
+    /// Whether `tab` has a live page in this window.
+    pub(crate) fn is_awake(&self, tab: Uuid) -> bool {
+        self.pages.borrow().get(tab).is_some()
+    }
+
+    /// Whether `tab` may be put to sleep by hand: awake, not on screen, not in the split on screen.
+    pub(crate) fn can_sleep(&self, tab: Uuid) -> bool {
+        self.pages.borrow().sleepable().contains(&tab)
     }
 
     fn arm_sleeper(&self) {

@@ -10,18 +10,21 @@ use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSString,
     ns_string,
 };
-use onyx_core::url_input::{Navigation, RefusalReason, display, interpret};
+use onyx_core::url_input::{Navigation, RefusalReason, display};
 use onyx_engine::PageView;
 
 use super::look;
 use super::theme_look::Tone;
-use super::{Browser, SEARCH_TEMPLATE, browser};
+use super::{Browser, browser, interpret_typed};
 
 pub(crate) const FIELD_SIZE: f64 = 13.0;
 
 impl Browser {
     /// Cmd-T: the next address entered opens in a new tab.
     pub fn begin_new_tab(&self) {
+        if crate::features::new_tab_intent(&self.cx) {
+            return;
+        }
         self.new_tab.set(true);
         self.field.setStringValue(ns_string!(""));
         self.focus_address();
@@ -30,7 +33,7 @@ impl Browser {
     pub(super) fn submit(&self) {
         self.notice.setHidden(true);
         let new_tab = self.new_tab.replace(false) || self.shown().is_none();
-        match interpret(&self.field.stringValue().to_string(), SEARCH_TEMPLATE) {
+        match interpret_typed(&self.field.stringValue().to_string()) {
             Navigation::Go(u) | Navigation::Search(u) if new_tab => {
                 self.open_tab(u);
                 if let Some(page) = self.shown_page() {

@@ -118,6 +118,25 @@ impl Pages {
         }
     }
 
+    /// Live tabs that may be put to sleep by hand: not on screen, not in the split on screen, and
+    /// none the automatic sleeper protects (playing sound, capturing, or holding typed text).
+    pub fn sleepable(&self) -> Vec<Uuid> {
+        self.live
+            .keys()
+            .copied()
+            .filter(|id| self.shown != Some(*id) && self.sleepable_if_hidden(*id))
+            .collect()
+    }
+
+    /// Whether `id` could be put to sleep once it is not the shown tab: live, not in the split on
+    /// screen, and not protected.
+    pub fn sleepable_if_hidden(&self, id: Uuid) -> bool {
+        self.live.get(&id).is_some_and(|l| {
+            let media = l.page.media();
+            !self.visible_split.contains(&id) && !media.audio && !media.capture && !l.dirty
+        })
+    }
+
     /// The tabs of the split group on screen (empty when none).
     pub fn set_visible_split(&mut self, ids: Vec<Uuid>) {
         self.visible_split = ids;
