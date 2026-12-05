@@ -183,6 +183,16 @@ impl SplitNode {
             }
         }
     }
+    /// Every node's children share it equally.
+    fn equalise(&mut self) {
+        if let SplitNode::Split { children, .. } = self {
+            let n = children.len() as f64;
+            for c in children.iter_mut() {
+                c.set_size(100.0 / n);
+                c.equalise();
+            }
+        }
+    }
     /// Zen's cleanup after `removeNode`, applied to the whole subtree: sizes valid, a node with
     /// one child gives its place to that child, a child with its parent's direction is flattened.
     fn normalize(&mut self) {
@@ -395,6 +405,8 @@ impl SplitGroup {
             children,
         };
         self.tidy();
+        // A new pane joins as an equal, not as half of what it split.
+        self.layout.equalise();
         Ok(())
     }
 
@@ -775,7 +787,16 @@ mod tests {
         let mut g = SplitGroup::new(&t[..2], GridType::Vertical).unwrap();
         g.insert(t[2], Some(t[0]), Side::Left).unwrap();
         assert_eq!(g.tabs(), vec![t[2], t[0], t[1]]);
-        assert_sizes(&g.layout, &[25.0, 25.0, 50.0]);
+        assert_sizes(&g.layout, &[100.0 / 3.0; 3]);
+    }
+
+    #[test]
+    fn growing_to_four_panes_keeps_them_equal() {
+        let t = ids(4);
+        let mut g = SplitGroup::new(&t[..2], GridType::Vertical).unwrap();
+        g.insert(t[2], Some(t[1]), Side::Right).unwrap();
+        g.insert(t[3], Some(t[2]), Side::Right).unwrap();
+        assert_sizes(&g.layout, &[25.0; 4]);
     }
 
     #[test]
