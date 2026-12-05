@@ -8,7 +8,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilityCheckBoxRole, NSBezierPath, NSColor, NSControl, NSEvent,
+    NSAccessibility, NSAccessibilityCheckBoxRole, NSAccessibilityPostNotification,
+    NSAccessibilityValueChangedNotification, NSBezierPath, NSColor, NSControl, NSEvent,
     NSGradient, NSImage, NSTableRowView, NSView,
 };
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSSize, NSString};
@@ -247,15 +248,24 @@ define_class!(
             true
         }
 
+        // Without this a click on an inactive window only activates it and the switch never
+        // sees it: the user clicks twice.
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&NSEvent>) -> bool {
+            true
+        }
+
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, _event: &NSEvent) {
-            self.flip();
+            if self.isEnabled() {
+                self.flip();
+            }
         }
 
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &NSEvent) {
             // Space; anything else goes on to the next responder (Tab moves focus).
-            if event.keyCode() == 49 {
+            if event.keyCode() == 49 && self.isEnabled() {
                 self.flip();
             } else {
                 // SAFETY: forwards the event to the superclass.
@@ -291,15 +301,20 @@ define_class!(
 
         #[unsafe(method(accessibilityPerformPress))]
         fn ax_press(&self) -> bool {
-            self.flip();
-            true
+            let enabled = self.isEnabled();
+            if enabled {
+                self.flip();
+            }
+            enabled
         }
 
         /// A cell-less control gets no click from NSControl's `performClick:`; flip like a press,
         /// so key equivalents, automation and the self-test reach the action too.
         #[unsafe(method(performClick:))]
         fn perform_click(&self, _sender: Option<&AnyObject>) {
-            self.flip();
+            if self.isEnabled() {
+                self.flip();
+            }
         }
     }
 );
@@ -329,6 +344,11 @@ impl Toggle {
 
     fn flip(&self) {
         self.set_on(!self.is_on());
+        // VoiceOver reads the new state ("on", "off") after a click, a press or Space.
+        // SAFETY: posts a public accessibility notification for this live view.
+        unsafe {
+            NSAccessibilityPostNotification(self, NSAccessibilityValueChangedNotification);
+        }
         // SAFETY: sends the control's own action to its own target.
         unsafe { self.sendAction_to(self.action(), self.target().as_deref()) };
     }

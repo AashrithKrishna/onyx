@@ -1161,6 +1161,58 @@ pub fn settings() -> Vec<Step> {
                 )
             },
         ),
+        step(
+            "settings",
+            "a switch answers an AX press, performClick and a first click in an inactive window",
+            400,
+            || {
+                use crate::features::settings_ui::style::Toggle;
+                use objc2_app_kit::NSAccessibility as _;
+                let c = cx();
+                let key = "privacy.strip_tracking_params";
+                crate::features::dispatch_action(&c, &format!("settings.open:{key}"));
+                let Some(root) = ui::window_titled("Settings").and_then(|w| w.contentView()) else {
+                    return fail("no settings window");
+                };
+                let Some(label) = c.settings.borrow().entries().into_iter().find(|e| e.key == key).map(|e| e.label) else {
+                    return skip("key not registered");
+                };
+                let Some(sw) = ui::find(&root, label) else {
+                    return fail(format!("no control labelled like {label:?}"));
+                };
+                let Some(t) = sw.downcast_ref::<Toggle>() else {
+                    return fail("the control is not the custom switch");
+                };
+                let value = || c.settings.borrow().value_json(key).and_then(|v| v.as_bool());
+                let ax_value = || t.accessibilityValue().and_then(|v| v.downcast::<objc2_foundation::NSNumber>().ok()).map(|n| n.intValue());
+                let was = value();
+                let mut bad = Vec::new();
+                // VoiceOver's "press": flips the switch, runs its action, reports success.
+                let handled = t.accessibilityPerformPress();
+                if !handled || value() == was || ax_value() != Some(i32::from(t.is_on())) {
+                    bad.push(format!("AX press (handled {handled}, setting {was:?} -> {:?})", value()));
+                }
+                let mid = value();
+                ui::press(&sw);
+                if value() == mid {
+                    bad.push("performClick".to_string());
+                }
+                // The first click on an inactive window must reach the switch, not just
+                // activate the window.
+                if !t.acceptsFirstMouse(None) {
+                    bad.push("acceptsFirstMouse is false: a first click in an inactive window is eaten".into());
+                }
+                if t.accessibilityRole().is_none_or(|r| r.to_string() != "AXCheckBox") || t.accessibilityLabel().is_none() {
+                    bad.push("role or label".into());
+                }
+                crate::features::settings_ui::set(&c, key, serde_json::json!(was.unwrap_or(true)));
+                expect(
+                    bad.is_empty(),
+                    "AX press, performClick and first-mouse all work; role checkbox, labelled",
+                    format!("{bad:?}"),
+                )
+            },
+        ),
         step("settings", "close settings", 100, || {
             if let Some(w) = ui::window_titled("Settings") {
                 w.close();
