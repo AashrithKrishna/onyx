@@ -218,11 +218,11 @@ impl Card {
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         stack.setAlignment(NSLayoutAttribute::Leading);
         stack.setSpacing(2.0);
-        stack.setCustomSpacing_afterView(8.0, &host);
         stack.setEdgeInsets(NSEdgeInsets { top: 10.0, left: 12.0, bottom: 10.0, right: 12.0 });
         stack.addArrangedSubview(&title);
         stack.addArrangedSubview(&host);
         stack.addArrangedSubview(&controls);
+        stack.setCustomSpacing_afterView(8.0, &host);
         let bx = NSBox::new(mtm);
         bx.setBoxType(NSBoxType::Custom);
         bx.setTitlePosition(NSTitlePosition::NoTitle);

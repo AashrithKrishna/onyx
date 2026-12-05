@@ -185,9 +185,9 @@ fn row_view(cx: &AppContext, i: usize, row: &Value, note_text: &'static str) -> 
     // whose note is hidden has none.
     stack.setSpacing(0.0);
     stack.setDetachesHiddenViews(true);
-    stack.setCustomSpacing_afterView(4.0, &first);
     stack.setEdgeInsets(NSEdgeInsets { top: 10.0, left: PAD, bottom: 10.0, right: PAD });
     stack.addArrangedSubview(&first);
+    stack.setCustomSpacing_afterView(4.0, &first);
     stack.addArrangedSubview(&note);
     Retained::into_super(stack)
 }
