@@ -106,7 +106,14 @@ pub(crate) fn relayout(window: u64) {
     let tabs = group.tabs();
     b.pages.borrow_mut().set_visible_split(tabs.clone());
     // Pages first: making one runs other features' hooks, so no view state is borrowed.
-    let pages: Vec<_> = tabs.iter().map(|&t| b.page_for(t)).collect();
+    // A sleeping tab that is not focused stays asleep behind a stand-in until it is clicked;
+    // a page made now is covered until it first paints.
+    let awake: Vec<bool> = tabs.iter().map(|&t| b.is_awake(t)).collect();
+    let pages: Vec<_> = tabs
+        .iter()
+        .zip(&awake)
+        .map(|(&t, &up)| (up || Some(t) == focused).then(|| b.page_for(t)))
+        .collect();
     let Some(mut views) = VIEWS.with(|v| v.borrow_mut().remove(&window)) else {
         return;
     };
@@ -138,7 +145,18 @@ pub(crate) fn relayout(window: u64) {
         if unsafe { pane.superview() }.is_none() {
             views.container.addSubview(&pane);
         }
-        pane.hold(&page.ns_view());
+        if let Some(page) = page {
+            pane.hold(&page.ns_view());
+        }
+        if page.is_none() || !awake[i] {
+            if !pane.has_cover()
+                && let Some(image) = stand_in(&b, *tab, rect.w, rect.h)
+            {
+                pane.show_cover(b.cx.mtm, &image);
+            }
+        } else if page.is_some() {
+            pane.hide_cover();
+        }
         let title = b
             .pages
             .borrow()
@@ -457,4 +475,97 @@ mod tests {
         ));
         assert!(!only_option(NSEventModifierFlags::empty()));
     }
+}
+
+/// Clicking a sleeping pane's stand-in focuses its tab, which wakes it.
+pub(crate) fn focus_tab(window: u64, tab: Uuid) {
+    if find(window).is_some() {
+        crate::features::spaces::bar::run(&format!("select:{tab}"));
+    }
+}
+
+/// A page that painted (or failed) no longer needs its stand-in.
+pub(crate) fn on_page_event(cx: &AppContext, tab: Uuid, event: &onyx_engine::PageEvent) {
+    use onyx_engine::PageEvent;
+    if !matches!(
+        event,
+        PageEvent::FirstPaint
+            | PageEvent::LoadFinished
+            | PageEvent::LoadFailed { .. }
+            | PageEvent::CertificateError { .. }
+    ) {
+        return;
+    }
+    let Some(b) = for_context(cx) else { return };
+    VIEWS.with(|v| {
+        if let Some(views) = v.borrow().get(&b.id)
+            && let Some(p) = views.panes.iter().find(|p| p.tab() == tab)
+        {
+            p.hide_cover();
+        }
+    });
+}
+
+/// What a sleeping tab's pane shows: its last snapshot, else its space's theme with the tab's
+/// icon and name.
+fn stand_in(b: &crate::features::window::Browser, tab: Uuid, w: f64, h: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSBitmapImageRep, NSColor, NSFont, NSImage, NSImageScaling, NSImageView, NSTextAlignment, NSTextField};
+    use objc2_foundation::{NSData, NSPoint, NSRect, NSSize, NSString};
+    if let Some(jpeg) = b.pages.borrow().cache().snapshot(tab)
+        && let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&jpeg))
+    {
+        return Some(image);
+    }
+    let mtm = b.cx.mtm;
+    let (item, theme) = {
+        let c = b.controller.borrow();
+        let item = c.tree().item(tab)?.clone();
+        let space = c.tree().space_id_of(tab)?;
+        (item, onyx_browser::tint::space_theme(c.tree().space(space)?))
+    };
+    let frame = NSRect::new(NSPoint::ZERO, NSSize::new(w.max(1.0), h.max(1.0)));
+    let root = NSView::initWithFrame(mtm.alloc::<NSView>(), frame);
+    let backdrop = look::Backdrop::new(mtm, frame);
+    backdrop.set_theme(theme, crate::features::themes::env(&b.cx));
+    root.addSubview(&backdrop);
+    let text = backdrop.resolved().map_or((0.0, 0.0, 0.0), |r| (r.text.0, r.text.1, r.text.2));
+    let ink = NSColor::colorWithSRGBRed_green_blue_alpha(text.0 / 255.0, text.1 / 255.0, text.2 / 255.0, 0.85);
+    let (mid_x, mid_y) = (w / 2.0, h / 2.0);
+    let icon = match item.url() {
+        Some(u) => b.favicons().image_or_monogram(u, 40.0),
+        None => NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str("globe"), None)?,
+    };
+    let view = NSImageView::new(mtm);
+    view.setImage(Some(&icon));
+    view.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+    view.setContentTintColor(Some(&ink));
+    view.setFrame(NSRect::new(NSPoint::new(mid_x - 20.0, mid_y + 6.0), NSSize::new(40.0, 40.0)));
+    root.addSubview(&view);
+    let title = item.display_title();
+    let title = if title.is_empty() { item.url().and_then(|u| u.host_str()).unwrap_or("New tab") } else { title };
+    let width = (w - 24.0).clamp(40.0, 420.0);
+    let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
+    label.setFont(Some(&NSFont::systemFontOfSize(15.0)));
+    label.setTextColor(Some(&ink));
+    label.setAlignment(NSTextAlignment::Center);
+    label.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+    label.setFrame(NSRect::new(NSPoint::new(mid_x - width / 2.0, mid_y - 28.0), NSSize::new(width, 22.0)));
+    root.addSubview(&label);
+    let rep: Retained<NSBitmapImageRep> = root.bitmapImageRepForCachingDisplayInRect(frame)?;
+    root.cacheDisplayInRect_toBitmapImageRep(frame, &rep);
+    let image = NSImage::initWithSize(NSImage::alloc(), frame.size);
+    image.addRepresentation(&rep);
+    Some(image)
+}
+
+/// Whether `tab`'s pane currently shows a stand-in (the self-test asks).
+pub(crate) fn pane_covered(cx: &AppContext, tab: Uuid) -> bool {
+    let Some(b) = for_context(cx) else { return false };
+    VIEWS.with(|v| {
+        v.borrow()
+            .get(&b.id)
+            .and_then(|views| views.panes.iter().find(|p| p.tab() == tab).map(|p| p.has_cover()))
+            .unwrap_or(false)
+    })
 }

@@ -102,6 +102,10 @@ impl Feature for SplitView {
         split::on_sidebar_click(cx, tab, m)
     }
 
+    fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &onyx_engine::PageEvent) {
+        split::on_page_event(cx, tab, event);
+    }
+
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {
         split::on_controller_event(cx, event);
         compact::on_controller_event(cx, event);
