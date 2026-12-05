@@ -42,7 +42,7 @@ const GAP: f64 = 20.0;
 /// "OnyxSettings".
 const AUTOSAVE: &str = "OnyxSettingsWindow.v2";
 const LABEL: f64 = 13.0;
-const HELP: f64 = 11.0;
+pub(crate) const HELP: f64 = 11.0;
 const ROW_HEIGHT: f64 = 44.0;
 const PAD: f64 = 16.0;
 
@@ -755,7 +755,7 @@ fn heading(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     h
 }
 
-fn section_header(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
+pub(crate) fn section_header(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let h = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     h.setFont(Some(&Typography.font(12.0, true)));
     h.setTextColor(Some(&highlight()));
