@@ -751,17 +751,7 @@ pub fn run(cmd: &str) {
         ("duplicate", Some(id)) => report("duplicate the tab", ctl.borrow_mut().duplicate(id).map(|_| ())),
         ("mute", Some(id)) => {
             let page = b.pages.borrow().get(id);
-            match page {
-                Some(page) => {
-                    let view = page.web_view();
-                    let muted = onyx_engine_webkit::private::is_audio_muted(view).unwrap_or(false);
-                    if onyx_engine_webkit::private::set_audio_muted(view, !muted) {
-                        crate::features::options::remember_muted(id, !muted);
-                    }
-                }
-                // Asleep with a remembered mute: unmute for when it wakes.
-                None => crate::features::options::remember_muted(id, false),
-            }
+            crate::features::options::toggle_tab_mute(id, page.as_ref().map(|p| p.web_view()));
         }
         ("close-others", Some(id)) => {
             let ids = ctl.borrow().other_tabs(id);

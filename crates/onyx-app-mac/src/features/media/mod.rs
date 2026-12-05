@@ -110,6 +110,7 @@ impl Win {
         let Some(page) = find(self.id).and_then(|b| b.pages.borrow().get(tab)) else {
             return;
         };
+        let page_muted = crate::features::options::tab_muted(tab, Some(page.web_view()));
         let (me, host) = (
             self.id,
             url_of(self.id, tab)
@@ -124,7 +125,8 @@ impl Win {
                     title: p.title,
                     host,
                     playing: p.playing,
-                    muted: p.muted,
+                    // The page-level mute, the same one the tab menu flips.
+                    muted: page_muted,
                     can_next: p.can_next,
                     can_prev: p.can_prev,
                     tab,
@@ -179,6 +181,14 @@ impl Runner for PageRunner {
             return;
         };
         let me = self.0;
+        // The mute button is the tab menu's page-level mute, so the two always agree.
+        if script == scripts::TOGGLE_MUTE {
+            crate::features::options::toggle_tab_mute(tab, Some(page.web_view()));
+            if let Some(w) = win(me) {
+                w.poll_once();
+            }
+            return;
+        }
         page.run_media_script(
             script,
             Box::new(move |_| {
