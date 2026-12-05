@@ -178,9 +178,19 @@ impl UserEngine {
             .collect()
     }
 
-    /// The usable engines of a saved list, in order; bad and duplicate entries are skipped.
+    /// The usable engines of a saved list, in order; bad and duplicate entries are skipped. An
+    /// engine saved before built-in names were reserved keeps working under "<name> (custom)"
+    /// (its id, and so a default chosen from it, is unchanged) instead of vanishing.
     pub fn parse_list(v: &serde_json::Value) -> Vec<UserEngine> {
-        let all = Self::parse_all(v);
+        let mut all = Self::parse_all(v);
+        for e in &mut all {
+            if SearchEngine::ALL.iter().any(|b| b.name().eq_ignore_ascii_case(e.name.trim())) {
+                if e.id.trim().is_empty() {
+                    e.id = e.keyword.trim().to_owned();
+                }
+                e.name = format!("{} (custom)", e.name.trim());
+            }
+        }
         let problems = Self::problems(&all);
         all.into_iter()
             .zip(problems)
@@ -493,10 +503,11 @@ mod tests {
                 ""
             ]
         );
-        assert_eq!(
-            UserEngine::parse_list(&serde_json::to_value(&list).unwrap()).len(),
-            1
-        );
+        // Saved lists keep such engines, renamed, with their ids.
+        let kept = UserEngine::parse_list(&serde_json::to_value(&list).unwrap());
+        let names: Vec<&str> = kept.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["google (custom)", "BING (custom)", "Wiki"]);
+        assert_eq!(kept[0].setting_id(), "custom:g1");
     }
 
     #[test]
