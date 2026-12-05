@@ -83,6 +83,8 @@ impl Browser {
         let s = self.toast.frame().size;
         self.toast
             .setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        // Single-line mode centres the text vertically in the taller frame.
+        self.toast.setUsesSingleLineMode(true);
         self.toast.setFrame(NSRect::new(
             NSPoint::new(14.0, 14.0),
             NSSize::new(s.width + 28.0, 30.0),
