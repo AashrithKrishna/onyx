@@ -227,11 +227,13 @@ impl Sandbox {
     fn launch(&self, app: &Path) -> Result<i32> {
         let before = self.pids();
         let _ = std::fs::remove_file(self.log());
+        // Hidden and in the background: never on the screen of whoever is using the Mac.
         let ok = Command::new("open")
-            .args(["-n", "-a"])
+            .args(["-g", "-j", "-n", "-a"])
             .arg(app)
             .arg("--env")
             .arg(format!("ONYX_DATA_DIR={}", self.data.display()))
+            .args(["--env", "ONYX_HEADLESS=1"])
             .args(["--env", "ONYX_REPORT_LAUNCH=1", "--stderr"])
             .arg(self.log())
             .status()?
@@ -252,6 +254,7 @@ impl Sandbox {
     fn open_url(&self, url: &str) -> Result<()> {
         let status = Command::new(&self.exe)
             .env("ONYX_DATA_DIR", &self.data)
+            .env("ONYX_HEADLESS", "1")
             .arg(url)
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())

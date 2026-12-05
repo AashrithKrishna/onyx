@@ -34,6 +34,18 @@ pub fn headless() -> bool {
     // The frame test (release builds too) is always headless.
     crate::frame_test_mode()
         || cfg!(debug_assertions) && std::env::var_os("ONYX_DEBUG_HEADLESS").is_some()
+        || bench_headless()
+}
+
+/// The memory bench (release builds): hidden only for a sandboxed instance, i.e. with
+/// `ONYX_HEADLESS` set and `ONYX_DATA_DIR` pointing somewhere other than the real data folder.
+fn bench_headless() -> bool {
+    std::env::var_os("ONYX_HEADLESS").is_some()
+        && std::env::var_os("ONYX_DATA_DIR").is_some_and(|d| {
+            let real = std::env::home_dir()
+                .map(|h| h.join("Library/Application Support/Onyx"));
+            !d.is_empty() && real.is_none_or(|r| std::path::Path::new(&d) != r)
+        })
 }
 
 /// Headless runs: makes every way of putting a window on screen a no-op, so no window is ever
