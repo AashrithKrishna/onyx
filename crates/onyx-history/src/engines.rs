@@ -184,7 +184,10 @@ impl UserEngine {
     pub fn parse_list(v: &serde_json::Value) -> Vec<UserEngine> {
         let mut all = Self::parse_all(v);
         for e in &mut all {
-            if SearchEngine::ALL.iter().any(|b| b.name().eq_ignore_ascii_case(e.name.trim())) {
+            if SearchEngine::ALL
+                .iter()
+                .any(|b| b.name().eq_ignore_ascii_case(e.name.trim()))
+            {
                 if e.id.trim().is_empty() {
                     e.id = e.keyword.trim().to_owned();
                 }

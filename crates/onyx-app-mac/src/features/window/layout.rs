@@ -18,12 +18,16 @@ const LIGHTS_WIDTH: f64 = 78.0;
 const LIGHTS_HEIGHT: f64 = 30.0;
 
 /// A notification-centre observer that is removed when dropped.
-pub(crate) struct DragObserver(Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>);
+pub(crate) struct DragObserver(
+    Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+);
 
 impl Drop for DragObserver {
     fn drop(&mut self) {
         // SAFETY: removing an observer this centre handed out.
-        unsafe { objc2_foundation::NSNotificationCenter::defaultCenter().removeObserver(self.0.as_ref()) };
+        unsafe {
+            objc2_foundation::NSNotificationCenter::defaultCenter().removeObserver(self.0.as_ref())
+        };
     }
 }
 

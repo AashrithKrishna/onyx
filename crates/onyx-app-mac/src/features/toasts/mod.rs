@@ -7,8 +7,8 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSTextField, NSTitlePosition,
-    NSUserInterfaceItemIdentification, NSView,
+    NSAccessibility, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSTextField,
+    NSTitlePosition, NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 
