@@ -97,7 +97,14 @@ impl Sidebar {
         top.setSpacing(2.0);
         for v in nav {
             top.addView_inGravity(v, NSStackViewGravity::Trailing);
+            // Back, forward and reload stay however narrow the sidebar is.
+            top.setVisibilityPriority_forView(1000.0, v);
         }
+        // A narrow sidebar drops the features' items (lowest priority first), never clips one.
+        top.setClippingResistancePriority_forOrientation(
+            250.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
         top.heightAnchor()
             .constraintEqualToConstant(TOP_ROW)
             .setActive(true);
@@ -178,12 +185,6 @@ impl Sidebar {
         let spaces = NSStackView::new(mtm);
         spaces.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         spaces.setSpacing(2.0);
-        // A narrow sidebar clips the row; the row never widens the sidebar.
-        spaces.setClippingResistancePriority_forOrientation(
-            250.0,
-            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-        );
-
         let view = NSStackView::new(mtm);
         view.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         view.setAlignment(NSLayoutAttribute::Leading);
@@ -269,6 +270,11 @@ impl Sidebar {
     }
 
     /// The row of back, forward, reload and the features' items.
+    /// The bottom bar: the spaces strip, downloads and new space.
+    pub(crate) fn bottom_row(&self) -> Retained<NSStackView> {
+        self.spaces.clone()
+    }
+
     /// Starts renaming tab or folder `id` in its row.
     pub(crate) fn begin_rename(&self, id: Uuid) -> bool {
         self.source.begin_rename(id)
@@ -324,6 +330,7 @@ impl Sidebar {
         item.setTranslatesAutoresizingMaskIntoConstraints(false);
         self.top
             .addView_inGravity(item, NSStackViewGravity::Trailing);
+        self.top.setVisibilityPriority_forView(500.0, item);
     }
 
     /// A feature's section, below the tabs and above the "New tab" row.
