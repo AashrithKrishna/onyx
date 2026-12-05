@@ -444,6 +444,7 @@ pub fn run(mtm: MainThreadMarker, mode: Mode) {
         }
         Mode::Primary(_) => NSApplicationActivationPolicy::Regular,
     };
+    crate::features::options::block_window_ordering();
     app.setActivationPolicy(policy);
     let delegate = AppDelegate::new(mtm, mode);
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));

@@ -1351,3 +1351,32 @@ fn show_search(q: &str) {
         .collect();
     add_wide(&ui, &card(mtm, &rows));
 }
+
+/// Debug runner: shows tab number `arg` (opening the window first).
+pub fn debug_tab(arg: &str) {
+    let Some(cx) = context() else { return };
+    open(&cx);
+    if let Some(ui) = ui() {
+        ui.search.setStringValue(&NSString::from_str(""));
+    }
+    let i = arg.trim().parse::<usize>().unwrap_or(0).min(Tab::ALL.len() - 1);
+    show_tab(Tab::ALL[i], None);
+}
+
+/// Debug runner: resizes the window's content to "<width> <height>".
+pub fn debug_size(arg: &str) {
+    let mut n = arg.split_whitespace().filter_map(|s| s.parse::<f64>().ok());
+    if let (Some(w), Some(h), Some(ui)) = (n.next(), n.next(), ui()) {
+        ui.window.setContentSize(NSSize::new(w, h));
+    }
+}
+
+/// Debug runner: types `q` into the search field.
+pub fn debug_search(q: &str) {
+    let Some(cx) = context() else { return };
+    open(&cx);
+    if let Some(ui) = ui() {
+        ui.search.setStringValue(&NSString::from_str(q));
+    }
+    show_search(q);
+}

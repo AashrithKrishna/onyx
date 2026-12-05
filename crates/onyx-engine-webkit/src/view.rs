@@ -79,6 +79,7 @@ impl WebKitPage {
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
             configure(&config);
+            silence_config(&config);
             let content = config.userContentController();
             let user_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm),
@@ -100,6 +101,7 @@ impl WebKitPage {
         unsafe {
             view.setInspectable(true)
         };
+        silence_view(&view);
 
         // SAFETY: the delegate outlives its registration: Drop unregisters it.
         unsafe {
@@ -361,5 +363,24 @@ impl Drop for WebKitPage {
                 .userContentController()
                 .removeScriptMessageHandlerForName(&NSString::from_str(script::HANDLER));
         }
+    }
+}
+
+/// Debug runs with `ONYX_DEBUG_HEADLESS` must make no sound: no media plays without a user
+/// gesture, and the page is muted.
+fn silent_run() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("ONYX_DEBUG_HEADLESS").is_some()
+}
+
+pub(crate) fn silence_config(config: &WKWebViewConfiguration) {
+    if silent_run() {
+        // SAFETY: a setter on the main thread.
+        unsafe { config.setMediaTypesRequiringUserActionForPlayback(objc2_web_kit::WKAudiovisualMediaTypes::All) };
+    }
+}
+
+pub(crate) fn silence_view(view: &WKWebView) {
+    if silent_run() {
+        crate::private::set_audio_muted(view, true);
     }
 }

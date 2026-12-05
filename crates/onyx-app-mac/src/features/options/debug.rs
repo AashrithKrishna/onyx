@@ -292,6 +292,9 @@ fn run(step: &str) {
                 None => say!("no settings field {n}"),
             }
         }
+        "stab" => crate::features::settings_ui::window::debug_tab(&arg),
+        "ssize" => crate::features::settings_ui::window::debug_size(&arg),
+        "ssearch" => crate::features::settings_ui::window::debug_search(&arg),
         "log" => {
             let app = NSApplication::sharedApplication(mtm);
             say!(
