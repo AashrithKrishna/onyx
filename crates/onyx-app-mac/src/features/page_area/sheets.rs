@@ -11,8 +11,8 @@ use block2::RcBlock;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSApplication, NSModalResponseOK,
-    NSOpenPanel, NSTextField, NSWindow,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSModalResponseOK, NSOpenPanel,
+    NSTextField, NSWindow,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_engine::{FilePick, JsDialog, JsDialogKind};
@@ -24,9 +24,7 @@ fn key_window() -> Option<(MainThreadMarker, Retained<NSWindow>)> {
     let mtm = MainThreadMarker::new()?;
     // No key window (the user is in another app): the front browser window holds the sheet until
     // they come back, as in any Mac app, instead of the page getting an instant Cancel.
-    let window = NSApplication::sharedApplication(mtm)
-        .keyWindow()
-        .or_else(|| crate::features::window::browser().map(|b| b.window.clone()))?;
+    let window = crate::features::window::sheet::parent(mtm)?;
     Some((mtm, window))
 }
 

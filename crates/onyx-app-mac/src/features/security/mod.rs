@@ -107,7 +107,7 @@ impl Env for WindowEnv {
     }
     fn ask_capture(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(CaptureAnswer)>) {
         match find(self.id) {
-            Some(b) => prompts::ask_capture(&b.window, title, detail, reply),
+            Some(b) => prompts::ask_capture(&crate::features::window::sheet::window_for(&b.window), title, detail, reply),
             None => reply(CaptureAnswer {
                 allow: false,
                 remember: false,
@@ -116,13 +116,13 @@ impl Env for WindowEnv {
     }
     fn confirm_download(&self, title: &str, detail: &str, reply: Box<dyn FnOnce(bool)>) {
         match find(self.id) {
-            Some(b) => prompts::confirm_download(&b.window, title, detail, reply),
+            Some(b) => prompts::confirm_download(&crate::features::window::sheet::window_for(&b.window), title, detail, reply),
             None => reply(false),
         }
     }
     fn allow_more_downloads(&self, host: &str, reply: Box<dyn FnOnce(bool)>) {
         match find(self.id) {
-            Some(b) => prompts::allow_more_downloads(&b.window, host, reply),
+            Some(b) => prompts::allow_more_downloads(&crate::features::window::sheet::window_for(&b.window), host, reply),
             None => reply(false),
         }
     }
@@ -140,7 +140,7 @@ impl Env for WindowEnv {
     ) {
         match find(self.id) {
             Some(b) if crate::features::options::ask_where_to_save(&b.cx) => {
-                prompts::choose_destination(&b.window, file, dir, reply)
+                prompts::choose_destination(&crate::features::window::sheet::window_for(&b.window), file, dir, reply)
             }
             _ => reply(Some(onyx_security::downloads::unique_destination(file, dir))),
         }

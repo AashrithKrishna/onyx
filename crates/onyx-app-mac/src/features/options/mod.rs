@@ -242,6 +242,11 @@ fn after(delay: Duration, f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Brings the app forward so a modal question is seen.
+fn mtm_activate(mtm: objc2::MainThreadMarker) {
+    objc2_app_kit::NSApplication::sharedApplication(mtm).activate();
+}
+
 impl Feature for Options {
     fn install(&self, cx: &AppContext) {
         hide_if_headless(&cx.window);
@@ -360,6 +365,13 @@ impl Feature for Options {
         // A sheet on the window, so the other windows stay usable while it is up: this quit is
         // cancelled now and, on "Quit", started again without asking.
         let mtm = cx.mtm;
+        // No window on screen to carry a sheet (the last one was just closed, the app is hidden
+        // or every window is minimised): ask app-modally here, so quitting cannot hang on a
+        // sheet nobody can see.
+        if crate::features::window::sheet::parent(mtm).is_none() {
+            mtm_activate(mtm);
+            return alert.runModal() == NSAlertFirstButtonReturn;
+        }
         crate::features::window::sheet::alert(&alert, mtm, move |response| {
             if response == NSAlertFirstButtonReturn {
                 crate::features::shell::quit_without_asking(mtm);
