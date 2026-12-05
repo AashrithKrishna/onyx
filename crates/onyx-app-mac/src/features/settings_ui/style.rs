@@ -294,6 +294,13 @@ define_class!(
             self.flip();
             true
         }
+
+        /// A cell-less control gets no click from NSControl's `performClick:`; flip like a press,
+        /// so key equivalents, automation and the self-test reach the action too.
+        #[unsafe(method(performClick:))]
+        fn perform_click(&self, _sender: Option<&AnyObject>) {
+            self.flip();
+        }
     }
 );
 
