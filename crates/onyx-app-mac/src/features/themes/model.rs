@@ -215,6 +215,48 @@ pub fn apply_preset(theme: &SpaceTheme, preset: &Preset) -> SpaceTheme {
     }
 }
 
+/// Zen's three-colour pages: a preset with its analogous companions.
+pub fn apply_trio(theme: &SpaceTheme, preset: &Preset) -> SpaceTheme {
+    let mut t = apply_preset(theme, preset);
+    t.harmony = Harmony::Analogous;
+    relayout(t)
+}
+
+/// The presets offered as trios: those whose three colours all stay off the excluded hues.
+pub fn trio_presets() -> Vec<usize> {
+    use onyx_core::theme::presets::{PRESETS, is_excluded_hue};
+    (0..PRESETS.len())
+        .filter(|&i| {
+            let t = apply_trio(&blank(), &PRESETS[i]);
+            t.dots.len() == 3 && t.dots.iter().all(|d| !is_excluded_hue(d.rgb))
+        })
+        .collect()
+}
+
+/// Zen's black-and-white page: nine greys from near white to black.
+pub const GREYS: [u8; 9] = [240, 224, 192, 160, 128, 96, 64, 32, 0];
+
+/// Grey `i` of Zen's black-and-white page, on the wheel's horizontal radius.
+pub fn apply_grey(theme: &SpaceTheme, i: usize) -> SpaceTheme {
+    let v = f64::from(GREYS[i.min(GREYS.len() - 1)]);
+    let pad = onyx_core::theme::harmony::PAD;
+    SpaceTheme {
+        dots: vec![Dot {
+            rgb: Rgb(v, v, v),
+            position: Point {
+                x: (360.0 - 22.5 * i as f64) / pad,
+                y: 0.5,
+            },
+            primary: true,
+            lightness: (v / 255.0 * 100.0).round() as u8,
+            kind: DotKind::BlackWhite,
+            custom: false,
+        }],
+        harmony: Harmony::Floating,
+        ..theme.clone()
+    }
+}
+
 /// A custom colour, painted exactly as picked. It joins as a free dot (or the primary).
 pub fn add_custom(theme: &SpaceTheme, rgb: Rgb) -> SpaceTheme {
     let mut t = theme.clone();
@@ -427,6 +469,26 @@ mod tests {
         // Dragging it keeps the colour.
         let moved = drag(&t, 1, Point { x: 0.1, y: 0.5 });
         assert_eq!(moved.dots[1].rgb, Rgb(40.0, 150.0, 140.0));
+    }
+
+    #[test]
+    fn trio_presets_have_three_non_pink_colours() {
+        let trios = trio_presets();
+        assert!(trios.len() >= 9, "only {} trios", trios.len());
+        for i in trios {
+            let t = apply_trio(&blank(), &PRESETS[i]);
+            assert_eq!(t.dots.len(), 3);
+            assert_eq!(t.harmony, Harmony::Analogous);
+        }
+    }
+
+    #[test]
+    fn greys_run_from_light_to_black() {
+        let first = apply_grey(&blank(), 0);
+        let last = apply_grey(&blank(), GREYS.len() - 1);
+        assert_eq!(first.dots[0].kind, DotKind::BlackWhite);
+        assert!(first.dots[0].rgb.0 > last.dots[0].rgb.0);
+        assert_eq!(last.dots[0].rgb, Rgb(0.0, 0.0, 0.0));
     }
 
     #[test]

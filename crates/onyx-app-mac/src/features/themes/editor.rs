@@ -56,6 +56,10 @@ pub fn dark_style_of(key: &str) -> DarkStyle {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Entry {
     Builtin(usize),
+    /// A preset with its analogous companions (Zen's three-colour pages).
+    Trio(usize),
+    /// Grey `i` of Zen's black-and-white page.
+    Grey(usize),
     Mine(usize),
 }
 
@@ -68,6 +72,8 @@ pub struct Editor {
     reverted: Cell<bool>,
     generation: Cell<u64>,
     page: Cell<usize>,
+    /// The presets offered as trios (computed once).
+    trios: Vec<usize>,
     saved: RefCell<Saved>,
     popover: Retained<NSPopover>,
     wheel: Retained<Wheel>,
@@ -161,6 +167,8 @@ define_class!(
             let entry = e.entries().get(sender.tag() as usize).copied();
             match entry {
                 Some(Entry::Builtin(i)) => edit(|t| model::apply_preset(t, &PRESETS[i])),
+                Some(Entry::Trio(i)) => edit(|t| model::apply_trio(t, &PRESETS[i])),
+                Some(Entry::Grey(i)) => edit(|t| model::apply_grey(t, i)),
                 Some(Entry::Mine(i)) => {
                     let mine = e.saved.borrow().presets.get(i).map(|p| p.theme.clone());
                     if let Some(theme) = mine {
@@ -603,6 +611,7 @@ pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
         reverted: Cell::new(false),
         generation: Cell::new(0),
         page: Cell::new(0),
+        trios: model::trio_presets(),
         saved: RefCell::new(Saved::load(&cx.data_dir)),
         popover,
         wheel,
@@ -739,6 +748,8 @@ impl Editor {
     fn entries(&self) -> Vec<Entry> {
         (0..PRESETS.len())
             .map(Entry::Builtin)
+            .chain(self.trios.iter().copied().map(Entry::Trio))
+            .chain((0..model::GREYS.len()).map(Entry::Grey))
             .chain((0..self.saved.borrow().presets.len()).map(Entry::Mine))
             .collect()
     }
@@ -763,6 +774,18 @@ impl Editor {
                     let rgb = Rgb(c[0], c[1], c[2]);
                     let (h, ..) = onyx_core::theme::color::rgb_to_hsl(rgb);
                     (vec![rgb], format!("Preset, {}", model::hue_name(h)))
+                }
+                Entry::Trio(p) => {
+                    let t = model::apply_trio(&model::blank(), &PRESETS[p]);
+                    let (h, ..) = onyx_core::theme::color::rgb_to_hsl(t.dots[0].rgb);
+                    (
+                        t.dots.iter().map(|d| d.rgb).collect(),
+                        format!("Three-colour preset, {}", model::hue_name(h)),
+                    )
+                }
+                Entry::Grey(g) => {
+                    let v = f64::from(model::GREYS[g]);
+                    (vec![Rgb(v, v, v)], format!("Grey preset {}", g + 1))
                 }
                 Entry::Mine(m) => (
                     saved.presets[m].theme.dots.iter().map(|d| d.rgb).collect(),
