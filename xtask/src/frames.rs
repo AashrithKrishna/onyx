@@ -73,10 +73,7 @@ pub struct CacheMiss {
 
 impl CacheMiss {
     pub fn ok(&self) -> bool {
-        !self.had_image_at_once
-            && self.has_image_after_worker
-            && self.main_decodes == 0
-            && self.worker_decodes > 0
+        !self.had_image_at_once && self.has_image_after_worker && self.main_decodes == 0
     }
 }
 
@@ -612,7 +609,7 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_miss_check_wants_a_worker_decode_and_no_main_decode() {
+    fn the_cache_miss_check_wants_the_image_after_the_worker_and_no_main_decode() {
         let ok = CacheMiss {
             had_image_at_once: false,
             has_image_after_worker: true,
@@ -641,8 +638,9 @@ mod tests {
             }
             .ok()
         );
+        // (A decode already in flight is no new one: `worker_decodes` is for the report.)
         assert!(
-            !CacheMiss {
+            CacheMiss {
                 worker_decodes: 0,
                 ..ok
             }

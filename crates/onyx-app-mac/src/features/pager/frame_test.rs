@@ -581,7 +581,7 @@ pub(super) fn start(cx: &AppContext) {
     // The background cache is emptied and the stand-ins asked again (`cached_or_warm` misses,
     // a worker decodes): the next space's stand-in must get its image when the worker lands,
     // and the main thread must decode nothing.
-    after(1700, || {
+    after(1100, || {
         use crate::features::themes::background::{DECODES, MAIN_DECODES, clear_cache};
         use std::sync::atomic::Ordering;
         let Some(cx) = crate::context::context() else {
@@ -591,7 +591,8 @@ pub(super) fn start(cx: &AppContext) {
         clear_cache();
         super::fades::repaint_neighbours(&cx);
         let had_image_at_once = super::fades::standin_backgrounds()[1];
-        after(250, move || {
+        // 700 ms for the worker to land, even on a busy machine, and still before the swipes.
+        after(700, move || {
             if let Some(s) = state() {
                 s.log.borrow_mut().cache_miss = Some(CacheMiss {
                     had_image_at_once,
