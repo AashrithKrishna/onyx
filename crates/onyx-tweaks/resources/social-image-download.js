@@ -131,6 +131,8 @@
         button.appendChild(svg);
         root.append(style, button);
         button.addEventListener('click', event => {
+            // Only a real click: a page script can dispatch a synthetic one.
+            if (!event.isTrusted) return;
             event.preventDefault();
             event.stopPropagation();
             // A carousel can slide while the pointer rests on its arrow; take the media under the click.

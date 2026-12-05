@@ -21,10 +21,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_core::swift_codable::now;
-use onyx_live::{Credentials, LiveKind, LiveOptions, fetch, forget_dismissed, reconcile};
+use onyx_live::{LiveKind, LiveOptions, fetch, forget_dismissed, reconcile};
 use uuid::Uuid;
 
-use self::model::{FEED, SOURCES, Tracker, badge, feed_source, feed_title_to_apply, token_for};
+use self::model::{FEED, SOURCES, Tracker, badge, credentials_for, feed_source, feed_title_to_apply, token_for};
 use crate::context::AppContext;
 use crate::features::ai::keychain;
 use crate::features::window::{browser, windows};
@@ -39,6 +39,9 @@ const FIRST_DELAY: Duration = Duration::from_secs(5);
 /// How often the tracker is asked what is due (each folder's own interval is 10 minutes).
 const TICK: Duration = Duration::from_secs(60);
 
+/// Whether the tick loop is running.
+static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 thread_local! {
     static TRACKER: RefCell<Tracker> = RefCell::new(Tracker::default());
     static TARGET: RefCell<Option<Retained<Target>>> = const { RefCell::new(None) };
@@ -46,8 +49,13 @@ thread_local! {
 
 impl Feature for Live {
     fn install(&self, cx: &AppContext) {
-        TARGET.with(|t| *t.borrow_mut() = Some(Target::new(cx.mtm)));
-        after(FIRST_DELAY, tick);
+        // `install` runs for every window; the target and the tick loop are app-wide.
+        TARGET.with(|t| {
+            t.borrow_mut().get_or_insert_with(|| Target::new(cx.mtm));
+        });
+        if !STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            after(FIRST_DELAY, tick);
+        }
     }
 
     fn space_menu(&self, cx: &AppContext, space: Uuid, menu: &NSMenu) {
@@ -105,10 +113,7 @@ fn run_due() {
             continue;
         };
         // Read here, not on the worker: the Keychain item belongs to the main app.
-        let creds = Credentials {
-            github: keychain::get("live.github"),
-            asana: keychain::get("live.asana"),
-        };
+        let creds = credentials_for(&kind, keychain::get);
         std::thread::spawn(move || {
             let result = fetch(&kind, &LiveOptions::default(), &creds, &onyx_live::fetch::UreqFetcher::default(), now());
             DispatchQueue::main().exec_async(move || apply(id, kind, result));

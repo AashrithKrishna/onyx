@@ -1172,6 +1172,7 @@ dependencies = [
 name = "onyx-downloads"
 version = "1.0.0"
 dependencies = [
+ "libc",
  "onyx-store",
  "serde",
  "serde_json",

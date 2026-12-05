@@ -2,6 +2,7 @@
 //! panel and page events.
 
 pub mod pages;
+pub mod sheets;
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -347,6 +348,9 @@ impl Browser {
             let page = self.pages.borrow_mut().drop_closed(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
+            }
+            for f in FEATURES {
+                f.on_tab_closed(&self.cx, id);
             }
         }
     }

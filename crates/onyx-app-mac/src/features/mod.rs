@@ -192,6 +192,9 @@ pub trait Feature: Sync {
         PageGate::Allow
     }
 
+    /// A tab's page was released because the tab closed (or its private window did).
+    fn on_tab_closed(&self, _cx: &AppContext, _tab: Uuid) {}
+
     /// Onyx is quitting, after tabs are flushed.
     fn on_quit(&self, _cx: &AppContext) {}
 }

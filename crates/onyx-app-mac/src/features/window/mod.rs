@@ -553,6 +553,9 @@ impl Browser {
             if let Some(page) = self.pages.borrow_mut().drop_closed(id) {
                 page.ns_view().removeFromSuperview();
             }
+            for f in FEATURES {
+                f.on_tab_closed(&self.cx, id);
+            }
         }
         if let WindowKind::Private(n) = self.kind {
             crate::features::spaces::data_stores().drop_private(n);

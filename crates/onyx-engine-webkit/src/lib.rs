@@ -16,6 +16,7 @@ pub mod memory;
 mod menu;
 mod policy;
 pub mod private;
+mod reply;
 mod script;
 mod site_name;
 mod stores;

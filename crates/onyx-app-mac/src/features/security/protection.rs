@@ -134,8 +134,14 @@ impl Protection {
                 }
                 Ok(r) if !ready || !r.changed.is_empty() => on_main(move |p| p.activate(r)),
                 Ok(_) => {}
-                // Keeps the previous rules; the next tick tries again.
-                Err(e) => eprintln!("onyx: filter list refresh failed: {e}"),
+                // Keeps the previous rules; the next tick tries again. With none active, pages
+                // load unblocked meanwhile instead of waiting.
+                Err(e) => {
+                    eprintln!("onyx: filter list refresh failed: {e}");
+                    if !ready {
+                        on_main(|p| p.lists.fail_open());
+                    }
+                }
             }
         });
     }

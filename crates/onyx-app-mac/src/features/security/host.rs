@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use onyx_engine::{
-    Autoplay, DownloadAnswer, DownloadRequest, MediaRequest, NavDecision, NavRequest, PageHost,
+    Autoplay, DownloadAnswer, DownloadRequest, FilePick, JsDialog, MediaRequest, NavDecision, NavRequest, PageHost,
 };
 use onyx_security::certs::{CertExceptions, HstsSet};
 use onyx_security::downloads::{
@@ -132,6 +132,12 @@ impl Shield {
             }
         }
         (p.reply)(answer.allow);
+    }
+
+    /// A tab closed: answers its queued prompts and forgets its download gate.
+    pub fn tab_closed(&self, tab: Uuid) {
+        self.cancel_tab(tab);
+        self.gates.borrow_mut().remove(&tab);
     }
 
     /// Denies the tab's queued prompts (it navigated or closed).
@@ -286,6 +292,14 @@ impl PageHost for TabHost {
             }
             Err(reason) => self.env.notify(&format!("Couldn't download {name}: {reason}")),
         }
+    }
+
+    fn pick_files(&self, req: FilePick, reply: Box<dyn FnOnce(Option<Vec<PathBuf>>)>) {
+        crate::features::page_area::sheets::pick_files(req, reply);
+    }
+
+    fn js_dialog(&self, req: JsDialog, reply: Box<dyn FnOnce(Option<String>)>) {
+        crate::features::page_area::sheets::js_dialog(req, reply);
     }
 }
 
@@ -485,6 +499,17 @@ mod tests {
             main_frame: true,
             kind: NavKind::LinkClicked,
         });
+        assert_eq!(got.get(), Some(false));
+    }
+
+    #[test]
+    fn closing_a_tab_denies_its_queued_prompt() {
+        let r = rig();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        r.env.selected.set(Some(b));
+        let got = ask(&r.host(a, true), camera("cam.test"));
+        assert_eq!(got.get(), None);
+        r.shield.tab_closed(a);
         assert_eq!(got.get(), Some(false));
     }
 

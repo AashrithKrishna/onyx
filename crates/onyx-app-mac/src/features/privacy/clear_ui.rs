@@ -302,7 +302,8 @@ pub fn run(b: &Rc<Browser>, scope: ClearScope, choice: StoreChoice, then: Box<dy
         return;
     }
     let req = ClearRequest { scope: scope.clone(), store: choice };
-    let c = confirmation(&req, site.as_deref(), &profile_name(b));
+    let host = b.current.borrow().as_ref().and_then(|u| u.host_str().map(str::to_owned));
+    let c = confirmation(&req, site.as_deref(), host.as_deref(), &profile_name(b));
     if !confirm(b.cx.mtm, &c.title, &c.detail, &c.button) {
         return;
     }

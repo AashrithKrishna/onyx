@@ -1,10 +1,15 @@
 //! Compiled content rule lists: one WebKit store on disk, one active set shared by every page
 //! (private ones included). A page's main-frame navigation waits until a set is active, so the
-//! first page never loads unblocked. A failed lookup or compile leaves the previous set active.
+//! first page never loads unblocked. A failed lookup or compile leaves the previous set active;
+//! with none active it fails open (pages load unblocked), as does a 10 s wait.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
 
 use block2::RcBlock;
 use objc2::MainThreadMarker;
@@ -22,6 +27,15 @@ struct Registered {
     exempt: bool,
 }
 
+/// How long a held navigation waits for rule lists before it proceeds unblocked.
+const WAIT_LIMIT: Duration = Duration::from_secs(10);
+
+thread_local! {
+    /// Lists with a pending wait timer, by timer id (the dispatch block must be `Send`).
+    static TIMERS: RefCell<HashMap<usize, std::rc::Weak<RuleLists>>> = RefCell::default();
+    static NEXT_TIMER: Cell<usize> = const { Cell::new(0) };
+}
+
 /// One chunk's compile result, by its position.
 type Compiled = (usize, Result<Retained<WKContentRuleList>, String>);
 
@@ -34,6 +48,7 @@ pub struct RuleLists {
     pages: RefCell<Vec<Registered>>,
     /// Navigations held until a set is active.
     waiting: RefCell<Vec<Box<dyn FnOnce()>>>,
+    wait_limit: Cell<Duration>,
 }
 
 impl RuleLists {
@@ -53,6 +68,7 @@ impl RuleLists {
             compiles: Cell::new(0),
             pages: RefCell::default(),
             waiting: RefCell::default(),
+            wait_limit: Cell::new(WAIT_LIMIT),
         })
     }
 
@@ -64,6 +80,22 @@ impl RuleLists {
     /// How many lists this value has compiled (a cache hit compiles none).
     pub fn compiles(&self) -> usize {
         self.compiles.get()
+    }
+
+    /// Sets how long held navigations wait before proceeding unblocked (default 10 s).
+    pub fn set_wait_limit(&self, limit: Duration) {
+        self.wait_limit.set(limit);
+    }
+
+    /// Gives up waiting for a set: marks the lists ready with whatever is active (possibly
+    /// nothing) so held navigations proceed. A later successful compile still installs.
+    pub fn fail_open(&self) {
+        if self.ready.get() {
+            return;
+        }
+        eprintln!("onyx: no rule lists available, loading pages without blocking");
+        self.ready.set(true);
+        self.release_waiting();
     }
 
     /// Turns blocking on or off for every page.
@@ -130,6 +162,9 @@ impl RuleLists {
             if let Some(d) = done.take() {
                 d(Err("no rule lists to compile".into()));
             }
+            if self.active.borrow().is_empty() {
+                self.fail_open();
+            }
             return;
         }
         let ids: Rc<Vec<String>> = Rc::new(chunks.iter().map(|(id, _)| id.clone()).collect());
@@ -152,6 +187,9 @@ impl RuleLists {
                 let mut all = std::mem::take(&mut *results.borrow_mut());
                 all.sort_by_key(|(n, _)| *n);
                 let lists: Result<Vec<_>, String> = all.into_iter().map(|(_, r)| r).collect();
+                if lists.is_err() && me.active.borrow().is_empty() {
+                    me.fail_open();
+                }
                 let out = lists.map(|lists| {
                     me.install(lists);
                     me.prune(&ids);
@@ -217,12 +255,29 @@ impl RuleLists {
     }
 
     /// Runs `f` now if ready, else once a set becomes active.
-    pub(crate) fn when_ready(&self, f: Box<dyn FnOnce()>) {
+    pub(crate) fn when_ready(self: &Rc<Self>, f: Box<dyn FnOnce()>) {
         if self.is_ready() {
-            f();
-        } else {
-            self.waiting.borrow_mut().push(f);
+            return f();
         }
+        let first = self.waiting.borrow().is_empty();
+        self.waiting.borrow_mut().push(f);
+        if !first {
+            return;
+        }
+        let id = NEXT_TIMER.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        TIMERS.with(|t| t.borrow_mut().insert(id, Rc::downgrade(self)));
+        let when = DispatchTime::try_from(self.wait_limit.get()).unwrap_or(DispatchTime::NOW);
+        let _ = DispatchQueue::main().after(when, move || {
+            if let Some(lists) = TIMERS
+                .with(|t| t.borrow_mut().remove(&id))
+                .and_then(|w| w.upgrade())
+            {
+                lists.fail_open();
+            }
+        });
     }
 
     /// Adds a page's controller (once) and sets whether its navigation is exempt.
