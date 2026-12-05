@@ -50,16 +50,33 @@ pub fn is_playing_audio(view: &WKWebView) -> Option<bool> {
 /// `_WKMediaAudioMuted`, the audio bit of `_WKMediaMutedState`.
 const MEDIA_AUDIO_MUTED: usize = 1;
 
-/// Mutes or unmutes every sound the page makes. `false` when WebKit has no such selector.
+/// Mutes or unmutes the sound the page makes, leaving the other bits of `_WKMediaMutedState`
+/// (camera and microphone capture) as they are. `false` when WebKit has no such selector.
 pub fn set_audio_muted(view: &WKWebView, muted: bool) -> bool {
     if !view.respondsToSelector(sel!(_setPageMuted:)) {
         return false;
     }
-    let state = if muted { MEDIA_AUDIO_MUTED } else { 0 };
+    let current = if view.respondsToSelector(sel!(_mediaMutedState)) {
+        // SAFETY: guarded by respondsToSelector; returns a `_WKMediaMutedState` bit set.
+        let state: usize = unsafe { msg_send![view, _mediaMutedState] };
+        state
+    } else {
+        0
+    };
+    let state = with_audio_bit(current, muted);
     // SAFETY: guarded by respondsToSelector; `_setPageMuted:` takes a `_WKMediaMutedState`
     // bit set (an NSUInteger) and returns void.
     let () = unsafe { msg_send![view, _setPageMuted: state] };
     true
+}
+
+/// `state` with only the audio-muted bit set or cleared.
+pub fn with_audio_bit(state: usize, muted: bool) -> usize {
+    if muted {
+        state | MEDIA_AUDIO_MUTED
+    } else {
+        state & !MEDIA_AUDIO_MUTED
+    }
 }
 
 /// Whether the page's sound is muted; `None` when WebKit has no such selector.
@@ -267,6 +284,14 @@ pub fn fetch_records_with_sizes(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unmuting_clears_only_the_audio_bit() {
+        // Bit 0 is audio; the camera and microphone capture bits stay as they were.
+        assert_eq!(super::with_audio_bit(0b1011, false), 0b1010);
+        assert_eq!(super::with_audio_bit(0b1010, true), 0b1011);
+        assert_eq!(super::with_audio_bit(0, false), 0);
+    }
+
     use super::*;
 
     #[test]

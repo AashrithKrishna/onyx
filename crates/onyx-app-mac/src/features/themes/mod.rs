@@ -7,9 +7,9 @@
 //! theme editor from the View menu and each space's context menu. A `.theme` file dropped on the
 //! sidebar applies to the current space.
 
-mod editor;
-mod model;
-mod store;
+pub(crate) mod editor;
+pub(crate) mod model;
+pub(crate) mod store;
 mod views;
 
 use std::cell::RefCell;

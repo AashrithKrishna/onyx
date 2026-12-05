@@ -110,7 +110,9 @@ fn write_files(a: &Answer, body: &str) {
     let html = model::page_html(
         &a.query,
         body,
-        &model::search_url(&crate::features::window::search_template(), &a.query),
+        &crate::features::window::typed_search_url(&a.query)
+            .map(|u| u.to_string())
+            .unwrap_or_default(),
         &a.note,
     );
     let ok = std::fs::create_dir_all(&a.root).is_ok()

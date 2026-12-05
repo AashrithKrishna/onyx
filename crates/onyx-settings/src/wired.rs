@@ -22,6 +22,20 @@ pub const HOMEPAGE: &str = "https://www.google.com";
 
 pub const CLOSE_BUTTON: &[(&str, &str)] = &[("hover", "On hover"), ("always", "Always")];
 
+/// Carries values saved under the keys this replaced over to their successors: "Continue where
+/// you left off" off becomes `session.startup` = `new_tab`; the old "On startup, open" choices
+/// were all ways of restoring, so they become the default. Call on the saved JSON before it loads.
+pub fn migrate(saved: &mut serde_json::Value) {
+    let Some(map) = saved.as_object_mut() else {
+        return;
+    };
+    let continued = map.remove("session.continue_where_left_off");
+    map.remove("session.startup_mode");
+    if continued == Some(serde_json::Value::Bool(false)) && !map.contains_key("session.startup") {
+        map.insert("session.startup".into(), "new_tab".into());
+    }
+}
+
 pub fn register_wired(r: &mut Registry) {
     add(
         r,
@@ -51,6 +65,16 @@ pub fn register_wired(r: &mut Registry) {
         &["startup", "pinned", "preload"],
         None,
         "Loads every pinned tab in the background, so they are ready when you click them.",
+        true,
+    );
+    add(
+        r,
+        "session.ask_before_quit",
+        false,
+        "Warn before quitting",
+        &["quit", "confirm", "cmd-q", "ask"],
+        None,
+        "Asks first when you quit with more than one window open, or more tabs loaded than the limit below.",
         true,
     );
     add(
@@ -128,6 +152,29 @@ pub fn register_wired(r: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_startup_keys_migrate_to_session_startup() {
+        let mut v = serde_json::json!({
+            "session.continue_where_left_off": false,
+            "session.startup_mode": "favorites",
+            "fonts.scale": 1.1
+        });
+        migrate(&mut v);
+        assert_eq!(
+            v,
+            serde_json::json!({"session.startup": "new_tab", "fonts.scale": 1.1})
+        );
+        // Left on (the default), or a choice already made under the new key, stays as it is.
+        let mut v = serde_json::json!({"session.continue_where_left_off": true});
+        migrate(&mut v);
+        assert_eq!(v, serde_json::json!({}));
+        let mut v = serde_json::json!({"session.continue_where_left_off": false, "session.startup": "homepage"});
+        migrate(&mut v);
+        assert_eq!(v["session.startup"], "homepage");
+        let mut v = serde_json::json!([1]);
+        migrate(&mut v);
+    }
 
     #[test]
     fn wired_keys_are_registered_with_help_and_applied() {

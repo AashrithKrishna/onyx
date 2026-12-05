@@ -10,12 +10,12 @@ use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSString,
     ns_string,
 };
-use onyx_core::url_input::{Navigation, RefusalReason, display, interpret};
+use onyx_core::url_input::{Navigation, RefusalReason, display};
 use onyx_engine::PageView;
 
 use super::look;
 use super::theme_look::Tone;
-use super::{Browser, browser, search_template};
+use super::{Browser, browser, interpret_typed};
 
 pub(crate) const FIELD_SIZE: f64 = 13.0;
 
@@ -33,7 +33,7 @@ impl Browser {
     pub(super) fn submit(&self) {
         self.notice.setHidden(true);
         let new_tab = self.new_tab.replace(false) || self.shown().is_none();
-        match interpret(&self.field.stringValue().to_string(), &search_template()) {
+        match interpret_typed(&self.field.stringValue().to_string()) {
             Navigation::Go(u) | Navigation::Search(u) if new_tab => {
                 self.open_tab(u);
                 if let Some(page) = self.shown_page() {

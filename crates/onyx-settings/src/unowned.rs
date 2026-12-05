@@ -392,16 +392,6 @@ pub fn register_unowned(reg: &mut Registry) {
     // Session.
     add(
         r,
-        "session.ask_before_quit",
-        false,
-        "Warn before quitting",
-        &["quit", "confirm", "cmd-q", "ask"],
-        None,
-        "Asks first when you quit with more than one window open, or more tabs loaded than the limit below.",
-        true,
-    );
-    add(
-        r,
         "session.max_backups",
         7u32,
         "Backups to keep",

@@ -52,6 +52,18 @@ pub fn dark_style_of(key: &str) -> DarkStyle {
         .map_or(DarkStyle::Default, |(s, _, _)| *s)
 }
 
+/// Lays groups out so each starts on a new page of `per` slots; `None` pads short pages.
+fn paged<T: Copy>(groups: &[Vec<T>], per: usize) -> Vec<Option<T>> {
+    let mut out = Vec::new();
+    for g in groups.iter().filter(|g| !g.is_empty()) {
+        out.extend(g.iter().copied().map(Some));
+        while out.len() % per != 0 {
+            out.push(None);
+        }
+    }
+    out
+}
+
 /// One swatch in the preset pages.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Entry {
@@ -82,6 +94,8 @@ pub struct Editor {
     add: Retained<NSButton>,
     remove: Retained<NSButton>,
     hint: Retained<NSTextField>,
+    /// The theme's custom colours (off the wheel, as in Zen); clicking one removes it.
+    customs: Retained<NSStackView>,
     harmony: Retained<NSPopUpButton>,
     opacity: Retained<NSSlider>,
     texture: Retained<NSSegmentedControl>,
@@ -98,6 +112,16 @@ thread_local! {
 }
 
 /// The open editor, if any.
+/// Self-test hook: drives the open editor's wheel (see `Wheel::test_mouse`).
+pub(crate) fn test_wheel(from: onyx_core::theme::Point, to: onyx_core::theme::Point) -> bool {
+    current().is_some_and(|e| e.wheel.test_mouse(from, to))
+}
+
+/// Self-test hook: the open editor's content view, so a test can find its controls by label.
+pub(crate) fn content_view() -> Option<Retained<NSView>> {
+    current().and_then(|e| e.popover.contentViewController().map(|c| c.view()))
+}
+
 pub fn current() -> Option<Rc<Editor>> {
     EDITOR.with(|e| e.borrow().clone())
 }
@@ -164,7 +188,7 @@ define_class!(
         #[unsafe(method(presetClicked:))]
         fn preset_clicked(&self, sender: &NSButton) {
             let Some(e) = current() else { return };
-            let entry = e.entries().get(sender.tag() as usize).copied();
+            let entry = e.entries().get(sender.tag() as usize).copied().flatten();
             match entry {
                 Some(Entry::Builtin(i)) => edit(|t| model::apply_preset(t, &PRESETS[i])),
                 Some(Entry::Trio(i)) => edit(|t| model::apply_trio(t, &PRESETS[i])),
@@ -222,6 +246,12 @@ define_class!(
                 c.blueComponent() * 255.0,
             );
             edit(|t| model::add_custom(t, rgb));
+        }
+
+        #[unsafe(method(removeCustom:))]
+        fn remove_custom(&self, sender: &NSButton) {
+            let i = usize::try_from(sender.tag()).unwrap_or(usize::MAX);
+            edit(|t| model::remove_dot(t, i));
         }
 
         #[unsafe(method(savePreset:))]
@@ -548,7 +578,11 @@ pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
         anchor.constraintEqualToConstant(v).setActive(true);
     }
     let add_custom = text_button(mtm, "Add custom colour", &target, sel!(addCustom:));
-    let custom = row(mtm, &[&well, &add_custom], 8.0);
+    let customs = NSStackView::new(mtm);
+    customs.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+    customs.setSpacing(6.0);
+    customs.setAccessibilityLabel(Some(&NSString::from_str("Custom colours")));
+    let custom = row(mtm, &[&well, &add_custom, &customs], 8.0);
 
     let save_preset = text_button(mtm, "Save as preset", &target, sel!(savePreset:));
     let import = text_button(mtm, "Load theme…", &target, sel!(importTheme:));
@@ -620,6 +654,7 @@ pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
         add,
         remove,
         hint,
+        customs,
         harmony,
         opacity,
         texture,
@@ -717,6 +752,42 @@ impl Editor {
     }
 
     /// Puts every control in step with the theme.
+    /// One swatch per custom colour, each a button that removes it.
+    fn show_customs(&self, t: &SpaceTheme) {
+        let mtm = self.wheel.mtm();
+        for v in self.customs.arrangedSubviews().iter() {
+            v.removeFromSuperview();
+        }
+        let target: &Target = &self._target;
+        for (i, d) in t.dots.iter().enumerate().filter(|(_, d)| d.custom) {
+            let px = 36;
+            let Some(image) = rgba_image(px, px, &swatch_pixels(&[d.rgb], px)) else {
+                continue;
+            };
+            image.setSize(NSSize::new(18.0, 18.0));
+            // SAFETY: `Target` implements `removeCustom:` and lives as long as the editor.
+            let b = unsafe {
+                NSButton::buttonWithImage_target_action(
+                    &image,
+                    Some(target as &AnyObject),
+                    Some(sel!(removeCustom:)),
+                    mtm,
+                )
+            };
+            b.setBordered(false);
+            b.setTag(i as NSInteger);
+            let hex = d.rgb.hex();
+            b.setToolTip(Some(&NSString::from_str(&format!("Remove custom colour {hex}"))));
+            b.setAccessibilityLabel(Some(&NSString::from_str(&format!(
+                "Remove custom colour {hex}"
+            ))));
+            for (a, v) in [(b.widthAnchor(), 18.0), (b.heightAnchor(), 18.0)] {
+                a.constraintEqualToConstant(v).setActive(true);
+            }
+            self.customs.addArrangedSubview(&b);
+        }
+    }
+
     fn sync(&self) {
         let t = self.theme.borrow().clone();
         self.wheel.set_theme(&t);
@@ -730,7 +801,10 @@ impl Editor {
         let n = t.dots.len();
         self.add.setEnabled(n > 0 && n < 3 && !t.dots.iter().any(|d| d.custom));
         self.remove.setEnabled(n > 0);
-        self.hint.setHidden(n > 0);
+        // Zen's hint shows while the wheel has no colour of its own (custom colours are listed
+        // under it instead).
+        self.hint.setHidden(t.dots.iter().any(|d| !d.custom));
+        self.show_customs(&t);
         let enabled = model::enabled_harmonies(&t);
         for (i, h) in HARMONIES.iter().enumerate() {
             if let Some(item) = self.harmony.itemAtIndex(i as NSInteger) {
@@ -745,13 +819,18 @@ impl Editor {
         self.texture.setSelectedSegment(tex as NSInteger);
     }
 
-    fn entries(&self) -> Vec<Entry> {
-        (0..PRESETS.len())
-            .map(Entry::Builtin)
-            .chain(self.trios.iter().copied().map(Entry::Trio))
-            .chain((0..model::GREYS.len()).map(Entry::Grey))
-            .chain((0..self.saved.borrow().presets.len()).map(Entry::Mine))
-            .collect()
+    /// The swatch slots, page by page: single presets, three-colour presets, greys, then your
+    /// own, each kind starting on a fresh page of nine as in Zen (`None` pads a short page).
+    fn entries(&self) -> Vec<Option<Entry>> {
+        paged(
+            &[
+                (0..PRESETS.len()).map(Entry::Builtin).collect(),
+                self.trios.iter().copied().map(Entry::Trio).collect(),
+                (0..model::GREYS.len()).map(Entry::Grey).collect(),
+                (0..self.saved.borrow().presets.len()).map(Entry::Mine).collect(),
+            ],
+            PER_PAGE,
+        )
     }
 
     fn pages(&self) -> usize {
@@ -768,6 +847,7 @@ impl Editor {
         let entries = self.entries();
         let saved = self.saved.borrow();
         for (i, entry) in entries.iter().enumerate().skip(page * PER_PAGE).take(PER_PAGE) {
+            let Some(entry) = entry else { continue };
             let (colours, name): (Vec<Rgb>, String) = match *entry {
                 Entry::Builtin(p) => {
                     let c = PRESETS[p].rgb.map(f64::from);
@@ -906,6 +986,16 @@ mod tests {
         let mid = ((26 * 52 + 26) * 4) as usize;
         assert_eq!(px[mid + 3], 255);
         assert!((100..160).contains(&px[mid]), "middle is half way: {}", px[mid]);
+    }
+
+    #[test]
+    fn each_preset_kind_starts_its_own_page() {
+        let p = paged(&[vec![1; 16], vec![2; 10], vec![], vec![3; 9]], 9);
+        assert_eq!(p.len(), 18 + 18 + 9);
+        assert_eq!(p[16], None);
+        assert_eq!(p[18], Some(2));
+        assert_eq!(p[28], None);
+        assert_eq!(p[36], Some(3));
     }
 
     #[test]

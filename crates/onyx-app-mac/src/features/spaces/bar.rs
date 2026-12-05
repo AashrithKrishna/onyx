@@ -405,12 +405,13 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !it.is_folder() {
         item(mtm, &m, "Reload tab", &format!("reload-tab:{id}"));
         item(mtm, &m, "Duplicate tab", &format!("duplicate:{id}"));
-        let muted = b
+        // A sleeping tab makes no sound, but a mute the user chose stays until they undo it.
+        let live = b
             .pages
             .borrow()
             .get(id)
             .and_then(|p| onyx_engine_webkit::private::is_audio_muted(p.web_view()));
-        // A sleeping tab makes no sound, so there is nothing to mute.
+        let muted = live.or_else(|| crate::features::options::remembered_muted(id).then_some(true));
         if let Some(muted) = muted {
             let title = if muted { "Unmute tab" } else { "Mute tab" };
             item(mtm, &m, title, &format!("mute:{id}"));
@@ -459,12 +460,15 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         if it.url().is_some() {
             item(mtm, &m, "Copy link", &format!("copy-link:{id}"));
         }
-        m.addItem(&NSMenuItem::separatorItem(mtm));
-        let shown = b.pages.borrow().shown();
-        if b.is_awake(id) && shown != Some(id) {
+        let can_sleep = b.can_sleep(id);
+        let others = !b.pages.borrow().sleepable().is_empty();
+        if can_sleep || others {
+            m.addItem(&NSMenuItem::separatorItem(mtm));
+        }
+        if can_sleep {
             item(mtm, &m, "Put tab to sleep", &format!("sleep:{id}"));
         }
-        if !b.pages.borrow().sleepable().is_empty() {
+        if others {
             item(mtm, &m, "Put other tabs to sleep", "sleep-others");
         }
     }
@@ -514,6 +518,10 @@ fn uuid(s: Option<&str>) -> Option<Uuid> {
 fn report<T>(what: &str, r: Result<T, onyx_core::model::TreeError>) {
     if let Err(e) = r {
         eprintln!("onyx: couldn't {what}: {e}");
+        // The user asked for it, so say it didn't happen.
+        if let Some(b) = browser() {
+            b.toast(&format!("Couldn't {what}: {e}"));
+        }
     }
 }
 
@@ -650,8 +658,8 @@ pub fn run(cmd: &str) {
             let url = ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())).unwrap_or_default();
             let c = ctl.clone();
             ask_text(&b, "Edit pinned URL", &url, "Save", Box::new(move |s| {
-                use onyx_core::url_input::{Navigation, interpret};
-                match interpret(&s, &crate::features::window::search_template()) {
+                use onyx_core::url_input::Navigation;
+                match crate::features::window::interpret_typed(&s) {
                     Navigation::Go(u) => report("change the pinned URL", c.borrow_mut().set_home_url(id, u)),
                     _ => eprintln!("onyx: not a web address: {s:?}"),
                 }
@@ -682,17 +690,25 @@ pub fn run(cmd: &str) {
             let page = b.pages.borrow().get(id);
             match page {
                 Some(page) => page.reload(),
-                // A sleeping tab loads when it is shown.
-                None => report("select the tab", ctl.borrow_mut().select(id)),
+                // A sleeping tab wakes and loads in the background; the tab you are on stays.
+                None => {
+                    let _ = b.page_for(id);
+                }
             }
         }
         ("duplicate", Some(id)) => report("duplicate the tab", ctl.borrow_mut().duplicate(id).map(|_| ())),
         ("mute", Some(id)) => {
             let page = b.pages.borrow().get(id);
-            if let Some(page) = page {
-                let view = page.web_view();
-                let muted = onyx_engine_webkit::private::is_audio_muted(view).unwrap_or(false);
-                onyx_engine_webkit::private::set_audio_muted(view, !muted);
+            match page {
+                Some(page) => {
+                    let view = page.web_view();
+                    let muted = onyx_engine_webkit::private::is_audio_muted(view).unwrap_or(false);
+                    if onyx_engine_webkit::private::set_audio_muted(view, !muted) {
+                        crate::features::options::remember_muted(id, !muted);
+                    }
+                }
+                // Asleep with a remembered mute: unmute for when it wakes.
+                None => crate::features::options::remember_muted(id, false),
             }
         }
         ("close-others", Some(id)) => {
@@ -707,10 +723,14 @@ pub fn run(cmd: &str) {
             close_all(ctl, ids);
         }
         ("new-window", Some(id)) => move_to_new_window(&b, id),
-        ("sleep", Some(id)) => b.sleep(vec![id]),
+        ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
-            let url = ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string()));
+            // The page the tab is on (a pinned tab or favourite may have left its home URL).
+            let live = b.page_url(id).or_else(|| ctl.borrow().device().open_pages.get(&id).map(|p| p.url.clone()));
+            let url = live
+                .map(|u| u.to_string())
+                .or_else(|| ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())));
             if let Some(url) = url {
                 let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
                 pb.clearContents();
@@ -732,6 +752,10 @@ fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
 /// "Move to new window": the tab, with its live page, leaves this window for a new one with its
 /// own tab list (an unsynced window). The tab is closed here, so it can be reopened.
 fn move_to_new_window(src: &Rc<Browser>, id: Uuid) {
+    // A private tab never leaves its window, whatever asked.
+    if src.controller.borrow().is_private() {
+        return;
+    }
     let (url, title) = {
         let c = src.controller.borrow();
         let item = c.tree().item(id);

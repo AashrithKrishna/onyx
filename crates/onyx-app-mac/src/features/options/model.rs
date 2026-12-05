@@ -76,6 +76,19 @@ pub fn downloads_folder(setting: &str, fallback: &Path) -> PathBuf {
     }
 }
 
+/// Whether the quit Apple Event's reason (`kAEQuitReason`, attribute `'why?'`) says macOS is
+/// logging out, restarting or shutting down, which Onyx must never hold up with a question:
+/// `kAEShutDown`, `kAERestart`, `kAEReallyLogOut`, `kAELogOut`, `kAEShowRestartDialog` and
+/// `kAEShowShutdownDialog`.
+pub fn is_system_quit_reason(code: u32) -> bool {
+    const fn four(s: &[u8; 4]) -> u32 {
+        u32::from_be_bytes(*s)
+    }
+    [b"shut", b"rest", b"rlgo", b"logo", b"rrst", b"rsdn"]
+        .iter()
+        .any(|c| four(c) == code)
+}
+
 /// The sentence the quit warning shows, or `None` when quitting needs no warning: more than one
 /// window, or more tabs with a live page than `limit`.
 pub fn quit_warning(windows: usize, loaded_tabs: usize, limit: usize) -> Option<String> {
@@ -144,6 +157,16 @@ mod tests {
         assert_eq!(downloads_folder(&gone, fallback), default_downloads(fallback));
         assert_eq!(downloads_folder("", fallback), default_downloads(fallback));
         assert_eq!(downloads_folder("relative", fallback), default_downloads(fallback));
+    }
+
+    #[test]
+    fn logout_restart_and_shutdown_are_system_quits() {
+        for c in [b"shut", b"rest", b"rlgo", b"logo", b"rrst", b"rsdn"] {
+            assert!(is_system_quit_reason(u32::from_be_bytes(*c)));
+        }
+        // An ordinary quit has no reason at all (0) or an unrelated one.
+        assert!(!is_system_quit_reason(0));
+        assert!(!is_system_quit_reason(u32::from_be_bytes(*b"quit")));
     }
 
     #[test]

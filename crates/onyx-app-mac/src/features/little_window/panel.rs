@@ -335,9 +335,8 @@ impl Little {
 
     fn submit(&self) {
         let text = self.bar.field.stringValue().to_string();
-        let template = crate::features::window::search_template();
-        use onyx_core::url_input::{Navigation, interpret};
-        match interpret(&text, &template) {
+        use onyx_core::url_input::Navigation;
+        match crate::features::window::interpret_typed(&text) {
             Navigation::Go(u) | Navigation::Search(u) => {
                 self.with_page(|p| p.load(&u));
                 if let Some(page) = self.page() {

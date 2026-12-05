@@ -312,8 +312,16 @@ impl Controller {
         if let Some(page) = self.device.open_pages.get(&item) {
             (url, title) = (page.url.clone(), page.title.clone());
         }
-        let parent = original.parent.clone();
-        self.add_tab(url, &title, parent, Some(item))
+        // A copy of a pinned tab or favourite is an ordinary tab: pinning it twice isn't wanted
+        // and a favourite may be over the limit.
+        let (parent, after) = match self.tree.section_of(item) {
+            Some(Parent::Pinned { .. } | Parent::Favorites { .. }) => {
+                let space_id = self.tree.space_id_of(item).unwrap_or(self.current_space());
+                (Parent::Tabs { space_id }, None)
+            }
+            _ => (original.parent.clone(), Some(item)),
+        };
+        self.add_tab(url, &title, parent, after)
     }
 
     /// The tabs of the Tabs section (folders' tabs included, pinned tabs and favourites
@@ -935,6 +943,29 @@ mod tests {
         // A pinned tab has nothing below it; "other tabs" still means the unpinned list.
         assert!(c.tabs_below(pin).is_empty());
         assert_eq!(c.other_tabs(pin).len(), 4);
+    }
+
+    #[test]
+    fn duplicating_a_pinned_tab_makes_an_ordinary_tab() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "Pin", SidebarSection::Pinned).unwrap();
+        let pin = c.selected().unwrap();
+        let copy = c.duplicate(pin).unwrap();
+        assert!(matches!(
+            c.tree().section_of(copy),
+            Some(Parent::Tabs { .. })
+        ));
+        assert!(matches!(
+            c.tree().section_of(pin),
+            Some(Parent::Pinned { .. })
+        ));
+        // A plain tab's copy still lands right after it.
+        let plain = c.selected().unwrap();
+        let again = c.duplicate(plain).unwrap();
+        assert_eq!(
+            c.tree().item(again).unwrap().parent,
+            c.tree().item(plain).unwrap().parent
+        );
     }
 
     #[test]

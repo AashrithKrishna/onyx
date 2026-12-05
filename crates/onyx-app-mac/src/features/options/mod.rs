@@ -4,7 +4,7 @@
 //! (and their tests) are in `model`.
 
 #[cfg(debug_assertions)]
-mod debug;
+pub(crate) mod debug;
 pub mod model;
 
 use std::path::PathBuf;
@@ -60,11 +60,40 @@ pub fn block_window_ordering() {
     }
 }
 
-/// Moves `window` far offscreen and makes it transparent, when headless.
+thread_local! {
+    /// Tabs the user muted. A page is made again when its tab wakes, so the mute is kept here and
+    /// applied to each new page.
+    static MUTED: std::cell::RefCell<std::collections::HashSet<uuid::Uuid>> = std::cell::RefCell::default();
+}
+
+/// Remembers (or forgets) that the user muted `tab`.
+pub fn remember_muted(tab: uuid::Uuid, muted: bool) {
+    MUTED.with(|m| {
+        if muted {
+            m.borrow_mut().insert(tab);
+        } else {
+            m.borrow_mut().remove(&tab);
+        }
+    });
+}
+
+/// Whether the user muted `tab` (its page may be asleep).
+pub fn remembered_muted(tab: uuid::Uuid) -> bool {
+    MUTED.with(|m| m.borrow().contains(&tab))
+}
+
+/// The system beep, unless headless (a test instance must make no sound at all).
+pub fn beep() {
+    if !headless() {
+        objc2_app_kit::NSBeep();
+    }
+}
+
+/// Moves `window` far offscreen (x = -30000) and makes it transparent, when headless.
 pub fn hide_if_headless(window: &objc2_app_kit::NSWindow) {
     if headless() {
         window.setAlphaValue(0.0);
-        window.setFrameOrigin(objc2_foundation::NSPoint::new(-20000.0, 100.0));
+        window.setFrameOrigin(objc2_foundation::NSPoint::new(-30000.0, 100.0));
     }
 }
 
@@ -185,6 +214,33 @@ impl Feature for Options {
         }
     }
 
+    fn configure_page(
+        &self,
+        _b: &crate::features::window::Browser,
+        _tab: uuid::Uuid,
+        config: &objc2_web_kit::WKWebViewConfiguration,
+    ) {
+        // Headless: no media may start by itself.
+        if headless() {
+            // SAFETY: a property setter on a configuration that isn't in use yet.
+            unsafe {
+                config.setMediaTypesRequiringUserActionForPlayback(
+                    objc2_web_kit::WKAudiovisualMediaTypes::All,
+                );
+            }
+        }
+    }
+
+    fn on_tab_closed(&self, _cx: &AppContext, tab: uuid::Uuid) {
+        remember_muted(tab, false);
+    }
+
+    fn page_created(&self, _cx: &AppContext, tab: uuid::Uuid, page: &onyx_engine_webkit::WebKitPage) {
+        if headless() || remembered_muted(tab) {
+            onyx_engine_webkit::private::set_audio_muted(page.web_view(), true);
+        }
+    }
+
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
         vec![MenuItem {
             menu: "Navigate",
@@ -213,6 +269,11 @@ impl Feature for Options {
     }
 
     fn on_launched(&self, cx: &AppContext, opened_urls: bool) {
+        // A download killed last time may have left the file it was replacing waiting.
+        crate::features::security::host::recover_orphans(
+            &downloads_dir(cx),
+            &std::collections::HashSet::new(),
+        );
         // After the first frame, so the window comes up showing the selected tab first.
         after(Duration::from_millis(800), || {
             if let Some(cx) = crate::context::context() {

@@ -209,7 +209,8 @@ pub trait Feature: Sync {
     fn on_launched(&self, _cx: &AppContext, _opened_urls: bool) {}
 
     /// The user asked to quit (Cmd-Q, Quit in the menu). Return false to keep Onyx running, after
-    /// asking the user if that is what they want. Not asked for logout or SIGTERM.
+    /// asking the user if that is what they want. Not asked when macOS is logging out, restarting or
+    /// shutting down (the quit Apple Event's reason), nor for SIGTERM.
     fn should_quit(&self, _cx: &AppContext) -> bool {
         true
     }
@@ -254,6 +255,7 @@ features! {
     about,
     ax_smoke,
     options,
+    self_test,
 }
 
 /// Whether a feature opened `url` itself (see [`Feature::on_new_tab_request`]).
@@ -293,6 +295,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 28);
+        assert_eq!(FEATURES.len(), 29);
     }
 }

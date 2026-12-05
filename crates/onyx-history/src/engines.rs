@@ -106,6 +106,10 @@ impl SearchEngine {
 /// A search engine the user added in Settings: `search.custom_engines` is a list of these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserEngine {
+    /// Stable across edits of the name and keyword, so the engine chosen as the default stays
+    /// chosen. Empty for an entry saved without one: the keyword stands in.
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     pub keyword: String,
     /// The address, with `%s` where the search goes.
@@ -127,21 +131,68 @@ impl UserEngine {
         }
         match url::Url::parse(&self.url.replace("%s", "x")) {
             Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => Ok(()),
-            _ => Err("The address must be a web address, starting with https://."),
+            _ => Err("The address must be a web address, starting with http:// or https://."),
         }
     }
 
-    /// The usable engines of a saved list, in order; a bad entry is skipped.
-    pub fn parse_list(v: &serde_json::Value) -> Vec<UserEngine> {
-        let list: Vec<UserEngine> = v
-            .as_array()
+    /// Every engine of a saved list that parses, bad ones included, in order.
+    pub fn parse_all(v: &serde_json::Value) -> Vec<UserEngine> {
+        v.as_array()
             .map(|a| {
                 a.iter()
                     .filter_map(|e| serde_json::from_value(e.clone()).ok())
                     .collect()
             })
-            .unwrap_or_default();
-        list.into_iter().filter(|e| e.check().is_ok()).collect()
+            .unwrap_or_default()
+    }
+
+    /// For each engine, what is wrong with it ("" if nothing): its own problem, or a keyword or
+    /// name an earlier engine already uses (compared without case).
+    pub fn problems(list: &[UserEngine]) -> Vec<&'static str> {
+        list.iter()
+            .enumerate()
+            .map(|(i, e)| {
+                if let Err(why) = e.check() {
+                    return why;
+                }
+                let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+                let earlier = &list[..i];
+                if earlier
+                    .iter()
+                    .any(|o| o.check().is_ok() && same(&o.keyword, &e.keyword))
+                {
+                    "Another search engine already uses this keyword."
+                } else if earlier
+                    .iter()
+                    .any(|o| o.check().is_ok() && same(&o.name, &e.name))
+                {
+                    "Another search engine already has this name."
+                } else {
+                    ""
+                }
+            })
+            .collect()
+    }
+
+    /// The usable engines of a saved list, in order; bad and duplicate entries are skipped.
+    pub fn parse_list(v: &serde_json::Value) -> Vec<UserEngine> {
+        let all = Self::parse_all(v);
+        let problems = Self::problems(&all);
+        all.into_iter()
+            .zip(problems)
+            .filter(|(_, p)| p.is_empty())
+            .map(|(e, _)| e)
+            .collect()
+    }
+
+    /// The id the default-engine setting stores for this engine: `custom:<id>`.
+    pub fn setting_id(&self) -> String {
+        let id = if self.id.trim().is_empty() {
+            self.keyword.trim()
+        } else {
+            self.id.trim()
+        };
+        format!("custom:{id}")
     }
 
     /// As a site search: typing the keyword, then Tab or a space, searches this engine.
@@ -162,25 +213,11 @@ impl UserEngine {
     /// As an entry of an [`EngineList`], found by `custom:<keyword>`.
     pub fn custom(&self) -> CustomEngine {
         CustomEngine {
-            id: format!("custom:{}", self.keyword.trim()),
+            id: self.setting_id(),
             name: self.name.trim().to_string(),
             template: self.url.replace("%s", "{query}"),
         }
     }
-}
-
-/// The `{q}` template `interpret` expects for engine `id`: a built-in's, or the user engine
-/// `custom:<keyword>`; Google when the id is unknown (an engine removed since it was chosen).
-pub fn q_template(id: &str, user: &[UserEngine]) -> String {
-    let template = SearchEngine::from_id(id)
-        .map(|e| e.template().to_string())
-        .or_else(|| {
-            user.iter()
-                .find(|e| e.custom().id == id)
-                .map(|e| e.custom().template)
-        })
-        .unwrap_or_else(|| SearchEngine::Google.template().to_string());
-    template.replace("{query}", "{q}").replace("%@", "{q}")
 }
 
 /// The engines and site searches the command bar uses: the built-ins plus `user`'s engines,
@@ -223,6 +260,14 @@ impl EngineList {
 
     pub fn search_url(&self, id: &str, query: &str) -> Option<String> {
         self.template(id).map(|t| fill_template(&t, query))
+    }
+
+    /// The one builder for a typed search: engine `id`'s URL for `query`, or Google's when the
+    /// id is unknown (an engine removed since it was chosen). Encoding is `fill_template`'s, so a
+    /// query in a path and a query in a parameter both come out right.
+    pub fn search_url_or_google(&self, id: &str, query: &str) -> String {
+        self.search_url(id, query)
+            .unwrap_or_else(|| fill_template(SearchEngine::Google.template(), query))
     }
 }
 
@@ -312,6 +357,7 @@ mod tests {
 
     fn user(name: &str, keyword: &str, url: &str) -> UserEngine {
         UserEngine {
+            id: String::new(),
             name: name.into(),
             keyword: keyword.into(),
             url: url.into(),
@@ -333,6 +379,37 @@ mod tests {
         let v = serde_json::json!([ok, {"name": "x"}, {"name": "B", "keyword": "b", "url": "no"}]);
         assert_eq!(UserEngine::parse_list(&v), vec![ok]);
         assert!(UserEngine::parse_list(&serde_json::json!("nope")).is_empty());
+    }
+
+    #[test]
+    fn duplicate_keywords_and_names_are_rejected_and_the_id_survives_edits() {
+        let a = user("Wiki", "w", "https://a.test/?q=%s");
+        let dup_kw = user("Other", " W ", "https://b.test/?q=%s");
+        let dup_name = user("wiki", "x", "https://c.test/?q=%s");
+        let ok = user("Docs", "d", "https://d.test/?q=%s");
+        let list = vec![a.clone(), dup_kw, dup_name, ok.clone()];
+        assert_eq!(
+            UserEngine::problems(&list),
+            [
+                "",
+                "Another search engine already uses this keyword.",
+                "Another search engine already has this name.",
+                ""
+            ]
+        );
+        let json = serde_json::to_value(&list).unwrap();
+        assert_eq!(UserEngine::parse_list(&json), vec![a.clone(), ok]);
+        // The default is stored by id, so renaming the keyword keeps it pointing at the engine.
+        let mut with_id = a;
+        with_id.id = "k3j2".into();
+        let before = with_id.setting_id();
+        with_id.keyword = "wp".into();
+        assert_eq!(before, "custom:k3j2");
+        assert_eq!(with_id.setting_id(), before);
+        assert_eq!(
+            user("N", "kw", "https://x.test/%s").setting_id(),
+            "custom:kw"
+        );
     }
 
     #[test]
@@ -370,20 +447,20 @@ mod tests {
     }
 
     #[test]
-    fn q_template_resolves_built_in_custom_and_unknown_engines() {
-        let w = user("Wiki", "w", "https://w.test/?s=%s");
+    fn typed_search_url_is_one_builder_with_google_fallback() {
+        let w = user("Wiki", "w", "https://w.test/search/%s");
+        let (engines, _) = search_sets(std::slice::from_ref(&w));
         assert_eq!(
-            q_template("kagi", std::slice::from_ref(&w)),
-            "https://kagi.com/search?q={q}"
+            engines.search_url_or_google("custom:w", "a b+c"),
+            "https://w.test/search/a%20b%2Bc"
         );
         assert_eq!(
-            q_template("custom:w", std::slice::from_ref(&w)),
-            "https://w.test/?s={q}"
+            engines.search_url_or_google("kagi", "a b"),
+            "https://kagi.com/search?q=a%20b"
         );
-        // A removed custom engine falls back to Google rather than failing.
         assert_eq!(
-            q_template("custom:gone", &[]),
-            "https://www.google.com/search?q={q}"
+            engines.search_url_or_google("custom:gone", "x"),
+            "https://www.google.com/search?q=x"
         );
     }
 

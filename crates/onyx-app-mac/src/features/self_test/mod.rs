@@ -1,0 +1,355 @@
+//! `onyx --self-test <report.json>`: a hidden mode that drives the running app through each
+//! feature's real entry points (sidebar commands, controller methods, menu items, settings,
+//! page loads against a local server), asserts the resulting state, takes in-process pictures of
+//! Onyx's own views, writes a JSON report and quits. No keyboard or mouse event is ever
+//! synthesised or posted to the system, so it runs the same with the window off the visible
+//! Space and cannot reach any other app. It refuses to run unless `ONYX_DATA_DIR` is set.
+
+mod hide;
+mod server;
+mod snap;
+mod steps;
+mod steps2;
+mod ui;
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::time::Duration;
+
+use dispatch2::{DispatchQueue, DispatchTime};
+use serde::Serialize;
+use uuid::Uuid;
+
+use crate::context::AppContext;
+use crate::features::Feature;
+
+/// True under `--self-test`: animations jump to their end state, because a window that is
+/// never on screen gets no display refresh to drive them.
+pub fn instant() -> bool {
+    use std::sync::OnceLock;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::args().any(|a| a == "--self-test"))
+}
+
+pub use hide::install as hide_windows;
+
+pub struct SelfTest;
+
+pub static FEATURE: SelfTest = SelfTest;
+
+/// What a check found.
+pub enum Outcome {
+    Pass(String),
+    Fail(String),
+    Skip(String),
+}
+
+pub fn pass(s: impl Into<String>) -> Outcome {
+    Outcome::Pass(s.into())
+}
+pub fn fail(s: impl Into<String>) -> Outcome {
+    Outcome::Fail(s.into())
+}
+pub fn skip(s: impl Into<String>) -> Outcome {
+    Outcome::Skip(s.into())
+}
+/// `Pass(ok)` when `cond`, else `Fail(bad)`.
+pub fn expect(cond: bool, ok: impl Into<String>, bad: impl Into<String>) -> Outcome {
+    if cond { pass(ok) } else { fail(bad) }
+}
+
+pub struct Step {
+    pub feature: &'static str,
+    pub check: &'static str,
+    pub wait_ms: u64,
+    pub run: Box<dyn Fn() -> Outcome>,
+}
+
+pub fn step(
+    feature: &'static str,
+    check: &'static str,
+    wait_ms: u64,
+    run: impl Fn() -> Outcome + 'static,
+) -> Step {
+    Step {
+        feature,
+        check,
+        wait_ms,
+        run: Box::new(run),
+    }
+}
+
+#[derive(Serialize)]
+struct Record {
+    feature: &'static str,
+    check: &'static str,
+    result: &'static str,
+    detail: String,
+    screenshot: Option<String>,
+}
+
+pub struct Run {
+    pub out: PathBuf,
+    pub dir: PathBuf,
+    pub port: u16,
+    pub hits: server::Hits,
+    queue: VecDeque<Step>,
+    results: Vec<Record>,
+    /// Ids and values steps hand to later steps.
+    pub ids: HashMap<&'static str, Uuid>,
+    pub strs: HashMap<&'static str, String>,
+    shot: Option<String>,
+    pub t0: Option<std::time::Instant>,
+}
+
+thread_local! {
+    static PANIC: RefCell<String> = const { RefCell::new(String::new()) };
+    static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` on the run state.
+pub fn with<R>(f: impl FnOnce(&mut Run) -> R) -> R {
+    RUN.with(|r| f(r.borrow_mut().as_mut().expect("self-test run")))
+}
+
+pub fn id(name: &'static str) -> Option<Uuid> {
+    with(|r| r.ids.get(name).copied())
+}
+pub fn set_id(name: &'static str, v: Uuid) {
+    with(|r| r.ids.insert(name, v));
+}
+pub fn url(path: &str) -> url::Url {
+    let port = with(|r| r.port);
+    url::Url::parse(&format!("http://127.0.0.1:{port}{path}")).expect("local url")
+}
+pub fn hits_for(prefix: &str) -> Vec<server::Hit> {
+    let hits = with(|r| r.hits.clone());
+    let all = hits.lock().unwrap().clone();
+    all.into_iter()
+        .filter(|h| h.path.starts_with(prefix))
+        .collect()
+}
+pub fn clear_hits() {
+    let hits = with(|r| r.hits.clone());
+    hits.lock().unwrap().clear();
+}
+
+/// Takes pictures of the front window (and its shown page) named `name`; the next result
+/// records the path.
+pub fn shot(name: &str) {
+    let Some(cx) = crate::context::context() else {
+        return;
+    };
+    let dir = with(|r| r.dir.clone());
+    let png = dir.join(format!("{name}.png"));
+    if let Some(b) = crate::features::window::browser() {
+        let view = b.window.contentView();
+        if let Some(v) = view {
+            snap::view(&v, &png);
+        }
+        if let Some(p) = b.shown_page() {
+            snap::page(&p, dir.join(format!("{name}-page.jpg")));
+        }
+        // Any other web view in the window (the welcome tour's page).
+        if let Some(v) = b.window.contentView() {
+            let mut n = 0;
+            fn walk(
+                v: &objc2_app_kit::NSView,
+                dir: &std::path::Path,
+                name: &str,
+                n: &mut u32,
+                shown: Option<*const objc2_web_kit::WKWebView>,
+            ) {
+                if let Some(w) = v.downcast_ref::<objc2_web_kit::WKWebView>()
+                    && shown != Some(w as *const _)
+                {
+                    *n += 1;
+                    snap::webview(w, dir.join(format!("{name}-web{n}.png")));
+                }
+                for sub in v.subviews().iter() {
+                    walk(&sub, dir, name, n, shown);
+                }
+            }
+            let shown = b.shown_page().map(|p| p.web_view() as *const _);
+            walk(&v, &dir, name, &mut n, shown);
+        }
+    } else {
+        snap::view(&cx.content, &png);
+    }
+    // Every other window of this process (panels, popovers, Settings), by number.
+    for w in ui::windows() {
+        let main = crate::features::window::windows()
+            .iter()
+            .any(|b| std::ptr::eq(&*b.window, &*w));
+        if main || !w.isVisible() {
+            continue;
+        }
+        if let Some(v) = w.contentView() {
+            snap::view(&v, &dir.join(format!("{name}-w{}.png", w.windowNumber())));
+        }
+    }
+    with(|r| r.shot = Some(png.to_string_lossy().into_owned()));
+}
+
+fn next() {
+    let Some(wait) = with(|r| r.queue.front().map(|s| s.wait_ms)) else {
+        finish();
+        return;
+    };
+    let when = DispatchTime::try_from(Duration::from_millis(wait)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, || {
+        ui::mute_all_web_views();
+        let Some(step) = with(|r| r.queue.pop_front()) else {
+            return;
+        };
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (step.run)()))
+            .unwrap_or_else(|_| {
+                fail(format!(
+                    "the check panicked: {}",
+                    PANIC.with(|p| p.borrow().clone())
+                ))
+            });
+        let (result, detail) = match outcome {
+            Outcome::Pass(d) => ("pass", d),
+            Outcome::Fail(d) => ("fail", d),
+            Outcome::Skip(d) => ("skip", d),
+        };
+        eprintln!(
+            "self-test: {} / {}: {result} {detail}",
+            step.feature, step.check
+        );
+        with(|r| {
+            let screenshot = r.shot.take();
+            r.results.push(Record {
+                feature: step.feature,
+                check: step.check,
+                result,
+                detail,
+                screenshot,
+            });
+        });
+        next();
+    });
+}
+
+fn finish() {
+    if let Some(secs) = std::env::var("ONYX_SELFTEST_HOLD_SECS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_secs(secs));
+    }
+    let (out, json) = with(|r| {
+        (
+            r.out.clone(),
+            serde_json::to_string_pretty(&r.results).unwrap_or_default(),
+        )
+    });
+    if let Err(e) = std::fs::write(&out, json) {
+        eprintln!("onyx: couldn't write the self-test report: {e}");
+        std::process::exit(1);
+    }
+    std::process::exit(0);
+}
+
+fn start(out: PathBuf) {
+    std::panic::set_hook(Box::new(|info| {
+        let text = info.to_string();
+        eprintln!("self-test panic: {text}");
+        PANIC.with(|p| *p.borrow_mut() = text.chars().take(300).collect());
+    }));
+    // The import checks read a fixture home (never the user's browsers' data).
+    let home = out
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_default()
+        .join("fixture-home");
+    let chrome = home.join("Library/Application Support/Google/Chrome/Default");
+    let _ = std::fs::create_dir_all(&chrome);
+    let _ = std::fs::write(
+        chrome.join("Bookmarks"),
+        r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Bookmarks bar","children":[{"type":"url","name":"Example","url":"https://example.com/"},{"type":"folder","name":"Reading","children":[{"type":"url","name":"Wiki","url":"https://en.wikipedia.org/wiki/Rust"}]}]},"other":{"type":"folder","name":"Other bookmarks","children":[]},"synced":{"type":"folder","name":"Mobile bookmarks","children":[]}}}"#,
+    );
+    let _ = std::fs::write(chrome.join("Login Data"), "SECRET-PASSWORD-DB");
+    let _ = std::fs::write(chrome.join("Cookies"), "SECRET-COOKIE-DB");
+    // SAFETY: set once at the start, before any other thread reads the environment.
+    unsafe { std::env::set_var("ONYX_IMPORT_HOME", &home) };
+    let Some((port, hits)) = server::start() else {
+        eprintln!("onyx: self-test couldn't start its web server");
+        std::process::exit(1);
+    };
+    let dir = out
+        .parent()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let mut all = steps::all();
+    // `ONYX_SELFTEST_ONLY=themes,spaces` runs just those features (to chase one failure).
+    if let Ok(only) = std::env::var("ONYX_SELFTEST_ONLY") {
+        let keep: Vec<&str> = only.split(',').collect();
+        all.retain(|s| keep.contains(&s.feature));
+    }
+    let queue: VecDeque<Step> = all.into();
+    RUN.with(|r| {
+        *r.borrow_mut() = Some(Run {
+            out,
+            dir,
+            port,
+            hits,
+            queue,
+            results: Vec::new(),
+            ids: HashMap::new(),
+            strs: HashMap::new(),
+            shot: None,
+            t0: None,
+        });
+    });
+    next();
+}
+
+impl Feature for SelfTest {
+    fn configure_page(
+        &self,
+        _b: &crate::features::window::Browser,
+        _tab: Uuid,
+        config: &objc2_web_kit::WKWebViewConfiguration,
+    ) {
+        if instant() {
+            // Nothing may start sound without a click; the test has no click to give.
+            // SAFETY: a configuration setter, before the web view exists.
+            unsafe {
+                config.setMediaTypesRequiringUserActionForPlayback(
+                    objc2_web_kit::WKAudiovisualMediaTypes::All,
+                )
+            };
+        }
+    }
+
+    fn page_created(&self, _cx: &AppContext, _tab: Uuid, page: &onyx_engine_webkit::WebKitPage) {
+        if instant() {
+            onyx_engine_webkit::private::set_audio_muted(page.web_view(), true);
+        }
+    }
+
+    fn install(&self, _cx: &AppContext) {
+        // Every window runs `install`; only the first starts the run.
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let args: Vec<String> = std::env::args().collect();
+        let Some(i) = args.iter().position(|a| a == "--self-test") else {
+            return;
+        };
+        if !crate::data_dir_overridden() {
+            eprintln!("--self-test needs ONYX_DATA_DIR set");
+            std::process::exit(2);
+        }
+        let Some(out) = args.get(i + 1).map(PathBuf::from) else {
+            eprintln!("usage: onyx --self-test <report.json>");
+            std::process::exit(2);
+        };
+        if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let when = DispatchTime::try_from(Duration::from_secs(2)).unwrap_or(DispatchTime::NOW);
+        let _ = DispatchQueue::main().after(when, move || start(out));
+    }
+}

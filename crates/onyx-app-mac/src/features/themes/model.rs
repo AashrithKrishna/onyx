@@ -97,12 +97,14 @@ pub fn nudge(p: Point, dx: f64, dy: f64) -> Point {
     })
 }
 
+/// The wheel's primary: the primary among the wheel (non-custom) dots, else the first of them.
+/// Custom colours live off the wheel, as in Zen.
 fn primary_index(theme: &SpaceTheme) -> Option<usize> {
     theme
         .dots
         .iter()
-        .position(|d| d.primary)
-        .or((!theme.dots.is_empty()).then_some(0))
+        .position(|d| d.primary && !d.custom)
+        .or_else(|| theme.dots.iter().position(|d| !d.custom))
 }
 
 /// Re-places the companions around the primary by the theme's harmony.
@@ -140,7 +142,15 @@ pub fn click(theme: &SpaceTheme, p: Point) -> SpaceTheme {
                 custom: false,
             };
             recolour(&mut dot);
-            t.dots = vec![dot];
+            // Custom colours stay in the gradient after the new wheel colour (Zen); when the
+            // gradient is full, the last custom colour makes room.
+            if t.dots.len() >= MAX_DOTS {
+                t.dots.truncate(MAX_DOTS - 1);
+            }
+            for d in &mut t.dots {
+                d.primary = false;
+            }
+            t.dots.insert(0, dot);
             t.harmony = Harmony::Floating;
             t
         }
@@ -458,6 +468,22 @@ mod tests {
         let none = remove_dot(&remove_dot(&t, 1), 0);
         assert!(none.dots.is_empty());
         assert_eq!(none.harmony, Harmony::Floating);
+    }
+
+    #[test]
+    fn wheel_click_on_a_custom_only_theme_adds_a_wheel_colour() {
+        let t = onyx_core::theme::presets::onyx_theme();
+        assert!(t.dots.iter().all(|d| d.custom));
+        let c = click(&t, Point { x: 0.8, y: 0.5 });
+        assert_eq!(c.dots.len(), MAX_DOTS, "a full custom gradient makes room");
+        let wheel: Vec<_> = c.dots.iter().filter(|d| !d.custom).collect();
+        assert_eq!(wheel.len(), 1);
+        assert!(wheel[0].primary);
+        assert_eq!(c.dots.iter().filter(|d| d.primary).count(), 1);
+        // A second click moves that wheel colour, it does not add another.
+        let d = click(&c, Point { x: 0.2, y: 0.5 });
+        assert_eq!(d.dots.len(), c.dots.len());
+        assert_ne!(d.dots[0].rgb, c.dots[0].rgb);
     }
 
     #[test]

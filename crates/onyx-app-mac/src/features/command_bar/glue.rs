@@ -151,6 +151,7 @@ pub fn group_title(kind: GroupKind) -> &'static str {
         GroupKind::History => "History",
         GroupKind::PageText => "Words on page",
         GroupKind::Suggestions => "Suggestions",
+        GroupKind::SiteSearch => "Search a site",
     }
 }
 
