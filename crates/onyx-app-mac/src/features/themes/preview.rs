@@ -8,7 +8,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions, NSBezierPath,
+    NSAccessibility, NSAppearanceCustomization, NSAutoresizingMaskOptions, NSBezierPath,
     NSBitmapImageFileType, NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName,
     NSGradient, NSStringDrawing, NSView,
 };
@@ -225,6 +225,9 @@ impl Preview {
         let frame = rect(0.0, 0.0, SIZE.0, SIZE.1);
         let view = NSView::initWithFrame(NSView::alloc(mtm), frame);
         view.setWantsLayer(true);
+        // The editor window is always dark; the miniature shows the window as it will look,
+        // so it takes the app's real appearance.
+        view.setAppearance(Some(&objc2_app_kit::NSApplication::sharedApplication(mtm).effectiveAppearance()));
         if let Some(layer) = view.layer() {
             layer.setCornerRadius(12.0);
             layer.setMasksToBounds(true);

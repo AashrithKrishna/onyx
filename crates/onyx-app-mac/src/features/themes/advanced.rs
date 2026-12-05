@@ -293,6 +293,14 @@ define_class!(
     struct Teal;
 
     impl Teal {
+        /// Esc closes the editor; the theme is already applied and is written on the way out.
+        #[unsafe(method(cancelOperation:))]
+        fn cancel_operation(&self, _sender: Option<&AnyObject>) {
+            if let Some(w) = self.window() {
+                w.close();
+            }
+        }
+
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let colors = NSArray::from_retained_slice(&[rgb8(G1, 1.0), rgb8(G2, 1.0)]);
@@ -814,7 +822,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
     // Font.
     let font = popup(mtm, &["Auto"], "Interface font", t, sel!(fontChanged:));
     font.removeAllItems();
-    let auto_item = font.menu().map(|m| {
+    let auto_item = font.menu().inspect(|m| {
         // SAFETY: plain item with no action of its own; the popup's target gets the action.
         let item = unsafe {
             objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -826,7 +834,6 @@ pub fn show(cx: &AppContext, space: Uuid) {
         };
         item.setTag(0);
         m.addItem(&item);
-        m
     });
     if let Some(menu) = auto_item {
         let bundled: Vec<&str> = bundled_available();
@@ -1269,10 +1276,12 @@ impl Adv {
         self.density.selectItemAtIndex(
             DENSITIES.iter().position(|d| d.0 == o.density).unwrap_or(0) as NSInteger,
         );
-        let font_index = o.font.as_ref().and_then(|f| {
-            self.font.indexOfItemWithTitle(&NSString::from_str(f)).try_into().ok().filter(|i: &isize| *i >= 0)
-        });
-        self.font.selectItemAtIndex(font_index.unwrap_or(0) as NSInteger);
+        let font_index = o
+            .font
+            .as_ref()
+            .map(|f| self.font.indexOfItemWithTitle(&NSString::from_str(f)))
+            .filter(|i| *i >= 0);
+        self.font.selectItemAtIndex(font_index.unwrap_or(0));
         self.texture
             .setSelectedSegment(TEXTURES.iter().position(|k| *k == t.texture_kind).unwrap_or(0) as NSInteger);
         self.strength.setDoubleValue(t.texture);

@@ -133,13 +133,11 @@ impl Schedule {
             return None;
         }
         let until = |t: u32| (t + MINUTES_PER_DAY - now % MINUTES_PER_DAY) % MINUTES_PER_DAY;
-        Some(
-            [d, n]
-                .into_iter()
-                .map(until)
-                .map(|m| if m == 0 { MINUTES_PER_DAY } else { m })
-                .min()?,
-        )
+        [d, n]
+            .into_iter()
+            .map(until)
+            .map(|m| if m == 0 { MINUTES_PER_DAY } else { m })
+            .min()
     }
 }
 

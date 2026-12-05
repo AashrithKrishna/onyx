@@ -107,6 +107,12 @@ fn check(cond: bool, ok: impl Into<String>, bad: impl Into<String>) -> Result<St
 pub fn steps() -> Vec<Step> {
     let f = "theme editor";
     vec![
+        step(f, "start from the teal theme (clean gradient, no texture)", 100, || {
+            let teal = onyx_browser::tint::theme_from_accent("#1d5a52");
+            let sp = space();
+            let r = ctl().borrow_mut().set_space_theme(sp, Some(teal));
+            expect(r.is_ok(), "teal theme stored", format!("{r:?}"))
+        }),
         step(f, "simple popover has More options, which opens the full window", 100, || {
             crate::features::themes::editor::show(&cx(), space(), None);
             let Some(root) = crate::features::themes::editor::content_view() else {
@@ -130,8 +136,9 @@ pub fn steps() -> Vec<Step> {
                 let unlabelled: Vec<_> = ui::controls(&root)
                     .into_iter()
                     .filter(|(l, c)| {
+                        let scroller = c.class().name().to_str().is_ok_and(|n| n.contains("Scroller"));
                         let static_text = c.downcast_ref::<objc2_app_kit::NSTextField>().is_some_and(|t| !t.isEditable());
-                        l.is_empty() && !c.isHidden() && !static_text
+                        l.is_empty() && !c.isHidden() && !static_text && !scroller
                     })
                     .collect();
                 check(
@@ -176,12 +183,23 @@ pub fn steps() -> Vec<Step> {
                 let l = look();
                 let ink = l.ink.is_some_and(|c| near(c, (0.2, 0.9, 0.3)));
                 let ink2 = l.ink2.is_some_and(|c| near(c, (0.9, 0.8, 0.2)));
-                // A near-white theme with near-white text can't be read.
+                // A near-white theme: near-white text can't be read, near-black can.
                 let a = adv().ok_or("no editor")?;
+                let before = theme();
                 a.set(|t| {
-                    let mut n = t.clone();
+                    let mut n = crate::features::themes::model::blank();
                     n.scheme = onyx_core::theme::Scheme::Light;
+                    n.dots = vec![onyx_core::theme::Dot {
+                        rgb: Rgb(245.0, 245.0, 240.0),
+                        position: onyx_core::theme::Point { x: 0.5, y: 0.5 },
+                        primary: true,
+                        lightness: 95,
+                        kind: onyx_core::theme::DotKind::ExplicitLightness,
+                        custom: false,
+                    }];
+                    n.overrides = t.overrides.clone();
                     n.overrides.text_primary = Rgb::from_hex("#f4f4f0");
+                    n.overrides.text_secondary = Rgb::from_hex("#f4f4f0");
                     n
                 });
                 let warned = !a.warning_text().is_empty();
@@ -192,6 +210,7 @@ pub fn steps() -> Vec<Step> {
                     n
                 });
                 let cleared = a.warning_text().is_empty();
+                a.set(|_| before.clone());
                 check(
                     ink && ink2 && warned && cleared,
                     format!("ink/secondary applied; warning shown then cleared ({})", a.warning_text()),

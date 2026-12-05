@@ -37,16 +37,13 @@ pub fn package_of(data_dir: &Path, name: &str, theme: &SpaceTheme, preview: Opti
     let mut theme = theme.clone();
     let mut image = None;
     if let Some(bg) = theme.overrides.background.take() {
-        match background::read(data_dir, &bg.image) {
-            Some(bytes) => {
-                image = Some(bytes);
-                theme.overrides.background = Some(Background {
-                    image: format!("background.{}", extension_of(&bg.image)),
-                    ..bg
-                });
-            }
-            // The stored file is gone: leave the background out rather than name nothing.
-            None => {}
+        // A stored file that is gone leaves the background out rather than name nothing.
+        if let Some(bytes) = background::read(data_dir, &bg.image) {
+            image = Some(bytes);
+            theme.overrides.background = Some(Background {
+                image: format!("background.{}", extension_of(&bg.image)),
+                ..bg
+            });
         }
     }
     Package {
@@ -143,7 +140,7 @@ fn vnode_source(path: &Path, f: impl Fn() + 'static) -> Option<DispatchRetained<
     // handler; the handlers are retained blocks that run on the main queue.
     unsafe {
         let ty = &raw const dispatch2::_dispatch_source_type_vnode as *mut _;
-        let source = DispatchSource::new(ty, fd as usize, VNODE_ALL, Some(&DispatchQueue::main()));
+        let source = DispatchSource::new(ty, fd as usize, VNODE_ALL, Some(DispatchQueue::main()));
         let handler = RcBlock::new(f);
         source.set_event_handler_with_block(&*handler as *const _ as *mut _);
         let cancel = RcBlock::new(move || {

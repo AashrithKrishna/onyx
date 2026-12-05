@@ -115,9 +115,11 @@ pub struct Paint {
     pub dim: f64,
 }
 
+/// The image last loaded, with the file name and blur it was made from.
+type Loaded = ((String, u64), Retained<NSImage>);
+
 thread_local! {
-    /// The last image loaded, with what it was made from.
-    static CACHE: RefCell<Option<((String, u64), Retained<NSImage>)>> = const { RefCell::new(None) };
+    static CACHE: RefCell<Option<Loaded>> = const { RefCell::new(None) };
 }
 
 /// Draws `image` into a premultiplied RGBA8 bitmap `w` by `h`.
