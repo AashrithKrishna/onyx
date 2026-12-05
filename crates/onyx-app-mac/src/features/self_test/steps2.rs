@@ -383,6 +383,14 @@ pub fn pages() -> Vec<Step> {
                     return fail("no sheet shown for a JS alert");
                 };
                 shot("js-alert");
+                // An NSAlert sheet draws itself outside what AppKit can cache (every picture of
+                // it comes out blank), so its texts and buttons are written down instead.
+                if let Some(v) = sheet.contentView() {
+                    let dir = with(|r| r.dir.clone());
+                    let mut lines = texts(&v);
+                    lines.extend(ui::controls(&v).into_iter().map(|(l, _)| format!("[{l}]")));
+                    let _ = std::fs::write(dir.join("js-alert-sheet.txt"), lines.join("\n"));
+                }
                 let ok = sheet.contentView().and_then(|v| {
                     ui::controls(&v)
                         .into_iter()
@@ -1409,9 +1417,11 @@ pub fn windows() -> Vec<Step> {
             let Some(z2) = first_tab_with("t=SZ2") else {
                 return fail("SZ2 missing");
             };
-            // What the stand-in's click runs.
-            crate::features::split_view::split::focus_tab(b().id, z2);
-            pass("focused SZ2")
+            // The stand-in's own press action, which is what a click runs.
+            if !crate::features::split_view::split::press_cover(&cx(), z2) {
+                return fail("no stand-in to press");
+            }
+            pass("pressed the SZ2 stand-in")
         }),
         step("split view", "the clicked pane wakes", 2500, || {
             let Some(z2) = first_tab_with("t=SZ2") else {
@@ -1878,6 +1888,30 @@ pub fn library_bar() -> Vec<Step> {
         step("library", "Media section", 100, || {
             crate::features::library::select(Media);
             pass("selected")
+        }),
+        step("stand-ins", "page and sidebar stand-ins, dark and light", 300, || {
+            let dir = with(|r| r.dir.clone());
+            crate::features::pager::write_stand_in_samples(&dir);
+            let made: Vec<String> = ["page-dark", "page-light", "sidebar-dark", "sidebar-light"]
+                .iter()
+                .filter(|n| dir.join(format!("standin-{n}.png")).exists())
+                .map(|n| n.to_string())
+                .collect();
+            expect(
+                made.len() == 4,
+                format!("wrote {made:?}"),
+                format!("only wrote {made:?}"),
+            )
+        }),
+        step("library", "Media filter with nothing of that type", 100, || {
+            // Audio: the fixture history holds a video page and no audio.
+            crate::features::library::select_media_filter(3);
+            pass("filter set to Audio")
+        }),
+        step("library", "Media empty state picture", 800, || {
+            shot("library-media-empty");
+            crate::features::library::select_media_filter(0);
+            pass("picture taken")
         }),
         step("library", "Media section picture", 1200, || {
             shot("library-media");

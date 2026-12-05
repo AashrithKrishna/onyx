@@ -187,6 +187,23 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
     root
 }
 
+/// Picks filter entry `index` (0 is "All media", then Image, Video, Audio) and redraws; the
+/// self-test uses it to reach the "nothing of this type" state.
+pub fn select_filter(cx: &AppContext, index: isize) {
+    let filter = STATE.with(|s| {
+        let s = s.borrow();
+        let at = s
+            .iter()
+            .position(|s| s.root.window().is_some_and(|w| std::ptr::eq(&*w, &*cx.window)))
+            .or(s.len().checked_sub(1))?;
+        Some(s[at].filter.clone())
+    });
+    if let Some(f) = filter {
+        f.selectItemAtIndex(index);
+        reload(cx);
+    }
+}
+
 /// Re-reads history and rebuilds the grid for the chosen filter.
 pub fn reload(cx: &AppContext) {
     // The Library of the window being drawn (the last one built when none matches).
@@ -214,7 +231,7 @@ pub fn reload(cx: &AppContext) {
             Some(("No media yet", "Images, videos and audio you open show up here."))
         }
         Some(items) if items.is_empty() => {
-            Some(("Nothing of this type", "Nothing of this type in your recent history."))
+            Some(("Nothing of this type", "Pages with this kind of media show up here."))
         }
         Some(_) => None,
     };

@@ -81,6 +81,13 @@ define_class!(
             super::focus_tab(self.ivars().window, self.ivars().tab);
         }
 
+        // The same wake as a click, for VoiceOver and the self-test.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn ax_press(&self) -> bool {
+            super::focus_tab(self.ivars().window, self.ivars().tab);
+            true
+        }
+
         #[unsafe(method(acceptsFirstMouse:))]
         fn accepts_first_mouse(&self, _event: Option<&objc2_app_kit::NSEvent>) -> bool {
             true
@@ -99,6 +106,9 @@ impl Cover {
             NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         this.setAccessibilityLabel(Some(ns_string!("Sleeping page, click to wake")));
+        this.setAccessibilityElement(true);
+        // SAFETY: an immutable extern static.
+        this.setAccessibilityRole(Some(unsafe { objc2_app_kit::NSAccessibilityButtonRole }));
         this
     }
 }
@@ -203,6 +213,17 @@ impl Pane {
                 v.removeFromSuperview();
             }
         }
+    }
+
+    /// Presses the cover as VoiceOver would (the same wake as a click). False with no cover.
+    pub(crate) fn press_cover(&self) -> bool {
+        for v in self.subviews().iter() {
+            if let Ok(c) = v.clone().downcast::<Cover>() {
+                // SAFETY: Cover implements `accessibilityPerformPress` above.
+                return unsafe { msg_send![&*c, accessibilityPerformPress] };
+            }
+        }
+        false
     }
 
     pub(crate) fn has_cover(&self) -> bool {

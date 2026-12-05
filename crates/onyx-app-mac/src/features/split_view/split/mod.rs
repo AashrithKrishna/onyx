@@ -527,6 +527,17 @@ fn stand_in(b: &crate::features::window::Browser, tab: Uuid, w: f64, h: f64) -> 
     Some(image)
 }
 
+/// Presses `tab`'s stand-in through its accessibility action (the self-test's click).
+pub(crate) fn press_cover(cx: &AppContext, tab: Uuid) -> bool {
+    let Some(b) = for_context(cx) else { return false };
+    let pane = VIEWS.with(|v| {
+        v.borrow()
+            .get(&b.id)
+            .and_then(|views| views.panes.iter().find(|p| p.tab() == tab).cloned())
+    });
+    pane.is_some_and(|p| p.press_cover())
+}
+
 /// Whether `tab`'s pane currently shows a stand-in (the self-test asks).
 pub(crate) fn pane_covered(cx: &AppContext, tab: Uuid) -> bool {
     let Some(b) = for_context(cx) else { return false };
