@@ -86,6 +86,18 @@ impl PictureView {
         self.setNeedsDisplay(true);
     }
 
+    /// [`PictureView::set_picture`] unless that very picture is already shown.
+    pub(crate) fn set_picture_if_changed(&self, image: Option<&NSImage>) {
+        let same = match (self.picture(), image) {
+            (Some(old), Some(new)) => std::ptr::eq(&*old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.set_picture(image);
+        }
+    }
+
     /// The picture shown now.
     pub(crate) fn picture(&self) -> Option<Retained<NSImage>> {
         self.ivars().image.borrow().clone()

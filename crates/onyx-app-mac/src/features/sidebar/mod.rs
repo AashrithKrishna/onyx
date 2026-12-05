@@ -41,11 +41,15 @@ const TABS: &str = "tabs";
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
 const LABEL_SIZE: f64 = 12.0;
-/// 13 pt text plus 7 pt above and below, as in the mockup.
-const ROW_HEIGHT: f64 = 38.0;
 const GROUP_HEIGHT: f64 = 26.0;
+/// The row height now: the theme's override, with its density.
+fn row_height() -> f64 {
+    crate::features::window::theme_look::look().row_height
+}
 /// Where a row's 16 pt icon and title sit, centred in the row.
-const Y: f64 = (ROW_HEIGHT - 16.0) / 2.0;
+fn y() -> f64 {
+    (row_height() - 16.0) / 2.0
+}
 /// The hover moon button's identifier prefix (the sidebar command it runs).
 const SLEEP_CMD: &str = "sleep:";
 /// Tag of a close button that shows only while the row is hovered.
@@ -64,6 +68,8 @@ pub struct Sidebar {
     favorites: Retained<NSStackView>,
     outline: Retained<Outline>,
     source: Retained<Source>,
+    /// The "New tab" button's height, which follows the theme's row height.
+    new_tab_height: Retained<objc2_app_kit::NSLayoutConstraint>,
 }
 
 impl Sidebar {
@@ -148,6 +154,11 @@ impl Sidebar {
             1.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Vertical,
         );
+        // The tab list keeps some height however many sections sit below it.
+        scroll
+            .heightAnchor()
+            .constraintGreaterThanOrEqualToConstant(96.0)
+            .setActive(true);
 
         // SAFETY: `Source` implements `newTab:` and lives as long as the sidebar.
         let new_tab = unsafe {
@@ -159,7 +170,8 @@ impl Sidebar {
                 mtm,
             )
         };
-        style_row_button(&new_tab, "New tab", &source.ivars().font, Tone::Ink2);
+        let new_tab_height =
+            style_row_button(&new_tab, "New tab", &source.ivars().font, Tone::Ink2);
         new_tab.setAccessibilityLabel(Some(ns_string!("New tab")));
 
         let spaces = NSStackView::new(mtm);
@@ -221,6 +233,7 @@ impl Sidebar {
             favorites,
             outline,
             source,
+            new_tab_height,
         }
     }
 
@@ -249,6 +262,13 @@ impl Sidebar {
         let before_new_tab = self.view.views().count() - 2;
         self.view
             .insertView_atIndex_inGravity(section, before_new_tab, NSStackViewGravity::Top);
+        // Same inset as the rows (12 pt left, and the right gap), and room below it, so the
+        // tab list above scrolls clear of the section instead of running under it.
+        section
+            .widthAnchor()
+            .constraintEqualToAnchor_constant(&self.view.widthAnchor(), -16.0)
+            .setActive(true);
+        self.view.setCustomSpacing_afterView(8.0, section);
     }
 
     /// Redraws everything from the controller and restores expansion and selection.
@@ -291,7 +311,11 @@ impl Sidebar {
     pub fn reload_bottom(&self) {
         let ivars = self.source.ivars();
         let controller = ivars.controller.borrow();
-        crate::features::spaces::bar::render_bottom(self.source.mtm(), &controller, &self.bar_parts());
+        crate::features::spaces::bar::render_bottom(
+            self.source.mtm(),
+            &controller,
+            &self.bar_parts(),
+        );
     }
 
     fn bar_parts(&self) -> crate::features::spaces::bar::Parts<'_> {
@@ -306,6 +330,7 @@ impl Sidebar {
 
     fn reload_with(&self, bottom: bool) {
         let mtm = self.source.mtm();
+        self.new_tab_height.setConstant(row_height());
         let ivars = self.source.ivars();
         let controller = ivars.controller.borrow();
         let tree = controller.tree();
@@ -360,7 +385,12 @@ impl Sidebar {
 }
 
 /// A borderless, left-aligned row button: title in `tone`, template icons in the secondary ink.
-fn style_row_button(b: &NSButton, title: &str, font: &NSFont, tone: Tone) {
+fn style_row_button(
+    b: &NSButton,
+    title: &str,
+    font: &NSFont,
+    tone: Tone,
+) -> Retained<objc2_app_kit::NSLayoutConstraint> {
     b.setBordered(false);
     b.setImagePosition(NSCellImagePosition::ImageLeading);
     b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
@@ -373,9 +403,10 @@ fn style_row_button(b: &NSButton, title: &str, font: &NSFont, tone: Tone) {
         250.0,
         objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
     );
-    b.heightAnchor()
-        .constraintEqualToConstant(ROW_HEIGHT)
-        .setActive(true);
+    // Kept, so a theme's row height reaches this button too.
+    let height = b.heightAnchor().constraintEqualToConstant(row_height());
+    height.setActive(true);
+    height
 }
 
 fn symbol(name: &str) -> Retained<NSImage> {
@@ -388,7 +419,7 @@ thread_local! {
 }
 
 /// Redraws every sidebar once on the next main-queue turn, however many icons arrive meanwhile.
-fn reload_soon() {
+pub(crate) fn reload_soon() {
     if RELOAD_QUEUED.with(|q| q.replace(true)) {
         return;
     }
@@ -417,7 +448,7 @@ fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSBut
     b.setToolTip(Some(&NSString::from_str("Put tab to sleep")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Put tab to sleep")));
     b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), Y - 2.0),
+        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), y() - 2.0),
         NSSize::new(20.0, 20.0),
     ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
@@ -443,7 +474,7 @@ fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSBut
     b.setToolTip(Some(&NSString::from_str("Close tab")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Close tab")));
     b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT, Y - 2.0),
+        NSPoint::new(200.0 - SLOT, y() - 2.0),
         NSSize::new(20.0, 20.0),
     ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
@@ -524,7 +555,10 @@ fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
         return name;
     }
     match (item.display_title(), item.url()) {
-        ("", Some(url)) => url.to_string(),
+        // A tab that never got a title shows its site, not the whole address.
+        ("", Some(url)) => url
+            .host_str()
+            .map_or_else(|| url.to_string(), str::to_owned),
         ("", None) => "Untitled".to_string(),
         (t, _) => t.to_string(),
     }
@@ -669,7 +703,7 @@ define_class!(
 
         #[unsafe(method(outlineView:heightOfRowByItem:))]
         fn row_height(&self, _o: &NSOutlineView, item: &AnyObject) -> f64 {
-            if uuid_of(item).is_some() { ROW_HEIGHT } else { GROUP_HEIGHT }
+            if uuid_of(item).is_some() { row_height() } else { GROUP_HEIGHT }
         }
 
         #[unsafe(method(outlineView:isGroupItem:))]
@@ -921,7 +955,7 @@ impl Source {
         };
         let c = self.ivars().controller.borrow();
         let item = c.tree().item(id)?;
-        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, ROW_HEIGHT));
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, row_height()));
         let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
         let icon = match item.url() {
             Some(url) if !item.is_folder() => {
@@ -929,7 +963,7 @@ impl Source {
                 if icon.is_none() {
                     self.ivars().favicons.warm(url, reload_soon);
                 }
-                icon
+                Some(icon.unwrap_or_else(|| crate::features::favicons::monogram(url, 16.0)))
             }
             _ => None,
         };
@@ -938,7 +972,7 @@ impl Source {
         let image = NSImageView::imageViewWithImage(&icon, mtm);
         image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
         image.setContentTintColor(Some(&color(Tone::Ink2)));
-        image.setFrame(NSRect::new(NSPoint::new(4.0, Y), NSSize::new(16.0, 16.0)));
+        image.setFrame(NSRect::new(NSPoint::new(4.0, y()), NSSize::new(16.0, 16.0)));
         let title = row_title(&c, item);
         let text = NSTextField::labelWithString(&NSString::from_str(&title), mtm);
         crate::context::Typography.set_role_font(
@@ -954,7 +988,10 @@ impl Source {
             250.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
         );
-        text.setFrame(NSRect::new(NSPoint::new(29.0, Y), NSSize::new(170.0, 16.0)));
+        text.setFrame(NSRect::new(
+            NSPoint::new(29.0, y()),
+            NSSize::new(170.0, 16.0),
+        ));
         text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         // A sleeping tab (no live page, not selected) is drawn faded, like Nook and Zen.
         let asleep = !item.is_folder()
@@ -984,7 +1021,7 @@ impl Source {
             cell.addSubview(&close_button(mtm, id, always));
             if always {
                 text.setFrame(NSRect::new(
-                    NSPoint::new(29.0, Y),
+                    NSPoint::new(29.0, y()),
                     NSSize::new(170.0 - SLOT, 16.0),
                 ));
             }
@@ -1009,12 +1046,12 @@ impl Source {
             b.setTextColor(Some(&color(Tone::Ink2)));
             b.setAlignment(objc2_app_kit::NSTextAlignment::Right);
             b.setFrame(NSRect::new(
-                NSPoint::new(200.0 - TRAILING - 30.0, Y + 1.0),
+                NSPoint::new(200.0 - TRAILING - 30.0, y() + 1.0),
                 NSSize::new(28.0, 14.0),
             ));
             b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             text.setFrame(NSRect::new(
-                NSPoint::new(29.0, Y),
+                NSPoint::new(29.0, y()),
                 NSSize::new(170.0 - TRAILING - 32.0, 16.0),
             ));
             cell.addSubview(&b);
@@ -1026,12 +1063,15 @@ impl Source {
             let mark = NSImageView::imageViewWithImage(&symbol(name), mtm);
             mark.setContentTintColor(Some(&color(Tone::Ink3)));
             mark.setFrame(NSRect::new(
-                NSPoint::new(180.0, Y + 1.0),
+                NSPoint::new(180.0, y() + 1.0),
                 NSSize::new(14.0, 14.0),
             ));
             mark.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             mark.setAccessibilityElement(false);
-            text.setFrame(NSRect::new(NSPoint::new(29.0, Y), NSSize::new(150.0, 16.0)));
+            text.setFrame(NSRect::new(
+                NSPoint::new(29.0, y()),
+                NSSize::new(150.0, 16.0),
+            ));
             cell.addSubview(&mark);
             label.push_str(&extra);
         }
@@ -1137,13 +1177,14 @@ impl RowView {
 
     fn fill(&self, tone: Tone) {
         color(tone).setFill();
+        let r = crate::features::window::theme_look::look().radius;
         // Inset so neighbouring rows' fills keep a gap between them.
         let b = self.bounds();
         let rect = NSRect::new(
             NSPoint::new(b.origin.x, b.origin.y + 2.0),
             NSSize::new(b.size.width, b.size.height - 4.0),
         );
-        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, 10.0, 10.0).fill();
+        NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, r, r).fill();
     }
 }
 

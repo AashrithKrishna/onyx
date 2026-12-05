@@ -76,8 +76,19 @@ pub fn add_banners(mtm: MainThreadMarker, typography: &Typography, content: &NSV
 impl Browser {
     /// Shows "Brought over N spaces and M tabs from Nook" for a few seconds.
     pub fn toast(&self, text: &str) {
+        style_toast(&self.toast);
         self.toast.setStringValue(&NSString::from_str(text));
         self.toast.sizeToFit();
+        // A pill: room around the text, which a label centres in its frame.
+        let s = self.toast.frame().size;
+        self.toast
+            .setAlignment(objc2_app_kit::NSTextAlignment::Center);
+        // Single-line mode centres the text vertically in the taller frame.
+        self.toast.setUsesSingleLineMode(true);
+        self.toast.setFrame(NSRect::new(
+            NSPoint::new(14.0, 14.0),
+            NSSize::new(s.width + 28.0, 30.0),
+        ));
         self.toast.setHidden(false);
         let when = DispatchTime::try_from(Duration::from_secs(6)).unwrap_or(DispatchTime::NOW);
         let me = self.id;
@@ -86,6 +97,31 @@ impl Browser {
                 b.toast.setHidden(true);
             }
         });
+    }
+}
+
+/// The toast in the theme's look: its sidebar tint, its text colour and its corner radius,
+/// each only when the theme sets one.
+pub(crate) fn style_toast(toast: &NSTextField) {
+    let l = crate::features::window::theme_look::look();
+    let srgb = |c: [f64; 3]| NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], 1.0);
+    toast.setBackgroundColor(Some(
+        &l.tint.map_or_else(NSColor::windowBackgroundColor, srgb),
+    ));
+    toast.setTextColor(Some(&l.ink.map_or_else(NSColor::labelColor, srgb)));
+    toast.setWantsLayer(true);
+    if let Some(layer) = toast.layer() {
+        layer.setCornerRadius(if l.custom_radius {
+            l.radius.max(10.0)
+        } else {
+            10.0
+        });
+        layer.setMasksToBounds(true);
+        // A hairline keeps the pill visible on a page of its own colour.
+        layer.setBorderWidth(0.5);
+        let edge = NSColor::colorWithSRGBRed_green_blue_alpha(0.5, 0.5, 0.5, 0.45).CGColor();
+        // SAFETY: -[CALayer setBorderColor:] takes a CGColor, which the layer retains.
+        let () = unsafe { objc2::msg_send![&*layer, setBorderColor: &*edge] };
     }
 }
 

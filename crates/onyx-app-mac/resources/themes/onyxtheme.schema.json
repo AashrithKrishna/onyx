@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "onyxtheme.schema.json",
+  "title": "Onyx theme",
+  "description": "theme.json inside an .onyxtheme folder or zip. Unknown fields are ignored. Every override is optional; leave it out for Auto, which derives it from the gradient.",
+  "type": "object",
+  "required": ["version"],
+  "$defs": {
+    "colour": {
+      "type": "string",
+      "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$",
+      "description": "A colour like #2a9d8f."
+    },
+    "unit": { "type": "number", "minimum": 0, "maximum": 1 }
+  },
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": { "const": 1, "description": "The format version. Onyx refuses a newer one." },
+    "name": { "type": "string", "maxLength": 80 },
+    "type": { "const": "gradient" },
+    "gradientColors": {
+      "type": "array",
+      "maxItems": 3,
+      "description": "Up to three dots on the colour wheel.",
+      "items": {
+        "type": "object",
+        "properties": {
+          "c": {
+            "description": "[r, g, b] for a picked colour, or a hex string for a custom one.",
+            "oneOf": [
+              { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+              { "type": "string" }
+            ]
+          },
+          "isCustom": { "type": "boolean" },
+          "isPrimary": { "type": "boolean" },
+          "lightness": { "type": "number", "minimum": 0, "maximum": 100 },
+          "position": {
+            "type": "object",
+            "properties": { "x": { "$ref": "#/$defs/unit" }, "y": { "$ref": "#/$defs/unit" } }
+          },
+          "algorithm": { "type": "string" },
+          "type": { "enum": ["explicit-lightness", "explicit-black-white", null] }
+        }
+      }
+    },
+    "harmony": {
+      "enum": ["complementary", "singleAnalogous", "splitComplementary", "analogous", "triadic", "floating"]
+    },
+    "scheme": { "enum": ["auto", "light", "dark"], "description": "Light, dark, or follow the gradient." },
+    "opacity": { "$ref": "#/$defs/unit", "description": "How strongly the gradient covers the window." },
+    "texture": { "$ref": "#/$defs/unit", "description": "Texture strength." },
+    "textureType": { "enum": ["none", "grain", "sand", "denim", "tweed"] },
+    "accent": { "$ref": "#/$defs/colour", "description": "The accent for focus rings and selection outlines. Auto uses the system accent." },
+    "sidebarTint": { "$ref": "#/$defs/colour", "description": "A colour laid over the sidebar." },
+    "sidebarOpacity": { "$ref": "#/$defs/unit", "description": "How strongly the sidebar tint covers it. Default 0.5 when a tint is set." },
+    "textPrimary": { "$ref": "#/$defs/colour", "description": "Titles and the command bar's text. Onyx warns below 4.5:1 contrast." },
+    "textSecondary": { "$ref": "#/$defs/colour", "description": "Icons, paths and section labels." },
+    "selectedRow": { "$ref": "#/$defs/colour" },
+    "hoverRow": { "$ref": "#/$defs/colour" },
+    "cornerRadius": { "type": "number", "minimum": 0, "maximum": 24, "description": "Points. Default 10." },
+    "rowHeight": { "type": "number", "minimum": 24, "maximum": 56, "description": "Sidebar row height in points. Default 38." },
+    "density": { "enum": ["compact", "comfortable", "spacious"], "description": "Scales the row height." },
+    "font": { "type": "string", "maxLength": 64, "description": "A bundled or installed font family for the interface." },
+    "background": {
+      "type": "object",
+      "required": ["image"],
+      "properties": {
+        "image": {
+          "type": "string",
+          "pattern": "^[^/\\\\:]+\\.(png|PNG|jpe?g|JPE?G|heic|HEIC)$",
+          "description": "A PNG, JPEG or HEIC file in this folder, at most 4096 pixels a side. Never a web address."
+        },
+        "fit": { "enum": ["cover", "contain", "stretch", "center"] },
+        "blur": { "type": "number", "minimum": 0, "maximum": 40 },
+        "dim": { "type": "number", "minimum": 0, "maximum": 0.8 }
+      }
+    }
+  }
+}

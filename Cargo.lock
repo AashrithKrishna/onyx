@@ -1147,6 +1147,7 @@ dependencies = [
  "unicode-script",
  "url",
  "uuid",
+ "zip",
 ]
 
 [[package]]

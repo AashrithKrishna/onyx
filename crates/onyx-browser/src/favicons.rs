@@ -219,6 +219,140 @@ pub fn fetch(url: &Url) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The `<link>` tags of an HTML head that name an icon (`rel` containing "icon", which covers
+/// `apple-touch-icon`) or a web app manifest, as (rel, href, sizes). Reads only the first 256 KB.
+pub fn links_in_html(html: &str) -> Vec<IconLink> {
+    let html = &html[..html.len().min(256 * 1024)];
+    let lower = html.to_ascii_lowercase();
+    let mut out = Vec::new();
+    let mut at = 0;
+    while let Some(i) = lower[at..].find("<link") {
+        let start = at + i + 5;
+        let Some(len) = lower[start..].find('>') else {
+            break;
+        };
+        at = start + len;
+        let tag = &html[start..at];
+        let attr = |name: &str| attribute(tag, name);
+        let (Some(rel), Some(href)) = (attr("rel"), attr("href")) else {
+            continue;
+        };
+        let rel_l = rel.to_ascii_lowercase();
+        if rel_l.contains("icon") || rel_l.contains("manifest") {
+            out.push(IconLink {
+                href,
+                rel: rel_l,
+                sizes: attr("sizes"),
+                kind: attr("type"),
+            });
+        }
+    }
+    out
+}
+
+/// The value of attribute `name` in the text of one tag (quoted or bare).
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(name) {
+        let s = from + i;
+        from = s + name.len();
+        let before_ok = s == 0 || lower.as_bytes()[s - 1].is_ascii_whitespace();
+        let rest = tag[from..].trim_start();
+        let Some(rest) = rest.strip_prefix('=').filter(|_| before_ok) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        return Some(match rest.chars().next()? {
+            q @ ('"' | '\'') => rest[1..].split(q).next()?.to_string(),
+            _ => rest
+                .split(|c: char| c.is_whitespace() || c == '>')
+                .next()?
+                .to_string(),
+        });
+    }
+    None
+}
+
+/// The icons a web app manifest lists, as links.
+pub fn links_in_manifest(json: &str) -> Vec<IconLink> {
+    #[derive(Deserialize)]
+    struct Manifest {
+        #[serde(default)]
+        icons: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        src: String,
+        #[serde(default)]
+        sizes: Option<String>,
+        #[serde(default, rename = "type")]
+        kind: Option<String>,
+    }
+    serde_json::from_str::<Manifest>(json)
+        .map(|m| {
+            m.icons
+                .into_iter()
+                .map(|e| IconLink {
+                    href: e.src,
+                    rel: "icon".into(),
+                    sizes: e.sizes,
+                    kind: e.kind,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Gets a site's icon with no third-party lookup, trying in order: the icon the page links
+/// to (when `links` has one), `/favicon.ico`, `/apple-touch-icon.png`, then the icons the
+/// site's home page and web app manifest declare. `decode` turns bytes into the stored image
+/// (None for something that is not a usable picture).
+pub fn fetch_icon(
+    page: &Url,
+    links: &[IconLink],
+    decode: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    let try_url = |u: &Url| fetch(u).ok().and_then(|b| decode(&b));
+    let mut tried: Vec<Url> = Vec::new();
+    let mut attempt = |u: Url| -> Option<Vec<u8>> {
+        if tried.contains(&u) || tried.len() >= 8 {
+            return None;
+        }
+        tried.push(u.clone());
+        try_url(&u)
+    };
+    if !links.is_empty()
+        && let Some(found) = pick(links, page).and_then(&mut attempt)
+    {
+        return Some(found);
+    }
+    for path in ["/favicon.ico", "/apple-touch-icon.png"] {
+        if let Some(found) = page.join(path).ok().and_then(&mut attempt) {
+            return Some(found);
+        }
+    }
+    // The home page: its icon links, then its manifest's.
+    let home = page.join("/").ok()?;
+    let html = String::from_utf8_lossy(&fetch(&home).ok()?).into_owned();
+    let mut declared = links_in_html(&html);
+    if let Some(found) = pick(&declared, &home).and_then(&mut attempt) {
+        return Some(found);
+    }
+    let manifest = declared.iter().position(|l| l.rel.contains("manifest"))?;
+    let manifest_url = home.join(&declared.swap_remove(manifest).href).ok()?;
+    let json = String::from_utf8_lossy(&fetch(&manifest_url).ok()?).into_owned();
+    let icons = links_in_manifest(&json);
+    let icons: Vec<IconLink> = icons
+        .into_iter()
+        .filter_map(|mut l| {
+            l.href = manifest_url.join(&l.href).ok()?.to_string();
+            Some(l)
+        })
+        .collect();
+    pick(&icons, &manifest_url).and_then(attempt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,5 +471,25 @@ mod tests {
         ] {
             assert!(!is_local_host(&url(u)), "{u}");
         }
+    }
+
+    #[test]
+    fn html_links_cover_icons_touch_icons_and_manifest() {
+        let html = r#"<head><LINK rel="stylesheet" href="a.css"><link rel='apple-touch-icon' sizes=180x180 href=/t.png>
+            <link href="/m.json" rel="manifest"><link rel="shortcut icon" href="/f.ico"></head>"#;
+        let l = links_in_html(html);
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].href, "/t.png");
+        assert_eq!(l[0].sizes.as_deref(), Some("180x180"));
+        assert_eq!(l[1].rel, "manifest");
+        assert_eq!(l[2].href, "/f.ico");
+    }
+
+    #[test]
+    fn manifest_icons_are_links() {
+        let l = links_in_manifest(r#"{"icons":[{"src":"i/192.png","sizes":"192x192"}]}"#);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].href, "i/192.png");
+        assert!(links_in_manifest("nope").is_empty());
     }
 }

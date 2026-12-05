@@ -100,6 +100,22 @@ pub fn close() {
     }
 }
 
+/// A site icon arrived: redraws the open Library once, however many icons come at once.
+pub fn icons_arrived() {
+    thread_local! {
+        static QUEUED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if QUEUED.with(|q| q.replace(true)) {
+        return;
+    }
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        QUEUED.with(|q| q.set(false));
+        if let Some(p) = panel().filter(|p| p.open.get()) {
+            p.reload();
+        }
+    });
+}
+
 /// Redraws the Downloads section (the downloads list changed).
 pub fn reload_downloads() {
     // Closed, it is rebuilt when it opens.

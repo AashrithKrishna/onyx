@@ -11,7 +11,10 @@ pub mod file;
 pub mod gradient;
 pub mod harmony;
 pub mod nook;
+pub mod overrides;
+pub mod package;
 pub mod presets;
+pub mod schedule;
 pub mod texture;
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +23,7 @@ use serde_json::Value;
 pub use color::Rgb;
 use gradient::{DEFAULT_OPACITY, GRAIN_DEFAULT, MAX_DOTS};
 use harmony::{PAD, initial_lightness, initial_position};
+pub use overrides::Overrides;
 
 /// A position on the picker's square, 0–1, origin top left.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -151,6 +155,8 @@ pub struct SpaceTheme {
     pub texture: f64,
     pub texture_kind: Texture,
     pub scheme: Scheme,
+    /// Optional overrides; all `None` is "Auto".
+    pub overrides: Overrides,
 }
 
 impl Default for SpaceTheme {
@@ -162,6 +168,7 @@ impl Default for SpaceTheme {
             texture: GRAIN_DEFAULT,
             texture_kind: Texture::Grain,
             scheme: Scheme::Auto,
+            overrides: Overrides::default(),
         }
     }
 }
@@ -204,6 +211,8 @@ struct Wire {
     harmony: Option<Harmony>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scheme: Option<Scheme>,
+    #[serde(flatten)]
+    overrides: overrides::OverridesWire,
 }
 
 fn gradient_tag() -> String {
@@ -300,6 +309,7 @@ impl From<Wire> for SpaceTheme {
             texture: finite(w.texture, GRAIN_DEFAULT).clamp(0.0, 1.0),
             texture_kind: w.texture_type,
             scheme: w.scheme.unwrap_or(Scheme::Auto),
+            overrides: w.overrides.into(),
         }
     }
 }
@@ -330,6 +340,7 @@ impl From<&SpaceTheme> for Wire {
             texture_type: t.texture_kind,
             harmony: Some(t.harmony),
             scheme: Some(t.scheme),
+            overrides: (&t.overrides).into(),
         }
     }
 }
@@ -380,6 +391,7 @@ mod tests {
             texture: 0.3,
             texture_kind: Texture::Denim,
             scheme: Scheme::Dark,
+            overrides: Overrides::default(),
         };
         let json = serde_json::to_value(&t).unwrap();
         assert_eq!(json["type"], "gradient");

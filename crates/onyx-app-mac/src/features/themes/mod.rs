@@ -7,8 +7,13 @@
 //! theme editor from the View menu and each space's context menu. A `.theme` file dropped on the
 //! sidebar applies to the current space.
 
+pub(crate) mod advanced;
+pub(crate) mod background;
+pub(crate) mod dev;
 pub(crate) mod editor;
 pub(crate) mod model;
+pub(crate) mod preview;
+pub(crate) mod schedule;
 pub(crate) mod store;
 mod views;
 
@@ -29,13 +34,16 @@ use objc2_app_kit::{
 use objc2_foundation::{NSArray, NSSize, NSString};
 use onyx_browser::Event;
 use onyx_core::theme::contrast::{WCAG_AA, WCAG_AAA};
+use onyx_core::theme::SpaceTheme;
 use onyx_core::theme::gradient::{Env, Resolved};
 use onyx_settings::{Key, Registry as Settings};
 use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::features::window::look::rounded_box;
-use crate::features::window::theme_look::{scrim, set_increase_contrast};
+use crate::features::window::look::{round_corners, rounded_box};
+use crate::features::window::theme_look::{
+    Look, look, scrim, set_increase_contrast, set_look, text_warnings,
+};
 use crate::features::window::browser;
 use crate::features::{Feature, MenuItem};
 
@@ -44,6 +52,7 @@ pub struct Themes;
 pub static FEATURE: Themes = Themes;
 
 const EDIT: &str = "themes.edit";
+const ADVANCED: &str = "themes.advanced";
 /// The sidebar's widest (its split item's maximum): the scrim check covers it at any width.
 const SIDEBAR_MAX: f64 = 420.0;
 
@@ -60,6 +69,8 @@ fn keys() -> &'static Keys {
 }
 
 struct State {
+    /// The theme's sidebar tint, under the scrim.
+    tint: Retained<NSBox>,
     /// Under the sidebar's text when the gradient needs it.
     scrim: Retained<NSBox>,
     target: Retained<Target>,
@@ -102,14 +113,20 @@ impl Feature for Themes {
         let target: Retained<Target> = unsafe { msg_send![Target::alloc(mtm), init] };
         let scrim = rounded_box(mtm, &NSColor::clearColor(), 0.0, NSSize::ZERO);
         scrim.setHidden(true);
+        let tint = rounded_box(mtm, &NSColor::clearColor(), 0.0, NSSize::ZERO);
+        tint.setHidden(true);
         if let Some(b) = browser() {
             let sidebar = b.sidebar.view();
-            scrim.setFrame(sidebar.bounds());
-            scrim.setAutoresizingMask(
-                NSAutoresizingMaskOptions::ViewWidthSizable
-                    | NSAutoresizingMaskOptions::ViewHeightSizable,
-            );
-            sidebar.addSubview_positioned_relativeTo(&scrim, NSWindowOrderingMode::Below, None);
+            for v in [&tint, &scrim] {
+                v.setFrame(sidebar.bounds());
+                v.setAutoresizingMask(
+                    NSAutoresizingMaskOptions::ViewWidthSizable
+                        | NSAutoresizingMaskOptions::ViewHeightSizable,
+                );
+            }
+            // Below everything: the tint first, then the scrim over it.
+            sidebar.addSubview_positioned_relativeTo(&tint, NSWindowOrderingMode::Below, None);
+            sidebar.addSubview_positioned_relativeTo(&scrim, NSWindowOrderingMode::Above, Some(&tint));
             b.backdrop.set_on_resolved(Box::new(on_resolved));
         }
         // A `.theme` file dropped on the sidebar (the page's web view takes its own drops).
@@ -130,19 +147,37 @@ impl Feature for Themes {
                     None,
                 );
         }
-        STATE.with(|s| *s.borrow_mut() = Some(State { scrim, target }));
+        STATE.with(|s| *s.borrow_mut() = Some(State { tint, scrim, target }));
         apply_current(cx);
         debug_hooks(cx);
+        if crate::features::settings_ui::is_main(cx) {
+            schedule::start();
+            schedule::evaluate(cx);
+            prune_images(cx, std::time::Duration::ZERO);
+            crate::features::settings_ui::contribute(
+                onyx_settings::Tab::Appearance,
+                Box::new(settings_body),
+            );
+        }
     }
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
-        vec![MenuItem {
-            menu: "View",
-            title: "Edit space theme…".into(),
-            key: String::new(),
-            modifiers: NSEventModifierFlags::empty(),
-            action: EDIT,
-        }]
+        vec![
+            MenuItem {
+                menu: "View",
+                title: "Edit space theme…".into(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: EDIT,
+            },
+            MenuItem {
+                menu: "View",
+                title: "Theme editor…".into(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: ADVANCED,
+            },
+        ]
     }
 
     fn space_menu(&self, cx: &AppContext, space: Uuid, menu: &NSMenu) {
@@ -169,11 +204,12 @@ impl Feature for Themes {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
-        if action != EDIT {
-            return false;
-        }
         let space = cx.controller.borrow().current_space();
-        editor::show(cx, space, None);
+        match action {
+            EDIT => editor::show(cx, space, None),
+            ADVANCED => open_full_editor(cx),
+            _ => return false,
+        }
         true
     }
 
@@ -185,12 +221,53 @@ impl Feature for Themes {
                 {
                     e.close();
                 }
+                if let Some(a) = advanced::current()
+                    && a.space != *space
+                {
+                    a.window.close();
+                }
                 apply_current(cx);
             }
             Event::TreeChanged => apply_current(cx),
             _ => {}
         }
     }
+}
+
+/// Opens the full theme editor on the current space.
+pub(crate) fn open_full_editor(cx: &AppContext) {
+    let space = cx.controller.borrow().current_space();
+    if let Some(e) = editor::current() {
+        e.close();
+    }
+    advanced::show(cx, space);
+}
+
+/// Settings, Appearance: a way into the full theme editor, as a card like the others.
+fn settings_body(cx: &AppContext) -> Retained<NSView> {
+    use objc2_app_kit::NSButton;
+    let mtm = cx.mtm;
+    let target = STATE.with(|s| s.borrow().as_ref().map(|s| s.target.clone()));
+    // SAFETY: `Target` implements `openThemeEditor:` and lives for the app's life.
+    let button = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("Open the theme editor…"),
+            target.as_deref().map(|t| t as &AnyObject),
+            Some(sel!(openThemeEditor:)),
+            mtm,
+        )
+    };
+    objc2_app_kit::NSAccessibility::setAccessibilityLabel(
+        &*button,
+        Some(&NSString::from_str("Open the theme editor")),
+    );
+    let row = crate::features::settings_ui::window::simple_row(
+        mtm,
+        "Theme editor",
+        "Colours, text, rows, a background image, schedules and a theme file for each space.",
+        &[&button],
+    );
+    crate::features::settings_ui::window::titled_card(mtm, "Themes", &[row])
 }
 
 /// For checking the paint and the editor without sending input: `ONYX_DEBUG_THEME=<file>`
@@ -213,6 +290,48 @@ fn debug_hooks(cx: &AppContext) {
     }
 }
 
+/// Every stored background image some theme still names: the spaces' themes, schedules, your
+/// presets, and what an open editor holds (its current theme and the one it opened with).
+fn referenced_images(cx: &AppContext) -> std::collections::HashSet<String> {
+    let mut themes: Vec<SpaceTheme> = cx
+        .controller
+        .borrow()
+        .tree()
+        .spaces
+        .iter()
+        .filter_map(|s| s.theme.clone())
+        .collect();
+    for s in schedule::load(&cx.data_dir).into_values() {
+        themes.extend(s.first);
+        themes.extend(s.second);
+    }
+    themes.extend(store::Saved::load(&cx.data_dir).presets.into_iter().map(|p| p.theme));
+    if let Some(a) = advanced::current() {
+        themes.push(a.theme.borrow().clone());
+        themes.extend(a.original_theme());
+    }
+    if let Some(e) = editor::current() {
+        themes.push(e.theme.borrow().clone());
+        themes.extend(e.original_theme());
+    }
+    themes
+        .into_iter()
+        .filter_map(|t| t.overrides.background.map(|b| b.image))
+        .collect()
+}
+
+/// Deletes stored images no theme names any more (older than `min_age`).
+pub(crate) fn prune_images(cx: &AppContext, min_age: std::time::Duration) -> usize {
+    background::prune(&cx.data_dir, &referenced_images(cx), min_age)
+}
+
+/// The space an editor (the popover or the full window) is editing, if one is open.
+pub(crate) fn editing_space() -> Option<Uuid> {
+    editor::current()
+        .map(|e| e.space)
+        .or_else(|| advanced::current().map(|a| a.space))
+}
+
 pub(crate) fn env(cx: &AppContext) -> Env {
     let s = cx.settings.borrow();
     let k = keys();
@@ -229,8 +348,9 @@ pub(crate) fn env(cx: &AppContext) -> Env {
 fn apply_current(cx: &AppContext) {
     let Some(b) = browser() else { return };
     let space = cx.controller.borrow().current_space();
-    let theme = match editor::current() {
-        Some(e) if e.space == space => e.theme.borrow().clone(),
+    let theme = match (editor::current(), advanced::current()) {
+        (_, Some(a)) if a.space == space => a.theme.borrow().clone(),
+        (Some(e), _) if e.space == space => e.theme.borrow().clone(),
         _ => {
             let c = cx.controller.borrow();
             match c.tree().space(space) {
@@ -239,7 +359,59 @@ fn apply_current(cx: &AppContext) {
             }
         }
     };
+    // The overrides first: the backdrop's resolve reads them for the sidebar's scrim.
+    apply_look(cx, &b, &theme);
     b.backdrop.set_theme(theme, env(cx));
+    if let Some(r) = b.backdrop.resolved() {
+        on_resolved(&r);
+    }
+}
+
+/// Everything a theme's overrides change besides the gradient: tones, row height, radius,
+/// the sidebar tint, the background image and the interface font.
+fn apply_look(cx: &AppContext, b: &crate::features::window::Browser, theme: &SpaceTheme) {
+    let next = Look::from(&theme.overrides);
+    let changed = next != look();
+    set_look(next);
+    round_corners(&b.content, next.radius);
+    let paint = theme
+        .overrides
+        .background
+        .as_ref()
+        .and_then(|bg| background::load(cx.mtm, &cx.data_dir, bg));
+    b.backdrop.set_background(paint);
+    STATE.with(|st| {
+        if let Some(st) = &*st.borrow() {
+            match next.tint {
+                Some(t) => {
+                    st.tint.setFillColor(&NSColor::colorWithSRGBRed_green_blue_alpha(
+                        t[0],
+                        t[1],
+                        t[2],
+                        next.tint_alpha,
+                    ));
+                    st.tint.setHidden(false);
+                }
+                None => st.tint.setHidden(true),
+            }
+        }
+    });
+    crate::context::set_theme_font(theme.overrides.font.clone());
+    crate::features::fonts::apply(cx);
+    if changed {
+        b.sidebar.reload();
+        redraw(&b.sidebar.view());
+    }
+}
+
+/// Warnings about text colours the user picked: (what, worst ratio) under 4.5:1.
+pub(crate) fn contrast_warnings() -> Vec<(&'static str, f64)> {
+    let Some(b) = browser() else { return Vec::new() };
+    let Some(r) = b.backdrop.resolved() else {
+        return Vec::new();
+    };
+    let width = b.window.frame().size.width.max(1.0);
+    text_warnings(&r, (SIDEBAR_MAX / width).min(1.0), &look())
 }
 
 fn set_dark_style(key: &str) {
@@ -279,7 +451,7 @@ fn on_resolved(resolved: &Resolved) {
     set_increase_contrast(high);
     let width = b.window.frame().size.width.max(1.0);
     let target = if high { WCAG_AAA } else { WCAG_AA };
-    let s = scrim(resolved, (SIDEBAR_MAX / width).min(1.0), target);
+    let s = scrim(resolved, (SIDEBAR_MAX / width).min(1.0), target, &look());
     STATE.with(|st| {
         if let Some(st) = &*st.borrow() {
             match s {
@@ -359,6 +531,13 @@ define_class!(
             };
             // Point at the sidebar's space buttons.
             editor::show(&cx, space, None);
+        }
+
+        #[unsafe(method(openThemeEditor:))]
+        fn open_theme_editor(&self, _sender: Option<&AnyObject>) {
+            if let Some(cx) = crate::context::context() {
+                open_full_editor(&cx);
+            }
         }
 
         #[unsafe(method(accessibilityChanged:))]

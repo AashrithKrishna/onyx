@@ -107,13 +107,7 @@ fn pin(inner: &NSView, outer: &NSView) {
     }
 }
 
-/// Fills the favourites grid, the header and the bottom bar from the controller.
-pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &Favicons) {
-    render_top(mtm, c, parts, favicons);
-    render_bottom(mtm, c, parts);
-}
-
-/// The favourites grid and the header of [`render`].
+/// The favourites grid and the header (the sidebar fills the bottom bar with [`render_bottom`]).
 pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &Favicons) {
     let private = c.is_private();
     let tree = c.tree();
@@ -160,7 +154,45 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
             .constraintEqualToAnchor_constant(&parts.favorites.widthAnchor(), -8.0)
             .setActive(true);
     }
-    parts.favorites.setHidden(favorites.is_empty() && more == 0);
+    if favorites.is_empty() && more == 0 && !private {
+        // Nook's empty state: a hint that doubles as the place to drop the first favourite.
+        let star = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+            ns_string!("star"),
+            None,
+        )
+        .expect("SF Symbol exists");
+        let icon = objc2_app_kit::NSImageView::imageViewWithImage(&star, mtm);
+        icon.setContentTintColor(Some(&color(Tone::Ink3)));
+        let hint = NSTextField::labelWithString(ns_string!("Drag a tab here to add a favourite"), mtm);
+        hint.setFont(Some(parts.small_font));
+        hint.setTextColor(Some(&color(Tone::Ink3)));
+        hint.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        hint.setContentCompressionResistancePriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        let row = NSStackView::new(mtm);
+        row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        row.setSpacing(8.0);
+        row.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 0.0, left: 12.0, bottom: 0.0, right: 12.0 });
+        row.addArrangedSubview(&icon);
+        row.addArrangedSubview(&hint);
+        let hollow = rounded_box(mtm, &color(Tone::Glass), 11.0, NSSize::ZERO);
+        hollow.setContentView(Some(&row));
+        hollow.heightAnchor().constraintEqualToConstant(TILE_HEIGHT - 8.0).setActive(true);
+        hollow.setAccessibilityElement(true);
+        hollow.setAccessibilityLabel(Some(ns_string!("Favourites: drag a tab here to add one")));
+        let drop = DropView::new(mtm, "fav-add:", "");
+        drop.registerForDraggedTypes(&NSArray::from_retained_slice(&[NSString::from_str(DRAG_TYPE), url_type()]));
+        pin(&hollow, &drop);
+        parts.favorites.addArrangedSubview(&drop);
+        drop.widthAnchor()
+            .constraintEqualToAnchor_constant(&parts.favorites.widthAnchor(), -8.0)
+            .setActive(true);
+        parts.favorites.setHidden(false);
+    } else {
+        parts.favorites.setHidden(favorites.is_empty() && more == 0);
+    }
 
     // Header: icon tile, space name, profile name.
     clear(parts.header);
@@ -191,7 +223,13 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         parts.header.setSpacing(8.0);
         parts.header.addView_inGravity(&tile, NSStackViewGravity::Leading);
         parts.header.addView_inGravity(&name, NSStackViewGravity::Leading);
-        if let Some(profile) = tree.profile_of_space(space).filter(|_| !private) {
+        // The profile shows only when it adds something: several profiles exist and its name is
+        // not just the space's own.
+        let several = tree.profiles().len() > 1;
+        if let Some(profile) = tree
+            .profile_of_space(space)
+            .filter(|p| !private && several && !p.name.eq_ignore_ascii_case(&record.name))
+        {
             // SAFETY: `Target` implements `run:` and lives for the whole app.
             let p = unsafe {
                 NSButton::buttonWithTitle_target_action(
@@ -268,10 +306,10 @@ fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, f
         (None, "") => item.url().map_or("Untitled".to_string(), |u| u.to_string()),
         (None, t) => t.to_string(),
     };
-    let image = item
-        .url()
-        .and_then(|u| favicons.image(u))
-        .unwrap_or_else(|| symbol("globe", &title));
+    let image = match item.url() {
+        Some(u) => favicons.row_icon(u, 22.0),
+        None => symbol("globe", &title),
+    };
     let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("select:{}", item.id), &title);
     b.setContentTintColor(Some(&color(Tone::Ink)));
     b.setToolTip(Some(&NSString::from_str(&title)));

@@ -6,25 +6,38 @@ use std::ptr::NonNull;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
 use objc2::{
     AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send,
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace,
-    NSDeviceRGBColorSpace, NSImage, NSSplitView, NSTitlePosition, NSView,
-    NSWorkspace,
+    NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSImage,
+    NSSplitView, NSTitlePosition, NSView, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSRect, NSSize};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use onyx_core::theme::gradient::{Env, Resolved, rasterize};
 use onyx_core::theme::texture::texture_tile;
 use onyx_core::theme::{SpaceTheme, Texture};
 
 use super::theme_look::{Tone, image_size_for, tone};
+use crate::features::pager::picture::PictureView;
+use crate::features::themes::background::{Paint, fit_rect};
 
 pub(crate) const GAP: f64 = 8.0;
-pub(crate) const PAGE_RADIUS: f64 = 10.0;
+pub(crate) const PAGE_RADIUS: f64 = onyx_core::theme::overrides::BASE_RADIUS;
+
+/// The corner radius of the page and rows now (the theme's override, else 10).
+pub(crate) fn page_radius() -> f64 {
+    super::theme_look::look().radius
+}
+
+/// The theme's accent when it has one, else the system's.
+pub(crate) fn accent() -> Retained<NSColor> {
+    match super::theme_look::look().accent {
+        Some(c) => NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], 1.0),
+        None => NSColor::controlAccentColor(),
+    }
+}
 
 /// True when `appearance` (or the current drawing appearance) is dark.
 pub(crate) fn is_dark(appearance: &NSAppearance) -> bool {
@@ -99,9 +112,13 @@ pub struct BackdropIvars {
     on_resolved: RefCell<Option<OnResolved>>,
     /// Tiles the texture over the gradient (a layer's pattern background).
     texture_view: Retained<NSView>,
-    /// The `CGImage` of the gradient picture, and the address of the one the layer holds.
-    cg: RefCell<Option<(Retained<NSImage>, Retained<objc2_core_graphics::CGImage>)>>,
-    applied: std::cell::Cell<usize>,
+    /// The theme's background image (fitted by [`Backdrop::place_background`]), its dimming,
+    /// and the gradient, stacked in that order under the texture.
+    background_view: Retained<PictureView>,
+    dim_view: Retained<NSView>,
+    gradient_view: Retained<PictureView>,
+    /// The theme's background image, drawn under the gradient.
+    background: RefCell<Option<Paint>>,
 }
 
 /// A rendered gradient: its theme (as text), its size and the picture.
@@ -128,20 +145,22 @@ define_class!(
             true
         }
 
-        /// The theme as layer contents, not as drawing: the window-sized gradient is handed to
-        /// the render server as an image (a few milliseconds to upload) instead of being
-        /// redrawn by the CPU into a half-float backing store at every space switch (tens of
-        /// milliseconds in the commit after a swipe lifted).
+        /// The theme as layers, not as drawing: the underlay is the layer's background colour,
+        /// the theme's background image, its dimming, the window-sized gradient and the texture
+        /// are subviews whose layers hold images. The render server uploads and scales them,
+        /// instead of the CPU redrawing them into a half-float backing store at every space
+        /// switch (tens of milliseconds in the commit after a swipe lifted).
         #[unsafe(method(updateLayer))]
         fn update_layer(&self) {
-            eprintln!("UL {:.0}", crate::probe_ms());
             let Some(layer) = self.layer() else { return };
-            let resolved = self.ivars().resolved.borrow().clone();
+            let iv = self.ivars();
+            let resolved = iv.resolved.borrow().clone();
             let Some(resolved) = resolved else {
                 layer.setBackgroundColor(None);
-                // SAFETY: `None` clears the contents.
-                unsafe { layer.setContents(None) };
-                self.ivars().texture_view.setHidden(true);
+                iv.gradient_view.set_picture(None);
+                iv.background_view.set_picture(None);
+                iv.dim_view.setHidden(true);
+                iv.texture_view.setHidden(true);
                 return;
             };
             // The window's blur stands in for Zen's underlay when it has the theme's light or
@@ -161,36 +180,29 @@ define_class!(
             } else {
                 layer.setBackgroundColor(None);
             }
-            // The same picture gives the same `CGImage`, so the render server is not handed
-            // (and does not upload) a window-sized image again for a redraw that changed
-            // nothing in it.
-            let image = self.gradient_image(&resolved);
-            // (The cache keeps the picture itself, so its address cannot be reused by another.)
-            let cached = self
-                .ivars()
-                .cg
-                .borrow()
-                .as_ref()
-                .filter(|(i, _)| image.as_ref().is_some_and(|new| std::ptr::eq(&**i, &**new)))
-                .map(|(_, c)| c.clone());
-            let cg = cached.or_else(|| {
-                let image = image?;
-                // SAFETY: a null rect, context and hints are all valid for this call.
-                let cg = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
-                *self.ivars().cg.borrow_mut() = Some((image, cg.clone()));
-                Some(cg)
-            });
-            let at = cg.as_ref().map_or(0, |c| Retained::as_ptr(c) as usize);
-            if self.ivars().applied.replace(at) != at {
-                // SAFETY: a CGImage is a valid layer contents object (toll-free bridged).
-                unsafe {
-                    match &cg {
-                        Some(cg) => layer.setContents(Some(&*(Retained::as_ptr(cg) as *const AnyObject))),
-                        None => layer.setContents(None),
+            // The theme's background image, over the underlay and under the gradient.
+            let paint = iv.background.borrow().clone();
+            match &paint {
+                Some(bg) => {
+                    iv.background_view.set_picture_if_changed(Some(&bg.image));
+                    iv.background_view.setHidden(false);
+                    let dim = NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, bg.dim);
+                    if let Some(l) = iv.dim_view.layer() {
+                        l.setBackgroundColor(Some(&dim.CGColor()));
                     }
+                    iv.dim_view.setHidden(bg.dim <= 0.0);
+                }
+                None => {
+                    iv.background_view.set_picture_if_changed(None);
+                    iv.background_view.setHidden(true);
+                    iv.dim_view.setHidden(true);
                 }
             }
-            let texture = self.ivars().texture_view.clone();
+            self.place_background();
+            // The gradient: the same picture is not handed over again.
+            let image = self.gradient_image(&resolved);
+            iv.gradient_view.set_picture_if_changed(image.as_deref());
+            let texture = iv.texture_view.clone();
             match self.texture_pattern(&resolved) {
                 Some(pattern) => {
                     if let Some(l) = texture.layer() {
@@ -200,6 +212,13 @@ define_class!(
                 }
                 None => texture.setHidden(true),
             }
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            // SAFETY: NSView's own `layout`.
+            let () = unsafe { msg_send![super(self), layout] };
+            self.place_background();
         }
 
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
@@ -220,16 +239,32 @@ impl Backdrop {
             texture: RefCell::default(),
             on_resolved: RefCell::default(),
             texture_view: NSView::new(mtm),
-            cg: RefCell::default(),
-            applied: std::cell::Cell::new(0),
+            background_view: PictureView::new(mtm),
+            dim_view: NSView::new(mtm),
+            gradient_view: PictureView::new(mtm),
+            background: RefCell::default(),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
         if let Some(layer) = this.layer() {
-            // SAFETY: an immutable extern static.
-            layer.setContentsGravity(unsafe { objc2_quartz_core::kCAGravityResize });
+            layer.setMasksToBounds(true);
         }
+        let fill = objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+            | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable;
+        let iv = this.ivars();
+        for v in [
+            &*iv.background_view as &NSView,
+            &iv.dim_view,
+            &iv.gradient_view,
+        ] {
+            v.setWantsLayer(true);
+            v.setFrame(frame);
+            v.setAutoresizingMask(fill);
+            this.addSubview(v);
+        }
+        iv.background_view.setHidden(true);
+        iv.dim_view.setHidden(true);
         let texture = this.ivars().texture_view.clone();
         texture.setWantsLayer(true);
         texture.setFrame(frame);
@@ -263,6 +298,34 @@ impl Backdrop {
             *self.ivars().theme.borrow_mut() = Some((theme, env));
             self.refresh();
         }
+    }
+
+    /// Sets or clears the background image.
+    pub(crate) fn set_background(&self, paint: Option<Paint>) {
+        *self.ivars().background.borrow_mut() = paint;
+        self.setNeedsDisplay(true);
+    }
+
+    /// The image behind the gradient, if the theme has one.
+    /// Fits the background image to the view (the theme's fit mode).
+    fn place_background(&self) {
+        let iv = self.ivars();
+        let paint = iv.background.borrow().clone();
+        let Some(bg) = paint else { return };
+        let bounds = self.bounds();
+        let size = bg.image.size();
+        let (x, y, w, h) = fit_rect(
+            bg.fit,
+            (size.width, size.height),
+            (bounds.size.width, bounds.size.height),
+        );
+        iv.background_view
+            .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
+        iv.dim_view.setFrame(bounds);
+    }
+
+    pub(crate) fn has_background(&self) -> bool {
+        self.ivars().background.borrow().is_some()
     }
 
     /// Rasterises the gradient and texture and draws them into the layer now, so the first

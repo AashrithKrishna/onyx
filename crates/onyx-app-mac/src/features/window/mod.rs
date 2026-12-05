@@ -20,11 +20,11 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAutoresizingMaskOptions, NSBackingStoreType, NSButton, NSColor,
-    NSFocusRingType, NSImage, NSLayoutAttribute,
-    NSLayoutConstraintOrientation, NSSplitViewController, NSSplitViewItem, NSStackView,
-    NSStackViewGravity, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
-    NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
-    NSWindow, NSWindowStyleMask, NSWindowTitleVisibility,
+    NSFocusRingType, NSImage, NSLayoutAttribute, NSLayoutConstraintOrientation,
+    NSSplitViewController, NSSplitViewItem, NSStackView, NSStackViewGravity, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSVisualEffectBlendingMode,
+    NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow, NSWindowStyleMask,
+    NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use onyx_browser::sleeper::Rules;
@@ -706,12 +706,22 @@ impl Browser {
     /// then the page), for the one a swipe's lift made, so a swipe that starts in between
     /// waits for half of it.
     fn handle_controller(&self, event: Event, split: bool) {
-        let _g = crate::SlowGuard::new(match event { Event::SpaceChanged(_)=>"on_controller SpaceChanged", Event::SelectionChanged(_)=>"on_controller SelectionChanged", Event::TreeChanged=>"on_controller TreeChanged", _=>"on_controller other"});
+        let _g = crate::SlowGuard::new(match event {
+            Event::SpaceChanged(_) => "on_controller SpaceChanged",
+            Event::SelectionChanged(_) => "on_controller SelectionChanged",
+            Event::TreeChanged => "on_controller TreeChanged",
+            _ => "on_controller other",
+        });
         for (i, f) in FEATURES.iter().enumerate() {
             let t = std::time::Instant::now();
             f.on_controller_event(&self.cx, &event);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
-            if ms > 0.8 { eprintln!("SLOW {:.0} feature#{i}.on_controller {ms:.1}ms", crate::probe_ms()); }
+            if ms > 0.8 {
+                eprintln!(
+                    "SLOW {:.0} feature#{i}.on_controller {ms:.1}ms",
+                    crate::probe_ms()
+                );
+            }
         }
         match event {
             Event::TreeChanged => {
@@ -728,7 +738,9 @@ impl Browser {
                     if let Some(b) = find(me) {
                         let t = std::time::Instant::now();
                         b.show_selected_gated(false);
-                        crate::features::pager::note_switch_work(t.elapsed().as_secs_f64() * 1000.0);
+                        crate::features::pager::note_switch_work(
+                            t.elapsed().as_secs_f64() * 1000.0,
+                        );
                     }
                 });
             }

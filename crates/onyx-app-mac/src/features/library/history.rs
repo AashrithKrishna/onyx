@@ -279,7 +279,7 @@ impl History {
                 let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
                 let icon = url::Url::parse(&p.url)
                     .ok()
-                    .and_then(|u| crate::features::window::browser()?.favicons().image(&u))
+                    .and_then(|u| Some(crate::features::window::browser()?.favicons().row_icon(&u, 16.0)))
                     .or_else(|| style::symbol("globe"));
                 if let Some(icon) = icon {
                     let image = NSImageView::imageViewWithImage(&icon, mtm);

@@ -181,9 +181,13 @@ fn row_view(cx: &AppContext, i: usize, row: &Value, note_text: &'static str) -> 
     let stack = NSStackView::new(mtm);
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     stack.setAlignment(NSLayoutAttribute::Leading);
-    stack.setSpacing(4.0);
+    // No spacing of its own: the gap sits after the fields and goes with the note, so a row
+    // whose note is hidden has none.
+    stack.setSpacing(0.0);
+    stack.setDetachesHiddenViews(true);
     stack.setEdgeInsets(NSEdgeInsets { top: 10.0, left: PAD, bottom: 10.0, right: PAD });
     stack.addArrangedSubview(&first);
+    stack.setCustomSpacing_afterView(4.0, &first);
     stack.addArrangedSubview(&note);
     Retained::into_super(stack)
 }
@@ -209,13 +213,30 @@ pub(super) fn card(cx: &AppContext) -> Retained<NSView> {
             super::window::refresh_now();
         }
     });
-    let note = if list.is_empty() {
+    // The add button ends the card, left-aligned like the fields above it.
+    let end = NSStackView::new(mtm);
+    end.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+    end.addArrangedSubview(&add);
+    views.push(super::window::wide_row(mtm, &end, 10.0, 10.0));
+    let help = if list.is_empty() {
         "No custom engines yet. Add one, then type its keyword and press Tab in the command bar."
     } else {
         "Type a keyword and press Tab, or the keyword, a space and your search."
     };
-    views.push(super::window::simple_row(mtm, "Add a search engine", note, &[&add]));
-    super::window::titled_card(mtm, "Custom search engines", &views)
+    // The title and help come first, as a section header; the card holds only the rows.
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(NSLayoutAttribute::Leading);
+    stack.setSpacing(6.0);
+    stack.addArrangedSubview(&super::window::section_header(mtm, "Custom search engines"));
+    let note = super::window::secondary(mtm, help, super::window::HELP);
+    stack.addArrangedSubview(&note);
+    note.widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
+    let c = super::window::card(mtm, &views);
+    stack.addArrangedSubview(&c);
+    stack.setCustomSpacing_afterView(8.0, &note);
+    c.widthAnchor().constraintEqualToAnchor(&stack.widthAnchor()).setActive(true);
+    Retained::into_super(stack)
 }
 
 #[cfg(test)]

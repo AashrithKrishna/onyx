@@ -7,7 +7,7 @@ use objc2::runtime::{AnyObject, NSObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityGroupRole, NSAutoresizingMaskOptions, NSButton, NSColor,
-    NSImage, NSResponder, NSView,
+    NSControl, NSImage, NSImageScaling, NSImageView, NSResponder, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 use onyx_core::split::Rect;
@@ -60,6 +60,49 @@ impl Container {
     }
 }
 
+pub(crate) struct CoverIvars {
+    window: u64,
+    tab: Uuid,
+}
+
+define_class!(
+    /// What a pane shows while its tab has no painted page: the tab's snapshot or a themed
+    /// stand-in. A click wakes the tab (it becomes the focused pane, which gets a live page).
+    // SAFETY: NSImageView may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSImageView, NSControl, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxSplitCover"]
+    #[ivars = CoverIvars]
+    pub(crate) struct Cover;
+
+    impl Cover {
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &objc2_app_kit::NSEvent) {
+            super::focus_tab(self.ivars().window, self.ivars().tab);
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _event: Option<&objc2_app_kit::NSEvent>) -> bool {
+            true
+        }
+    }
+);
+
+impl Cover {
+    fn new(mtm: MainThreadMarker, window: u64, tab: Uuid, image: &NSImage) -> Retained<Cover> {
+        let this = Self::alloc(mtm).set_ivars(CoverIvars { window, tab });
+        // SAFETY: NSImageView's designated initialiser.
+        let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
+        this.setImage(Some(image));
+        this.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+        this.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        this.setAccessibilityLabel(Some(ns_string!("Sleeping page, click to wake")));
+        this
+    }
+}
+
 pub(crate) struct PaneIvars {
     window: u64,
     tab: Cell<Uuid>,
@@ -101,7 +144,7 @@ impl Pane {
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         this.setWantsLayer(true);
         if let Some(layer) = this.layer() {
-            layer.setCornerRadius(crate::features::window::look::PAGE_RADIUS);
+            layer.setCornerRadius(crate::features::window::look::page_radius());
             layer.setMasksToBounds(true);
         }
         this.setAccessibilityElement(true);
@@ -140,6 +183,32 @@ impl Pane {
         self.ivars().tab.get()
     }
 
+    /// Covers the pane with `image` (a sleeping tab's stand-in) until `hide_cover`.
+    pub(crate) fn show_cover(&self, mtm: MainThreadMarker, image: &NSImage) {
+        self.hide_cover();
+        let cover = Cover::new(mtm, self.ivars().window, self.ivars().tab.get(), image);
+        cover.setFrame(self.bounds());
+        let button = self.subviews().iter().find_map(|v| v.downcast::<NSButton>().ok());
+        // Above the web view, below the "Remove from split" button.
+        self.addSubview_positioned_relativeTo(
+            &cover,
+            objc2_app_kit::NSWindowOrderingMode::Below,
+            button.as_deref().map(|b| &**b as &NSView),
+        );
+    }
+
+    pub(crate) fn hide_cover(&self) {
+        for v in self.subviews().iter() {
+            if v.clone().downcast::<Cover>().is_ok() {
+                v.removeFromSuperview();
+            }
+        }
+    }
+
+    pub(crate) fn has_cover(&self) -> bool {
+        self.subviews().iter().any(|v| v.downcast::<Cover>().is_ok())
+    }
+
     /// Puts `view` (the tab's web view) in the pane, under the button.
     pub(crate) fn hold(&self, view: &NSView) {
         // SAFETY: a getter on the main thread.
@@ -168,7 +237,7 @@ impl Pane {
         }
         if let Some(layer) = self.layer() {
             layer.setBorderWidth(if focused { 2.0 } else { 0.0 });
-            let accent = NSColor::controlAccentColor().CGColor();
+            let accent = crate::features::window::look::accent().CGColor();
             // SAFETY: -[CALayer setBorderColor:] takes a CGColor, which the layer retains.
             let () = unsafe { msg_send![&*layer, setBorderColor: &*accent] };
         }
