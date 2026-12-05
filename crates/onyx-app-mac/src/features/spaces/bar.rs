@@ -185,7 +185,13 @@ pub fn render(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons: &F
         parts.header.setSpacing(8.0);
         parts.header.addView_inGravity(&tile, NSStackViewGravity::Leading);
         parts.header.addView_inGravity(&name, NSStackViewGravity::Leading);
-        if let Some(profile) = tree.profile_of_space(space).filter(|_| !private) {
+        // The profile shows only when it adds something: several profiles exist and its name is
+        // not just the space's own.
+        let several = tree.profiles().len() > 1;
+        if let Some(profile) = tree
+            .profile_of_space(space)
+            .filter(|p| !private && several && !p.name.eq_ignore_ascii_case(&record.name))
+        {
             // SAFETY: `Target` implements `run:` and lives for the whole app.
             let p = unsafe {
                 NSButton::buttonWithTitle_target_action(
