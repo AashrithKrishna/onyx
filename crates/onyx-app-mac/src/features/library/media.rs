@@ -133,6 +133,11 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
     let clip = scroll.contentView();
     grid.setTranslatesAutoresizingMaskIntoConstraints(false);
     grid.topAnchor().constraintEqualToAnchor(&clip.topAnchor()).setActive(true);
+    // A document view shorter than its clip view sits at the bottom of it; this keeps the rows
+    // at the top.
+    grid.heightAnchor()
+        .constraintGreaterThanOrEqualToAnchor(&clip.heightAnchor())
+        .setActive(true);
     for (a, b) in [
         (grid.leadingAnchor(), clip.leadingAnchor()),
         (grid.trailingAnchor(), clip.trailingAnchor()),
