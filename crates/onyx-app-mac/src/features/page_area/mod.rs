@@ -25,6 +25,19 @@ fn in_content(view: &NSView, content: &NSView) -> bool {
     unsafe { view.superview() }.is_some_and(|s| std::ptr::eq(&*s, content))
 }
 
+/// A web view made ahead of time, at idle, for a profile whose next tab has no page yet.
+///
+/// Making a web view costs about 30 ms on the main thread, almost all of it the first-use
+/// start of its web content process (and a synchronous font query), which is what made the
+/// first swipe into a space hitch. A spare has paid that already; the switch adopts it and a
+/// new one is made later. Memory: at most two empty pages (the previous and next space's
+/// profile), only while that space's selected tab has no page yet, each one idle web content
+/// process with no document; none at all once the neighbours' tabs are awake.
+pub(crate) struct Spare {
+    store: objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>,
+    page: Rc<WebKitPage>,
+}
+
 /// Snapshot width in pixels (spec §3: about 700 px).
 pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
 
@@ -182,14 +195,112 @@ impl Browser {
         *self.hosted.borrow_mut() = Some(view.retain());
     }
 
+    /// Makes (one at a time, in their own run-loop turns) the spares the next swipe could
+    /// use: for the previous and next space whose selected tab has no page, one per profile.
+    pub(crate) fn ensure_spares(&self) {
+        if !matches!(self.kind, crate::features::window::WindowKind::Normal) {
+            return;
+        }
+        let wanted = self.spare_stores();
+        // Drop spares nobody can use any more (the neighbours changed).
+        self.spares
+            .borrow_mut()
+            .retain(|s| wanted.iter().any(|w| std::ptr::eq(&**w, &*s.store)));
+        let Some(store) = wanted.into_iter().find(|w| {
+            !self
+                .spares
+                .borrow()
+                .iter()
+                .any(|s| std::ptr::eq(&*s.store, &**w))
+        }) else {
+            return;
+        };
+        let mtm = self.window.mtm();
+        let page = Rc::new(WebKitPage::with_store_configured(mtm, &store, |config| {
+            for f in FEATURES {
+                f.configure_spare(self, config);
+            }
+        }));
+        if crate::frame_test_mode() {
+            page.mute();
+        }
+        page.warm_up();
+        self.spares.borrow_mut().push(Spare { store, page });
+        // The other neighbour's, a moment later.
+        self.schedule_spares(60);
+    }
+
+    /// Asks for [`Browser::ensure_spares`] in `ms`, in a turn of its own.
+    pub(crate) fn schedule_spares(&self, ms: u64) {
+        let me = self.id;
+        crate::later(ms, move || {
+            let Some(b) = crate::features::window::find(me) else {
+                return;
+            };
+            // Never while the fingers are down or the strip moves: try again soon.
+            if crate::features::pager::is_moving() {
+                return b.schedule_spares(250);
+            }
+            b.ensure_spares();
+        });
+    }
+
+    /// The data stores of the previous and next space's selected tabs that have no page yet.
+    fn spare_stores(&self) -> Vec<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>> {
+        let tabs: Vec<Uuid> = {
+            let c = self.controller.borrow();
+            let order: Vec<Uuid> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
+            let Some(at) = order.iter().position(|&s| s == c.current_space()) else {
+                return Vec::new();
+            };
+            let selected = &c.device().windows[0].selected_item_by_space;
+            [at.checked_sub(1), Some(at + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| order.get(i))
+                .filter_map(|s| selected.get(s).copied())
+                .collect()
+        };
+        let mut stores: Vec<objc2::rc::Retained<objc2_web_kit::WKWebsiteDataStore>> = Vec::new();
+        for tab in tabs {
+            if self.pages.borrow().get(tab).is_some() {
+                continue;
+            }
+            let store = crate::features::spaces::store_for(self, tab);
+            if !stores.iter().any(|s| std::ptr::eq(&**s, &*store)) {
+                stores.push(store);
+            }
+        }
+        stores
+    }
+
+    /// The spare made for `store`, if there is one.
+    fn take_spare(&self, store: &objc2_web_kit::WKWebsiteDataStore) -> Option<Rc<WebKitPage>> {
+        let mut spares = self.spares.borrow_mut();
+        let at = spares.iter().position(|s| std::ptr::eq(&*s.store, store))?;
+        Some(spares.remove(at).page)
+    }
+
     fn make_page(&self, id: Uuid, url: Url) -> Rc<WebKitPage> {
         let mtm = self.window.mtm();
         let store = crate::features::spaces::store_for(self, id);
-        let page = Rc::new(WebKitPage::with_store_configured(mtm, &store, |config| {
-            for f in FEATURES {
-                f.configure_page(self, id, config);
+        let page = match self.take_spare(&store) {
+            Some(page) => {
+                for f in FEATURES {
+                    f.spare_adopted(self, id, &store);
+                }
+                self.schedule_spares(1000);
+                page
             }
-        }));
+            None => Rc::new(WebKitPage::with_store_configured(mtm, &store, |config| {
+                for f in FEATURES {
+                    f.configure_page(self, id, config);
+                }
+            })),
+        };
+        if crate::frame_test_mode() {
+            page.mute();
+        }
         // A weak link back: the page owns the sink, so holding an Rc would leak.
         let me = self.id;
         page.set_event_sink(Box::new(move |event| {

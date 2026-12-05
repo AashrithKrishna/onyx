@@ -272,6 +272,7 @@ impl LocalPage {
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(&WKWebsiteDataStore::nonPersistentDataStore(mtm));
             config.setPreferences(&prefs);
+            crate::view::silence_config(&config);
             config.setURLSchemeHandler_forURLScheme(
                 Some(ProtocolObject::from_ref(&*delegate)),
                 &NSString::from_str(SCHEME),
@@ -287,6 +288,7 @@ impl LocalPage {
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*delegate)));
             #[cfg(debug_assertions)]
             view.setInspectable(true);
+            crate::view::silence_view(&view);
             view
         };
         LocalPage {

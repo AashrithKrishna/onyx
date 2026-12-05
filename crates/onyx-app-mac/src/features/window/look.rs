@@ -114,6 +114,14 @@ pub struct BackdropIvars {
     background: RefCell<Option<Paint>>,
 }
 
+/// A rendered gradient: its theme (as text), its size and the picture.
+type Raster = (String, (u32, u32), Retained<NSImage>);
+
+thread_local! {
+    /// The newest rendered gradients (see `Backdrop::gradient_image`).
+    static RASTERS: RefCell<Vec<Raster>> = const { RefCell::new(Vec::new()) };
+}
+
 define_class!(
     /// The space's theme (Zen's gradient, texture and underlay), drawn behind the sidebar and
     /// around the page.
@@ -232,6 +240,22 @@ impl Backdrop {
         self.ivars().background.borrow().is_some()
     }
 
+    /// Rasterises the gradient and texture and draws them into the layer now, so the first
+    /// frame that shows this backdrop (mid-swipe, at some opacity) only composites.
+    pub(crate) fn warm(&self) {
+        let resolved = self.ivars().resolved.borrow().clone();
+        if let Some(resolved) = resolved {
+            let _ = self.gradient_image(&resolved);
+            let _ = self.texture_pattern(&resolved);
+            self.displayIfNeeded();
+        }
+    }
+
+    /// The theme last given to [`Backdrop::set_theme`].
+    pub(crate) fn theme(&self) -> Option<SpaceTheme> {
+        self.ivars().theme.borrow().as_ref().map(|(t, _)| t.clone())
+    }
+
     /// The paint now on screen.
     pub(crate) fn resolved(&self) -> Option<Resolved> {
         self.ivars().resolved.borrow().clone()
@@ -273,7 +297,27 @@ impl Backdrop {
         {
             return Some(image.clone());
         }
-        let image = rgba_image(size.0, size.1, &rasterize(resolved, size.0, size.1))?;
+        // Swiping paints each space's theme into the stand-in backdrops again and again: one
+        // raster per theme and size serves them all.
+        let key = format!("{resolved:?}");
+        let cached = RASTERS.with(|r| {
+            r.borrow()
+                .iter()
+                .find(|(k, s, _)| *k == key && *s == size)
+                .map(|(_, _, i)| i.clone())
+        });
+        let image = match cached {
+            Some(image) => image,
+            None => {
+                let image = rgba_image(size.0, size.1, &rasterize(resolved, size.0, size.1))?;
+                RASTERS.with(|r| {
+                    let mut r = r.borrow_mut();
+                    r.insert(0, (key, size, image.clone()));
+                    r.truncate(8);
+                });
+                image
+            }
+        };
         *self.ivars().image.borrow_mut() = Some((size, image.clone()));
         Some(image)
     }

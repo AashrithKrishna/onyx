@@ -31,7 +31,35 @@ const HOME: &str = "options.home";
 /// focus: an Accessory app, every window offscreen and transparent. For driving the app from
 /// `ONYX_DEBUG_SCRIPT` on a machine somebody is using.
 pub fn headless() -> bool {
-    cfg!(debug_assertions) && std::env::var_os("ONYX_DEBUG_HEADLESS").is_some()
+    // The frame test (release builds too) is always headless.
+    crate::frame_test_mode()
+        || cfg!(debug_assertions) && std::env::var_os("ONYX_DEBUG_HEADLESS").is_some()
+}
+
+/// Headless runs: makes every way of putting a window on screen a no-op, so no window is ever
+/// shown, not even for a frame before the hide timer runs. Windows still lay out and draw
+/// (`cacheDisplayInRect` works), they just are never ordered in.
+pub fn block_window_ordering() {
+    use objc2::runtime::{AnyObject, Imp, Sel};
+    use objc2::sel;
+    extern "C" fn nothing(_this: *mut AnyObject, _cmd: Sel) {}
+    if !headless() {
+        return;
+    }
+    for s in [
+        sel!(orderFront:),
+        sel!(makeKeyAndOrderFront:),
+        sel!(orderFrontRegardless),
+        sel!(orderWindow:relativeTo:),
+        sel!(makeMainWindow),
+        sel!(setIsVisible:),
+    ] {
+        if let Some(m) = objc2::class!(NSWindow).instance_method(s) {
+            // SAFETY: the replacement ignores its arguments (the caller cleans up under the
+            // arm64 and x86-64 C ABIs) and returns nothing, like every selector replaced.
+            unsafe { m.set_implementation(std::mem::transmute::<extern "C" fn(*mut AnyObject, Sel), Imp>(nothing)) };
+        }
+    }
 }
 
 thread_local! {

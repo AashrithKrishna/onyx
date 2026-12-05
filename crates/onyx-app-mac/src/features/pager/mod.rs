@@ -8,6 +8,7 @@
 
 mod fades;
 mod frame_test;
+mod placeholder;
 mod view;
 
 use std::cell::RefCell;
@@ -44,6 +45,23 @@ fn pager() -> Option<Rc<SpacePager>> {
 #[allow(dead_code, reason = "for other features that must wait for a swipe to end")]
 pub fn is_moving() -> bool {
     pager().is_some_and(|p| p.is_moving())
+}
+
+/// Main-thread time (ms) the window spent building a switch the pager made at lift.
+pub fn note_switch_work(ms: f64) {
+    frame_test::on_switch_work(ms);
+}
+
+/// The window built the sidebar and page of a switch the pager made at lift.
+pub fn commit_built() {
+    if let Some(p) = pager() {
+        p.commit_built();
+    }
+}
+
+/// Whether fingers are on the pager now.
+pub fn is_dragging() -> bool {
+    pager().is_some_and(|p| p.gesture.borrow().is_dragging())
 }
 
 fn setting(cx: &AppContext, pick: fn(&Keys) -> &Key<bool>, default: bool) -> bool {
@@ -149,32 +167,73 @@ impl Feature for Pager {
                 return false;
             }
         }
-        let input = input_of(event);
+        run_gesture(cx, &p, input_of(event))
+    }
+
+    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+        pager_controller_event(cx, event);
+    }
+}
+
+/// One scroll event of a swipe that is the pager's (after `on_event` has checked it is):
+/// feeds the gesture and does what it asks. The frame test calls this directly with the
+/// events it plays, so it needs no window on screen. Returns whether the event is swallowed.
+pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInput) -> bool {
+    let dragging = p.gesture.borrow().is_dragging();
+    {
         if input.phase == Phase::Changed {
             frame_test::on_finger(input.dx);
         }
-        // A new gesture or a wheel notch starts from the spaces as they are now.
+        // A new gesture or a wheel notch starts from the spaces as they are now; so does a
+        // sideways move with no `Began` before it (it starts the swipe).
         let fresh = matches!(input.phase, Phase::Began | Phase::None) && input.momentum == Phase::None;
-        if fresh && !dragging {
+        let sideways = input.phase == Phase::Changed
+            && input.momentum == Phase::None
+            && input.dx.abs() > input.dy.abs()
+            && p.gesture.borrow().can_start();
+        if (fresh || sideways) && !dragging {
             p.refresh_pages(cx);
             p.gesture
                 .borrow_mut()
                 .set_natural(setting(cx, |k| &k.natural, false));
         }
-        let settling_at = (input.phase == Phase::Began && !dragging)
+        let settling_at = (matches!(input.phase, Phase::Began | Phase::Changed) && !dragging)
             .then(|| p.presented())
             .flatten();
         let command = p.gesture.borrow_mut().handle(&input, settling_at);
-        p.apply(cx, command)
+        let ours = p.apply(cx, command);
+        if p.gesture.borrow_mut().take_handoff() {
+            p.end_passed_scroll();
+        }
+        let followup = p.gesture.borrow_mut().take_followup();
+        if let Some(next) = followup {
+            p.apply(cx, next);
+        }
+        ours
     }
+}
 
-    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+fn pager_controller_event(cx: &AppContext, event: &Event) {
+    {
         let Some(p) = pager() else {
             return;
         };
         match event {
             Event::SpaceChanged(id) => p.space_changed(cx, *id),
             Event::SaveFailed(_) | Event::Notice(_) => {}
+            // A new space, a new title: the neighbours' stand-ins follow, a moment later.
+            Event::TreeChanged if !p.is_moving() => {
+                p.schedule_idle();
+                crate::later(120, || {
+                    if let Some(p) = pager().filter(|p| !p.is_moving()) {
+                        if let Some(cx) = crate::context::context() {
+                            p.refresh_pages(&cx);
+                        }
+                        p.set_center_from_gesture();
+                        p.ensure_stand_ins();
+                    }
+                });
+            }
             _ if !p.is_moving() => p.schedule_idle(),
             _ => {}
         }

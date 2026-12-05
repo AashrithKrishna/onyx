@@ -39,6 +39,9 @@ struct Fades {
     painted: [Cell<Option<Uuid>>; 2],
     /// Decoded page pictures of the neighbours' selected tabs, by space.
     pictures: RefCell<HashMap<Uuid, Retained<NSImage>>>,
+    /// Stand-ins (the tab's name and icon over the space's theme) for neighbours that have no
+    /// saved picture, so a swipe never shows a blank page area.
+    placeholders: RefCell<HashMap<Uuid, (String, Retained<NSImage>)>>,
     /// The middle slot's index and the neighbour the shade shows now.
     center: Cell<usize>,
     showing: Cell<Option<usize>>,
@@ -85,6 +88,7 @@ pub(super) fn install(cx: &AppContext) {
         themes: [0, 1].map(backdrop),
         painted: Default::default(),
         pictures: RefCell::default(),
+        placeholders: RefCell::default(),
         center: Cell::new(0),
         showing: Cell::new(None),
         landing: Cell::new(None),
@@ -118,20 +122,41 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
+    paint_neighbours(cx);
     let center = p.center();
-    f.center.set(center);
-    for (slot, index) in [center.checked_sub(1), Some(center + 1)].into_iter().enumerate() {
+    for index in [center.checked_sub(1), Some(center + 1)] {
         let Some(space) = index.and_then(|i| p.space_at(i)) else {
             continue;
         };
-        paint(cx, &f, slot, space);
         if !f.pictures.borrow().contains_key(&space)
             && let Some(image) = decode(cx, space)
         {
             f.pictures.borrow_mut().insert(space, image);
         }
+        if f.pictures.borrow().contains_key(&space) {
+            f.placeholders.borrow_mut().remove(&space);
+        }
     }
     f.pictures.borrow_mut().retain(|id, _| keep.contains(id));
+    let near: Vec<Uuid> = (center.saturating_sub(2)..=center + 2).filter_map(|i| p.space_at(i)).collect();
+    f.placeholders.borrow_mut().retain(|id, _| near.contains(id));
+}
+
+/// Paints (and rasterises) the previous and next spaces' themes into their backdrops, unless
+/// they already are. Cheap when nothing changed, so it runs the moment a swipe lands and again
+/// when the next one begins: the theme then cross-fades in step with the fingers from the
+/// first frame, never waiting for the sidebar to be still.
+pub(super) fn paint_neighbours(cx: &AppContext) {
+    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+        return;
+    };
+    let center = p.center();
+    f.center.set(center);
+    for (slot, index) in [center.checked_sub(1), Some(center + 1)].into_iter().enumerate() {
+        if let Some(space) = index.and_then(|i| p.space_at(i)) {
+            paint(cx, &f, slot, space);
+        }
+    }
 }
 
 fn paint(cx: &AppContext, f: &Fades, slot: usize, space: Uuid) {
@@ -139,8 +164,55 @@ fn paint(cx: &AppContext, f: &Fades, slot: usize, space: Uuid) {
         && let Some(theme) = space_theme(cx, space)
     {
         f.themes[slot].set_theme(theme, crate::features::themes::env(cx));
+        f.themes[slot].warm();
         f.painted[slot].set(Some(space));
     }
+}
+
+/// Makes the page stand-ins the neighbours need (the tab's name and icon over the space's
+/// theme) when they have no saved picture, one at a time in turns of their own; kept while
+/// the tab, its title and the theme stay as they are.
+pub(super) fn ensure_placeholders() {
+    let Some(p) = super::pager() else {
+        return;
+    };
+    let center = p.center();
+    // Two spaces either way, so a quick second swipe finds its neighbours ready.
+    let spaces = [center.checked_sub(1), Some(center + 1), center.checked_sub(2), Some(center + 2)];
+    for (n, index) in spaces.into_iter().enumerate() {
+        if let Some(space) = index.and_then(|i| p.space_at(i)) {
+            build_placeholder(space, 20 + 30 * n as u64, 40);
+        }
+    }
+}
+
+/// Makes `space`'s page stand-in in `ms`; while the strip moves it waits (up to `tries`
+/// times) rather than cost the swipe a frame.
+fn build_placeholder(space: Uuid, ms: u64, tries: u32) {
+    crate::later(ms, move || {
+        let (Some(f), Some(cx)) = (fades(), crate::context::context()) else {
+            return;
+        };
+        if super::is_moving() {
+            if tries > 0 {
+                build_placeholder(space, 120, tries - 1);
+            }
+            return;
+        }
+        if f.pictures.borrow().contains_key(&space) {
+            return;
+        }
+        let size = cx.content.bounds().size;
+        let Some(key) = super::placeholder::page_key(&cx, space, size) else {
+            return;
+        };
+        if f.placeholders.borrow().get(&space).is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        if let Some(image) = super::placeholder::page(&cx, space, size) {
+            f.placeholders.borrow_mut().insert(space, (key, image));
+        }
+    });
 }
 
 /// The last picture of `space`'s selected tab, decoded now.
@@ -165,9 +237,10 @@ fn decode(cx: &AppContext, space: Uuid) -> Option<Retained<NSImage>> {
     Some(image)
 }
 
-pub(super) fn on_begin(center: usize) {
+pub(super) fn on_begin(cx: &AppContext, center: usize) {
     let Some(f) = fades() else { return };
     f.center.set(center);
+    paint_neighbours(cx);
     f.showing.set(None);
     f.landing.set(None);
     for t in &f.themes {
@@ -194,8 +267,14 @@ pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
     }
     if f.showing.replace(neighbour) != neighbour {
         let space = neighbour.and_then(|n| p.space_at(n));
-        let image = space.and_then(|s| f.pictures.borrow().get(&s).cloned());
-        // No picture: the blank page colour, never a decode mid-gesture.
+        let image = space.and_then(|s| {
+            let picture = f.pictures.borrow().get(&s).cloned();
+            picture.or_else(|| f.placeholders.borrow().get(&s).map(|(_, i)| i.clone()))
+        });
+        if image.is_none() && space.is_some() {
+            super::frame_test::on_blank();
+        }
+        // Never a decode mid-gesture.
         f.picture.setImage(image.as_deref());
     }
     f.shade
@@ -251,6 +330,25 @@ pub(super) fn after_settle(cx: &AppContext) {
     if let Some(space) = f.landing.take() {
         announce(cx, space);
     }
+    // The slots now mean other spaces: paint them before the next swipe, not after idle.
+    paint_neighbours(cx);
+}
+
+/// Whether the settle that is landing is heading for another space.
+pub(super) fn is_landing_elsewhere() -> bool {
+    fades().is_some_and(|f| f.landing.get().is_some())
+}
+
+/// The highest opacity a stand-in theme has on screen now (the landing one's, at the end of a
+/// settle).
+pub(super) fn standin_alpha() -> f64 {
+    let Some(f) = fades() else { return 0.0 };
+    f.themes
+        .iter()
+        .filter_map(|t| t.layer())
+        // SAFETY: reading the presentation layer of a layer this view owns, on the main thread.
+        .map(|l| f64::from(unsafe { l.presentationLayer() }.unwrap_or(l).opacity()))
+        .fold(0.0, f64::max)
 }
 
 /// VoiceOver: "Space 2 of 3, School".
