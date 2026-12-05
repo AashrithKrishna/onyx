@@ -243,6 +243,11 @@ impl Feature for Options {
     }
 
     fn on_launched(&self, cx: &AppContext, opened_urls: bool) {
+        // A download killed last time may have left the file it was replacing waiting.
+        crate::features::security::host::recover_orphans(
+            &downloads_dir(cx),
+            &std::collections::HashSet::new(),
+        );
         // After the first frame, so the window comes up showing the selected tab first.
         after(Duration::from_millis(800), || {
             if let Some(cx) = crate::context::context() {

@@ -1263,6 +1263,10 @@ pub fn changed(cx: &AppContext, key: &str) {
     OWN_CHANGE.set(true);
     super::broadcast(cx, &format!("settings.changed:{key}"));
     OWN_CHANGE.set(false);
+    // The Search engine popup follows its setting however it changed.
+    if key == "bar.search_engine" {
+        refresh_engine_popup();
+    }
 }
 
 /// Saves the settings file half a second after the first of a burst of changes.
