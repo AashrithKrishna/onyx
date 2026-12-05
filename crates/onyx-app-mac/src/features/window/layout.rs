@@ -17,6 +17,16 @@ pub(crate) const TOOLBAR_HEIGHT: f64 = 46.0;
 const LIGHTS_WIDTH: f64 = 78.0;
 const LIGHTS_HEIGHT: f64 = 30.0;
 
+/// A notification-centre observer that is removed when dropped.
+pub(crate) struct DragObserver(Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>);
+
+impl Drop for DragObserver {
+    fn drop(&mut self) {
+        // SAFETY: removing an observer this centre handed out.
+        unsafe { objc2_foundation::NSNotificationCenter::defaultCenter().removeObserver(self.0.as_ref()) };
+    }
+}
+
 /// The saved layout settings (defaults for keys never set).
 pub(crate) fn read(settings: &Registry) -> LayoutSettings {
     let text = |k: &str| {
@@ -58,7 +68,11 @@ impl Browser {
         // mode owns the hidden state while it is on.
         let compact = crate::features::split_view::compact::is_on(&self.cx);
         let hide = mode == LayoutMode::CollapsedSidebar || compact;
-        if self.layout_mode.replace(Some(mode)) != Some(mode) || !hide {
+        // Only a change of mode or of wanting it hidden moves the sidebar: any other layout
+        // setting changing leaves a sidebar the user hid by hand (Cmd-S) alone.
+        let mode_changed = self.layout_mode.replace(Some(mode)) != Some(mode);
+        let hide_changed = self.layout_hidden.replace(hide) != hide;
+        if mode_changed || hide_changed {
             set_chrome(
                 &self.cx,
                 if hide {
@@ -217,8 +231,8 @@ impl Browser {
             },
         );
         let split = self.split.splitView();
-        // SAFETY: the name is an immutable extern static; the block is retained by the centre,
-        // and the observer lives as long as the app (windows are rarely closed for good).
+        // SAFETY: the name is an immutable extern static; the block is retained by the centre
+        // until `DragObserver` removes the observer.
         unsafe {
             let observer = objc2_foundation::NSNotificationCenter::defaultCenter()
                 .addObserverForName_object_queue_usingBlock(
@@ -227,20 +241,24 @@ impl Browser {
                     None,
                     &block,
                 );
-            std::mem::forget(observer);
+            *self.drag_observer.borrow_mut() = Some(DragObserver(observer));
         }
     }
 
     /// The sidebar was dragged (not by us): save its width, once the drag has settled.
     pub(crate) fn sidebar_resized(&self) {
-        if self.applying_width.get() || self.side.isCollapsed() {
+        // The split view's own width changing is the window being resized (its edge is dragged
+        // with the button down too), never the divider.
+        let total = self.split.splitView().frame().size.width;
+        let window_resized = (self.split_width.replace(total) - total).abs() >= 0.5;
+        if window_resized || self.applying_width.get() || self.side.isCollapsed() {
             return;
         }
         let width = self.sidebar_width().round();
         if (width - self.width_wanted.get()).abs() < 1.0 {
             return;
         }
-        // Only a real drag saves: window resizes and our own layout moves leave the button up.
+        // Only a real drag saves: the button is down (our own layout moves leave it up).
         if objc2_app_kit::NSEvent::pressedMouseButtons() & 1 == 0 {
             return;
         }

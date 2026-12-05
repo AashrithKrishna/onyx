@@ -247,6 +247,13 @@ pub struct Browser {
     pub(crate) width_wanted: Cell<f64>,
     pub(crate) applying_width: Cell<bool>,
     pub(crate) width_saved: Cell<u64>,
+    /// Whether the last applied layout wanted the sidebar hidden, so a layout change that
+    /// leaves that alone doesn't re-dock a sidebar the user hid by hand.
+    pub(crate) layout_hidden: Cell<bool>,
+    /// The split view's width at the last resize notice: a change means the window was resized.
+    pub(crate) split_width: Cell<f64>,
+    /// The split view's resize observer, removed when the window's `Browser` goes.
+    pub(crate) drag_observer: RefCell<Option<layout::DragObserver>>,
     pub(crate) sidebar: Sidebar,
     pub(crate) favicons: Rc<Favicons>,
     pub(crate) preview: Preview,
@@ -567,6 +574,9 @@ impl Browser {
             width_wanted: Cell::new(f64::NAN),
             applying_width: Cell::new(false),
             width_saved: Cell::new(0),
+            layout_hidden: Cell::new(false),
+            split_width: Cell::new(0.0),
+            drag_observer: RefCell::new(None),
             sidebar,
             favicons,
             preview,
