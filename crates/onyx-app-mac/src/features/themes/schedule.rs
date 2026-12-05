@@ -21,12 +21,18 @@ const TICK: Duration = Duration::from_secs(20);
 /// Space id to its schedule.
 pub type Schedules = BTreeMap<String, Schedule>;
 
+/// Missing is empty; a file that exists but can't be read or parsed is an error.
+pub fn try_load(data_dir: &Path) -> Result<Schedules, String> {
+    match std::fs::read(data_dir.join(FILE)) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Schedules::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Missing or unreadable is empty.
 pub fn load(data_dir: &Path) -> Schedules {
-    std::fs::read(data_dir.join(FILE))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    try_load(data_dir).unwrap_or_default()
 }
 
 pub fn save(data_dir: &Path, all: &Schedules) -> std::io::Result<()> {

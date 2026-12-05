@@ -296,22 +296,17 @@ fn debug_hooks(cx: &AppContext) {
     }
 }
 
-/// Every stored background image some theme still names: the spaces' themes, schedules, your
-/// presets, and what an open editor holds (its current theme and the one it opened with).
-fn referenced_images(cx: &AppContext) -> std::collections::HashSet<String> {
-    let mut themes: Vec<SpaceTheme> = cx
-        .controller
-        .borrow()
-        .tree()
-        .spaces
-        .iter()
-        .filter_map(|s| s.theme.clone())
-        .collect();
-    for s in schedule::load(&cx.data_dir).into_values() {
-        themes.extend(s.first);
-        themes.extend(s.second);
-    }
-    themes.extend(store::Saved::load(&cx.data_dir).presets.into_iter().map(|p| p.theme));
+/// Every stored background image some theme still names: the spaces' themes (deleted ones
+/// too, until the tree drops them), what Undo and Redo would restore, schedules, your presets,
+/// and what an open editor holds (its current theme and the one it opened with). `None` when
+/// a sidecar exists but can't be read, so nothing is pruned on a guess.
+fn referenced_images(cx: &AppContext) -> Option<std::collections::HashSet<String>> {
+    let mut themes: Vec<SpaceTheme> = {
+        let c = cx.controller.borrow();
+        let mut t: Vec<SpaceTheme> = c.tree().spaces.iter().filter_map(|s| s.theme.clone()).collect();
+        t.extend(c.stack_themes());
+        t
+    };
     if let Some(a) = advanced::current() {
         themes.push(a.theme.borrow().clone());
         themes.extend(a.original_theme());
@@ -320,15 +315,37 @@ fn referenced_images(cx: &AppContext) -> std::collections::HashSet<String> {
         themes.push(e.theme.borrow().clone());
         themes.extend(e.original_theme());
     }
-    themes
-        .into_iter()
-        .filter_map(|t| t.overrides.background.map(|b| b.image))
-        .collect()
+    named_images(&cx.data_dir, themes)
+}
+
+/// The images named by `themes` plus every schedule and preset in `data_dir`; `None` when
+/// either file is there but unreadable.
+fn named_images(
+    data_dir: &std::path::Path,
+    mut themes: Vec<SpaceTheme>,
+) -> Option<std::collections::HashSet<String>> {
+    let schedules = schedule::try_load(data_dir)
+        .inspect_err(|e| eprintln!("onyx: theme images kept, schedules unreadable: {e}"))
+        .ok()?;
+    let saved = store::Saved::try_load(data_dir)
+        .inspect_err(|e| eprintln!("onyx: theme images kept, presets unreadable: {e}"))
+        .ok()?;
+    for s in schedules.into_values() {
+        themes.extend(s.first);
+        themes.extend(s.second);
+    }
+    themes.extend(saved.presets.into_iter().map(|p| p.theme));
+    Some(
+        themes
+            .into_iter()
+            .filter_map(|t| t.overrides.background.map(|b| b.image))
+            .collect(),
+    )
 }
 
 /// Deletes stored images no theme names any more (older than `min_age`).
 pub(crate) fn prune_images(cx: &AppContext, min_age: std::time::Duration) -> usize {
-    background::prune(&cx.data_dir, &referenced_images(cx), min_age)
+    referenced_images(cx).map_or(0, |named| background::prune(&cx.data_dir, &named, min_age))
 }
 
 /// The space an editor (the popover or the full window) is editing, if one is open.
@@ -580,4 +597,53 @@ pub(crate) fn perform_drop(mtm: MainThreadMarker, info: &ProtocolObject<dyn NSDr
         editor::load_into(mtm, space, path);
     }
     found.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use onyx_core::theme::overrides::{Background, Fit};
+
+    fn with_image(name: &str) -> SpaceTheme {
+        let mut t = SpaceTheme::default();
+        t.overrides.background = Some(Background {
+            image: name.to_owned(),
+            fit: Fit::Cover,
+            blur: 0.0,
+            dim: 0.0,
+        });
+        t
+    }
+
+    #[test]
+    fn named_images_include_presets_and_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut saved = store::Saved::default();
+        saved.add(with_image("preset.png"));
+        saved.save(dir.path()).unwrap();
+        let mut all = schedule::Schedules::new();
+        all.insert(
+            Uuid::new_v4().to_string(),
+            onyx_core::theme::schedule::Schedule {
+                first: Some(with_image("day.png")),
+                ..Default::default()
+            },
+        );
+        schedule::save(dir.path(), &all).unwrap();
+        let named = named_images(dir.path(), vec![with_image("tree.png")]).unwrap();
+        for n in ["preset.png", "day.png", "tree.png"] {
+            assert!(named.contains(n), "{n}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_sidecar_means_no_prune() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(named_images(dir.path(), vec![]).is_some());
+        std::fs::write(dir.path().join("theme-presets.json"), "{ truncated").unwrap();
+        assert!(named_images(dir.path(), vec![]).is_none());
+        std::fs::remove_file(dir.path().join("theme-presets.json")).unwrap();
+        std::fs::write(dir.path().join("theme-schedules.json"), "[1,").unwrap();
+        assert!(named_images(dir.path(), vec![]).is_none());
+    }
 }

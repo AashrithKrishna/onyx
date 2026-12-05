@@ -33,10 +33,21 @@ pub struct Saved {
 impl Saved {
     /// Missing or unreadable is empty: a bad file never blocks the editor.
     pub fn load(data_dir: &Path) -> Saved {
-        let mut s: Saved = std::fs::read(data_dir.join(FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        Self::try_load(data_dir).unwrap_or_else(|_| Self::seeded(Saved::default()))
+    }
+
+    /// Missing is the default; a file that exists but can't be read or parsed is an error.
+    pub fn try_load(data_dir: &Path) -> Result<Saved, String> {
+        match std::fs::read(data_dir.join(FILE)) {
+            Ok(b) => serde_json::from_slice(&b)
+                .map(Self::seeded)
+                .map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::seeded(Saved::default())),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn seeded(mut s: Saved) -> Saved {
         if !s.onyx_seeded {
             s.onyx_seeded = true;
             s.presets.insert(

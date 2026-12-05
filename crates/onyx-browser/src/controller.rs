@@ -606,6 +606,17 @@ impl Controller {
         }
     }
 
+    /// Every theme a space has in the undo and redo stacks, so an Undo can still find the
+    /// images they name.
+    pub fn stack_themes(&self) -> Vec<onyx_core::theme::SpaceTheme> {
+        self.undo
+            .iter()
+            .chain(&self.redo)
+            .flat_map(|step| step.change.spaces.values().flatten())
+            .filter_map(|space| space.theme.clone())
+            .collect()
+    }
+
     pub fn undo(&mut self) -> Result<(), TreeError> {
         if let Some(step) = self.undo.pop() {
             let moved = step.stores.clone();
@@ -1323,6 +1334,19 @@ mod tests {
             Some(onyx_core::theme::presets::onyx_theme())
         );
         assert!(c.set_space_theme(Uuid::new_v4(), None).is_err());
+    }
+
+    #[test]
+    fn stack_themes_hold_what_undo_and_redo_restore() {
+        let (_dir, mut c) = controller();
+        let space = c.current_space();
+        let [a, b] = [0, 1].map(|i| onyx_core::theme::presets::PRESETS[i].theme());
+        c.set_space_theme(space, Some(a.clone())).unwrap();
+        c.set_space_theme(space, Some(b.clone())).unwrap();
+        // Undo restores `a`, so the undo stack names it; the redo stack names `b`.
+        assert!(c.stack_themes().contains(&a));
+        c.undo().unwrap();
+        assert!(c.stack_themes().contains(&b));
     }
 
     #[test]
