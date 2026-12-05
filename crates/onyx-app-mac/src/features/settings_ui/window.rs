@@ -187,6 +187,17 @@ define_class!(
         fn window_did_become_key(&self, _n: &NSNotification) {
             became_key();
         }
+
+        // A shortcut recorder left armed would swallow the next key typed anywhere.
+        #[unsafe(method(windowDidResignKey:))]
+        fn window_did_resign_key(&self, _n: &NSNotification) {
+            super::shortcuts::disarm();
+        }
+
+        #[unsafe(method(windowWillClose:))]
+        fn window_will_close(&self, _n: &NSNotification) {
+            super::shortcuts::disarm();
+        }
     }
 
     impl Target {
@@ -282,6 +293,11 @@ thread_local! {
 
 fn ui() -> Option<std::rc::Rc<Ui>> {
     UI.with(|u| u.borrow().clone())
+}
+
+/// Whether `w` is the Settings window.
+pub(super) fn is_settings_window(w: &NSWindow) -> bool {
+    ui().is_some_and(|ui| std::ptr::eq(&*ui.window, w))
 }
 
 pub(crate) fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
@@ -689,6 +705,13 @@ pub fn open(cx: &AppContext) {
     ui.window.makeKeyAndOrderFront(None);
 }
 
+/// Opens the window on `tab` (the self-test reaches the pages that have no row to link to).
+pub fn open_on(tab: Tab) {
+    let Some(cx) = context() else { return };
+    open(&cx);
+    show_tab(tab, None);
+}
+
 /// Opens the window on `key`'s tab and points at its row.
 pub fn open_at(key: &str) {
     let Some(cx) = context() else { return };
@@ -725,6 +748,8 @@ pub(super) fn refresh_now() {
 }
 
 fn clear(ui: &Ui) {
+    // Every page change (tab, search, rebuild) drops the recorder with its button.
+    super::shortcuts::disarm();
     for v in ui.page.arrangedSubviews().iter() {
         ui.page.removeArrangedSubview(&v);
         v.removeFromSuperview();

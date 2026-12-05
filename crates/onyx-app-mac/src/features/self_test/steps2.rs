@@ -1115,6 +1115,52 @@ pub fn settings() -> Vec<Step> {
                 )
             },
         ),
+        step(
+            "settings",
+            "the shortcut recorder disarms on a tab change, a page rebuild and a close",
+            400,
+            || {
+                use crate::features::settings_ui::shortcuts::is_recording;
+                use onyx_settings::Tab;
+                let arm = || -> Option<()> {
+                    crate::features::settings_ui::window::open_on(Tab::Shortcuts);
+                    let root = ui::window_titled("Settings")?.contentView()?;
+                    let button = ui::find(&root, ", shortcut ")?;
+                    // The button's own action, as a click sends it (no event is made).
+                    // SAFETY: sends the control's action to its own target on the main thread.
+                    unsafe { button.sendAction_to(button.action(), button.target().as_deref()) };
+                    is_recording().then_some(())
+                };
+                let mut bad = Vec::new();
+                if arm().is_none() {
+                    let found = ui::window_titled("Settings")
+                        .and_then(|w| w.contentView())
+                        .map(|r| ui::controls(&r).into_iter().map(|c| c.0).filter(|l| l.contains("shortcut")).count());
+                    return fail(format!("a recorder button did not arm the recorder (buttons found: {found:?})"));
+                }
+                crate::features::settings_ui::window::open_on(Tab::Privacy);
+                if is_recording() {
+                    bad.push("tab change");
+                }
+                let _ = arm();
+                crate::features::settings_ui::window::open_on(Tab::Shortcuts);
+                if is_recording() {
+                    bad.push("page rebuild");
+                }
+                let _ = arm();
+                if let Some(w) = ui::window_titled("Settings") {
+                    w.close();
+                }
+                if is_recording() {
+                    bad.push("close");
+                }
+                expect(
+                    bad.is_empty(),
+                    "disarmed by a tab change, a rebuild and a close",
+                    format!("still armed after: {bad:?}"),
+                )
+            },
+        ),
         step("settings", "close settings", 100, || {
             if let Some(w) = ui::window_titled("Settings") {
                 w.close();
