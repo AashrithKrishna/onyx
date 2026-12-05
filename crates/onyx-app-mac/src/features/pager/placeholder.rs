@@ -325,6 +325,64 @@ pub(super) fn sidebar_key(cx: &AppContext, space: Uuid, size: NSSize) -> Option<
     Some(key)
 }
 
+/// Writes a page and a sidebar stand-in for a dark and a light theme as PNGs in `dir` (the
+/// self-test looks at them): `standin-page-dark.png`, `standin-sidebar-light.png`, and so on.
+/// The stand-ins are drawn over the theme's own colour so the pictures read as they would.
+pub(crate) fn write_samples(dir: &std::path::Path) {
+    use onyx_core::theme::SpaceTheme;
+    use onyx_core::theme::gradient::Env;
+    let save = |image: &NSImage, under: (f64, f64, f64), size: NSSize, path: std::path::PathBuf| {
+        let flat = draw_into(size, || {
+            NSColor::colorWithSRGBRed_green_blue_alpha(under.0 / 255.0, under.1 / 255.0, under.2 / 255.0, 1.0).set();
+            NSRectFillUsingOperation(NSRect::new(NSPoint::ZERO, size), NSCompositingOperation::SourceOver);
+            image.drawInRect_fromRect_operation_fraction(
+                NSRect::new(NSPoint::ZERO, size),
+                NSRect::ZERO,
+                NSCompositingOperation::SourceOver,
+                1.0,
+            );
+        });
+        let rep = flat
+            .and_then(|f| f.TIFFRepresentation())
+            .and_then(|t| NSBitmapImageRep::imageRepWithData(&t));
+        // SAFETY: a plain conversion of a bitmap to PNG bytes.
+        let png = rep.and_then(|r| unsafe {
+            r.representationUsingType_properties(
+                objc2_app_kit::NSBitmapImageFileType::PNG,
+                &NSDictionary::new(),
+            )
+        });
+        if let Some(png) = png {
+            let _ = std::fs::write(path, png.to_vec());
+        }
+    };
+    let globe = || NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str("globe"), None);
+    for (name, dark) in [("dark", true), ("light", false)] {
+        let env = Env { system_dark: dark, ..Env::default() };
+        let resolved = SpaceTheme::default().resolve(&env);
+        let under = (resolved.underlay.0, resolved.underlay.1, resolved.underlay.2);
+        let page = NSSize::new(640.0, 400.0);
+        let spec = PageSpec { size: page, resolved: resolved.clone(), icon: Hand(globe()), title: "Example page".into() };
+        if let Some(image) = render_page(spec) {
+            save(&image, under, page, dir.join(format!("standin-page-{name}.png")));
+        }
+        let side = NSSize::new(268.0, 420.0);
+        let spec = SidebarSpec {
+            size: side,
+            resolved,
+            name: "Personal".into(),
+            rows: vec![
+                (Hand(globe()), "First tab".into()),
+                (Hand(crate::features::favicons::monogram(&url::Url::parse("https://example.org/").expect("url"), 16.0).into()), "Second tab".into()),
+                (Hand(globe()), "A longer title that has to truncate at the edge".into()),
+            ],
+        };
+        if let Some(image) = render_sidebar(spec) {
+            save(&image, under, side, dir.join(format!("standin-sidebar-{name}.png")));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

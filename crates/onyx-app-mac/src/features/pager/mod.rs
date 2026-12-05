@@ -10,6 +10,11 @@ mod fades;
 mod frame_test;
 pub mod picture;
 mod placeholder;
+
+/// Writes sample page and sidebar stand-ins (dark and light) as PNGs, for the self-test.
+pub fn write_stand_in_samples(dir: &std::path::Path) {
+    placeholder::write_samples(dir);
+}
 mod view;
 
 use std::cell::{Cell, RefCell};

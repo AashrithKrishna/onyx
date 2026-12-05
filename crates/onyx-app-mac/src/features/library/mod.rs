@@ -100,6 +100,13 @@ pub fn close() {
     }
 }
 
+/// Picks the Media section's type filter (the self-test's way to an empty state).
+pub fn select_media_filter(index: isize) {
+    if let Some(cx) = context() {
+        media::select_filter(&cx, index);
+    }
+}
+
 /// A site icon arrived: redraws the open Library once, however many icons come at once.
 pub fn icons_arrived() {
     thread_local! {

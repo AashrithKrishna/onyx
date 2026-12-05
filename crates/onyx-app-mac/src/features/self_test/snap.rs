@@ -63,3 +63,29 @@ pub fn webview(w: &WKWebView, path: std::path::PathBuf) {
         w.takeSnapshotWithConfiguration_completionHandler(Some(&config), &block);
     }
 }
+
+/// A PNG of `v`'s layer tree rendered with Core Animation (for views AppKit's own caching
+/// leaves blank, such as an alert sheet), falling back to [`view`].
+pub fn layer(v: &NSView, path: &Path) -> bool {
+    v.layoutSubtreeIfNeeded();
+    let bounds = v.bounds();
+    let (Some(rep), Some(layer)) = (v.bitmapImageRepForCachingDisplayInRect(bounds), v.layer()) else {
+        return view(v, path);
+    };
+    let Some(ctx) = objc2_app_kit::NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep) else {
+        return view(v, path);
+    };
+    // SAFETY: -[NSGraphicsContext CGContext] returns the context of `rep`, valid while `ctx`
+    // lives; -[CALayer renderInContext:] only draws into it.
+    unsafe {
+        let cg: *mut std::ffi::c_void = objc2::msg_send![&*ctx, CGContext];
+        // Flip to AppKit's bottom-up space is already what the rep uses.
+        let _: () = objc2::msg_send![&*layer, renderInContext: cg];
+    }
+    let Some(data) = (unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+    }) else {
+        return false;
+    };
+    std::fs::write(path, data.to_vec()).is_ok()
+}
