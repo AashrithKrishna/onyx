@@ -32,6 +32,28 @@ fn data_dir_from(var: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Path
     }
 }
 
+/// Why `--self-test` or `--frame-test` may not run with this environment, if it may not: they
+/// need `ONYX_DATA_DIR` set to a folder that isn't the user's own data.
+fn test_mode_refusal(
+    args: &[String],
+    var: Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<String> {
+    let flag = ["--self-test", "--frame-test"]
+        .into_iter()
+        .find(|f| args.iter().any(|a| a == f))?;
+    if var.as_ref().is_none_or(|v| v.is_empty()) {
+        return Some(format!("{flag} needs ONYX_DATA_DIR set, away from your own data"));
+    }
+    let chosen = data_dir_from(var, home.clone());
+    let own = data_dir_from(None, home);
+    let same = |a: &PathBuf, b: &PathBuf| {
+        a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+    };
+    same(&chosen, &own)
+        .then(|| format!("{flag} needs ONYX_DATA_DIR to be a folder other than your own data"))
+}
+
 /// Milliseconds since this process started (exec), from the kernel.
 fn ms_since_exec() -> Option<u128> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
@@ -67,6 +89,12 @@ pub fn report_first_frame() {
 }
 
 fn main() {
+    // First, before any lock, window or feature touches the data folder.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(why) = test_mode_refusal(&args, std::env::var_os(DATA_DIR_VAR), std::env::home_dir()) {
+        eprintln!("onyx: {why}");
+        std::process::exit(2);
+    }
     // Hidden helper mode: the rule-list compile runs here and exits, before any AppKit.
     if onyx_security::blocking::run_helper_if_requested() {
         return;
@@ -131,7 +159,7 @@ pub fn later(ms: u64, f: impl FnOnce() + Send + 'static) {
 
 #[cfg(test)]
 mod tests {
-    use super::data_dir_from;
+    use super::{data_dir_from, test_mode_refusal};
     use std::path::PathBuf;
 
     #[test]
@@ -149,5 +177,21 @@ mod tests {
             data_dir_from(Some("/tmp/o".into()), home),
             PathBuf::from("/tmp/o")
         );
+    }
+
+    #[test]
+    fn test_modes_need_a_data_dir_of_their_own() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let home = Some(PathBuf::from("/Users/x"));
+        let own = "/Users/x/Library/Application Support/Onyx";
+        for flag in ["--self-test", "--frame-test"] {
+            let a = args(&["onyx", flag, "out.json"]);
+            assert!(test_mode_refusal(&a, None, home.clone()).is_some());
+            assert!(test_mode_refusal(&a, Some("".into()), home.clone()).is_some());
+            assert!(test_mode_refusal(&a, Some(own.into()), home.clone()).is_some());
+            assert!(test_mode_refusal(&a, Some("/tmp/o".into()), home.clone()).is_none());
+        }
+        // Other launches are never refused.
+        assert!(test_mode_refusal(&args(&["onyx"]), None, home).is_none());
     }
 }
