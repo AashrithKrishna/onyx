@@ -1767,7 +1767,7 @@ pub fn library_bar() -> Vec<Step> {
                 expect(
                     t.contains("qa-download")
                         && t.contains("bytes")
-                        && t.contains(", in Downloads"),
+                        && t.contains(", in qa-downloads"),
                     "download listed with its name, size and folder",
                     format!(
                         "downloads text: {}",
@@ -1776,20 +1776,6 @@ pub fn library_bar() -> Vec<Step> {
                 )
             },
         ),
-        step("library", "downloaded test file removed again", 0, || {
-            let dir = std::env::home_dir()
-                .map(|h| h.join("Downloads"))
-                .unwrap_or_default();
-            let mut n = 0;
-            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                if e.file_name().to_string_lossy().starts_with("qa-download")
-                    && std::fs::remove_file(e.path()).is_ok()
-                {
-                    n += 1;
-                }
-            }
-            pass(format!("{n} test file(s) removed from ~/Downloads"))
-        }),
         step("library", "Media section", 100, || {
             crate::features::library::select(Media);
             pass("selected")
