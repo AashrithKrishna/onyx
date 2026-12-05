@@ -111,26 +111,15 @@ pub(crate) fn on_action(cx: &AppContext, action: &str) -> bool {
 
 /// Writes `compact.enabled` (a normal window's choice is the next launch's).
 fn remember(cx: &AppContext, on: bool) {
-    let Some(b) = for_context(cx).filter(|b| persists(b.kind)) else {
+    if !for_context(cx).is_some_and(|b| persists(b.kind)) {
         return;
-    };
+    }
     KEYS.with(|k| {
         if let Some(k) = k.get() {
             cx.settings.borrow_mut().set(&k.enabled, on);
         }
     });
-    let path = onyx_store::settings_file(&b.cx.data_dir);
-    let mut saved: serde_json::Map<String, serde_json::Value> = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    if let serde_json::Value::Object(now) = cx.settings.borrow().to_json() {
-        saved.extend(now);
-    }
-    let bytes = serde_json::to_vec_pretty(&saved).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
-    }
+    crate::features::settings_ui::commit(cx, &["compact.enabled"], &[]);
 }
 
 fn turn_on(cx: &AppContext) {
@@ -166,7 +155,7 @@ fn turn_on(cx: &AppContext) {
         s.borrow_mut().insert(
             b.id,
             State {
-                reveal: Reveal::new(Edge::Left, cfg),
+                reveal: Reveal::new(edge_of(&b), cfg),
                 holds: Holds::default(),
                 plan: MonitorPlan::default(),
                 monitor: None,
@@ -178,6 +167,30 @@ fn turn_on(cx: &AppContext) {
         )
     });
     remember(cx, true);
+}
+
+fn edge_of(b: &Browser) -> Edge {
+    match b.sidebar_edge() {
+        onyx_core::layout::Edge::Left => Edge::Left,
+        onyx_core::layout::Edge::Right => Edge::Right,
+    }
+}
+
+/// The sidebar changed sides: the reveal machine now watches the other window edge.
+pub(crate) fn edge_changed(cx: &AppContext) {
+    let Some(b) = for_context(cx) else { return };
+    let Some(cfg) = KEYS.with(|k| k.get().map(|k| RevealConfig::sidebar(k, &cx.settings.borrow())))
+    else {
+        return;
+    };
+    STATES.with(|s| {
+        if let Some(st) = s.borrow_mut().get_mut(&b.id) {
+            let edge = edge_of(&b);
+            if st.reveal.edge() != edge {
+                st.reveal = Reveal::new(edge, cfg);
+            }
+        }
+    });
 }
 
 fn turn_off(cx: &AppContext) {
@@ -230,11 +243,7 @@ fn feed(window: u64, input: Input) {
         let mut s = s.borrow_mut();
         let st = s.get_mut(&window)?;
         // Holds: the address field being edited, and the sidebar shown by Show/hide sidebar.
-        let collapsed = b
-            .split
-            .splitViewItems()
-            .firstObject()
-            .is_none_or(|i| i.isCollapsed());
+        let collapsed = b.side.isCollapsed();
         let settled = t - st.moved_at > SETTLE_MS;
         let holds = Holds {
             editing: b.field.currentEditor().is_some(),

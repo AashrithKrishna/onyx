@@ -11,9 +11,8 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBezierPath, NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace,
-    NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
-    NSRectFillUsingOperation, NSSplitView, NSTitlePosition, NSView, NSWorkspace,
+    NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace, NSDeviceRGBColorSpace, NSImage,
+    NSSplitView, NSTitlePosition, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use onyx_core::theme::gradient::{Env, Resolved, rasterize};
@@ -21,10 +20,14 @@ use onyx_core::theme::texture::texture_tile;
 use onyx_core::theme::{SpaceTheme, Texture};
 
 use super::theme_look::{Tone, image_size_for, tone};
+use crate::features::pager::picture::PictureView;
 use crate::features::themes::background::{Paint, fit_rect};
 
 pub(crate) const GAP: f64 = 8.0;
 pub(crate) const PAGE_RADIUS: f64 = onyx_core::theme::overrides::BASE_RADIUS;
+
+/// The sidebar container's frame before the layout sets its width.
+pub(crate) const SIDEBAR_START: f64 = 260.0;
 
 /// The corner radius of the page and rows now (the theme's override, else 10).
 pub(crate) fn page_radius() -> f64 {
@@ -110,6 +113,13 @@ pub struct BackdropIvars {
     texture: RefCell<Option<(Texture, u32, Retained<NSColor>)>>,
     /// Called with each new resolution, so the sidebar can follow its light or dark and scrim.
     on_resolved: RefCell<Option<OnResolved>>,
+    /// Tiles the texture over the gradient (a layer's pattern background).
+    texture_view: Retained<NSView>,
+    /// The theme's background image (fitted by [`Backdrop::place_background`]), its dimming,
+    /// and the gradient, stacked in that order under the texture.
+    background_view: Retained<PictureView>,
+    dim_view: Retained<NSView>,
+    gradient_view: Retained<PictureView>,
     /// The theme's background image, drawn under the gradient.
     background: RefCell<Option<Paint>>,
 }
@@ -133,12 +143,29 @@ define_class!(
     pub struct Backdrop;
 
     impl Backdrop {
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, dirty: NSRect) {
-            let Some(resolved) = self.ivars().resolved.borrow().clone() else {
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            true
+        }
+
+        /// The theme as layers, not as drawing: the underlay is the layer's background colour,
+        /// the theme's background image, its dimming, the window-sized gradient and the texture
+        /// are subviews whose layers hold images. The render server uploads and scales them,
+        /// instead of the CPU redrawing them into a half-float backing store at every space
+        /// switch (tens of milliseconds in the commit after a swipe lifted).
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            let Some(layer) = self.layer() else { return };
+            let iv = self.ivars();
+            let resolved = iv.resolved.borrow().clone();
+            let Some(resolved) = resolved else {
+                layer.setBackgroundColor(None);
+                iv.gradient_view.set_picture(None);
+                iv.background_view.set_picture(None);
+                iv.dim_view.setHidden(true);
+                iv.texture_view.setHidden(true);
                 return;
             };
-            let bounds = self.bounds();
             // The window's blur stands in for Zen's underlay when it has the theme's light or
             // dark; otherwise (or with Reduce Transparency) paint the underlay itself.
             let system_dark = is_dark(&self.effectiveAppearance());
@@ -146,39 +173,55 @@ define_class!(
                 .accessibilityDisplayShouldReduceTransparency();
             if reduce || resolved.dark != system_dark {
                 let u = resolved.underlay;
-                ns_color(([u.0 / 255.0, u.1 / 255.0, u.2 / 255.0], 1.0)).set();
-                NSRectFillUsingOperation(dirty, NSCompositingOperation::SourceOver);
-            }
-            if let Some(bg) = self.ivars().background.borrow().as_ref() {
-                let size = bg.image.size();
-                let (x, y, w, h) =
-                    fit_rect(bg.fit, (size.width, size.height), (bounds.size.width, bounds.size.height));
-                NSGraphicsContext::saveGraphicsState_class();
-                NSBezierPath::clipRect(bounds);
-                bg.image.drawInRect_fromRect_operation_fraction(
-                    NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)),
-                    NSRect::ZERO,
-                    NSCompositingOperation::SourceOver,
+                let colour = NSColor::colorWithSRGBRed_green_blue_alpha(
+                    u.0 / 255.0,
+                    u.1 / 255.0,
+                    u.2 / 255.0,
                     1.0,
                 );
-                if bg.dim > 0.0 {
-                    ns_color(([0.0; 3], bg.dim)).set();
-                    NSRectFillUsingOperation(bounds, NSCompositingOperation::SourceOver);
+                layer.setBackgroundColor(Some(&colour.CGColor()));
+            } else {
+                layer.setBackgroundColor(None);
+            }
+            // The theme's background image, over the underlay and under the gradient.
+            let paint = iv.background.borrow().clone();
+            match &paint {
+                Some(bg) => {
+                    iv.background_view.set_picture_if_changed(Some(&bg.image));
+                    iv.background_view.setHidden(false);
+                    let dim = NSColor::colorWithSRGBRed_green_blue_alpha(0.0, 0.0, 0.0, bg.dim);
+                    if let Some(l) = iv.dim_view.layer() {
+                        l.setBackgroundColor(Some(&dim.CGColor()));
+                    }
+                    iv.dim_view.setHidden(bg.dim <= 0.0);
                 }
-                NSGraphicsContext::restoreGraphicsState_class();
+                None => {
+                    iv.background_view.set_picture_if_changed(None);
+                    iv.background_view.setHidden(true);
+                    iv.dim_view.setHidden(true);
+                }
             }
-            if let Some(image) = self.gradient_image(&resolved) {
-                image.drawInRect_fromRect_operation_fraction(
-                    bounds,
-                    NSRect::ZERO,
-                    NSCompositingOperation::SourceOver,
-                    1.0,
-                );
+            self.place_background();
+            // The gradient: the same picture is not handed over again.
+            let image = self.gradient_image(&resolved);
+            iv.gradient_view.set_picture_if_changed(image.as_deref());
+            let texture = iv.texture_view.clone();
+            match self.texture_pattern(&resolved) {
+                Some(pattern) => {
+                    if let Some(l) = texture.layer() {
+                        l.setBackgroundColor(Some(&pattern.CGColor()));
+                    }
+                    texture.setHidden(false);
+                }
+                None => texture.setHidden(true),
             }
-            if let Some(pattern) = self.texture_pattern(&resolved) {
-                pattern.set();
-                NSRectFillUsingOperation(dirty, NSCompositingOperation::SourceOver);
-            }
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            // SAFETY: NSView's own `layout`.
+            let () = unsafe { msg_send![super(self), layout] };
+            self.place_background();
         }
 
         #[unsafe(method(viewDidChangeEffectiveAppearance))]
@@ -198,11 +241,42 @@ impl Backdrop {
             image: RefCell::default(),
             texture: RefCell::default(),
             on_resolved: RefCell::default(),
+            texture_view: NSView::new(mtm),
+            background_view: PictureView::new(mtm),
+            dim_view: NSView::new(mtm),
+            gradient_view: PictureView::new(mtm),
             background: RefCell::default(),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: frame] };
         this.setWantsLayer(true);
+        if let Some(layer) = this.layer() {
+            layer.setMasksToBounds(true);
+        }
+        let fill = objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+            | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable;
+        let iv = this.ivars();
+        for v in [
+            &*iv.background_view as &NSView,
+            &iv.dim_view,
+            &iv.gradient_view,
+        ] {
+            v.setWantsLayer(true);
+            v.setFrame(frame);
+            v.setAutoresizingMask(fill);
+            this.addSubview(v);
+        }
+        iv.background_view.setHidden(true);
+        iv.dim_view.setHidden(true);
+        let texture = this.ivars().texture_view.clone();
+        texture.setWantsLayer(true);
+        texture.setFrame(frame);
+        texture.setHidden(true);
+        texture.setAutoresizingMask(
+            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        this.addSubview(&texture);
         this
     }
 
@@ -236,6 +310,23 @@ impl Backdrop {
     }
 
     /// The image behind the gradient, if the theme has one.
+    /// Fits the background image to the view (the theme's fit mode).
+    fn place_background(&self) {
+        let iv = self.ivars();
+        let paint = iv.background.borrow().clone();
+        let Some(bg) = paint else { return };
+        let bounds = self.bounds();
+        let size = bg.image.size();
+        let (x, y, w, h) = fit_rect(
+            bg.fit,
+            (size.width, size.height),
+            (bounds.size.width, bounds.size.height),
+        );
+        iv.background_view
+            .setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(w, h)));
+        iv.dim_view.setFrame(bounds);
+    }
+
     pub(crate) fn has_background(&self) -> bool {
         self.ivars().background.borrow().is_some()
     }

@@ -165,7 +165,10 @@ pub fn all() -> Vec<Step> {
     use super::steps2 as x;
     let mut v = Vec::new();
     v.extend(app());
+    v.extend(layout_checks());
     v.extend(themes());
+    v.extend(editor_long_run());
+    v.extend(rename_checks());
     v.extend(super::theme_editor::steps());
     v.extend(spaces());
     v.extend(tabs());
@@ -711,9 +714,27 @@ fn tabs() -> Vec<Step> {
                 "Close tabs below",
                 "Rename",
             ];
+            // "Close tabs below" only applies to a tab that has tabs below it.
+            let with_below = ctl()
+                .borrow()
+                .tree()
+                .items
+                .iter()
+                .filter(|i| i.deleted_at.is_none() && !i.is_folder())
+                .map(|i| i.id)
+                .find(|i| !ctl().borrow().tabs_below(*i).is_empty());
+            let mut all_titles = titles.clone();
+            if let Some(tb) = with_below {
+                all_titles.extend(
+                    bar::row_menu(mtm, tb)
+                        .itemArray()
+                        .iter()
+                        .map(|i| i.title().to_string()),
+                );
+            }
             let lacks: Vec<&&str> = vivaldi
                 .iter()
-                .filter(|w| !titles.iter().any(|t| t.contains(**w)))
+                .filter(|w| !all_titles.iter().any(|t| t.contains(**w)))
                 .collect();
             let r = if missing.is_empty() {
                 pass(format!("has {titles:?}"))
@@ -1304,6 +1325,266 @@ fn themes() -> Vec<Step> {
         step("themes", "presets: Zen preset list size", 0, || {
             let n = onyx_core::theme::presets::PRESETS.len();
             pass(format!("{n} presets bundled"))
+        }),
+    ]
+}
+
+/// Presses "Add colour" or "Remove colour" in the open editor; true when the dot count moved.
+fn editor_step(i: usize) -> bool {
+    use crate::features::themes::editor;
+    let (Some(root), Some(e)) = (editor::content_view(), editor::current()) else {
+        return false;
+    };
+    let n = e.theme.borrow().dots.len();
+    let label = if n > 0 && n < 3 && i.is_multiple_of(2) { "Add colour" } else { "Remove colour" };
+    let Some(c) = ui::find(&root, label) else { return false };
+    if !c.isEnabled() {
+        return true;
+    }
+    ui::press(&c);
+    e.theme.borrow().dots.len() != n
+}
+
+/// The theme editor under repetition and re-opening: its controls must keep answering (a stale
+/// close of an earlier popover once ended the new editor and left every control dead).
+fn editor_long_run() -> Vec<Step> {
+    use crate::features::themes::editor;
+    vec![
+        step("themes long run", "editor opened twice in a row stays alive", 100, || {
+            let c = cx();
+            editor::show(&c, space(), None);
+            editor::show(&c, space(), None);
+            pass("opened twice")
+        }),
+        step("themes long run", "the second editor still answers after the first one's close", 1500, || {
+            let Some(e) = editor::current() else {
+                return fail("the editor was ended by the stale close of its predecessor");
+            };
+            let _ = e;
+            expect(editor_step(0) || editor_step(1), "a control changed the theme", "controls did not answer")
+        }),
+        step("themes long run", "200 edits through the editor's controls", 100, || {
+            use objc2_app_kit::NSSlider;
+            let (Some(root), Some(e)) = (editor::content_view(), editor::current()) else {
+                return fail("no editor");
+            };
+            let slider = ui::controls(&root)
+                .into_iter()
+                .find(|c| c.1.downcast_ref::<NSSlider>().is_some())
+                .map(|c| c.1);
+            let Some(slider) = slider else { return fail("no opacity slider") };
+            for i in 0..200usize {
+                let want = 0.35 + (i % 7) as f64 * 0.05;
+                slider.setDoubleValue(want);
+                // SAFETY: the control's own action and target, on the main thread.
+                let _ = unsafe { slider.sendAction_to(slider.action(), slider.target().as_deref()) };
+                if editor::current().is_none() {
+                    return fail(format!("the editor vanished at edit {i}"));
+                }
+                if (e.theme.borrow().opacity - want).abs() > 0.011 {
+                    return fail(format!("edit {i}: opacity {} wanted {want}", e.theme.borrow().opacity));
+                }
+                if i % 10 == 0 && !editor_step(i / 10) {
+                    return fail(format!("edit {i}: Add/Remove colour did nothing"));
+                }
+            }
+            pass("200 edits all applied")
+        }),
+        step("themes long run", "editor closes cleanly after the long run", 100, || {
+            if let Some(e) = editor::current() {
+                e.close();
+            }
+            pass("closed")
+        }),
+        step("themes long run", "closed: no editor left, theme stored", 900, || {
+            expect(editor::current().is_none(), "editor gone", "an editor is still registered after its popover closed")
+        }),
+    ]
+}
+
+fn set_layout(key: &str, v: serde_json::Value) {
+    crate::features::settings_ui::set(&cx(), key, v);
+}
+
+fn sidebar_left_x() -> f64 {
+    let v = b().sidebar.view();
+    v.convertRect_toView(v.bounds(), None).origin.x
+}
+
+/// The Layout settings: width at launch and live, the side, and the three modes.
+fn layout_checks() -> Vec<Step> {
+    use onyx_core::layout::Edge;
+    vec![
+        step("layout", "sidebar width at launch is the default, not the content's", 2500, || {
+            let w = b().sidebar_width();
+            expect(
+                (w - onyx_core::layout::SIDEBAR_DEFAULT).abs() < 1.0,
+                format!("sidebar is {w} pt"),
+                format!(
+                    "sidebar is {w} pt at launch (its content {} pt wide), the default is 260",
+                    b().sidebar.view().frame().size.width
+                ),
+            )
+        }),
+        step("layout", "a narrow width sticks (nothing in the sidebar holds it wider)", 100, || {
+            set_layout("layout.sidebar_width", serde_json::json!(200));
+            pass("set 200")
+        }),
+        step("layout", "sidebar is 200 pt", 500, || {
+            let w = b().sidebar_width();
+            expect((w - 200.0).abs() < 1.0, format!("{w} pt"), format!("{w} pt after setting 200"))
+        }),
+        step("layout", "layout.sidebar_width moves the sidebar live", 100, || {
+            set_layout("layout.sidebar_width", serde_json::json!(300));
+            pass("set 300")
+        }),
+        step("layout", "sidebar is 300 pt", 400, || {
+            let w = b().sidebar_width();
+            expect((w - 300.0).abs() < 1.0, format!("{w} pt"), format!("{w} pt after setting 300"))
+        }),
+        step("layout", "layout.sidebar_right puts the sidebar on the right", 100, || {
+            set_layout("layout.sidebar_right", serde_json::json!(true));
+            pass("set")
+        }),
+        step("layout", "sidebar is on the right at the same width", 500, || {
+            let (x, w, win) = (sidebar_left_x(), b().sidebar_width(), b().window.frame().size.width);
+            expect(
+                b().sidebar_edge() == Edge::Right && x > win / 2.0 && (w - 300.0).abs() < 1.0,
+                format!("sidebar x {x} of {win}, {w} pt"),
+                format!("sidebar edge {:?}, x {x} of {win}, {w} pt", b().sidebar_edge()),
+            )
+        }),
+        step("layout", "back to the left", 100, || {
+            set_layout("layout.sidebar_right", serde_json::json!(false));
+            pass("set")
+        }),
+        step("layout", "sidebar is on the left again", 500, || {
+            let (x, w) = (sidebar_left_x(), b().sidebar_width());
+            expect(
+                b().sidebar_edge() == Edge::Left && x < 10.0 && (w - 300.0).abs() < 1.0,
+                format!("sidebar x {x}, {w} pt"),
+                format!("sidebar edge {:?}, x {x}, {w} pt", b().sidebar_edge()),
+            )
+        }),
+        step("layout", "mode: sidebar and top toolbar", 100, || {
+            set_layout("layout.mode", serde_json::json!("sidebar_toolbar"));
+            pass("set")
+        }),
+        step("layout", "the address field is in a toolbar over the page", 500, || {
+            let bw = b();
+            // SAFETY: a property getter, on the main thread.
+            let parent = unsafe { bw.pill.superview() };
+            let in_toolbar = parent.is_some_and(|s| {
+                std::ptr::eq(
+                    &*s as *const NSView as *const u8,
+                    &*bw.toolbar as *const objc2_app_kit::NSStackView as *const u8,
+                )
+            });
+            let up = b().toolbar.window().is_some();
+            shot("layout-toolbar");
+            expect(
+                in_toolbar && up,
+                "address pill sits in the top toolbar",
+                format!("pill in toolbar {in_toolbar}, toolbar in window {up}"),
+            )
+        }),
+        step("layout", "mode: collapsed sidebar", 100, || {
+            set_layout("layout.mode", serde_json::json!("collapsed_sidebar"));
+            pass("set")
+        }),
+        step("layout", "the sidebar is hidden and the address field is back in it", 600, || {
+            let hidden = b().side.isCollapsed();
+            let in_sidebar = b().toolbar.window().is_none();
+            expect(
+                hidden && in_sidebar,
+                "sidebar collapsed, toolbar gone",
+                format!("collapsed {hidden}, toolbar gone {in_sidebar}"),
+            )
+        }),
+        step("layout", "mode: only sidebar", 100, || {
+            set_layout("layout.mode", serde_json::json!("only_sidebar"));
+            pass("set")
+        }),
+        step("layout", "the sidebar is shown again at its width", 600, || {
+            let (shown, w) = (!b().side.isCollapsed(), b().sidebar_width());
+            expect(
+                shown && (w - 300.0).abs() < 1.0,
+                format!("sidebar shown, {w} pt"),
+                format!("shown {shown}, {w} pt"),
+            )
+        }),
+        step("layout", "restore the default width", 100, || {
+            set_layout("layout.sidebar_width", serde_json::json!(260));
+            pass("set 260")
+        }),
+    ]
+}
+
+/// Types `text` into the row field that `rename:` made editable, and ends editing (as Return would).
+fn type_into_rename_field(text: &str) -> bool {
+    fn find(v: &NSView) -> Option<objc2::rc::Retained<objc2_app_kit::NSTextField>> {
+        if let Some(f) = v.downcast_ref::<objc2_app_kit::NSTextField>()
+            && f.isEditable()
+            && objc2_app_kit::NSAccessibility::accessibilityLabel(f).is_some_and(|l| l.to_string() == "Rename")
+        {
+            return Some(objc2::Message::retain(f));
+        }
+        v.subviews().iter().find_map(|s| find(&s))
+    }
+    let root = b().sidebar.view();
+    let Some(field) = find(&root) else { return false };
+    field.setStringValue(&objc2_foundation::NSString::from_str(text));
+    b().window.makeFirstResponder(None);
+    true
+}
+
+/// Renaming a tab in its row: a typed title sticks; an empty one brings the page's back.
+fn rename_checks() -> Vec<Step> {
+    fn title_of(t: Uuid) -> (Option<String>, String) {
+        let c = ctl();
+        let c = c.borrow();
+        let i = c.tree().item(t).unwrap();
+        (i.custom_title.clone(), i.display_title().to_string())
+    }
+    vec![
+        step("sidebar", "Rename tab: the row becomes a field", 100, || {
+            let Some(t) = ctl().borrow().selected() else {
+                return fail("no selected tab");
+            };
+            set_id("rename_tab", t);
+            cmd(&format!("rename:{t}"));
+            expect(
+                type_into_rename_field("QA renamed"),
+                "typed a new title into the row",
+                "no editable field appeared in the row",
+            )
+        }),
+        step("sidebar", "Rename tab: the typed title is stored", 500, || {
+            let t = id("rename_tab").unwrap();
+            let (custom, shown) = title_of(t);
+            expect(
+                custom.as_deref() == Some("QA renamed") && shown == "QA renamed",
+                format!("custom title {custom:?}"),
+                format!("custom title {custom:?}, shown {shown:?}"),
+            )
+        }),
+        step("sidebar", "Rename tab: an empty title restores the page's", 100, || {
+            let t = id("rename_tab").unwrap();
+            cmd(&format!("rename:{t}"));
+            expect(
+                type_into_rename_field(""),
+                "cleared the title in the row",
+                "no editable field appeared in the row",
+            )
+        }),
+        step("sidebar", "Rename tab: the custom title is gone", 500, || {
+            let t = id("rename_tab").unwrap();
+            let (custom, shown) = title_of(t);
+            expect(
+                custom.is_none() && shown != "QA renamed",
+                format!("custom title {custom:?}, shown {shown:?}"),
+                format!("custom title {custom:?}, shown {shown:?}"),
+            )
         }),
     ]
 }

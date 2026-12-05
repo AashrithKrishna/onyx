@@ -94,22 +94,6 @@ fn nav_settings(s: &Settings) -> NavSettings {
     }
 }
 
-/// Saves this window's settings over the file (keys other windows wrote are kept).
-fn save_settings(cx: &AppContext) {
-    let path = onyx_store::settings_file(&cx.data_dir);
-    let mut saved: serde_json::Map<String, serde_json::Value> = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    if let serde_json::Value::Object(now) = cx.settings.borrow().to_json() {
-        saved.extend(now);
-    }
-    let bytes = serde_json::to_vec_pretty(&saved).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
-    }
-}
-
 /// The window side of every tab's host.
 struct WindowEnv {
     id: u64,
@@ -248,7 +232,7 @@ pub(crate) fn allow_site(cx: &AppContext, host: &str) {
     }
     // A private window's choice lasts for the session only.
     if !cx.controller.borrow().is_private() {
-        save_settings(cx);
+        crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
     }
     shield.set_nav(nav_settings(&cx.settings.borrow()));
 }
@@ -306,7 +290,7 @@ fn open_site_settings(cx: &AppContext) {
             }
             // A private window's choice lasts for the session only.
             if persist {
-                save_settings(cx);
+                crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
             }
             shield.set_nav(nav_settings(&cx.settings.borrow()));
             if let Some(page) = b.shown_page() {

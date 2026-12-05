@@ -111,7 +111,7 @@ define_class!(
         #[unsafe(method(applicationShouldTerminate:))]
         fn should_terminate(&self, _sender: &NSApplication) -> NSApplicationTerminateReply {
             // SIGTERM (logout, `kill`, the bench) never waits for an answer.
-            let ask = !SIGTERM_QUIT.with(std::cell::Cell::get) && !system_quit();
+            let ask = !NO_PROMPT_QUIT.with(std::cell::Cell::get) && !system_quit();
             let ok = !ask || context().is_none_or(|cx| FEATURES.iter().all(|f| f.should_quit(&cx)));
             if ok {
                 NSApplicationTerminateReply::TerminateNow
@@ -401,8 +401,8 @@ fn system_quit() -> bool {
 }
 
 thread_local! {
-    /// Set by SIGTERM so the quit goes straight through.
-    static SIGTERM_QUIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by a quit that must go straight through (SIGTERM, a restart), never asking.
+    static NO_PROMPT_QUIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static TERM: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
 }
 
@@ -429,7 +429,13 @@ extern "C" fn on_sigterm(_context: *mut std::ffi::c_void) {
     if cfg!(debug_assertions) {
         eprintln!("onyx: SIGTERM received, quitting");
     }
-    SIGTERM_QUIT.with(|q| q.set(true));
+    quit_without_asking(mtm);
+}
+
+/// Quits like Cmd-Q (tabs flush) but never shows the quit warning and no feature can veto it:
+/// for a quit the app starts itself, such as the restart after Full Disk Access, and for SIGTERM.
+pub(crate) fn quit_without_asking(mtm: MainThreadMarker) {
+    NO_PROMPT_QUIT.with(|q| q.set(true));
     NSApplication::sharedApplication(mtm).terminate(None);
 }
 

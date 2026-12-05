@@ -29,6 +29,28 @@ fn sidecar(backup: &Path) -> PathBuf {
     backup.with_file_name(name)
 }
 
+/// Puts one backup right (see [`recover_orphans`] for the rules); true when it is dealt with.
+fn recover_one(backup: &Path, target: &Path, expected: Option<u64>) -> bool {
+    let have = std::fs::metadata(target).ok().map(|m| m.len());
+    let restored = match (have, expected) {
+        (None, _) => std::fs::rename(backup, target).is_ok(),
+        (Some(n), Some(e)) if n < e => {
+            let _ = std::fs::remove_file(target);
+            std::fs::rename(backup, target).is_ok()
+        }
+        (Some(_), Some(_)) => std::fs::remove_file(backup).is_ok(),
+        (Some(_), None) => {
+            let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let dir = target.parent().unwrap_or(Path::new("."));
+            std::fs::rename(backup, unique_destination(&name, dir)).is_ok()
+        }
+    };
+    if restored {
+        let _ = std::fs::remove_file(sidecar(backup));
+    }
+    restored
+}
+
 /// Puts right what a killed download left in `dir`: a hidden `.<name>.onyx-old` copy of a file
 /// it was replacing (`active` are the ones downloads running now are keeping).
 /// - target missing, or smaller than the size the download expected (a partial file): the
@@ -49,26 +71,65 @@ pub fn recover_orphans(dir: &Path, active: &std::collections::HashSet<PathBuf>) 
         if (!suffix.is_empty() && !suffix.starts_with('-')) || active.contains(&backup) {
             continue;
         }
-        let target = dir.join(name);
         let expected: Option<u64> =
             std::fs::read_to_string(sidecar(&backup)).ok().and_then(|t| t.trim().parse().ok());
-        let have = std::fs::metadata(&target).ok().map(|m| m.len());
-        let restored = match (have, expected) {
-            (None, _) => std::fs::rename(&backup, &target).is_ok(),
-            (Some(n), Some(e)) if n < e => {
-                let _ = std::fs::remove_file(&target);
-                std::fs::rename(&backup, &target).is_ok()
-            }
-            (Some(_), Some(_)) => std::fs::remove_file(&backup).is_ok(),
-            (Some(_), None) => {
-                std::fs::rename(&backup, unique_destination(name, dir)).is_ok()
-            }
-        };
-        if restored {
-            let _ = std::fs::remove_file(sidecar(&backup));
+        if recover_one(&backup, &dir.join(name), expected) {
             done += 1;
         }
     }
+    done
+}
+
+/// The journal of replacements in flight, in the data folder: a download may be saved in any
+/// folder, so scanning Downloads alone would leave a hidden `.onyx-old` file behind for good.
+pub const JOURNAL: &str = "download-replacements.json";
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, PartialEq, Debug)]
+struct Replacement {
+    target: PathBuf,
+    backup: PathBuf,
+    expected: Option<u64>,
+}
+
+fn journal_read(file: &Path) -> Vec<Replacement> {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn journal_write(file: &Path, all: &[Replacement]) {
+    let result = if all.is_empty() {
+        match std::fs::remove_file(file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    } else {
+        onyx_store::atomic::write(file, &serde_json::to_vec_pretty(all).unwrap_or_default())
+    };
+    if let Err(e) = result {
+        eprintln!("onyx: couldn't save the download journal: {e}");
+    }
+}
+
+/// Puts right every replacement the journal in `data_dir` still lists, wherever the download
+/// was saved (`active` are the backups of downloads running now). Returns how many it dealt with.
+pub fn recover_journal(data_dir: &Path, active: &std::collections::HashSet<PathBuf>) -> usize {
+    let file = data_dir.join(JOURNAL);
+    let all = journal_read(&file);
+    if all.is_empty() {
+        return 0;
+    }
+    let (mut keep, mut done) = (Vec::new(), 0);
+    for r in all {
+        if active.contains(&r.backup) {
+            keep.push(r);
+        } else if !r.backup.exists() {
+            // Already put right (by the folder scan, or by hand).
+        } else if recover_one(&r.backup, &r.target, r.expected) {
+            done += 1;
+        } else {
+            keep.push(r);
+        }
+    }
+    journal_write(&file, &keep);
     done
 }
 
@@ -115,12 +176,15 @@ pub struct Shield {
     gates: RefCell<HashMap<Uuid, DownloadGate>>,
     /// Files a download is replacing: the path, and where the old file waits meanwhile.
     backups: RefCell<HashMap<PathBuf, PathBuf>>,
+    /// Where the replacements in flight are listed (see [`JOURNAL`]).
+    journal: PathBuf,
     nav: RefCell<NavPolicy>,
 }
 
 impl Shield {
     pub fn new(permissions_file: PathBuf, nav: NavSettings) -> Shield {
         Shield {
+            journal: permissions_file.with_file_name(JOURNAL),
             perms: RefCell::new(SitePermissions::open(permissions_file)),
             hsts: RefCell::new(HstsSet::new()),
             certs: RefCell::default(),
@@ -156,6 +220,9 @@ impl Shield {
         if let Some(len) = expected_len {
             let _ = std::fs::write(sidecar(&backup), len.to_string());
         }
+        let mut all = journal_read(&self.journal);
+        all.push(Replacement { target: path.to_path_buf(), backup: backup.clone(), expected: expected_len });
+        journal_write(&self.journal, &all);
         self.backups.borrow_mut().insert(path.to_path_buf(), backup);
         Ok(())
     }
@@ -172,6 +239,9 @@ impl Shield {
             return;
         };
         let _ = std::fs::remove_file(sidecar(&backup));
+        let mut all = journal_read(&self.journal);
+        all.retain(|r| r.backup != backup);
+        journal_write(&self.journal, &all);
         if ok {
             let _ = std::fs::remove_file(backup);
         } else {
@@ -344,6 +414,7 @@ impl PageHost for TabHost {
         let expected = req.expected_len;
         // A download killed earlier may have left a file waiting to be put back.
         recover_orphans(&dir, &self.shield.active_backups());
+        recover_journal(self.shield.journal.parent().unwrap_or(Path::new(".")), &self.shield.active_backups());
         // After the gate: warn for a dangerous type, then pick a free name.
         let save = move |ok: bool| {
             if !ok {
@@ -754,6 +825,29 @@ mod tests {
         }
         // Running it again finds nothing new.
         assert_eq!(recover_orphans(d, &none.union(&active).cloned().collect()), 0);
+    }
+
+    #[test]
+    fn a_replacement_outside_downloads_is_recovered_from_the_journal() {
+        let r = rig();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("report.pdf");
+        std::fs::write(&target, b"precious").unwrap();
+        r.shield.reserve(&target, Some(10)).unwrap();
+        std::fs::write(&target, b"half").unwrap();
+        // The app is killed here: a new launch (no downloads running) finds the journal.
+        let none = std::collections::HashSet::new();
+        // Running downloads keep their copy.
+        assert_eq!(recover_journal(r._dir.path(), &r.shield.active_backups()), 0);
+        assert_eq!(std::fs::read(&target).unwrap(), b"half");
+        assert_eq!(recover_journal(r._dir.path(), &none), 1);
+        assert_eq!(std::fs::read(&target).unwrap(), b"precious");
+        assert!(!r._dir.path().join(JOURNAL).exists());
+        // A download that ends well or badly leaves nothing in the journal.
+        r.shield.reserve(&target, None).unwrap();
+        r.shield.settle(&target, true);
+        assert!(!r._dir.path().join(JOURNAL).exists());
+        assert_eq!(recover_journal(r._dir.path(), &none), 0);
     }
 
     #[test]

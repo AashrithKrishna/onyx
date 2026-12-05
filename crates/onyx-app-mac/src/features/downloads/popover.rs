@@ -70,7 +70,17 @@ pub fn state_text(i: &Item, ctx: &RowCtx) -> String {
         }
         State::Done if ctx.needs_check => "Needs a check".into(),
         State::Done if !ctx.exists => "The file is gone.".into(),
-        State::Done => "Done".into(),
+        State::Done => {
+            // Name is the row's title; this line gives the size and the folder it went to.
+            let folder = i
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .and_then(|d| d.file_name())
+                .map(|n| format!(", in {}", n.to_string_lossy()))
+                .unwrap_or_default();
+            format!("Done, {}{folder}", size_text(i.received))
+        }
         State::Failed(why) => format!("Failed: {why}"),
         State::Cancelled => "Cancelled".into(),
     }
@@ -254,7 +264,7 @@ mod tests {
         let unknown = item(State::Running, 3_100_000, None);
         assert_eq!(state_text(&unknown, &ctx()), "Downloading, 3.1 MB");
         assert_eq!(state_text(&item(State::Waiting, 0, None), &ctx()), "Starting");
-        assert_eq!(state_text(&item(State::Done, 5, Some(5)), &ctx()), "Done");
+        assert_eq!(state_text(&item(State::Done, 5, Some(5)), &ctx()), "Done, 5 bytes, in tmp");
         assert_eq!(
             state_text(&item(State::Failed("disk full".into()), 0, None), &ctx()),
             "Failed: disk full"

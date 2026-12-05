@@ -237,16 +237,16 @@ pub fn register_unowned(reg: &mut Registry) {
         true,
     );
 
-    // Layout (Zen's view.yaml defaults). Applied once the window layout task lands.
+    // Layout (Zen's three layouts; the sidebar's side and width). Applied by the window.
     add(
         r,
         "layout.mode",
-        "sidebar_toolbar".to_string(),
+        "only_sidebar".to_string(),
         "Layout",
         &["toolbar", "sidebar", "layout"],
         Some(Widget::Popup(LAYOUT_MODE)),
         "",
-        false,
+        true,
     );
     add(
         r,
@@ -266,7 +266,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["sidebar", "right", "side"],
         None,
         "",
-        false,
+        true,
     );
     add(
         r,
@@ -276,7 +276,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["sidebar", "width"],
         Some(stepper(180.0, 500.0, 10.0)),
         "",
-        false,
+        true,
     );
     add(
         r,

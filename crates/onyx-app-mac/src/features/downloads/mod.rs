@@ -203,7 +203,12 @@ fn toggle_popover(window: u64) {
             let side = b.sidebar.view();
             let bounds = side.bounds();
             let bottom = NSRect::new(bounds.origin, objc2_foundation::NSSize::new(bounds.size.width, 24.0));
-            popover.showRelativeToRect_ofView_preferredEdge(bottom, &side, NSRectEdge::MaxX);
+            // Open toward the page: the right of a left sidebar, the left of a right one.
+            let edge = match b.sidebar_edge() {
+                onyx_core::layout::Edge::Left => NSRectEdge::MaxX,
+                onyx_core::layout::Edge::Right => NSRectEdge::MinX,
+            };
+            popover.showRelativeToRect_ofView_preferredEdge(bottom, &side, edge);
         }
     }
     POPOVER.with(|p| {

@@ -243,7 +243,9 @@ impl Browser {
                 return;
             };
             // Never while the fingers are down or the strip moves: try again soon.
-            if crate::features::pager::is_moving() {
+            // A web view is made on the main thread (tens of milliseconds): only after the
+            // pager has been still for 1.5 s, which also keeps it 300 ms clear of any event.
+            if !crate::features::pager::is_quiet_for(std::time::Duration::from_millis(1500)) {
                 return b.schedule_spares(250);
             }
             b.ensure_spares();
@@ -400,7 +402,7 @@ impl Browser {
         let image =
             jpeg.and_then(|j| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&j)));
         if let Some(image) = image {
-            self.cover.setImage(Some(&image));
+            self.cover.set_picture(Some(&image));
             self.cover.setHidden(false);
             self.covering.set(Some(id));
         }
@@ -410,7 +412,7 @@ impl Browser {
     fn cover_off(&self, id: Option<Uuid>) {
         if id.is_none() || self.covering.get() == id {
             self.cover.setHidden(true);
-            self.cover.setImage(None);
+            self.cover.set_picture(None);
             self.covering.set(None);
         }
     }

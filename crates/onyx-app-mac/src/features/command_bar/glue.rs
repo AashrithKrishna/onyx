@@ -142,6 +142,16 @@ pub fn top_title(top: &TopRow, typed: &str) -> String {
     }
 }
 
+/// The Tab hint's label from the session's "Tab to search YouTube": "Search YouTube".
+pub fn tab_label(hint: &str) -> String {
+    let rest = hint.strip_prefix("Tab to ").unwrap_or(hint);
+    let mut chars = rest.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 pub fn group_title(kind: GroupKind) -> &'static str {
     match kind {
         GroupKind::OpenTabs => "Open tabs",
@@ -205,16 +215,6 @@ pub fn when(last_visit: i64, now: i64) -> String {
     }
 }
 
-/// The settings file after a change: what was saved, with this run's values on top, so keys of
-/// features this build does not register survive.
-pub fn merge_settings(saved: serde_json::Value, current: serde_json::Value) -> serde_json::Value {
-    let mut out = saved.as_object().cloned().unwrap_or_default();
-    if let serde_json::Value::Object(now) = current {
-        out.extend(now);
-    }
-    serde_json::Value::Object(out)
-}
-
 /// Each tab's newest page-text timer, so a navigation cancels the one before it.
 #[derive(Default)]
 pub struct TextTimers {
@@ -269,6 +269,12 @@ mod tests {
     use onyx_browser::Controller;
     use onyx_core::swift_codable::now;
     use onyx_store::tabs::TabStore;
+
+    #[test]
+    fn tab_hint_names_the_site() {
+        assert_eq!(tab_label("Tab to search YouTube"), "Search YouTube");
+        assert_eq!(tab_label(""), "");
+    }
 
     #[test]
     fn supported_commands_contains_only_handled_ids() {
@@ -360,16 +366,6 @@ mod tests {
         assert_eq!(when(now - 86_400, now), "Yesterday");
         assert_eq!(when(now - 3 * 86_400, now), "3 days ago");
         assert_eq!(when(0, now), "");
-    }
-
-    #[test]
-    fn merge_keeps_keys_this_build_does_not_know() {
-        let saved = serde_json::json!({"future.key": 1, "bar.search_suggestions": true});
-        let now = serde_json::json!({"bar.search_suggestions": false});
-        assert_eq!(
-            merge_settings(saved, now),
-            serde_json::json!({"future.key": 1, "bar.search_suggestions": false})
-        );
     }
 
     fn recorder() -> (Rc<HistoryService>, PageRecorder) {

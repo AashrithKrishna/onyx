@@ -500,7 +500,22 @@ pub fn pages() -> Vec<Step> {
             shot("print-sheet");
             let ok = sheet.is_some();
             if let Some(sh) = sheet {
-                w.endSheet(&sh);
+                // Cancel it the way a person would, so the print operation ends for good (a
+                // sheet merely detached leaves the app in the panel's modal state).
+                let cancel = sh.contentView().and_then(|v| {
+                    ui::controls(&v)
+                        .into_iter()
+                        .find(|(l, c)| {
+                            l == "Cancel"
+                                || c.downcast_ref::<objc2_app_kit::NSButton>()
+                                    .is_some_and(|b| b.title().to_string() == "Cancel")
+                        })
+                        .map(|c| c.1)
+                });
+                match cancel {
+                    Some(c) => ui::press(&c),
+                    None => w.endSheet(&sh),
+                }
             }
             expect(
                 ok,
@@ -561,13 +576,11 @@ pub fn pages() -> Vec<Step> {
             pass(format!("menu found {found}"))
         }),
         step("pages", "translate feedback text", 2500, || {
-            let t = crate::features::window::normal()
-                .map(|n| n.toast.stringValue().to_string())
-                .unwrap_or_default();
+            let t = toast_text();
             let sheet = b().window.attachedSheet().is_some();
             shot("translate");
             expect(
-                !t.is_empty() || sheet,
+                (t.starts_with("Add an AI key") || t.starts_with("Translating")) || sheet,
                 format!("toast {t:?} sheet {sheet}"),
                 "Translate page did nothing visible (no toast, no sheet)",
             )
@@ -582,9 +595,7 @@ pub fn pages() -> Vec<Step> {
             },
         ),
         step("pages", "developer tools feedback", 2500, || {
-            let t = crate::features::window::normal()
-                .map(|n| n.toast.stringValue().to_string())
-                .unwrap_or_default();
+            let t = toast_text();
             crate::features::settings_ui::set(
                 &cx(),
                 "developer.web_inspector",
@@ -592,7 +603,7 @@ pub fn pages() -> Vec<Step> {
             );
             let _ = menu_do("View", "Show developer tools");
             expect(
-                !t.is_empty(),
+                t.starts_with("Turn on Web Inspector") && t.ends_with('.'),
                 format!("first press said {t:?}"),
                 "developer tools gave no feedback when the setting was off",
             )
@@ -655,20 +666,32 @@ pub fn pages() -> Vec<Step> {
         ),
         step(
             "pages",
-            "privacy: read the cookie again (the confirmation is auto-accepted here)",
-            3000,
+            "privacy: confirm the clear in its window sheet, then read the cookie again",
+            1500,
             || {
-                eval("ck_after", "document.cookie");
-                pass("asked")
+                let w = crate::features::window::normal().map(|n| n.window.clone());
+                let Some(sheet) = w.and_then(|w| w.attachedSheet()) else {
+                    return fail("clearing cookies showed no sheet (a blocking alert, or nothing)");
+                };
+                let button = sheet
+                    .contentView()
+                    .and_then(|v| ui::find(&v, "cannot be undone"));
+                let Some(button) = button else {
+                    return fail("no Clear button in the sheet");
+                };
+                ui::press(&button);
+                pass("sheet confirmed")
             },
         ),
+        step("pages", "privacy: read the cookie again", 2500, || {
+            eval("ck_after", "document.cookie");
+            pass("asked")
+        }),
         step("pages", "privacy: verdict", 700, || {
             let (before, after) = (got("ck_before"), got("ck_after"));
-            let toast = crate::features::window::normal()
-                .map(|n| n.toast.stringValue().to_string())
-                .unwrap_or_default();
+            let toast = toast_text();
             expect(
-                before.contains("qa=1") && !after.contains("qa=1"),
+                before.contains("qa=1") && !after.contains("qa=1") && toast.starts_with("Cleared"),
                 format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"),
                 format!("cookie before {before:?}, after clearing {after:?}; toast {toast:?}"),
             )
@@ -743,14 +766,16 @@ pub fn pages() -> Vec<Step> {
                 .first()
                 .and_then(|e| std::fs::read_to_string(e.path()).ok())
                 .unwrap_or_default();
-            for e in &found {
-                let _ = std::fs::remove_file(e.path());
-            }
+            // The file stays until the Library check has seen it (removed in `library_cleanup`).
             shot("downloads");
+            let listed: Vec<String> = crate::features::downloads::store_io::items()
+                .iter()
+                .map(|i| format!("{} {:?} private={}", i.name, i.state, i.private))
+                .collect();
             expect(
                 body.contains("self test download"),
                 format!(
-                    "{} file(s) written to ~/Downloads and removed again",
+                    "{} file(s) written to ~/Downloads; list {listed:?}",
                     found.len()
                 ),
                 format!("no downloaded file in ~/Downloads (found {})", found.len()),
@@ -1020,29 +1045,38 @@ pub fn settings() -> Vec<Step> {
                 )
             },
         ),
+        step("settings", "the sidebar kept its width while tabs and spaces came and went", 100, || {
+            let w = b().sidebar_width();
+            let want = onyx_core::layout::SIDEBAR_DEFAULT;
+            expect(
+                (w - want).abs() < 1.0,
+                format!("sidebar still {w} pt"),
+                format!("sidebar {w} pt, the setting says {want}"),
+            )
+        }),
         step(
             "settings",
             "sidebar width setting resizes the sidebar",
             100,
             || {
                 let c = cx();
-                let w0 = b().sidebar.view().frame().size.width;
+                let w0 = b().sidebar_width();
                 with(|r| r.strs.insert("sw0", format!("{w0}")));
                 crate::features::settings_ui::set(
                     &c,
                     "layout.sidebar_width",
-                    serde_json::json!(260),
+                    serde_json::json!(320),
                 );
                 pass(format!("was {w0}"))
             },
         ),
         step("settings", "sidebar width after", 1000, || {
-            let w1 = b().sidebar.view().frame().size.width;
+            let w1 = b().sidebar_width();
             expect(
-                (w1 - 260.0).abs() < 3.0,
+                (w1 - 320.0).abs() < 1.0,
                 format!("sidebar {} -> {w1}", got("sw0")),
                 format!(
-                    "sidebar {} -> {w1} after layout.sidebar_width=260 (live resize missing)",
+                    "sidebar {} -> {w1} after layout.sidebar_width=320 (live resize missing)",
                     got("sw0")
                 ),
             )
@@ -1068,6 +1102,148 @@ pub fn settings() -> Vec<Step> {
                     ok && v == Some(serde_json::json!("performance")),
                     "mode accepted",
                     format!("set ok={ok} value {v:?}"),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "a switch flipped from outside the window is saved, announced and drawn (open or closed)",
+            400,
+            || {
+                use crate::features::settings_ui::style::Toggle;
+                let c = cx();
+                let key = "privacy.strip_tracking_params";
+                let shown = |c: &Rc<crate::context::AppContext>| -> Option<bool> {
+                    crate::features::dispatch_action(c, &format!("settings.open:{key}"));
+                    let root = ui::window_titled("Settings")?.contentView()?;
+                    let label = c.settings.borrow().entries().into_iter().find(|e| e.key == key)?.label;
+                    let sw = ui::find(&root, label)?;
+                    sw.downcast_ref::<Toggle>().map(Toggle::is_on)
+                };
+                let was = c.settings.borrow().value_json(key).and_then(|v| v.as_bool());
+                let Some(shown_before) = shown(&c) else {
+                    return fail("no switch for the key in the Settings window");
+                };
+                // Closed: the bar's toggle must still reach the file, and the next open must
+                // draw the new value (it used to show the old one and write the inverse).
+                if let Some(w) = ui::window_titled("Settings") {
+                    w.close();
+                }
+                let flipped = crate::features::settings_ui::toggle(key);
+                let closed_ok = shown(&c) == flipped;
+                // Open: the visible window redraws at once.
+                let flipped2 = crate::features::settings_ui::toggle(key);
+                let open_ok = shown(&c) == flipped2;
+                let file = std::fs::read(onyx_store::settings_file(&c.data_dir))
+                    .ok()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+                    .and_then(|v| v.get(key).and_then(|x| x.as_bool()));
+                let saved_ok = file == flipped2 || (file.is_none() && flipped2 == was);
+                crate::features::settings_ui::set(&c, key, serde_json::json!(was.unwrap_or(true)));
+                expect(
+                    Some(shown_before) == was && flipped == was.map(|w| !w) && closed_ok && open_ok && saved_ok,
+                    format!("{key}: closed window {closed_ok}, open window {open_ok}, file {file:?}"),
+                    format!(
+                        "{key}: before {shown_before} (setting {was:?}), toggle {flipped:?}, closed window drew it {closed_ok}, open window {open_ok}, file {file:?}"
+                    ),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "the shortcut recorder disarms on a tab change, a page rebuild and a close",
+            400,
+            || {
+                use crate::features::settings_ui::shortcuts::is_recording;
+                use onyx_settings::Tab;
+                let arm = || -> Option<()> {
+                    crate::features::settings_ui::window::open_on(Tab::Shortcuts);
+                    let root = ui::window_titled("Settings")?.contentView()?;
+                    let button = ui::find(&root, ", shortcut ")?;
+                    // The button's own action, as a click sends it (no event is made).
+                    // SAFETY: sends the control's action to its own target on the main thread.
+                    unsafe { button.sendAction_to(button.action(), button.target().as_deref()) };
+                    is_recording().then_some(())
+                };
+                let mut bad = Vec::new();
+                if arm().is_none() {
+                    let found = ui::window_titled("Settings")
+                        .and_then(|w| w.contentView())
+                        .map(|r| ui::controls(&r).into_iter().map(|c| c.0).filter(|l| l.contains("shortcut")).count());
+                    return fail(format!("a recorder button did not arm the recorder (buttons found: {found:?})"));
+                }
+                crate::features::settings_ui::window::open_on(Tab::Privacy);
+                if is_recording() {
+                    bad.push("tab change");
+                }
+                let _ = arm();
+                crate::features::settings_ui::window::open_on(Tab::Shortcuts);
+                if is_recording() {
+                    bad.push("page rebuild");
+                }
+                let _ = arm();
+                if let Some(w) = ui::window_titled("Settings") {
+                    w.close();
+                }
+                if is_recording() {
+                    bad.push("close");
+                }
+                expect(
+                    bad.is_empty(),
+                    "disarmed by a tab change, a rebuild and a close",
+                    format!("still armed after: {bad:?}"),
+                )
+            },
+        ),
+        step(
+            "settings",
+            "a switch answers an AX press, performClick and a first click in an inactive window",
+            400,
+            || {
+                use crate::features::settings_ui::style::Toggle;
+                use objc2_app_kit::NSAccessibility as _;
+                let c = cx();
+                let key = "privacy.strip_tracking_params";
+                crate::features::dispatch_action(&c, &format!("settings.open:{key}"));
+                let Some(root) = ui::window_titled("Settings").and_then(|w| w.contentView()) else {
+                    return fail("no settings window");
+                };
+                let Some(label) = c.settings.borrow().entries().into_iter().find(|e| e.key == key).map(|e| e.label) else {
+                    return skip("key not registered");
+                };
+                let Some(sw) = ui::find(&root, label) else {
+                    return fail(format!("no control labelled like {label:?}"));
+                };
+                let Some(t) = sw.downcast_ref::<Toggle>() else {
+                    return fail("the control is not the custom switch");
+                };
+                let value = || c.settings.borrow().value_json(key).and_then(|v| v.as_bool());
+                let ax_value = || t.accessibilityValue().and_then(|v| v.downcast::<objc2_foundation::NSNumber>().ok()).map(|n| n.intValue());
+                let was = value();
+                let mut bad = Vec::new();
+                // VoiceOver's "press": flips the switch, runs its action, reports success.
+                let handled = t.accessibilityPerformPress();
+                if !handled || value() == was || ax_value() != Some(i32::from(t.is_on())) {
+                    bad.push(format!("AX press (handled {handled}, setting {was:?} -> {:?})", value()));
+                }
+                let mid = value();
+                ui::press(&sw);
+                if value() == mid {
+                    bad.push("performClick".to_string());
+                }
+                // The first click on an inactive window must reach the switch, not just
+                // activate the window.
+                if !t.acceptsFirstMouse(None) {
+                    bad.push("acceptsFirstMouse is false: a first click in an inactive window is eaten".into());
+                }
+                if t.accessibilityRole().is_none_or(|r| r.to_string() != "AXCheckBox") || t.accessibilityLabel().is_none() {
+                    bad.push("role or label".into());
+                }
+                crate::features::settings_ui::set(&c, key, serde_json::json!(was.unwrap_or(true)));
+                expect(
+                    bad.is_empty(),
+                    "AX press, performClick and first-mouse all work; role checkbox, labelled",
+                    format!("{bad:?}"),
                 )
             },
         ),
@@ -1581,8 +1757,10 @@ pub fn library_bar() -> Vec<Step> {
                 shot("library-downloads");
                 let t = window_texts().join(" | ");
                 expect(
-                    t.contains("qa-download"),
-                    "download listed",
+                    t.contains("qa-download")
+                        && t.contains("bytes")
+                        && t.contains(", in Downloads"),
+                    "download listed with its name, size and folder",
                     format!(
                         "downloads text: {}",
                         t.chars().take(300).collect::<String>()
@@ -1590,6 +1768,20 @@ pub fn library_bar() -> Vec<Step> {
                 )
             },
         ),
+        step("library", "downloaded test file removed again", 0, || {
+            let dir = std::env::home_dir()
+                .map(|h| h.join("Downloads"))
+                .unwrap_or_default();
+            let mut n = 0;
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                if e.file_name().to_string_lossy().starts_with("qa-download")
+                    && std::fs::remove_file(e.path()).is_ok()
+                {
+                    n += 1;
+                }
+            }
+            pass(format!("{n} test file(s) removed from ~/Downloads"))
+        }),
         step("library", "Media section", 100, || {
             crate::features::library::select(Media);
             pass("selected")
@@ -1858,4 +2050,13 @@ pub fn extras() -> Vec<Step> {
             },
         ),
     ]
+}
+
+/// The newest toast text in any browser window (the action runs in the front one).
+fn toast_text() -> String {
+    crate::features::window::windows()
+        .iter()
+        .map(|b| b.toast.stringValue().to_string())
+        .find(|t| !t.is_empty())
+        .unwrap_or_default()
 }

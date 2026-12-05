@@ -145,10 +145,11 @@ pub fn value_text(key: &str, widget: &Widget, v: &Value) -> String {
 }
 
 /// The settings file: saved keys this registry doesn't know are kept (another window's or a
-/// later version's), registered keys come from the registry, so a reset key is gone.
+/// later version's), registered keys come from the registry, so a reset key is gone, and so
+/// are the keys a migration replaced.
 pub fn merged_for_save(saved: Value, reg: &Registry) -> Value {
     let mut out = saved.as_object().cloned().unwrap_or_default();
-    out.retain(|k, _| !reg.contains(k));
+    out.retain(|k, _| !reg.contains(k) && !onyx_settings::wired::MIGRATED_KEYS.contains(&k.as_str()));
     if let Value::Object(now) = reg.to_json() {
         out.extend(now);
     }
@@ -222,8 +223,8 @@ mod tests {
     fn rows_for_tab_skip_unapplied_keys() {
         let r = reg();
         let layout = visible_entries(&r, Tab::Layout);
-        assert!(layout.iter().all(|e| e.key != "layout.mode"));
-        assert!(visible_entries(&r, Tab::Advanced).iter().any(|e| e.key == "layout.mode"));
+        assert!(layout.iter().all(|e| e.key != "layout.tabs_on_top"));
+        assert!(visible_entries(&r, Tab::Advanced).iter().any(|e| e.key == "layout.tabs_on_top"));
         assert_eq!(visible_entries(&r, Tab::Advanced).len(), r.entries().len());
         let fonts = visible_entries(&r, Tab::Fonts);
         assert!(fonts.iter().any(|e| e.key == "fonts.scale"));
@@ -252,8 +253,8 @@ mod tests {
         assert_eq!(hit.tab, "Privacy");
         assert!(search(&r, "  ").is_empty());
         // Unapplied keys are found on Advanced.
-        let mode = search(&r, "toolbar");
-        assert!(mode.iter().any(|h| h.key == "layout.mode" && h.tab == "Advanced"));
+        let mode = search(&r, "horizontal");
+        assert!(mode.iter().any(|h| h.key == "layout.tabs_on_top" && h.tab == "Advanced"));
     }
 
     #[test]
@@ -307,6 +308,11 @@ mod tests {
         assert_eq!(out["other.key"], 1);
         assert_eq!(out["fonts.scale"], 1.2);
         assert!(out.get("adblock.enabled").is_none());
+        // A migrated key does not come back at the next launch.
+        let saved = json!({"session.continue_where_left_off": false, "other.key": 1});
+        let out = merged_for_save(saved, &r);
+        assert!(out.get("session.continue_where_left_off").is_none());
+        assert_eq!(out["other.key"], 1);
     }
 
     #[test]

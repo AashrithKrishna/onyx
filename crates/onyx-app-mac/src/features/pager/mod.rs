@@ -8,10 +8,11 @@
 
 mod fades;
 mod frame_test;
+pub mod picture;
 mod placeholder;
 mod view;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2_app_kit::{NSApplication, NSEvent, NSEventPhase, NSEventType};
@@ -20,7 +21,7 @@ use onyx_core::pager::{Phase, ScrollInput};
 use onyx_settings::{Key, Registry as Settings};
 
 use crate::context::AppContext;
-use crate::features::Feature;
+use crate::features::{Feature, WindowEvent};
 use view::SpacePager;
 
 pub struct Pager;
@@ -57,6 +58,37 @@ pub fn commit_built() {
     if let Some(p) = pager() {
         p.commit_built();
     }
+}
+
+thread_local! {
+    /// The window context the pager is installed in (its address; 0 for none).
+    static OWNER: Cell<usize> = const { Cell::new(0) };
+}
+
+thread_local! {
+    /// When the pager last saw a scroll event of a swipe.
+    static LAST_ACTIVITY: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// How long the pager must have been still (no swipe moving or just ended) before work that
+/// takes a frame or more starts, so it does not land on the first frames of the next swipe.
+const QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Whether nothing is swiping and nothing has for a moment: the time for work that costs a
+/// frame or more (pre-building pages and pictures).
+pub fn is_quiet() -> bool {
+    is_quiet_for(QUIET)
+}
+
+/// [`is_quiet`] with a longer (or shorter) stillness: the spare web view, which has to be
+/// made on the main thread and takes tens of milliseconds, waits for 1.5 s.
+pub fn is_quiet_for(still: std::time::Duration) -> bool {
+    !is_moving() && LAST_ACTIVITY.with(|a| a.get()).is_none_or(|t| t.elapsed() >= still)
+}
+
+/// Whether the pager is installed in the window of `cx`.
+pub(super) fn owned_by(cx: &AppContext) -> bool {
+    OWNER.with(Cell::get) == std::ptr::from_ref(cx) as usize
 }
 
 /// Whether fingers are on the pager now.
@@ -126,12 +158,42 @@ impl Feature for Pager {
         let Some(b) = crate::features::window::normal() else {
             return;
         };
+        // `install` runs once for every window (a private one, a second normal one); the pager
+        // belongs to the first normal window only. Installing again would replace its pager and
+        // put the page shade in the other window.
+        if pager().is_some() || !std::ptr::eq(Rc::as_ptr(&b.cx), cx) {
+            return;
+        }
         fades::install(cx);
         let p = SpacePager::new(cx, &b);
         p.gesture.borrow_mut().set_leading(true);
         p.schedule_idle();
         PAGER.with(|slot| *slot.borrow_mut() = Some(p));
+        OWNER.with(|o| o.set(std::ptr::from_ref(cx) as usize));
         frame_test::start(cx);
+    }
+
+    /// The window the pager belongs to is closing and another normal window remains: the pager
+    /// and its fades move to that one (it would otherwise have none, or a dead one's).
+    fn on_window_event(&self, cx: &AppContext, event: WindowEvent) {
+        let closing = std::ptr::from_ref(cx) as usize;
+        if event != WindowEvent::WillClose || OWNER.with(Cell::get) != closing {
+            return;
+        }
+        PAGER.with(|p| p.borrow_mut().take());
+        fades::uninstall();
+        OWNER.with(|o| o.set(0));
+        // After the window has left the list (`Browser::closed` removes it right after this).
+        crate::later(80, move || {
+            if pager().is_some() {
+                return;
+            }
+            if let Some(b) = crate::features::window::normal()
+                && Rc::as_ptr(&b.cx) as usize != closing
+            {
+                FEATURE.install(&b.cx);
+            }
+        });
     }
 
     fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
@@ -179,6 +241,7 @@ impl Feature for Pager {
 /// feeds the gesture and does what it asks. The frame test calls this directly with the
 /// events it plays, so it needs no window on screen. Returns whether the event is swallowed.
 pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInput) -> bool {
+    LAST_ACTIVITY.with(|a| a.set(Some(std::time::Instant::now())));
     let dragging = p.gesture.borrow().is_dragging();
     {
         if input.phase == Phase::Changed {
@@ -243,6 +306,25 @@ fn pager_controller_event(cx: &AppContext, event: &Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_work_waits_for_stillness() {
+        use std::time::{Duration, Instant};
+        // No pager and no event yet: quiet.
+        LAST_ACTIVITY.with(|a| a.set(None));
+        assert!(is_quiet());
+        // An event just now: not quiet for the short wait, nor the spare web view's long one.
+        LAST_ACTIVITY.with(|a| a.set(Some(Instant::now())));
+        assert!(!is_quiet());
+        assert!(!is_quiet_for(Duration::from_millis(1500)));
+        // 400 ms later: quiet for the short wait, not yet for the long one.
+        LAST_ACTIVITY.with(|a| a.set(Instant::now().checked_sub(Duration::from_millis(400))));
+        assert!(is_quiet());
+        assert!(!is_quiet_for(Duration::from_millis(1500)));
+        LAST_ACTIVITY.with(|a| a.set(Instant::now().checked_sub(Duration::from_secs(2))));
+        assert!(is_quiet_for(Duration::from_millis(1500)));
+        LAST_ACTIVITY.with(|a| a.set(None));
+    }
 
     #[test]
     fn phases_map_from_appkit_bits() {

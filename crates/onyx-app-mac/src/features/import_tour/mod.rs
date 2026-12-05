@@ -75,23 +75,3 @@ impl Feature for ImportTour {
         welcome::current().is_some_and(|w| w.on_event(event))
     }
 }
-
-/// Writes the settings file: the saved values, minus `cleared`, with every value set now on
-/// top (unregistered keys in the file are kept).
-pub(crate) fn save_settings(cx: &AppContext, cleared: &[&str]) {
-    let path = onyx_store::settings_file(&cx.data_dir);
-    let mut saved: serde_json::Map<String, serde_json::Value> = std::fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    for k in cleared {
-        saved.remove(*k);
-    }
-    if let serde_json::Value::Object(now) = cx.settings.borrow().to_json() {
-        saved.extend(now);
-    }
-    let bytes = serde_json::to_vec_pretty(&saved).unwrap_or_default();
-    if let Err(e) = onyx_store::atomic::write(&path, &bytes) {
-        eprintln!("onyx: couldn't save settings: {e}");
-    }
-}

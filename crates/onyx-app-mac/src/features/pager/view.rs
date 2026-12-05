@@ -14,14 +14,15 @@ use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
     NSAutoresizingMaskOptions, NSHapticFeedbackManager, NSHapticFeedbackPattern,
-    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSImage, NSImageScaling,
-    NSImageView, NSStackView, NSView, NSWorkspace,
+    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSImage,
+    NSStackView, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSSize, NSString};
 use objc2_quartz_core::{CAMediaTiming, CASpringAnimation, CATransaction, CATransform3D};
 use onyx_core::pager::{Command, PagerGesture, Spring};
 use uuid::Uuid;
 
+use super::picture::PictureView;
 use crate::context::AppContext;
 use crate::features::window::Browser;
 
@@ -43,14 +44,13 @@ pub(super) fn translation_for(shown: f64, center: usize, width: f64) -> f64 {
 }
 
 /// A view clipping an image view that spans the whole sidebar: it shows one band of a picture.
-fn clip(mtm: MainThreadMarker, parent: &NSView) -> (Retained<NSView>, Retained<NSImageView>) {
+fn clip(mtm: MainThreadMarker, parent: &NSView) -> (Retained<NSView>, Retained<PictureView>) {
     let clip = NSView::new(mtm);
     clip.setWantsLayer(true);
     if let Some(layer) = clip.layer() {
         layer.setMasksToBounds(true);
     }
-    let image = NSImageView::new(mtm);
-    image.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+    let image = PictureView::new(mtm);
     clip.addSubview(&image);
     parent.addSubview(&clip);
     (clip, image)
@@ -62,9 +62,9 @@ pub struct SpacePager {
     header: Retained<NSView>,
     container: Retained<NSView>,
     band: Retained<NSView>,
-    pages: [Retained<NSImageView>; 3],
-    top: (Retained<NSView>, Retained<NSImageView>),
-    bottom: (Retained<NSView>, Retained<NSImageView>),
+    pages: [Retained<PictureView>; 3],
+    top: (Retained<NSView>, Retained<PictureView>),
+    bottom: (Retained<NSView>, Retained<PictureView>),
     pub(super) gesture: RefCell<PagerGesture>,
     /// The space in the middle slot, by index in `order`.
     center: Cell<usize>,
@@ -111,8 +111,7 @@ impl SpacePager {
         }
         container.addSubview(&band);
         let page = || {
-            let v = NSImageView::new(mtm);
-            v.setImageScaling(NSImageScaling::ScaleAxesIndependently);
+            let v = PictureView::new(mtm);
             band.addSubview(&v);
             v
         };
@@ -249,7 +248,7 @@ impl SpacePager {
         });
         let band_top = (header.origin.y + header.size.height).max(header.origin.y);
         let (lo, hi) = (bar_top.min(band_top), band_top.max(bar_top));
-        let region = |clip: &NSView, image: &NSImageView, y0: f64, y1: f64| {
+        let region = |clip: &NSView, image: &PictureView, y0: f64, y1: f64| {
             clip.setFrame(NSRect::new(NSPoint::new(0.0, y0), NSSize::new(w, y1 - y0)));
             image.setFrame(NSRect::new(NSPoint::new(0.0, -y0), NSSize::new(w, h)));
         };
@@ -321,8 +320,10 @@ impl SpacePager {
             });
         }
         self.center.set(self.gesture.borrow().selected());
-        // The ring has new neighbours: their stand-ins now, not after the idle wait.
+        // The ring has new neighbours: their stand-ins now, not after the idle wait. The
+        // page just left writes its snapshot a moment later: pictures are refreshed after it.
         self.ensure_stand_ins();
+        refresh_pictures_when_quiet(1400, 20);
         if self.moving.replace(false) {
             self.reveal();
         }
@@ -356,7 +357,7 @@ impl SpacePager {
             if p.motion.get() == motion && p.settling.get() {
                 let (slot, image) = (p.slot_of(id), p.images.borrow().get(&id).cloned());
                 if let Some(view) = slot.and_then(|s| p.pages.get(s)) {
-                    view.setImage(image.as_deref());
+                    view.set_picture(image.as_deref());
                 }
             }
         });
@@ -538,7 +539,7 @@ impl SpacePager {
         self.show(old_index);
         let slot = if dir > 0 { 2 } else { 0 };
         let image = self.images.borrow().get(&new).cloned();
-        self.pages[slot].setImage(image.as_deref());
+        self.pages[slot].set_picture(image.as_deref());
         let from = old_index as f64 * w;
         let duration = self.animate(from, from + f64::from(dir) * w, 0.0);
         super::fades::on_keyboard(cx, new, dir, duration);
@@ -627,7 +628,7 @@ impl SpacePager {
         if self.gesture.borrow().selected() + 1 == self.order.borrow().len() {
             // A pull past the last space opens the new-space sheet: build it now, in a turn of
             // its own, so presenting it costs a frame at most.
-            crate::later(140, crate::features::spaces::bar::prepare_new_space);
+            crate::later(140, || prepare_when_quiet(40));
         }
         if self.gesture.borrow().selected() == 0 {
             // The pull past the first space shows the Library: build it now, in a turn of its
@@ -683,14 +684,37 @@ impl SpacePager {
 
 /// Gives `view` `image` unless it already shows that very picture: setting it again makes
 /// AppKit convert and upload it again, a cost every `Begin` paid for five views.
-fn set_image(view: &NSImageView, image: Option<&NSImage>) {
-    let same = match (view.image(), image) {
+fn set_image(view: &PictureView, image: Option<&NSImage>) {
+    let same = match (view.picture(), image) {
         (Some(old), Some(new)) => std::ptr::eq(&*old, new),
         (None, None) => true,
         _ => false,
     };
     if !same {
-        view.setImage(image);
+        view.set_picture(image);
+    }
+}
+
+/// Brings the neighbours' page pictures up to date once the pager is quiet (looks again every
+/// 150 ms, `tries` times, while it is not).
+fn refresh_pictures_when_quiet(ms: u64, tries: u32) {
+    crate::later(ms, move || {
+        if super::is_quiet() {
+            if let Some(cx) = crate::context::context() {
+                super::fades::refresh_pictures(&cx);
+            }
+        } else if tries > 0 {
+            refresh_pictures_when_quiet(150, tries - 1);
+        }
+    });
+}
+
+/// Builds the new-space sheet once the pager is quiet (tries again every 150 ms, `tries` times).
+fn prepare_when_quiet(tries: u32) {
+    if super::is_quiet() {
+        crate::features::spaces::bar::prepare_new_space();
+    } else if tries > 0 {
+        crate::later(150, move || prepare_when_quiet(tries - 1));
     }
 }
 
@@ -701,7 +725,7 @@ fn build_stand_in(id: Uuid, ms: u64, tries: u32) {
         let (Some(p), Some(cx)) = (super::pager(), crate::context::context()) else {
             return;
         };
-        if p.moving.get() {
+        if !super::is_quiet() {
             if tries > 0 {
                 build_stand_in(id, 120, tries - 1);
             }
@@ -717,9 +741,17 @@ fn build_stand_in(id: Uuid, ms: u64, tries: u32) {
         if p.placeholders.borrow().get(&id).is_some_and(|(k, _)| *k == key) {
             return;
         }
-        if let Some(image) = super::placeholder::sidebar(&cx, id, size) {
-            p.placeholders.borrow_mut().insert(id, (key, image));
-        }
+        let Some(spec) = super::placeholder::sidebar_spec(&cx, id, size) else {
+            return;
+        };
+        super::placeholder::off_main(
+            move || super::placeholder::render_sidebar(spec),
+            move |image| {
+                if let (Some(p), Some(image)) = (super::pager(), image) {
+                    p.placeholders.borrow_mut().insert(id, (key, image));
+                }
+            },
+        );
     });
 }
 

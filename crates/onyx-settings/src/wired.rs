@@ -22,6 +22,10 @@ pub const HOMEPAGE: &str = "https://www.google.com";
 
 pub const CLOSE_BUTTON: &[(&str, &str)] = &[("hover", "On hover"), ("always", "Always")];
 
+/// Keys `migrate` replaced. A save drops them: kept, `migrate` would apply an old "off" again
+/// at every launch, so resetting "When Onyx starts" would snap back after a restart.
+pub const MIGRATED_KEYS: [&str; 2] = ["session.continue_where_left_off", "session.startup_mode"];
+
 /// Carries values saved under the keys this replaced over to their successors: "Continue where
 /// you left off" off becomes `session.startup` = `new_tab`; the old "On startup, open" choices
 /// were all ways of restoring, so they become the default. Call on the saved JSON before it loads.

@@ -115,6 +115,8 @@ struct Log {
     landings: Vec<Landing>,
     /// Windows of this process the window server lists on screen (must be 0).
     visible_windows: u32,
+    /// After the first window closed, the pager belongs to the window that remains (must be true).
+    pager_in_remaining_window: bool,
     /// Swipes the pager took over after the page had seen their first events, and how many
     /// `Ended` phases the (stand-in) scroll view was then given: they must match.
     handoffs: u32,
@@ -364,6 +366,10 @@ fn after(ms: u64, f: impl FnOnce() + Send + 'static) {
 }
 
 pub(super) fn start(cx: &AppContext) {
+    // The pager moving to another window (its own closed) installs again; the run has begun.
+    if state().is_some() {
+        return;
+    }
     let Some((out, swipes)) = args() else {
         return;
     };
@@ -409,7 +415,9 @@ pub(super) fn start(cx: &AppContext) {
     if let Some(st) = state() {
         st.log.borrow_mut().started = started;
     }
-    schedule_tick(started, 1.0 / f64::from(max_fps.max(1)));
+    // At least 120 ticks a second: a timer's own jitter then cannot make a frame look 1.5 frames
+    // late; only a main thread that is really busy can leave a 25 ms gap.
+    schedule_tick(started, 1.0 / f64::from(max_fps.max(120)));
 
     // Plan the events: (ms from start, phase, momentum, dx).
     let mut plan: Vec<(u64, i64, i64, f64)> = Vec::new();
@@ -453,6 +461,28 @@ pub(super) fn start(cx: &AppContext) {
     plan.push((t + 716, 2, 0, -8.0));
     plan.push((t + 724, 4, 0, 0.0));
     t += 1000;
+    // A second window opens and the first closes before the swipes: the pager must move to the
+    // second (`on_window_event`), and the swipes below then run in it. (A hidden window never
+    // becomes key, which is what makes the second one the app's context; the test says so.)
+    after(900, || {
+        let Some(first) = crate::features::window::normal() else {
+            return;
+        };
+        let first_id = first.id;
+        let Some(second) = crate::features::shell::open_window(crate::features::window::SyncKind::Synced, None)
+        else {
+            return;
+        };
+        let second_id = second.id;
+        after(300, move || {
+            if let Some(b) = crate::features::window::find(second_id) {
+                crate::context::set_context(b.cx.clone());
+            }
+            if let Some(b) = crate::features::window::find(first_id) {
+                b.window.close();
+            }
+        });
+    });
     // Before the first swipe: nothing of ours may be on screen. If something is, stop at once.
     after(1500, || {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
@@ -505,11 +535,14 @@ fn post(phase: i64, momentum: i64, dx: f64) {
     super::run_gesture(&cx, &p, input);
 }
 
+
 fn finish() {
     let Some(s) = state() else { return };
     ENDED.with(|e| e.set(true));
     {
         let mut log = s.log.borrow_mut();
+        log.pager_in_remaining_window = crate::features::window::normal()
+            .is_some_and(|b| super::owned_by(&b.cx));
         log.handoffs = HANDOFFS.with(Cell::get);
         log.handoff_ended = HANDOFF_ENDED.with(Cell::get);
     }
