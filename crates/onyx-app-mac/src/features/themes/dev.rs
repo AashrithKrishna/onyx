@@ -121,6 +121,50 @@ pub fn describe(problems: &[Problem]) -> String {
         .join("\n")
 }
 
+// MARK: - Opening files
+
+/// What the self-test saw asked of other apps: ("open" or "reveal", path).
+pub type Requests = Vec<(&'static str, PathBuf)>;
+
+thread_local! {
+    static REQUESTS: RefCell<Requests> = const { RefCell::new(Vec::new()) };
+}
+
+/// The requests recorded instead of made (under `--self-test`, nothing may open another app).
+pub fn recorded() -> Requests {
+    REQUESTS.with(|r| r.borrow().clone())
+}
+
+fn recording() -> bool {
+    crate::features::self_test::instant()
+}
+
+/// Opens `file` in the user's editor. Under the self-test the request is recorded and
+/// nothing is opened.
+pub fn open_in_editor(file: &Path) -> bool {
+    if recording() {
+        REQUESTS.with(|r| r.borrow_mut().push(("open", file.to_path_buf())));
+        return true;
+    }
+    let url = objc2_foundation::NSURL::fileURLWithPath(&objc2_foundation::NSString::from_str(
+        &file.to_string_lossy(),
+    ));
+    objc2_app_kit::NSWorkspace::sharedWorkspace().openURL(&url)
+}
+
+/// Selects `file` in Finder. Recorded, not done, under the self-test.
+pub fn reveal_in_finder(file: &Path) {
+    if recording() {
+        REQUESTS.with(|r| r.borrow_mut().push(("reveal", file.to_path_buf())));
+        return;
+    }
+    let url = objc2_foundation::NSURL::fileURLWithPath(&objc2_foundation::NSString::from_str(
+        &file.to_string_lossy(),
+    ));
+    objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .activateFileViewerSelectingURLs(&objc2_foundation::NSArray::from_retained_slice(&[url]));
+}
+
 // MARK: - Watching
 
 const O_EVTONLY: i32 = 0x8000;
