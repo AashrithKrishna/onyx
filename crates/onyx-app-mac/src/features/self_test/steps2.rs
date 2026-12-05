@@ -736,9 +736,19 @@ pub fn pages() -> Vec<Step> {
         }),
         step(
             "downloads",
-            "page download lands in ~/Downloads",
+            "page download lands in the test downloads folder",
             100,
             || {
+                // Never the real ~/Downloads: a folder inside the test data dir.
+                let dir = cx().data_dir.join("qa-downloads");
+                if std::fs::create_dir_all(&dir).is_err() {
+                    return fail("couldn't make the test downloads folder");
+                }
+                crate::features::settings_ui::set(
+                    &cx(),
+                    "downloads.folder",
+                    serde_json::Value::String(dir.to_string_lossy().into_owned()),
+                );
                 switch_to(id1());
                 open("/p?t=DL", "DL");
                 pass("opened")
@@ -751,10 +761,8 @@ pub fn pages() -> Vec<Step> {
             p.download_url(&url("/dl"));
             pass("download_url called")
         }),
-        step("downloads", "file written and cleaned up", 3500, || {
-            let dir = std::env::home_dir()
-                .map(|h| h.join("Downloads"))
-                .unwrap_or_default();
+        step("downloads", "file written to the test downloads folder", 3500, || {
+            let dir = cx().data_dir.join("qa-downloads");
             let found: Vec<_> = std::fs::read_dir(&dir)
                 .map(|d| {
                     d.flatten()
@@ -766,7 +774,7 @@ pub fn pages() -> Vec<Step> {
                 .first()
                 .and_then(|e| std::fs::read_to_string(e.path()).ok())
                 .unwrap_or_default();
-            // The file stays until the Library check has seen it (removed in `library_cleanup`).
+            // The file stays until the Library check has seen it (it lives in the test data dir).
             shot("downloads");
             let listed: Vec<String> = crate::features::downloads::store_io::items()
                 .iter()
@@ -775,10 +783,10 @@ pub fn pages() -> Vec<Step> {
             expect(
                 body.contains("self test download"),
                 format!(
-                    "{} file(s) written to ~/Downloads; list {listed:?}",
+                    "{} file(s) written to the test downloads folder; list {listed:?}",
                     found.len()
                 ),
-                format!("no downloaded file in ~/Downloads (found {})", found.len()),
+                format!("no downloaded file in {} (found {})", dir.display(), found.len()),
             )
         }),
         step(

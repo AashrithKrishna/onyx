@@ -58,10 +58,21 @@ pub fn homepage_url(setting: &str) -> Option<Url> {
         .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
 }
 
-/// `~/Downloads`, else `fallback`.
+/// `~/Downloads`, else `fallback`. With `ONYX_DATA_DIR` set, `<fallback>/Downloads`: a
+/// sandboxed run never touches the real folder.
 pub fn default_downloads(fallback: &Path) -> PathBuf {
-    std::env::home_dir()
-        .map(|h| h.join("Downloads"))
+    let dir = downloads_default(std::env::home_dir(), fallback, crate::data_dir_overridden());
+    if crate::data_dir_overridden() {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    dir
+}
+
+fn downloads_default(home: Option<PathBuf>, fallback: &Path, sandboxed: bool) -> PathBuf {
+    if sandboxed {
+        return fallback.join("Downloads");
+    }
+    home.map(|h| h.join("Downloads"))
         .unwrap_or_else(|| fallback.to_path_buf())
 }
 
@@ -145,6 +156,13 @@ mod tests {
         for bad in ["", "   ", "javascript:alert(1)", "file:///etc/passwd", "ftp://x.test"] {
             assert!(homepage_url(bad).is_none(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_sandboxed_run_never_defaults_to_the_real_downloads() {
+        let (home, data) = (Some(PathBuf::from("/Users/x")), Path::new("/tmp/o"));
+        assert_eq!(downloads_default(home.clone(), data, false), PathBuf::from("/Users/x/Downloads"));
+        assert_eq!(downloads_default(home, data, true), PathBuf::from("/tmp/o/Downloads"));
     }
 
     #[test]
