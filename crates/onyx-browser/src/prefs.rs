@@ -1,7 +1,7 @@
 //! Behaviour settings for favourites, pinned tabs, spaces and folders. `Prefs` is the plain
 //! struct the controller reads; `register` puts the keys in the settings registry.
 
-use onyx_settings::{Key, Registry};
+use onyx_settings::{Info, Key, Registry, Tab, Widget};
 use serde::{Deserialize, Serialize};
 
 /// What Cmd-W does to a pinned tab or favourite, as Zen's `zen.pinned-tab-manager.close-shortcut-behavior`.
@@ -16,6 +16,24 @@ pub enum PinnedClose {
     #[default]
     ResetUnloadSwitch,
 }
+
+/// Where a new tab goes in the Tabs section.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NewTabPosition {
+    /// First in the list, as Zen does.
+    #[default]
+    Top,
+    Bottom,
+    /// Right after the selected tab, in the same folder.
+    AfterCurrent,
+}
+
+pub const NEW_TAB_POSITIONS: &[(&str, &str)] = &[
+    ("top", "At the top of the tab list"),
+    ("bottom", "At the bottom of the tab list"),
+    ("after-current", "After the current tab"),
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prefs {
@@ -37,6 +55,7 @@ pub struct Prefs {
     pub folder_search_hover_ms: u64,
     pub nest_tabs_from_links: bool,
     pub close_on_back_without_history: bool,
+    pub new_tab_position: NewTabPosition,
 }
 
 impl Default for Prefs {
@@ -58,6 +77,7 @@ impl Default for Prefs {
             folder_search_hover_ms: 500,
             nest_tabs_from_links: true,
             close_on_back_without_history: true,
+            new_tab_position: NewTabPosition::Top,
         }
     }
 }
@@ -79,6 +99,7 @@ pub struct PrefKeys {
     pub folder_search_hover_ms: Key<u64>,
     pub nest_tabs_from_links: Key<bool>,
     pub close_on_back_without_history: Key<bool>,
+    pub new_tab_position: Key<NewTabPosition>,
 }
 
 pub fn register(reg: &mut Registry) -> PrefKeys {
@@ -180,6 +201,24 @@ pub fn register(reg: &mut Registry) -> PrefKeys {
             "Close a link-opened tab on Back with no history",
             &["back", "opener"],
         ),
+        new_tab_position: {
+            let key = reg.register(
+                "tabs.new_tab_position",
+                d.new_tab_position,
+                "Open new tabs",
+                &["new tab", "position", "order", "after current", "bottom"],
+            );
+            reg.describe(
+                "tabs.new_tab_position",
+                Info {
+                    tab: Tab::Tabs,
+                    widget: Widget::Popup(NEW_TAB_POSITIONS),
+                    help: "Where a tab you open yourself appears. Links keep opening under their page.",
+                    applied: true,
+                },
+            );
+            key
+        },
     }
 }
 
@@ -202,6 +241,7 @@ impl PrefKeys {
             folder_search_hover_ms: reg.get(&self.folder_search_hover_ms),
             nest_tabs_from_links: reg.get(&self.nest_tabs_from_links),
             close_on_back_without_history: reg.get(&self.close_on_back_without_history),
+            new_tab_position: reg.get(&self.new_tab_position),
         }
     }
 }
@@ -229,6 +269,7 @@ mod tests {
         assert_eq!(p.folder_search_hover_ms, 500);
         assert!(p.nest_tabs_from_links);
         assert!(p.close_on_back_without_history);
+        assert_eq!(p.new_tab_position, NewTabPosition::Top);
     }
 
     #[test]
@@ -244,6 +285,18 @@ mod tests {
             let json = serde_json::to_string(&v).unwrap();
             assert_eq!(json, format!("\"{s}\""));
             assert_eq!(serde_json::from_str::<PinnedClose>(&json).unwrap(), v);
+        }
+    }
+
+    #[test]
+    fn new_tab_position_uses_the_popup_values() {
+        for (v, s) in [
+            (NewTabPosition::Top, "top"),
+            (NewTabPosition::Bottom, "bottom"),
+            (NewTabPosition::AfterCurrent, "after-current"),
+        ] {
+            assert_eq!(serde_json::to_string(&v).unwrap(), format!("\"{s}\""));
+            assert!(NEW_TAB_POSITIONS.iter().any(|(k, _)| *k == s));
         }
     }
 
