@@ -48,6 +48,15 @@ pub fn is_moving() -> bool {
     pager().is_some_and(|p| p.is_moving())
 }
 
+/// A page was made (here, `ms` of main-thread time): the frame test notes how long after the
+/// last scroll event, so it can say no page is made close behind a swipe.
+pub fn page_made(ms: f64) {
+    let since = LAST_ACTIVITY
+        .with(|a| a.get())
+        .map_or(f64::INFINITY, |t| t.elapsed().as_secs_f64() * 1000.0);
+    frame_test::on_page_made(since, ms);
+}
+
 /// Main-thread time (ms) one piece of a switch's work took (the frame test keeps the worst of
 /// each, to say which piece is slow).
 pub fn note_piece(name: &str, ms: f64) {

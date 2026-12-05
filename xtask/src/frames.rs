@@ -38,6 +38,12 @@ pub struct Log {
     #[serde(default)]
     pub cache_miss: Option<CacheMiss>,
     #[serde(default)]
+    pub pages_made_after_swipes: u32,
+    #[serde(default)]
+    pub nearest_page_to_an_event_ms: Option<f64>,
+    #[serde(default)]
+    pub spare_footprints_mb: Vec<f64>,
+    #[serde(default)]
     pub pieces: std::collections::BTreeMap<String, f64>,
     #[serde(default)]
     pub handoffs: u32,
@@ -191,6 +197,11 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
     } else if hz < 120 && !allow_60hz {
         Verdict::Skipped(format!(
             "the screen runs at {hz} Hz; pass --allow-60hz for a provisional run"
+        ))
+    } else if log.nearest_page_to_an_event_ms.is_some_and(|ms| ms < 300.0) {
+        Verdict::Fail(format!(
+            "a page was made {:.0} ms after a scroll event (at least 300 ms)",
+            log.nearest_page_to_an_event_ms.unwrap_or(0.0)
         ))
     } else if log.cache_miss.as_ref().is_some_and(|c| !c.ok()) {
         Verdict::Fail(format!(
@@ -480,6 +491,17 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
     );
     let mut pieces: Vec<_> = log.pieces.iter().collect();
     pieces.sort_by(|a, b| b.1.total_cmp(a.1));
+    println!(
+        "spares           {} waiting, footprint {:?} MB each / {} page(s) made once swiping began, the nearest {} ms after an event",
+        log.spare_footprints_mb.len(),
+        log.spare_footprints_mb
+            .iter()
+            .map(|m| (m * 10.0).round() / 10.0)
+            .collect::<Vec<_>>(),
+        log.pages_made_after_swipes,
+        log.nearest_page_to_an_event_ms
+            .map_or("-".into(), |m| format!("{m:.0}")),
+    );
     for (name, ms) in pieces.iter().take(5) {
         println!("  switch piece   {ms:6.1} ms  {name}");
     }
@@ -539,6 +561,9 @@ mod tests {
             switch_work_ms: Vec::new(),
             pager_in_remaining_window: true,
             cache_miss: None,
+            pages_made_after_swipes: 0,
+            nearest_page_to_an_event_ms: None,
+            spare_footprints_mb: Vec::new(),
             pieces: Default::default(),
             handoffs: 0,
             handoff_ended: 0,
@@ -623,6 +648,15 @@ mod tests {
             }
             .ok()
         );
+    }
+
+    #[test]
+    fn a_page_made_close_behind_a_swipe_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.nearest_page_to_an_event_ms = Some(120.0);
+        assert!(matches!(analyse(&l, false).verdict, Verdict::Fail(_)));
+        l.nearest_page_to_an_event_ms = Some(340.0);
+        assert_eq!(analyse(&l, false).verdict, Verdict::Pass);
     }
 
     #[test]
