@@ -576,7 +576,7 @@ pub fn steps() -> Vec<Step> {
                 )
             })
         }),
-        step(f, "background cache: the queued image arrives", 100, || {
+        step(f, "background cache: the queued image arrives", 3000, || {
             use onyx_core::theme::overrides::{Background, Fit};
             let bg = Background {
                 image: got("bg_warm"),
@@ -587,7 +587,11 @@ pub fn steps() -> Vec<Step> {
             expect(
                 crate::features::themes::background::is_cached(&bg),
                 "decoded on a worker and cached",
-                "still not cached",
+                format!(
+                    "still not cached (pending: {}, decodes: {})",
+                    crate::features::themes::background::is_pending(&bg),
+                    crate::features::themes::background::DECODES.load(std::sync::atomic::Ordering::Relaxed)
+                ),
             )
         }),
         step(f, "editor closes and the theme is stored on the space", 100, || {

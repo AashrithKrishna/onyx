@@ -280,6 +280,11 @@ pub fn is_cached(bg: &Background) -> bool {
     CACHE.with(|c| c.borrow_mut().get(&key(bg)).is_some())
 }
 
+/// Whether `bg` is being decoded on a worker.
+pub fn is_pending(bg: &Background) -> bool {
+    PENDING.with(|p| p.borrow().contains(&key(bg)))
+}
+
 /// Decodes `bg` on a worker thread unless it is cached or already being decoded; `done` runs
 /// on the main thread once it is in the cache.
 pub fn warm(data_dir: &Path, bg: &Background, done: fn()) {
@@ -292,9 +297,12 @@ pub fn warm(data_dir: &Path, bg: &Background, done: fn()) {
         let made = make(&data_dir, &bg).map(Ready);
         DispatchQueue::main().exec_async(move || {
             PENDING.with(|p| p.borrow_mut().remove(&k));
-            if let Some(Ready(image)) = made {
-                CACHE.with(|c| c.borrow_mut().put(k, image));
-                done();
+            match made {
+                Some(Ready(image)) => {
+                    CACHE.with(|c| c.borrow_mut().put(k, image));
+                    done();
+                }
+                None => eprintln!("onyx: couldn't decode background image {k}"),
             }
         });
     });
