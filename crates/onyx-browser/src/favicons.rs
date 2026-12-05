@@ -228,11 +228,15 @@ pub fn links_in_html(html: &str) -> Vec<IconLink> {
     let mut at = 0;
     while let Some(i) = lower[at..].find("<link") {
         let start = at + i + 5;
-        let Some(len) = lower[start..].find('>') else { break };
+        let Some(len) = lower[start..].find('>') else {
+            break;
+        };
         at = start + len;
         let tag = &html[start..at];
         let attr = |name: &str| attribute(tag, name);
-        let (Some(rel), Some(href)) = (attr("rel"), attr("href")) else { continue };
+        let (Some(rel), Some(href)) = (attr("rel"), attr("href")) else {
+            continue;
+        };
         let rel_l = rel.to_ascii_lowercase();
         if rel_l.contains("icon") || rel_l.contains("manifest") {
             out.push(IconLink {
@@ -255,11 +259,16 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
         from = s + name.len();
         let before_ok = s == 0 || lower.as_bytes()[s - 1].is_ascii_whitespace();
         let rest = tag[from..].trim_start();
-        let Some(rest) = rest.strip_prefix('=').filter(|_| before_ok) else { continue };
+        let Some(rest) = rest.strip_prefix('=').filter(|_| before_ok) else {
+            continue;
+        };
         let rest = rest.trim_start();
         return Some(match rest.chars().next()? {
             q @ ('"' | '\'') => rest[1..].split(q).next()?.to_string(),
-            _ => rest.split(|c: char| c.is_whitespace() || c == '>').next()?.to_string(),
+            _ => rest
+                .split(|c: char| c.is_whitespace() || c == '>')
+                .next()?
+                .to_string(),
         });
     }
     None
@@ -284,7 +293,12 @@ pub fn links_in_manifest(json: &str) -> Vec<IconLink> {
         .map(|m| {
             m.icons
                 .into_iter()
-                .map(|e| IconLink { href: e.src, rel: "icon".into(), sizes: e.sizes, kind: e.kind })
+                .map(|e| IconLink {
+                    href: e.src,
+                    rel: "icon".into(),
+                    sizes: e.sizes,
+                    kind: e.kind,
+                })
                 .collect()
         })
         .unwrap_or_default()

@@ -6,11 +6,11 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dispatch2::DispatchQueue;
 use block2::RcBlock;
+use dispatch2::DispatchQueue;
 use objc2::AnyThread;
-use objc2::runtime::{AnyObject, Bool};
 use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool};
 use objc2_app_kit::{
     NSBezierPath, NSColor, NSFont, NSFontAttributeName, NSFontWeightSemibold,
     NSForegroundColorAttributeName, NSImage, NSStringDrawing,
@@ -157,12 +157,18 @@ fn decode(png: &[u8]) -> Option<Retained<NSImage>> {
 
 /// A rounded tile in a colour taken from the host (never pink), with the host's first letter.
 pub fn monogram(url: &Url, side: f64) -> Retained<NSImage> {
-    let host = url.host_str().unwrap_or("").trim_start_matches("www.").to_owned();
+    let host = url
+        .host_str()
+        .unwrap_or("")
+        .trim_start_matches("www.")
+        .to_owned();
     let letter = host
         .chars()
         .find(|c| c.is_alphanumeric())
         .map_or("?".to_owned(), |c| c.to_uppercase().to_string());
-    let hash = host.bytes().fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
+    let hash = host
+        .bytes()
+        .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
     // Hues 0.05 to 0.75: orange through green, teal and blue to violet; the pinks are skipped.
     let hue = 0.05 + f64::from(hash % 100) / 100.0 * 0.70;
     let handler = RcBlock::new(move |bounds: NSRect| -> Bool {
