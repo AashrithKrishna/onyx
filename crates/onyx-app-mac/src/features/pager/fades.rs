@@ -118,7 +118,6 @@ fn space_theme(cx: &AppContext, space: Uuid) -> Option<onyx_core::theme::SpaceTh
 /// While still: paints the neighbours' themes and decodes their page pictures. `keep` is the
 /// current space and its neighbours.
 pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
-    let _g = crate::SlowGuard::new("prepare");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -143,7 +142,6 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
 /// when the next one begins: the theme then cross-fades in step with the fingers from the
 /// first frame, never waiting for the sidebar to be still.
 pub(super) fn paint_neighbours(cx: &AppContext) {
-    let _g = crate::SlowGuard::new("paint_neighbours");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -199,7 +197,6 @@ fn build_placeholder(space: Uuid, ms: u64, tries: u32) {
         if f.pictures.borrow().contains_key(&space) {
             return;
         }
-        let _g = crate::SlowGuard::new("build_placeholder");
         let size = cx.content.bounds().size;
         let Some(key) = super::placeholder::page_key(&cx, space, size) else {
             return;
@@ -275,7 +272,6 @@ pub(super) fn refresh_pictures(cx: &AppContext) {
 }
 
 pub(super) fn on_begin(cx: &AppContext, center: usize) {
-    let _g = crate::SlowGuard::new("fades.on_begin");
     let Some(f) = fades() else { return };
     f.center.set(center);
     paint_neighbours(cx);
@@ -295,7 +291,6 @@ pub(super) fn on_begin(cx: &AppContext, center: usize) {
 }
 
 pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
-    let _g = crate::SlowGuard::new("on_progress");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -322,7 +317,6 @@ pub(super) fn on_progress(neighbour: Option<usize>, progress: f64) {
 
 /// At lift: the fades finish toward the page the strip lands on.
 pub(super) fn on_settle(to: usize, duration: f64) {
-    let _g = crate::SlowGuard::new("fades.on_settle");
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
@@ -354,7 +348,6 @@ pub(super) fn on_keyboard(cx: &AppContext, new: Uuid, dir: i32, duration: f64) {
 /// The strip landed: the window's own backdrop now paints the new space, and its live page is
 /// attached, so the stand-ins go.
 pub(super) fn after_settle(cx: &AppContext) {
-    let _g = crate::SlowGuard::new("after_settle");
     let Some(f) = fades() else { return };
     for (t, painted) in f.themes.iter().zip(&f.painted) {
         if let Some(l) = t.layer() {

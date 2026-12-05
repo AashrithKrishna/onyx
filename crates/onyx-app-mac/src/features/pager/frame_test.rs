@@ -263,7 +263,6 @@ fn tick(t: f64) {
         "idle"
     };
     let mut log = s.log.borrow_mut();
-    if let Some(prev) = log.frames.last() && t - prev.t > 0.025 && phase != "idle" { let (lp, lm, li) = LASTP.with(|l| l.get()); eprintln!("GAP {:.0} {:.0}ms {}->{} lastpost phase={lp} mom={lm} {:.1}ms ago", crate::probe_ms(), (t - prev.t) * 1000.0, prev.phase, phase, li.elapsed().as_secs_f64()*1000.0); }
     log.frames.push(Frame { t, phase });
     let pages = b.pages.borrow().ids().len();
     let shown = b.shown();
@@ -493,7 +492,6 @@ pub(super) fn start(cx: &AppContext) {
 /// code `on_event` runs once an event is the pager's), so the window it would land on never
 /// needs to be on screen.
 fn post(phase: i64, momentum: i64, dx: f64) {
-    let (phase_raw, mom_raw) = (phase, momentum);
     let (Some(cx), Some(p)) = (crate::context::context(), super::pager()) else {
         return;
     };
@@ -519,11 +517,9 @@ fn post(phase: i64, momentum: i64, dx: f64) {
         precise: true,
         time: NSProcessInfo::processInfo().systemUptime(),
     };
-    LASTP.with(|l| l.set((phase_raw, mom_raw, std::time::Instant::now())));
     super::run_gesture(&cx, &p, input);
 }
 
-thread_local! { static LASTP: Cell<(i64, i64, std::time::Instant)> = Cell::new((0, 0, std::time::Instant::now())); }
 
 fn finish() {
     let Some(s) = state() else { return };

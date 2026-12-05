@@ -154,7 +154,6 @@ impl Feature for Pager {
         p.schedule_idle();
         PAGER.with(|slot| *slot.borrow_mut() = Some(p));
         frame_test::start(cx);
-        crate::install_busy_probe();
     }
 
     fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
@@ -203,7 +202,6 @@ impl Feature for Pager {
 /// events it plays, so it needs no window on screen. Returns whether the event is swallowed.
 pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInput) -> bool {
     LAST_ACTIVITY.with(|a| a.set(Some(std::time::Instant::now())));
-        let _g = crate::SlowGuard::new("run_gesture");
     let dragging = p.gesture.borrow().is_dragging();
     {
         if input.phase == Phase::Changed {

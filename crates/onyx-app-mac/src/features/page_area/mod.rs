@@ -220,7 +220,6 @@ impl Browser {
         }) else {
             return;
         };
-        let _g = crate::SlowGuard::new("ensure_spares");
         let mtm = self.window.mtm();
         let page = Rc::new(WebKitPage::with_store_configured(mtm, &store, |config| {
             for f in FEATURES {

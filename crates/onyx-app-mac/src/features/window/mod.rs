@@ -531,7 +531,10 @@ impl Browser {
         this.controller
             .borrow_mut()
             .subscribe(Box::new(move |event| {
-                let switch = matches!(event, Event::SpaceChanged(_) | Event::SelectionChanged(_));
+                let switch = matches!(
+                    event,
+                    Event::SpaceChanged(_) | Event::SelectionChanged(_) | Event::TreeChanged
+                );
                 let event = event.clone();
                 // A switch made at the lift of a swipe is built in run-loop turns of its own,
                 // after the one that started the settle spring has handed the spring to the
@@ -706,24 +709,16 @@ impl Browser {
     /// then the page), for the one a swipe's lift made, so a swipe that starts in between
     /// waits for half of it.
     fn handle_controller(&self, event: Event, split: bool) {
-        let _g = crate::SlowGuard::new(match event {
-            Event::SpaceChanged(_) => "on_controller SpaceChanged",
-            Event::SelectionChanged(_) => "on_controller SelectionChanged",
-            Event::TreeChanged => "on_controller TreeChanged",
-            _ => "on_controller other",
-        });
-        for (i, f) in FEATURES.iter().enumerate() {
-            let t = std::time::Instant::now();
+        for f in FEATURES {
             f.on_controller_event(&self.cx, &event);
-            let ms = t.elapsed().as_secs_f64() * 1000.0;
-            if ms > 0.8 {
-                eprintln!(
-                    "SLOW {:.0} feature#{i}.on_controller {ms:.1}ms",
-                    crate::probe_ms()
-                );
-            }
         }
         match event {
+            // (A tree change that arrives while a swipe moves, such as the title of the page its
+            // lift just opened, redraws the sidebar in two turns like the switch itself.)
+            Event::TreeChanged if split => {
+                self.reload_sidebar_split();
+                self.drop_closed_pages();
+            }
             Event::TreeChanged => {
                 self.reload_sidebar();
                 self.drop_closed_pages();

@@ -142,7 +142,6 @@ pub fn prewarm() {
     if let Some(p) = panel().filter(|p| {
         !p.open.get() && !p.dragging.get() && !p.warm.get() && crate::features::pager::is_quiet()
     }) {
-        let _g = crate::SlowGuard::new("library prewarm");
         p.reload();
         p.warm.set(true);
     }

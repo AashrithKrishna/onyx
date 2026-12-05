@@ -236,7 +236,6 @@ impl SpacePager {
 
     /// Lays the pictures out around `center` and hides the live sidebar under them.
     fn show(&self, center: usize) {
-        let _g = crate::SlowGuard::new("show");
         self.center.set(center);
         let bounds = self.sidebar.bounds();
         let (w, h) = (bounds.size.width, bounds.size.height);
@@ -307,7 +306,6 @@ impl SpacePager {
     /// The strip landed: the live sidebar (already showing the new space, which switched at
     /// lift) comes back.
     fn finish(&self) {
-        let _g = crate::SlowGuard::new("finish");
         if self.moving.get()
             && let Some(cx) = crate::context::context()
         {
@@ -337,7 +335,6 @@ impl SpacePager {
     /// thread cannot stall it) and are ready the moment the strip lands. Its picture is
     /// retaken from the live sidebar once the window has reloaded it.
     fn commit(&self, id: Uuid) {
-        let _g = crate::SlowGuard::new("commit");
         let Some(cx) = crate::context::context() else {
             return;
         };
@@ -376,7 +373,6 @@ impl SpacePager {
     }
 
     fn reveal(&self) {
-        let _g = crate::SlowGuard::new("reveal");
         if self.moving.get() {
             return;
         }
@@ -391,7 +387,6 @@ impl SpacePager {
 
     /// Does what the gesture asked. Returns false for `Pass`.
     pub(super) fn apply(&self, cx: &AppContext, command: Command) -> bool {
-        let _g = crate::SlowGuard::new(match command { Command::Begin{..}=>"apply Begin", Command::Track{..}=>"apply Track", Command::Settle{..}=>"apply Settle", _=>"apply other"});
         match command {
             Command::Pass => return false,
             Command::Swallow => {}
@@ -464,7 +459,6 @@ impl SpacePager {
     /// Motion a short cross-fade. Calls [`Self::finish`] when it lands, unless grabbed first.
     /// Returns how long it takes.
     fn animate(&self, from: f64, to: f64, velocity: f64) -> f64 {
-        let _g = crate::SlowGuard::new("animate");
         let Some(layer) = self.band.layer() else {
             self.finish();
             return 0.0;
@@ -561,7 +555,6 @@ impl SpacePager {
 
     /// Pictures the live sidebar as the space `space`'s page (without its backdrop scrim).
     fn capture(&self, space: Uuid) {
-        let _g = crate::SlowGuard::new("capture");
         let bounds = self.sidebar.bounds();
         if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
             return;
@@ -606,7 +599,6 @@ impl SpacePager {
     /// view, which is now never told the gesture ended: give it an `Ended` so its scroller does
     /// not wait for one.
     pub(super) fn end_passed_scroll(&self) {
-        let _g = crate::SlowGuard::new("end_passed_scroll");
         use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
         super::frame_test::on_handoff();
         let Some(scroll) = super::frame_test::probe_scroll().or_else(|| find_scroll_view(&self.sidebar)) else {
@@ -632,7 +624,6 @@ impl SpacePager {
     /// Makes the sidebar stand-ins the ring needs (spaces with no picture of their own), one
     /// at a time in turns of their own, and the page stand-ins beside them.
     pub(super) fn ensure_stand_ins(&self) {
-        let _g = crate::SlowGuard::new("ensure_stand_ins");
         super::fades::ensure_placeholders();
         if self.gesture.borrow().selected() + 1 == self.order.borrow().len() {
             // A pull past the last space opens the new-space sheet: build it now, in a turn of
@@ -669,7 +660,6 @@ impl SpacePager {
                 return;
             }
             let Some(cx) = crate::context::context() else { return };
-            let _g = crate::SlowGuard::new("idle block");
             p.refresh_pages(&cx);
             let current = cx.controller.borrow().current_space();
             p.capture(current);
@@ -744,7 +734,6 @@ fn build_stand_in(id: Uuid, ms: u64, tries: u32) {
         if p.images.borrow().contains_key(&id) {
             return;
         }
-        let _g = crate::SlowGuard::new("build_stand_in");
         let size = p.sidebar.bounds().size;
         let Some(key) = super::placeholder::sidebar_key(&cx, id, size) else {
             return;
