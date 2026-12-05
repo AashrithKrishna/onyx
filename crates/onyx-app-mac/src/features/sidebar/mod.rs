@@ -860,7 +860,10 @@ impl Source {
         cell.addSubview(&image);
         cell.addSubview(&text);
         // An awake tab other than the selected one gets a moon button, shown on hover.
-        let awake_other = !item.is_folder() && !asleep && c.selected() != Some(id);
+        let awake_other = !item.is_folder()
+            && !asleep
+            && c.selected() != Some(id)
+            && self.browser().is_some_and(|b| b.can_sleep(id));
         if awake_other {
             cell.addSubview(&moon_button(mtm, id));
         }

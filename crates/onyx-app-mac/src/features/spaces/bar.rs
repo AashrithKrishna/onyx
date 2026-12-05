@@ -445,8 +445,7 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
             item(mtm, &m, "Copy link", &format!("copy-link:{id}"));
         }
         m.addItem(&NSMenuItem::separatorItem(mtm));
-        let shown = b.pages.borrow().shown();
-        if b.is_awake(id) && shown != Some(id) {
+        if b.can_sleep(id) {
             item(mtm, &m, "Put tab to sleep", &format!("sleep:{id}"));
         }
         if !b.pages.borrow().sleepable().is_empty() {
@@ -650,7 +649,7 @@ pub fn run(cmd: &str) {
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
-        ("sleep", Some(id)) => b.sleep(vec![id]),
+        ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
             let url = ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string()));
