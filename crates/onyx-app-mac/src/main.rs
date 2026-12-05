@@ -88,29 +88,6 @@ fn main() {
     app::run(mtm, mode);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::data_dir_from;
-    use std::path::PathBuf;
-
-    #[test]
-    fn data_dir_follows_the_override() {
-        let home = Some(PathBuf::from("/Users/x"));
-        assert_eq!(
-            data_dir_from(None, home.clone()),
-            PathBuf::from("/Users/x/Library/Application Support/Onyx")
-        );
-        assert_eq!(
-            data_dir_from(Some("".into()), home.clone()),
-            PathBuf::from("/Users/x/Library/Application Support/Onyx")
-        );
-        assert_eq!(
-            data_dir_from(Some("/tmp/o".into()), home),
-            PathBuf::from("/tmp/o")
-        );
-    }
-}
-
 /// Whether this is the hidden `--frame-test` run, which must never show a window to the user,
 /// take focus or activate the app.
 pub fn frame_test_mode() -> bool {
@@ -156,5 +133,28 @@ pub fn later(ms: u64, f: impl FnOnce() + Send + 'static) {
 pub fn beep() {
     if !frame_test_mode() {
         objc2_app_kit::NSBeep();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::data_dir_from;
+    use std::path::PathBuf;
+
+    #[test]
+    fn data_dir_follows_the_override() {
+        let home = Some(PathBuf::from("/Users/x"));
+        assert_eq!(
+            data_dir_from(None, home.clone()),
+            PathBuf::from("/Users/x/Library/Application Support/Onyx")
+        );
+        assert_eq!(
+            data_dir_from(Some("".into()), home.clone()),
+            PathBuf::from("/Users/x/Library/Application Support/Onyx")
+        );
+        assert_eq!(
+            data_dir_from(Some("/tmp/o".into()), home),
+            PathBuf::from("/tmp/o")
+        );
     }
 }

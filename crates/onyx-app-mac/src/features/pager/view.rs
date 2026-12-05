@@ -84,6 +84,8 @@ pub struct SpacePager {
     /// A switch made at lift that the strip has not landed on yet; a swipe that grabs the
     /// strip in that time still sees its page attach.
     committing: Cell<u32>,
+    /// A pull past the last space asked for a new one, which opens when the strip lands.
+    add_space: Cell<bool>,
 }
 
 impl SpacePager {
@@ -140,6 +142,7 @@ impl SpacePager {
             last_shown: Cell::new(0.0),
             idle: Cell::new(0),
             committing: Cell::new(0),
+            add_space: Cell::new(false),
         })
     }
 
@@ -310,6 +313,13 @@ impl SpacePager {
             super::frame_test::on_landing(&cx);
         }
         self.settling.set(false);
+        if self.add_space.take() {
+            crate::later(30, || {
+                if let Some(cx) = crate::context::context() {
+                    crate::features::dispatch_action(&cx, "spaces.new");
+                }
+            });
+        }
         self.center.set(self.gesture.borrow().selected());
         // The ring has new neighbours: their stand-ins now, not after the idle wait.
         self.ensure_stand_ins();
@@ -379,8 +389,8 @@ impl SpacePager {
         match command {
             Command::Pass => return false,
             Command::Swallow => {}
-            Command::Begin { from } => {
-                let _ = from;
+            Command::Begin { .. } => {
+                self.add_space.set(false);
                 self.adopt();
                 let center = self.gesture.borrow().selected();
                 self.ensure_current_image(cx);
@@ -407,13 +417,9 @@ impl SpacePager {
             Command::AddSpace => {
                 let center = self.center.get();
                 self.settle(cx, center, self.last_shown.get(), 0.0);
-                // The new space's sheet is built in a turn of its own, after the strip's
-                // spring is under way.
-                crate::later(16, || {
-                    if let Some(cx) = crate::context::context() {
-                        crate::features::dispatch_action(&cx, "spaces.new");
-                    }
-                });
+                // The new space's sheet opens once the strip is back (building it takes a
+                // frame or three); a swipe that grabs the strip first cancels it.
+                self.add_space.set(true);
             }
             Command::WheelStep(step) => {
                 let target = self.gesture.borrow().selected() as i64 + i64::from(step);
@@ -623,31 +629,14 @@ impl SpacePager {
             crate::later(90, crate::features::library::prewarm);
         }
         let order = self.order.borrow().clone();
-        let ids: Vec<Uuid> = ring(self.center.get(), order.len())
-            .into_iter()
-            .flatten()
-            .map(|i| order[i])
+        // Two spaces either way, so a quick second swipe finds its neighbours ready.
+        let center = self.center.get();
+        let ids: Vec<Uuid> = (center.saturating_sub(2)..=(center + 2).min(order.len().saturating_sub(1)))
+            .filter_map(|i| order.get(i).copied())
             .collect();
         self.placeholders.borrow_mut().retain(|id, _| ids.contains(id));
         for (n, id) in ids.into_iter().enumerate() {
-            crate::later(60 + 30 * n as u64, move || {
-                let (Some(p), Some(cx)) = (super::pager(), crate::context::context()) else {
-                    return;
-                };
-                if p.images.borrow().contains_key(&id) || p.moving.get() {
-                    return;
-                }
-                let size = p.sidebar.bounds().size;
-                let Some(key) = super::placeholder::sidebar_key(&cx, id, size) else {
-                    return;
-                };
-                if p.placeholders.borrow().get(&id).is_some_and(|(k, _)| *k == key) {
-                    return;
-                }
-                if let Some(image) = super::placeholder::sidebar(&cx, id, size) {
-                    p.placeholders.borrow_mut().insert(id, (key, image));
-                }
-            });
+            build_stand_in(id, 60 + 30 * n as u64, 40);
         }
     }
 
@@ -684,6 +673,35 @@ impl SpacePager {
             }
         });
     }
+}
+
+/// Makes `id`'s sidebar stand-in in `ms`, unless it has a picture or the stand-in is current;
+/// while the strip moves it waits (up to `tries` times) rather than cost the swipe a frame.
+fn build_stand_in(id: Uuid, ms: u64, tries: u32) {
+    crate::later(ms, move || {
+        let (Some(p), Some(cx)) = (super::pager(), crate::context::context()) else {
+            return;
+        };
+        if p.moving.get() {
+            if tries > 0 {
+                build_stand_in(id, 120, tries - 1);
+            }
+            return;
+        }
+        if p.images.borrow().contains_key(&id) {
+            return;
+        }
+        let size = p.sidebar.bounds().size;
+        let Some(key) = super::placeholder::sidebar_key(&cx, id, size) else {
+            return;
+        };
+        if p.placeholders.borrow().get(&id).is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        if let Some(image) = super::placeholder::sidebar(&cx, id, size) {
+            p.placeholders.borrow_mut().insert(id, (key, image));
+        }
+    });
 }
 
 /// The scroll view inside `view`, if any.

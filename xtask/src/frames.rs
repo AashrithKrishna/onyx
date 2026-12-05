@@ -477,6 +477,8 @@ mod tests {
             offsets: Vec::new(),
             regrabs: Vec::new(),
             landings: Vec::new(),
+            visible_windows: 0,
+            switch_work_ms: Vec::new(),
         }
     }
 
@@ -503,6 +505,45 @@ mod tests {
         let mut f = frames("track", 0.0, 10, HZ120);
         f.extend(frames("settle", 1.0, 5, 0.05));
         assert_eq!(analyse(&log(f), false).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn a_window_on_screen_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.visible_windows = 1;
+        assert!(matches!(analyse(&l, false).verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn a_long_stall_while_settling_fails_the_settle_budget() {
+        let mut f = frames("track", 0.0, 10, HZ120);
+        f.extend(frames("settle", 1.0, 5, 0.1));
+        let r = analyse(&log(f), false);
+        assert!(r.worst_settle_gap_ms > SETTLE_GAP_BUDGET_MS);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn heavy_switch_work_fails_its_budget() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.switch_work_ms = vec![12.0, SWITCH_WORK_BUDGET_MS + 1.0];
+        let r = analyse(&l, false);
+        assert!(r.worst_switch_work_ms > SWITCH_WORK_BUDGET_MS);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
+    }
+
+    #[test]
+    fn a_landing_without_its_theme_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.landings.push(Landing {
+            settle_s: 0.2,
+            switched: true,
+            backdrop_ready: true,
+            standin_alpha: 0.5,
+        });
+        let r = analyse(&l, false);
+        assert_eq!(r.theme_late, 1);
+        assert!(matches!(r.verdict, Verdict::Fail(_)));
     }
 
     #[test]

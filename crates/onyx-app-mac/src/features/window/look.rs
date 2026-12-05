@@ -98,9 +98,12 @@ pub struct BackdropIvars {
     on_resolved: RefCell<Option<OnResolved>>,
 }
 
+/// A rendered gradient: its theme (as text), its size and the picture.
+type Raster = (String, (u32, u32), Retained<NSImage>);
+
 thread_local! {
-    /// The newest rendered gradients by theme and size (see `Backdrop::gradient_image`).
-    static RASTERS: RefCell<Vec<(String, (u32, u32), Retained<NSImage>)>> = const { RefCell::new(Vec::new()) };
+    /// The newest rendered gradients (see `Backdrop::gradient_image`).
+    static RASTERS: RefCell<Vec<Raster>> = const { RefCell::new(Vec::new()) };
 }
 
 define_class!(

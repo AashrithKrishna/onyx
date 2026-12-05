@@ -138,7 +138,8 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
         }
     }
     f.pictures.borrow_mut().retain(|id, _| keep.contains(id));
-    f.placeholders.borrow_mut().retain(|id, _| keep.contains(id));
+    let near: Vec<Uuid> = (center.saturating_sub(2)..=center + 2).filter_map(|i| p.space_at(i)).collect();
+    f.placeholders.borrow_mut().retain(|id, _| near.contains(id));
 }
 
 /// Paints (and rasterises) the previous and next spaces' themes into their backdrops, unless
@@ -172,34 +173,46 @@ fn paint(cx: &AppContext, f: &Fades, slot: usize, space: Uuid) {
 /// theme) when they have no saved picture, one at a time in turns of their own; kept while
 /// the tab, its title and the theme stay as they are.
 pub(super) fn ensure_placeholders() {
-    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+    let Some(p) = super::pager() else {
         return;
     };
     let center = p.center();
-    for (n, index) in [center.checked_sub(1), Some(center + 1)].into_iter().enumerate() {
-        let Some(space) = index.and_then(|i| p.space_at(i)) else {
-            continue;
-        };
-        crate::later(20 + 30 * n as u64, move || {
-            let (Some(f), Some(cx)) = (fades(), crate::context::context()) else {
-                return;
-            };
-            if f.pictures.borrow().contains_key(&space) || super::is_moving() {
-                return;
-            }
-            let size = cx.content.bounds().size;
-            let Some(key) = super::placeholder::page_key(&cx, space, size) else {
-                return;
-            };
-            if f.placeholders.borrow().get(&space).is_some_and(|(k, _)| *k == key) {
-                return;
-            }
-            if let Some(image) = super::placeholder::page(&cx, space, size) {
-                f.placeholders.borrow_mut().insert(space, (key, image));
-            }
-        });
+    // Two spaces either way, so a quick second swipe finds its neighbours ready.
+    let spaces = [center.checked_sub(1), Some(center + 1), center.checked_sub(2), Some(center + 2)];
+    for (n, index) in spaces.into_iter().enumerate() {
+        if let Some(space) = index.and_then(|i| p.space_at(i)) {
+            build_placeholder(space, 20 + 30 * n as u64, 40);
+        }
     }
-    let _ = f;
+}
+
+/// Makes `space`'s page stand-in in `ms`; while the strip moves it waits (up to `tries`
+/// times) rather than cost the swipe a frame.
+fn build_placeholder(space: Uuid, ms: u64, tries: u32) {
+    crate::later(ms, move || {
+        let (Some(f), Some(cx)) = (fades(), crate::context::context()) else {
+            return;
+        };
+        if super::is_moving() {
+            if tries > 0 {
+                build_placeholder(space, 120, tries - 1);
+            }
+            return;
+        }
+        if f.pictures.borrow().contains_key(&space) {
+            return;
+        }
+        let size = cx.content.bounds().size;
+        let Some(key) = super::placeholder::page_key(&cx, space, size) else {
+            return;
+        };
+        if f.placeholders.borrow().get(&space).is_some_and(|(k, _)| *k == key) {
+            return;
+        }
+        if let Some(image) = super::placeholder::page(&cx, space, size) {
+            f.placeholders.borrow_mut().insert(space, (key, image));
+        }
+    });
 }
 
 /// The last picture of `space`'s selected tab, decoded now.
