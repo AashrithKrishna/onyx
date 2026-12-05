@@ -89,6 +89,26 @@ pub fn target(position: f64, velocity: f64, width: f64, count: usize, adopted: b
     pick.max(floor - 1).max(0).min(floor + 1).min(last) as usize
 }
 
+/// Zen's success threshold: a slow release this far (times the width) from the page the swipe
+/// started on still moves to the neighbour (`ZenSpacesSwipe.SUCCESS_THRESHOLD`).
+pub const SUCCESS_FRACTION: f64 = 0.25;
+
+/// Where a release that would snap back to `from` goes instead: one page its way once the strip
+/// is [`SUCCESS_FRACTION`] of a page from `from`, so a deliberate but slow swipe never snaps back.
+pub fn past_threshold(to: usize, from: usize, position: f64, width: f64, count: usize) -> usize {
+    if to != from || count == 0 || width <= 0.0 {
+        return to;
+    }
+    let moved = position - from as f64 * width;
+    if moved >= SUCCESS_FRACTION * width {
+        (from + 1).min(count - 1)
+    } else if moved <= -SUCCESS_FRACTION * width {
+        from.saturating_sub(1)
+    } else {
+        to
+    }
+}
+
 /// A critically damped spring, in `CASpringAnimation`'s terms.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
@@ -491,6 +511,7 @@ impl PagerGesture {
             return Command::AddSpace;
         }
         let to = target(self.raw, v, self.width, self.count, adopted);
+        let to = past_threshold(to, self.selected, self.raw, self.width, self.count);
         let goal = to as f64 * self.width;
         // Carry the flick into the spring only when it heads for the target.
         if (v >= 0.0) == (goal < self.raw) {
@@ -571,6 +592,18 @@ mod tests {
         // Grabbed mid-spring at 1.2 pages: a flick back goes to page 0, forward to page 2.
         assert_eq!(target(312.0, -400.0, W, 3, true), 0);
         assert_eq!(target(312.0, 400.0, W, 3, true), 2);
+    }
+
+    #[test]
+    fn slow_quarter_swipe_still_moves() {
+        // From page 1 of 3: a quarter page either way moves; less snaps back; ends clamp.
+        assert_eq!(past_threshold(1, 1, W + 0.25 * W, W, 3), 2);
+        assert_eq!(past_threshold(1, 1, W - 0.25 * W, W, 3), 0);
+        assert_eq!(past_threshold(1, 1, W + 0.2 * W, W, 3), 1);
+        assert_eq!(past_threshold(2, 2, 2.3 * W, W, 3), 2);
+        assert_eq!(past_threshold(0, 0, -0.3 * W, W, 3), 0);
+        // A release already heading elsewhere is left alone.
+        assert_eq!(past_threshold(2, 1, 1.6 * W, W, 3), 2);
     }
 
     #[test]
