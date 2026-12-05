@@ -749,9 +749,8 @@ fn move_to_new_window(src: &Rc<Browser>, id: Uuid) {
         let mut c = dst.controller.borrow_mut();
         c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
     };
-    match (tab, page) {
-        (Some(tab), Some(page)) => dst.adopt_moved_page(tab, page, url),
-        _ => {}
+    if let (Some(tab), Some(page)) = (tab, page) {
+        dst.adopt_moved_page(tab, page, url);
     }
     report("close the moved tab", src.controller.borrow_mut().close(id));
     dst.window.makeKeyAndOrderFront(None);
