@@ -1614,6 +1614,64 @@ pub fn windows() -> Vec<Step> {
                 format!("{n0} -> {n1}: Little window did not appear"),
             )
         }),
+        step("little window", "an alert from a page in the Little window sheets onto the panel", 100, || {
+            let panel = ui::windows().into_iter().find(|w| {
+                objc2::runtime::AnyObject::class(w).name().to_string_lossy().contains("LittlePanel")
+            });
+            let Some(panel) = panel else {
+                return fail("no Little panel among the windows");
+            };
+            let chosen = crate::features::window::sheet::window_for(&b().window);
+            let is_panel = std::ptr::eq(&*chosen, &*panel);
+            crate::features::page_area::sheets::js_dialog(
+                onyx_engine::JsDialog {
+                    message: "From the Little window".into(),
+                    origin: "127.0.0.1".into(),
+                    kind: onyx_engine::JsDialogKind::Alert,
+                },
+                Box::new(|_| {}),
+            );
+            let on_panel = panel.attachedSheet().is_some();
+            let on_browser = b().window.attachedSheet().is_some();
+            shot("little-sheet");
+            if let Some(sheet) = panel.attachedSheet()
+                && let Some(ok) = sheet.contentView().and_then(|v| ui::find(&v, "OK"))
+            {
+                ui::press(&ok);
+            }
+            expect(
+                is_panel && on_panel && !on_browser,
+                "window_for and the JS alert both chose the Little panel",
+                format!("window_for chose the panel {is_panel}; sheet on panel {on_panel}, on browser {on_browser}"),
+            )
+        }),
+        step("little window", "closes again so later sheets go to the browser window", 600, || {
+            for w in ui::windows() {
+                if objc2::runtime::AnyObject::class(&w).name().to_string_lossy().contains("LittlePanel") {
+                    w.close();
+                }
+            }
+            pass("closed")
+        }),
+        step("sheets", "with no window on screen a question falls back to the modal, never an unseen sheet", 100, || {
+            let mtm = objc2::MainThreadMarker::new().expect("main");
+            let shown: Vec<_> = ui::windows().into_iter().filter(|w| w.isVisible()).collect();
+            let with_windows = crate::features::window::sheet::parent(mtm).is_some();
+            for w in &shown {
+                w.orderOut(None);
+            }
+            let hidden = crate::features::window::sheet::parent(mtm).is_none();
+            // The quit warning's own gate is the same call.
+            for w in &shown {
+                w.orderFront(None);
+            }
+            let back = crate::features::window::sheet::parent(mtm).is_some();
+            expect(
+                with_windows && hidden && back,
+                "a sheet goes on a window only while one is on screen",
+                format!("windows shown {with_windows}, all hidden -> none {hidden}, shown again {back}"),
+            )
+        }),
         step("windows", "link from another app opens a tab", 100, || {
             clear_hits();
             if let Some(n) = crate::features::window::normal() {
@@ -1689,7 +1747,15 @@ pub fn windows() -> Vec<Step> {
             expect(
                 took == "true" && at == Some(sp2),
                 "hook took the link and opened it in the rule's space",
-                format!("new_tab_request took={took}, tab in {at:?}, rule space {sp2}"),
+                format!(
+                    "new_tab_request took={took}, tab in {at:?}, rule space {sp2}; windows {}, context window found {}; current {}, spaces {:?}, rules {:?}, private {}",
+                    crate::features::window::windows().len(),
+                    crate::features::window::for_context(&cx()).is_some(),
+                    ctl().borrow().current_space(),
+                    ctl().borrow().tree().ordered_spaces().iter().map(|s| s.id).collect::<Vec<_>>(),
+                    crate::features::boosts::routing::load(&cx().data_dir).rules.len(),
+                    ctl().borrow().is_private()
+                ),
             )
         }),
         step(

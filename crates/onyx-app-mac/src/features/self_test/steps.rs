@@ -1539,13 +1539,107 @@ fn layout_checks() -> Vec<Step> {
                 format!("{w} pt after setting 180; top row items {top:?}; children fitting {kids:?}"),
             )
         }),
+        step("layout", "the split item will not go below the setting's minimum", 100, || {
+            let min = b().side.minimumThickness();
+            expect(
+                min == onyx_core::layout::SIDEBAR_MIN,
+                format!("minimum thickness {min} pt"),
+                format!("the split item allows {min} pt but the setting stops at 180"),
+            )
+        }),
+        step("layout", "narrow: items that do not fit go to the More menu", 300, || {
+            // Three more wide buttons than the narrow row can hold, as features would add.
+            let mtm = objc2::MainThreadMarker::new().expect("main");
+            for n in 1..=3 {
+                let image = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    objc2_foundation::ns_string!("star"),
+                    None,
+                );
+                // SAFETY: a plain button with no target, on the main thread.
+                let b = unsafe {
+                    objc2_app_kit::NSButton::buttonWithTitle_target_action(
+                        objc2_foundation::ns_string!(""),
+                        None,
+                        None,
+                        mtm,
+                    )
+                };
+                b.setImage(image.as_deref());
+                objc2_app_kit::NSAccessibility::setAccessibilityLabel(&*b, Some(&objc2_foundation::NSString::from_str(&format!("Test item {n}"))));
+                b.widthAnchor().constraintEqualToConstant(40.0).setActive(true);
+                b.heightAnchor().constraintEqualToConstant(26.0).setActive(true);
+                b.setBordered(false);
+                b.setIdentifier(Some(objc2_foundation::ns_string!("selftest-overflow")));
+                crate::features::window::browser().expect("window").sidebar.add_nav_item(&b);
+            }
+            pass("added three test items")
+        }),
+        step("layout", "the dropped items are in the More menu with titles and icons", 400, || {
+            let sb = &b().sidebar;
+            sb.refresh_overflow();
+            let entries = sb.overflow_entries();
+            let titles: Vec<&str> = entries.iter().map(|(t, _)| t.as_str()).collect();
+            let with_icons = entries.iter().filter(|(_, i)| i.is_some()).count();
+            shot("more-menu");
+            expect(
+                sb.more_shown()
+                    && titles.iter().any(|t| t.starts_with("Test item"))
+                    && entries.iter().all(|(t, _)| !t.is_empty())
+                    && with_icons >= 1,
+                format!("More shows; it lists {titles:?} ({with_icons} with icons)"),
+                format!(
+                    "More shown {}, entries {titles:?}; sidebar {} row {} detached {} items {:?}",
+                    sb.more_shown(),
+                    b().sidebar_width(),
+                    sb.top_row().frame().size.width,
+                    sb.top_row().detachedViews().count(),
+                    sb.top_row()
+                        .views()
+                        .iter()
+                        .map(|v| format!("{:.0}/h{}/s{}", v.frame().size.width, v.isHidden(), unsafe { v.superview() }.is_some()))
+                        .collect::<Vec<_>>()
+                ),
+            )
+        }),
+        step("layout", "choosing a More item brings it into the row", 100, || {
+            let sb = &b().sidebar;
+            let entries = sb.overflow_entries();
+            let Some(n) = entries.iter().position(|(t, _)| t.starts_with("Test item")) else {
+                return fail("no test item in the menu");
+            };
+            sb.choose_overflow(n);
+            expect(
+                sb.promoted_in_window(),
+                "the chosen item sits in the row (a popover could anchor to it)",
+                "the chosen item is still out of the window",
+            )
+        }),
+        step("layout", "without the extra items More goes away", 300, || {
+            let sb = &b().sidebar;
+            for wrap in sb.nav_wrappers() {
+                for v in wrap.arrangedSubviews().iter() {
+                    if v.identifier().is_some_and(|i| i.to_string() == "selftest-overflow") {
+                        sb.remove_nav_item(&v);
+                    }
+                }
+            }
+            let _ = sb.overflow_entries();
+            sb.refresh_overflow();
+            expect(!sb.more_shown(), "More is hidden again", "More still shows with nothing dropped")
+        }),
         step("layout", "layout.sidebar_width moves the sidebar live", 100, || {
             set_layout("layout.sidebar_width", serde_json::json!(300));
             pass("set 300")
         }),
         step("layout", "sidebar is 300 pt", 400, || {
             let w = b().sidebar_width();
-            expect((w - 300.0).abs() < 1.0, format!("{w} pt"), format!("{w} pt after setting 300"))
+            b().sidebar.refresh_overflow();
+            let more = b().sidebar.more_shown();
+            expect(
+                (w - 300.0).abs() < 1.0 && !more,
+                format!("{w} pt, More hidden"),
+                format!("{w} pt after setting 300; More shown {more}"),
+            )
         }),
         step("layout", "layout.sidebar_right puts the sidebar on the right", 100, || {
             set_layout("layout.sidebar_right", serde_json::json!(true));
@@ -1658,6 +1752,8 @@ fn rename_checks() -> Vec<Step> {
             };
             set_id("rename_tab", t);
             cmd(&format!("rename:{t}"));
+            // A tree change while typing (a page finishing its title) must not eat the edit.
+            b().sidebar.reload();
             expect(
                 type_into_rename_field("QA renamed"),
                 "typed a new title into the row",
