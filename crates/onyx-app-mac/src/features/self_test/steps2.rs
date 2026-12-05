@@ -833,6 +833,60 @@ pub fn pages() -> Vec<Step> {
                 ),
             )
         }),
+        step("pages", "mute: the card follows the audio page", 100, || {
+            let Some(tab) = ctl().borrow().selected() else { return fail("no selected tab") };
+            set_id("mute_tab", tab);
+            // Pause the audio, then let the page stay unmuted between steps (still silent).
+            eval("pause", "(()=>{const a=document.getElementById('a');if(a)a.pause();return 'paused'})()");
+            ui::MUTE_SUSPENDED.set(true);
+            crate::features::media::test_follow(tab);
+            pass("following the audio page")
+        }),
+        step("pages", "mute: the tab menu command flips the mute; the card agrees", 1200, || {
+            let tab = id("mute_tab").unwrap();
+            let engine = || b().shown_page().and_then(|p| onyx_engine_webkit::private::is_audio_muted(p.web_view()));
+            // The harness mutes every page, so the page may start muted: test both directions.
+            let Some(before) = engine() else { return fail("the engine does not report the mute state") };
+            with(|r| r.strs.insert("mute0", before.to_string()));
+            let label = crate::features::media::test_card_mute_label();
+            let want = if before { "Unmute" } else { "Mute" };
+            if label.as_deref() != Some(want) {
+                return fail(format!("before: page muted {before}, card mute button {label:?}, wanted {want:?}"));
+            }
+            cmd(&format!("mute:{tab}"));
+            crate::features::media::test_poll();
+            pass(format!("tab menu command run (page was muted: {before})"))
+        }),
+        step("pages", "mute: after the tab menu command, card and engine agree; the card flips it back", 1200, || {
+            let before = got("mute0") == "true";
+            let label = crate::features::media::test_card_mute_label();
+            let engine = b().shown_page().and_then(|p| onyx_engine_webkit::private::is_audio_muted(p.web_view()));
+            let want = if before { "Mute" } else { "Unmute" };
+            if label.as_deref() != Some(want) || engine != Some(!before) {
+                return fail(format!("after the tab menu: card {label:?} (wanted {want:?}), engine muted {engine:?} (wanted {:?})", !before));
+            }
+            crate::features::media::test_press_mute();
+            pass("card mute pressed")
+        }),
+        step("pages", "mute: after the card press, card and engine agree it is back as it was", 1200, || {
+            let before = got("mute0") == "true";
+            crate::features::media::test_poll();
+            pass(format!("polled (wanted muted={before})"))
+        }),
+        step("pages", "mute: card and engine show the original state again", 1200, || {
+            let before = got("mute0") == "true";
+            let label = crate::features::media::test_card_mute_label();
+            let engine = b().shown_page().and_then(|p| onyx_engine_webkit::private::is_audio_muted(p.web_view()));
+            crate::features::media::test_unfollow();
+            ui::MUTE_SUSPENDED.set(false);
+            ui::mute_all_web_views();
+            let want = if before { "Unmute" } else { "Mute" };
+            expect(
+                label.as_deref() == Some(want) && engine == Some(before),
+                format!("card {label:?}, engine muted {engine:?}: back to the start"),
+                format!("after the card: card {label:?} (wanted {want:?}), engine muted {engine:?} (wanted {before})"),
+            )
+        }),
         step(
             "extensions",
             "Chrome Web Store page offers Add to Onyx",
@@ -1667,6 +1721,51 @@ pub fn windows() -> Vec<Step> {
                 img.is_some(),
                 "favicon stored for the site",
                 "no favicon stored after loading wikipedia.org",
+            )
+        }),
+    ]
+}
+
+/// The last normal window closes but stays listed (another window keeps the app alive), then
+/// shows again: its Library must still open and list the spaces.
+pub fn library_reopen() -> Vec<Step> {
+    use onyx_core::library::LibraryTab::Spaces;
+    use crate::features::window::{SyncKind, normal, open_window};
+    vec![
+        step("library", "close the last normal window while a private one is open", 600, || {
+            let Some(private) = open_window(SyncKind::Private, None) else {
+                return fail("no private window to keep the app alive");
+            };
+            // Kept for the next steps (a window number identifies it).
+            set_id("reopen_private", Uuid::from_u128(private.id as u128));
+            let Some(main) = normal() else { return fail("no normal window") };
+            main.window.close();
+            pass("closed the normal window; it stays in the window list")
+        }),
+        step("library", "the closed window shows again and its Library opens and lists spaces", 3000, || {
+            let Some(main) = normal() else { return fail("the closed normal window left the window list") };
+            main.window.makeKeyAndOrderFront(None);
+            crate::features::library::open(Some(Spaces));
+            pass("shown again; open(Spaces) asked")
+        }),
+        step("library", "reopened window's Library is open with the spaces", 100, || {
+            shot("library-reopened");
+            let t = window_texts();
+            let names: Vec<String> =
+                ctl().borrow().tree().ordered_spaces().iter().map(|s| s.name.clone()).collect();
+            let missing: Vec<&String> =
+                names.iter().filter(|n| !t.iter().any(|x| x.contains(n.as_str()))).collect();
+            let open = crate::features::library::is_open();
+            if let Some(n) = id("reopen_private") {
+                if let Some(p) = crate::features::window::find(n.as_u128() as u64) {
+                    p.window.close();
+                }
+            }
+            crate::features::library::close();
+            expect(
+                open && missing.is_empty(),
+                format!("open after the window came back; shows {names:?}"),
+                format!("open={open}; space names not shown: {missing:?}; texts {t:?}"),
             )
         }),
     ]

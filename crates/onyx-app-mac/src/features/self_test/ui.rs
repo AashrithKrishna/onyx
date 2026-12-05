@@ -57,8 +57,17 @@ pub fn window_titled(title: &str) -> Option<Retained<NSWindow>> {
         .find(|w| w.title().to_string() == title)
 }
 
+thread_local! {
+    /// While set, `mute_all_web_views` leaves the pages alone: a check of the mute itself needs
+    /// a page that stays unmuted between two steps (its audio is paused first, so it stays silent).
+    pub static MUTE_SUSPENDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Mutes every web view in every window (the welcome tour's page included).
 pub fn mute_all_web_views() {
+    if MUTE_SUSPENDED.get() {
+        return;
+    }
     fn walk(v: &NSView) {
         if let Some(w) = v.downcast_ref::<objc2_web_kit::WKWebView>() {
             onyx_engine_webkit::private::set_audio_muted(w, true);

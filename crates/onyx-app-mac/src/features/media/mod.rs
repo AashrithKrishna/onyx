@@ -78,6 +78,43 @@ fn win_for(cx: &AppContext) -> Option<Rc<Win>> {
     for_context(cx).and_then(|b| win(b.id))
 }
 
+thread_local! {
+    /// The self-test's audio page is on localhost, not a media site: this makes the card follow it.
+    static TEST_TAB: Cell<Option<Uuid>> = const { Cell::new(None) };
+}
+
+/// Self-test hook: the card follows `tab` as if it were on a media site, and asks it for its state.
+pub fn test_follow(tab: Uuid) {
+    TEST_TAB.set(Some(tab));
+    if let Some(w) = crate::features::window::browser().and_then(|b| win(b.id)) {
+        w.poll_once();
+    }
+}
+
+/// Self-test hook: the card goes back to following media sites only.
+pub fn test_unfollow() {
+    TEST_TAB.set(None);
+}
+
+/// Self-test hook: asks the followed tab for its state again, which redraws the card.
+pub fn test_poll() {
+    if let Some(w) = crate::features::window::browser().and_then(|b| win(b.id)) {
+        w.poll_once();
+    }
+}
+
+/// Self-test hook: the card's mute button label while the card shows.
+pub fn test_card_mute_label() -> Option<String> {
+    crate::features::window::browser().and_then(|b| win(b.id)).and_then(|w| w.card.shown_mute_label())
+}
+
+/// Self-test hook: presses the card's mute button.
+pub fn test_press_mute() {
+    if let Some(b) = crate::features::window::browser() {
+        press(b.id, Button::Mute);
+    }
+}
+
 /// Tabs of this window, awake and on a media site.
 fn media_tabs(id: u64) -> Vec<Uuid> {
     let Some(b) = find(id) else { return Vec::new() };
@@ -85,7 +122,7 @@ fn media_tabs(id: u64) -> Vec<Uuid> {
     pages
         .ids()
         .into_iter()
-        .filter(|t| pages.page_info(*t).and_then(|(u, _)| u).is_some_and(|u| is_media_host(&u)))
+        .filter(|t| TEST_TAB.get() == Some(*t) || pages.page_info(*t).and_then(|(u, _)| u).is_some_and(|u| is_media_host(&u)))
         .collect()
 }
 
@@ -184,9 +221,12 @@ impl Runner for PageRunner {
         // The mute button is the tab menu's page-level mute, so the two always agree.
         if script == scripts::TOGGLE_MUTE {
             crate::features::options::toggle_tab_mute(tab, Some(page.web_view()));
-            if let Some(w) = win(me) {
-                w.poll_once();
-            }
+            // Not now: the caller still holds the tracker, and a poll borrows it to write.
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                if let Some(w) = win(me) {
+                    w.poll_once();
+                }
+            });
             return;
         }
         page.run_media_script(
