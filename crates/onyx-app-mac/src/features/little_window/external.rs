@@ -79,7 +79,10 @@ impl LinkWindows for AppWindows<'_> {
 
     fn open_tab(&mut self, url: &Url) {
         if let Some(b) = super::panel::host_browser() {
-            b.open_tab(url.clone());
+            // The same site-to-space rules as a typed or clicked link.
+            if !crate::features::new_tab_request(&b.cx, url) {
+                b.open_tab(url.clone());
+            }
             b.window.makeKeyAndOrderFront(None);
         }
     }
