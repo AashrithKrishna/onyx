@@ -7,7 +7,7 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSTextField, NSTitlePosition,
+    NSAccessibility, NSAutoresizingMaskOptions, NSBox, NSBoxType, NSColor, NSTextField, NSTitlePosition,
     NSUserInterfaceItemIdentification, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
@@ -109,6 +109,8 @@ impl Browser {
                 b.setBoxType(NSBoxType::Custom);
                 b.setTitlePosition(NSTitlePosition::NoTitle);
                 b.setIdentifier(Some(&NSString::from_str(PILL)));
+                // Only a backdrop for the toast's text: not an element of its own.
+                b.setAccessibilityElement(false);
                 parent.addSubview_positioned_relativeTo(
                     &b,
                     objc2_app_kit::NSWindowOrderingMode::Below,
