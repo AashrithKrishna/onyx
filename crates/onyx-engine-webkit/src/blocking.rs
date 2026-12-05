@@ -1,7 +1,8 @@
 //! Compiled content rule lists: one WebKit store on disk, one active set shared by every page
 //! (private ones included). A page's main-frame navigation waits until a set is active, so the
 //! first page never loads unblocked. A failed lookup or compile leaves the previous set active;
-//! with none active it fails open (pages load unblocked), as does a 10 s wait.
+//! with none active it fails open (pages load unblocked), as does a 10 s wait. On a fresh
+//! profile a small bundled baseline list is active within milliseconds ([`RuleLists::activate_baseline`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -156,6 +157,27 @@ impl RuleLists {
         chunks: Vec<(String, String)>,
         done: Box<dyn FnOnce(Result<(), String>)>,
     ) {
+        self.compile_and_install(chunks, true, done);
+    }
+
+    /// Compiles a small bundled list and activates it at once, so blocking works from the first
+    /// request while the full lists compile. It is not pruned: the full set's activation
+    /// removes it. A failure fails open, as for the full lists.
+    pub fn activate_baseline(
+        self: &Rc<Self>,
+        id: &str,
+        json: &str,
+        done: Box<dyn FnOnce(Result<(), String>)>,
+    ) {
+        self.compile_and_install(vec![(id.to_owned(), json.to_owned())], false, done);
+    }
+
+    fn compile_and_install(
+        self: &Rc<Self>,
+        chunks: Vec<(String, String)>,
+        prune: bool,
+        done: Box<dyn FnOnce(Result<(), String>)>,
+    ) {
         let total = chunks.len();
         let done = Rc::new(Cell::new(Some(done)));
         if total == 0 {
@@ -192,7 +214,9 @@ impl RuleLists {
                 }
                 let out = lists.map(|lists| {
                     me.install(lists);
-                    me.prune(&ids);
+                    if prune {
+                        me.prune(&ids);
+                    }
                 });
                 if let Some(d) = done.take() {
                     d(out);

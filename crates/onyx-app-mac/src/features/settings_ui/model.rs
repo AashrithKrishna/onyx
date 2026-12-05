@@ -223,8 +223,8 @@ mod tests {
     fn rows_for_tab_skip_unapplied_keys() {
         let r = reg();
         let layout = visible_entries(&r, Tab::Layout);
-        assert!(layout.iter().all(|e| e.key != "layout.mode"));
-        assert!(visible_entries(&r, Tab::Advanced).iter().any(|e| e.key == "layout.mode"));
+        assert!(layout.iter().all(|e| e.key != "layout.tabs_on_top"));
+        assert!(visible_entries(&r, Tab::Advanced).iter().any(|e| e.key == "layout.tabs_on_top"));
         assert_eq!(visible_entries(&r, Tab::Advanced).len(), r.entries().len());
         let fonts = visible_entries(&r, Tab::Fonts);
         assert!(fonts.iter().any(|e| e.key == "fonts.scale"));
@@ -253,8 +253,8 @@ mod tests {
         assert_eq!(hit.tab, "Privacy");
         assert!(search(&r, "  ").is_empty());
         // Unapplied keys are found on Advanced.
-        let mode = search(&r, "toolbar");
-        assert!(mode.iter().any(|h| h.key == "layout.mode" && h.tab == "Advanced"));
+        let mode = search(&r, "horizontal");
+        assert!(mode.iter().any(|h| h.key == "layout.tabs_on_top" && h.tab == "Advanced"));
     }
 
     #[test]

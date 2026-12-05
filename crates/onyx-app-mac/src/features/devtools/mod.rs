@@ -21,9 +21,9 @@ pub static FEATURE: Devtools = Devtools;
 const ACTION: &str = "show-developer-tools";
 const KEY: &str = "developer.web_inspector";
 
-const TURN_ON: &str = "Turn on Web Inspector in Settings, under Developer, to use developer tools";
+const TURN_ON: &str = "Turn on Web Inspector in Settings, under Developer, to use developer tools.";
 const CANT_OPEN: &str = "This version of macOS can\u{2019}t open the inspector from Onyx. \
-     Use Safari\u{2019}s Develop menu instead";
+     Use Safari\u{2019}s Develop menu instead.";
 
 /// The setting; off when it is missing.
 fn enabled(settings: &Settings) -> bool {
@@ -69,11 +69,14 @@ impl Feature for Devtools {
             b.toast(TURN_ON);
             return true;
         }
-        if let Some(page) = b.shown_page() {
-            inspector::set_inspectable(page.web_view(), true);
-            if !inspector::show(page.web_view()) {
-                b.toast(CANT_OPEN);
+        match b.shown_page() {
+            Some(page) => {
+                inspector::set_inspectable(page.web_view(), true);
+                if !inspector::show(page.web_view()) {
+                    b.toast(CANT_OPEN);
+                }
             }
+            None => b.toast("Open a page to use developer tools."),
         }
         true
     }

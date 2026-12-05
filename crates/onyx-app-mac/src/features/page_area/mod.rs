@@ -243,7 +243,9 @@ impl Browser {
                 return;
             };
             // Never while the fingers are down or the strip moves: try again soon.
-            if !crate::features::pager::is_quiet() {
+            // A web view is made on the main thread (tens of milliseconds): only after the
+            // pager has been still for 1.5 s, which also keeps it 300 ms clear of any event.
+            if !crate::features::pager::is_quiet_for(std::time::Duration::from_millis(1500)) {
                 return b.schedule_spares(250);
             }
             b.ensure_spares();

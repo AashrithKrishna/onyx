@@ -27,7 +27,8 @@ struct Body {
 }
 
 thread_local! {
-    static BODY: RefCell<Option<Body>> = const { RefCell::new(None) };
+    /// One per window's Library: a change redraws every one.
+    static BODIES: RefCell<Vec<Body>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
@@ -92,8 +93,8 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
     empty.setHidden(true);
     view.addSubview(&empty);
     style::pin(&empty, &view, 0.0);
-    BODY.with(|b| {
-        *b.borrow_mut() = Some(Body {
+    BODIES.with(|b| {
+        b.borrow_mut().push(Body {
             list,
             empty,
             search,
@@ -106,22 +107,23 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
 }
 
 pub fn reload() {
-    BODY.with(|b| {
-        let (b, Some(cx)) = (b.borrow(), crate::context::context()) else {
-            return;
-        };
-        let Some(body) = b.as_ref() else { return };
-        body.rows.reset();
-        let off = utc_offset();
-        let today = now();
-        let any = library_body::fill(
-            &cx,
-            &body.list,
-            &body.rows,
-            &body.search.stringValue().to_string(),
-            &|day| day_title(day, today, off),
-            off,
-        );
-        body.empty.setHidden(any);
+    let Some(cx) = crate::context::context() else {
+        return;
+    };
+    BODIES.with(|b| {
+        for body in b.borrow().iter() {
+            body.rows.reset();
+            let off = utc_offset();
+            let today = now();
+            let any = library_body::fill(
+                &cx,
+                &body.list,
+                &body.rows,
+                &body.search.stringValue().to_string(),
+                &|day| day_title(day, today, off),
+                off,
+            );
+            body.empty.setHidden(any);
+        }
     });
 }

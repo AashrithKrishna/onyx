@@ -26,7 +26,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAutoresizingMaskOptions, NSBox, NSColor, NSDragOperation, NSDraggingInfo,
+    NSBox, NSColor, NSDragOperation, NSDraggingInfo,
     NSEventModifierFlags, NSMenu, NSMenuItem, NSPasteboardTypeFileURL, NSView,
     NSWindowDelegate, NSWindowOrderingMode, NSWorkspace,
     NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification,
@@ -117,16 +117,19 @@ impl Feature for Themes {
         tint.setHidden(true);
         if let Some(b) = browser() {
             let sidebar = b.sidebar.view();
-            for v in [&tint, &scrim] {
-                v.setFrame(sidebar.bounds());
-                v.setAutoresizingMask(
-                    NSAutoresizingMaskOptions::ViewWidthSizable
-                        | NSAutoresizingMaskOptions::ViewHeightSizable,
-                );
-            }
+            // Pinned to the sidebar's edges, not given a frame: a frame in a constraint-based
+            // stack becomes required width and height constants, which held the sidebar at the
+            // width it had when this was added (268 pt) however narrow it was set.
             // Below everything: the tint first, then the scrim over it.
             sidebar.addSubview_positioned_relativeTo(&tint, NSWindowOrderingMode::Below, None);
             sidebar.addSubview_positioned_relativeTo(&scrim, NSWindowOrderingMode::Above, Some(&tint));
+            for v in [&tint, &scrim] {
+                v.setTranslatesAutoresizingMaskIntoConstraints(false);
+                v.leadingAnchor().constraintEqualToAnchor(&sidebar.leadingAnchor()).setActive(true);
+                v.trailingAnchor().constraintEqualToAnchor(&sidebar.trailingAnchor()).setActive(true);
+                v.topAnchor().constraintEqualToAnchor(&sidebar.topAnchor()).setActive(true);
+                v.bottomAnchor().constraintEqualToAnchor(&sidebar.bottomAnchor()).setActive(true);
+            }
             b.backdrop.set_on_resolved(Box::new(on_resolved));
         }
         // A `.theme` file dropped on the sidebar (the page's web view takes its own drops).

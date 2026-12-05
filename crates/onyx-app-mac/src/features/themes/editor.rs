@@ -138,8 +138,11 @@ define_class!(
 
     unsafe impl NSPopoverDelegate for Target {
         #[unsafe(method(popoverDidClose:))]
-        fn popover_did_close(&self, _n: &objc2_foundation::NSNotification) {
-            finish();
+        fn popover_did_close(&self, n: &objc2_foundation::NSNotification) {
+            // A popover closed by `show` reports its close late (the close animates): only
+            // the popover of the open editor may finish it, or the new editor is orphaned
+            // and every control goes dead.
+            finish_if(n.object().as_deref());
         }
     }
 
@@ -443,7 +446,10 @@ pub fn swatch_pixels(colours: &[Rgb], px: u32) -> Vec<u8> {
 
 /// Opens the editor for `space`, pointing at `anchor` (or the sidebar's bottom edge).
 pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
-    if let Some(e) = current() {
+    // The old editor ends now, so its late `popoverDidClose:` finds nothing of its own to end.
+    let old = current();
+    finish();
+    if let Some(e) = old {
         e.popover.close();
     }
     let mtm = cx.mtm;
@@ -708,6 +714,16 @@ pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
     }
 }
 
+/// `finish` when `closed` is the open editor's popover (anything else is a stale close).
+fn finish_if(closed: Option<&objc2::runtime::AnyObject>) {
+    let mine = current().is_some_and(|e| {
+        closed.is_some_and(|c| std::ptr::eq(&*e.popover as *const NSPopover as *const u8, c as *const _ as *const u8))
+    });
+    if mine {
+        finish();
+    }
+}
+
 /// The popover closed: write the final theme (or put the original back after Esc).
 fn finish() {
     let Some(e) = EDITOR.with(|x| x.borrow_mut().take()) else {
@@ -955,6 +971,11 @@ impl Editor {
 
     pub fn close(&self) {
         self.popover.close();
+        // A popover that was never shown, or closes without a notice, would leave this editor
+        // registered: end it now (the notice then finds nothing to end).
+        if current().is_some_and(|e| std::ptr::eq(&*e, self)) {
+            finish();
+        }
     }
 }
 

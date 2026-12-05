@@ -56,16 +56,13 @@ impl HttpsFirst {
 
     /// What to do with a navigation to `url`. `now` is unused today (kept for a future expiry
     /// of the per-session failure list).
-    pub fn decide(&mut self, url: &Url, user_typed_scheme: bool, _now: f64) -> Decision {
+    pub fn decide(&mut self, url: &Url, _user_typed_scheme: bool, _now: f64) -> Decision {
         if url.scheme() != "http" || exempt(url) {
             return Decision::Keep;
         }
         let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
         // Only the default port is upgraded: another port has no known https twin.
-        let upgradable = self.enabled
-            && !user_typed_scheme
-            && url.port().is_none()
-            && !self.failed.contains(&host);
+        let upgradable = self.enabled && url.port().is_none() && !self.failed.contains(&host);
         if upgradable {
             let mut https = url.clone();
             if https.set_scheme("https").is_ok() {
@@ -141,11 +138,11 @@ mod tests {
     }
 
     #[test]
-    fn explicit_http_typed_is_kept() {
+    fn explicit_http_typed_is_upgraded_too() {
         let mut h = HttpsFirst::new(true, false);
         assert_eq!(
             h.decide(&u("http://example.com/"), true, 0.0),
-            Decision::Keep
+            Decision::Upgrade(u("https://example.com/"))
         );
     }
 
@@ -198,22 +195,24 @@ mod tests {
     }
 
     #[test]
-    fn warn_http_returns_warning_when_enabled() {
+    fn warn_http_returns_warning_after_the_upgrade_failed() {
         let mut h = HttpsFirst::new(true, true);
+        let url = u("http://example.com/");
+        assert!(matches!(h.decide(&url, true, 0.0), Decision::Upgrade(_)));
+        h.upgrade_failed("example.com");
+        assert_eq!(h.decide(&url, true, 0.0), Decision::WarnHttp);
+        // A custom port has no https twin, so it warns at once.
         assert_eq!(
-            h.decide(&u("http://example.com/"), true, 0.0),
+            h.decide(&u("http://other.com:8080/"), false, 0.0),
             Decision::WarnHttp
         );
-        assert!(matches!(
-            h.decide(&u("http://example.com/"), false, 0.0),
-            Decision::Upgrade(_)
-        ));
     }
 
     #[test]
     fn trusted_host_is_not_warned_again() {
         let mut h = HttpsFirst::new(true, true);
         let url = u("http://example.com/");
+        h.upgrade_failed("example.com");
         assert_eq!(h.decide(&url, true, 0.0), Decision::WarnHttp);
         h.trust_http("Example.com");
         assert_eq!(h.decide(&url, true, 0.0), Decision::Keep);
