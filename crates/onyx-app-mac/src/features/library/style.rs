@@ -149,3 +149,17 @@ pub fn empty_state(
         .setActive(true);
     holder
 }
+
+/// The icon for a Library row of history, archive or media: the stored one, else a monogram.
+/// Only a site that is an open tab in this window's tree is looked up when its icon is missing;
+/// a history-only site is never contacted just because its row is on screen.
+pub fn site_icon(cx: &crate::context::AppContext, url: &url::Url, side: f64) -> Option<Retained<NSImage>> {
+    let browser = crate::features::window::browser()?;
+    let favicons = browser.favicons();
+    let key = onyx_browser::favicons::key(url);
+    let open = key.is_some()
+        && cx.controller.borrow().tree().items.iter().any(|i| {
+            i.deleted_at.is_none() && i.url().and_then(onyx_browser::favicons::key) == key
+        });
+    Some(if open { favicons.row_icon(url, side) } else { favicons.image_or_monogram(url, side) })
+}

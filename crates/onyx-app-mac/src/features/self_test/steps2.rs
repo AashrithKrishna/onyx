@@ -1840,6 +1840,29 @@ pub fn library_bar() -> Vec<Step> {
             crate::features::library::select(History);
             pass("selected")
         }),
+        step("library", "History lists a site that is only in history", 2500, || {
+            let Some(mut db) = history_db() else {
+                return fail("history db will not open");
+            };
+            let at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let v = onyx_history::Visit { url: "https://history-only.test/x", title: "HistoryOnlySite", at };
+            if db.record_visit(&v, false).is_err() {
+                return fail("couldn't record the history-only visit");
+            }
+            crate::features::library::open(Some(History));
+            pass("recorded and reloaded")
+        }),
+        step("library", "opening History contacts no site", 100, || {
+            let shown = window_texts().join(" | ").contains("HistoryOnlySite");
+            let looked = b().favicons().was_looked_up(&url::Url::parse("https://history-only.test/x").unwrap());
+            expect(
+                shown && !looked,
+                "the history-only row is listed and its site was not looked up",
+                format!("row shown={shown}, site looked up={looked}"),
+            )
+        }),
         step("library", "History shows visited pages", 2500, || {
             shot("library-history");
             let t = window_texts().join(" | ");

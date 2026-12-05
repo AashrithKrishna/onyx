@@ -132,6 +132,12 @@ impl Favicons {
         self.image_or_monogram(url, side)
     }
 
+    /// Whether `warm` has already gone looking for this site's icon this session (the
+    /// self-test's proof that a History list contacts no site).
+    pub fn was_looked_up(&self, page: &Url) -> bool {
+        favicons::key(page).is_some_and(|k| self.tried.borrow().contains(&k))
+    }
+
     /// For a row whose page hasn't loaded since its icon went missing (imported or sleeping
     /// tabs): looks for the site's icon once per session (`/favicon.ico`, touch icons, then the
     /// home page's and manifest's icons).
