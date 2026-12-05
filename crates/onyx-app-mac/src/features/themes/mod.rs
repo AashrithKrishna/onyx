@@ -52,6 +52,7 @@ pub struct Themes;
 pub static FEATURE: Themes = Themes;
 
 const EDIT: &str = "themes.edit";
+const ADVANCED: &str = "themes.advanced";
 /// The sidebar's widest (its split item's maximum): the scrim check covers it at any width.
 const SIDEBAR_MAX: f64 = 420.0;
 
@@ -149,16 +150,33 @@ impl Feature for Themes {
         STATE.with(|s| *s.borrow_mut() = Some(State { tint, scrim, target }));
         apply_current(cx);
         debug_hooks(cx);
+        if crate::features::settings_ui::is_main(cx) {
+            schedule::start();
+            schedule::evaluate(cx);
+            crate::features::settings_ui::contribute(
+                onyx_settings::Tab::Appearance,
+                Box::new(settings_body),
+            );
+        }
     }
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
-        vec![MenuItem {
-            menu: "View",
-            title: "Edit space theme…".into(),
-            key: String::new(),
-            modifiers: NSEventModifierFlags::empty(),
-            action: EDIT,
-        }]
+        vec![
+            MenuItem {
+                menu: "View",
+                title: "Edit space theme…".into(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: EDIT,
+            },
+            MenuItem {
+                menu: "View",
+                title: "Theme editor…".into(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: ADVANCED,
+            },
+        ]
     }
 
     fn space_menu(&self, cx: &AppContext, space: Uuid, menu: &NSMenu) {
@@ -185,11 +203,12 @@ impl Feature for Themes {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
-        if action != EDIT {
-            return false;
-        }
         let space = cx.controller.borrow().current_space();
-        editor::show(cx, space, None);
+        match action {
+            EDIT => editor::show(cx, space, None),
+            ADVANCED => open_full_editor(cx),
+            _ => return false,
+        }
         true
     }
 
@@ -201,12 +220,60 @@ impl Feature for Themes {
                 {
                     e.close();
                 }
+                if let Some(a) = advanced::current()
+                    && a.space != *space
+                {
+                    a.window.close();
+                }
                 apply_current(cx);
             }
             Event::TreeChanged => apply_current(cx),
             _ => {}
         }
     }
+}
+
+/// Opens the full theme editor on the current space.
+pub(crate) fn open_full_editor(cx: &AppContext) {
+    let space = cx.controller.borrow().current_space();
+    if let Some(e) = editor::current() {
+        e.close();
+    }
+    advanced::show(cx, space);
+}
+
+/// Settings, Appearance: a way into the full theme editor.
+fn settings_body(cx: &AppContext) -> Retained<NSView> {
+    use objc2_app_kit::{NSButton, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation};
+    use objc2_app_kit::NSAccessibility;
+    let mtm = cx.mtm;
+    let target = STATE.with(|s| s.borrow().as_ref().map(|s| s.target.clone()));
+    let title = NSTextField::labelWithString(&NSString::from_str("Themes"), mtm);
+    let note = NSTextField::wrappingLabelWithString(
+        &NSString::from_str(
+            "Colours, text, rows, a background image, schedules and a theme file for each space.",
+        ),
+        mtm,
+    );
+    note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    // SAFETY: `Target` implements `openThemeEditor:` and lives for the app's life.
+    let button = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("Open the theme editor…"),
+            target.as_deref().map(|t| t as &AnyObject),
+            Some(sel!(openThemeEditor:)),
+            mtm,
+        )
+    };
+    button.setAccessibilityLabel(Some(&NSString::from_str("Open the theme editor")));
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setAlignment(objc2_app_kit::NSLayoutAttribute::Leading);
+    stack.setSpacing(8.0);
+    for v in [&*title as &NSView, &*note, &*button] {
+        stack.addArrangedSubview(v);
+    }
+    Retained::into_super(stack)
 }
 
 /// For checking the paint and the editor without sending input: `ONYX_DEBUG_THEME=<file>`
@@ -252,8 +319,9 @@ pub(crate) fn env(cx: &AppContext) -> Env {
 fn apply_current(cx: &AppContext) {
     let Some(b) = browser() else { return };
     let space = cx.controller.borrow().current_space();
-    let theme = match editor::current() {
-        Some(e) if e.space == space => e.theme.borrow().clone(),
+    let theme = match (editor::current(), advanced::current()) {
+        (_, Some(a)) if a.space == space => a.theme.borrow().clone(),
+        (Some(e), _) if e.space == space => e.theme.borrow().clone(),
         _ => {
             let c = cx.controller.borrow();
             match c.tree().space(space) {
@@ -434,6 +502,13 @@ define_class!(
             };
             // Point at the sidebar's space buttons.
             editor::show(&cx, space, None);
+        }
+
+        #[unsafe(method(openThemeEditor:))]
+        fn open_theme_editor(&self, _sender: Option<&AnyObject>) {
+            if let Some(cx) = crate::context::context() {
+                open_full_editor(&cx);
+            }
         }
 
         #[unsafe(method(accessibilityChanged:))]

@@ -272,6 +272,19 @@ define_class!(
             export(self.mtm(), space, theme);
         }
 
+        #[unsafe(method(moreOptions:))]
+        fn more_options(&self, _sender: Option<&AnyObject>) {
+            let Some(e) = current() else { return };
+            let space = e.space;
+            // The popover writes its theme as it closes; the window opens on that. Finishing
+            // here too makes it certain even when the close notification is late.
+            e.popover.close();
+            finish();
+            if let Some(cx) = crate::context::context() {
+                super::advanced::show(&cx, space);
+            }
+        }
+
         #[unsafe(method(importTheme:))]
         fn import_theme(&self, _sender: Option<&AnyObject>) {
             let Some(e) = current() else { return };
@@ -587,7 +600,10 @@ pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
     let save_preset = text_button(mtm, "Save as preset", &target, sel!(savePreset:));
     let import = text_button(mtm, "Load theme…", &target, sel!(importTheme:));
     let export = text_button(mtm, "Save theme…", &target, sel!(exportTheme:));
+    let more = text_button(mtm, "More options…", &target, sel!(moreOptions:));
+    more.setAccessibilityLabel(Some(&NSString::from_str("More options: open the full theme editor")));
     let files = row(mtm, &[&save_preset, &import, &export], 6.0);
+    let more_row = row(mtm, &[&more], 6.0);
 
     let warning = NSTextField::wrappingLabelWithString(
         &NSString::from_str(
@@ -619,6 +635,7 @@ pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
         &texture,
         &custom,
         &files,
+        &more_row,
         &warning,
     ] {
         content.addView_inGravity(v, NSStackViewGravity::Top);
@@ -711,7 +728,7 @@ fn finish() {
 }
 
 /// Stores `theme` on `space` unless it is already there (one undo step).
-fn write(space: Uuid, theme: Option<SpaceTheme>) {
+pub(crate) fn write(space: Uuid, theme: Option<SpaceTheme>) {
     let Some(cx) = crate::context::context() else {
         return;
     };
@@ -722,9 +739,16 @@ fn write(space: Uuid, theme: Option<SpaceTheme>) {
         .space(space)
         .map(|s| s.theme.clone());
     if stored.is_some_and(|s| s != theme)
-        && let Err(err) = cx.controller.borrow_mut().set_space_theme(space, theme)
+        && let Err(err) = cx
+            .controller
+            .borrow_mut()
+            .set_space_theme(space, theme.clone())
     {
         eprintln!("onyx: couldn't save the space's theme: {err}");
+    }
+    // A scheduled space keeps this edit in the theme that is in force.
+    if let Some(t) = &theme {
+        super::schedule::note_edit(&cx, space, t);
     }
 }
 
@@ -955,9 +979,9 @@ fn export(mtm: MainThreadMarker, space: Uuid, theme: SpaceTheme) {
 
 fn import(mtm: MainThreadMarker, space: Uuid) {
     let panel = NSOpenPanel::openPanel(mtm);
-    panel.setCanChooseDirectories(false);
     panel.setAllowsMultipleSelection(false);
-    panel.setMessage(Some(&NSString::from_str("Choose a .theme file")));
+    panel.setMessage(Some(&NSString::from_str("Choose a .theme file or an .onyxtheme file")));
+    panel.setCanChooseDirectories(true);
     if panel.runModal() != NSModalResponseOK {
         return;
     }
@@ -967,11 +991,13 @@ fn import(mtm: MainThreadMarker, space: Uuid) {
     load_into(mtm, space, std::path::Path::new(&path.to_string()));
 }
 
-/// Reads a `.theme` file onto `space`; an alert says why when it can't.
+/// Reads a theme file (`.onyxtheme` folder or zip, or an older `.theme`) onto `space`; an
+/// alert says why when it can't.
 pub fn load_into(mtm: MainThreadMarker, space: Uuid, path: &std::path::Path) {
-    match store::read_theme(path) {
-        Ok(file) => write(space, Some(file.gradient)),
-        Err(err) => alert(mtm, store::error_text(&err)),
+    let Some(cx) = crate::context::context() else { return };
+    match super::dev::import_file(&cx.data_dir, path) {
+        Ok((_, theme)) => write(space, Some(theme)),
+        Err(problems) => alert(mtm, &super::dev::describe(&problems)),
     }
 }
 

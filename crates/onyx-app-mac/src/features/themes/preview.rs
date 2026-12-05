@@ -134,7 +134,7 @@ fn draw(size: NSSize, st: &State) {
     // Rows: selected, hovered, plain, sleeping.
     let row_h = (l.row_height * SCALE).round();
     let rows: [(&str, Option<Tone>, f64); 4] = [
-        ("Onyx documentation", Some(Tone::Selected), 1.0),
+        ("Onyx docs", Some(Tone::Selected), 1.0),
         ("Rust forum", Some(Tone::Hover), 1.0),
         ("Release notes", None, 1.0),
         ("Sleeping tab", None, 0.55),
@@ -269,6 +269,13 @@ impl Preview {
             resolved: self.backdrop.resolved(),
         });
         self.chrome.setNeedsDisplay(true);
+    }
+
+    /// Whether the preview resolved dark, and its underlay (for the Auto colours).
+    pub fn dark_and_underlay(&self) -> (bool, onyx_core::theme::Rgb) {
+        self.backdrop
+            .resolved()
+            .map_or((false, onyx_core::theme::Rgb(0.0, 0.0, 0.0)), |r| (r.dark, r.underlay))
     }
 
     /// The preview as PNG bytes.

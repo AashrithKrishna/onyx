@@ -95,7 +95,9 @@ impl Browser {
 pub(crate) fn style_toast(toast: &NSTextField) {
     let l = crate::features::window::theme_look::look();
     let srgb = |c: [f64; 3]| NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], 1.0);
-    toast.setBackgroundColor(Some(&l.tint.map_or_else(NSColor::windowBackgroundColor, srgb)));
+    toast.setBackgroundColor(Some(
+        &l.tint.map_or_else(NSColor::windowBackgroundColor, srgb),
+    ));
     toast.setTextColor(Some(&l.ink.map_or_else(NSColor::labelColor, srgb)));
     toast.setWantsLayer(true);
     if let Some(layer) = toast.layer() {

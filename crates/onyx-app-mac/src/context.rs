@@ -60,7 +60,10 @@ pub fn font_settings(settings: &Settings) -> FontSettings {
         fixed_size: num("fonts.web.fixed_size").map_or(d.web.fixed_size, |n| n as u32),
     };
     // The theme's font fills in the interface font while the user hasn't chosen one.
-    let ui = match (text("ui.font").unwrap_or(d.ui), THEME_FONT.with(|f| f.borrow().clone())) {
+    let ui = match (
+        text("ui.font").unwrap_or(d.ui),
+        THEME_FONT.with(|f| f.borrow().clone()),
+    ) {
         (FontChoice::System, Some(family)) => FontChoice::Family(family),
         (ui, _) => ui,
     };

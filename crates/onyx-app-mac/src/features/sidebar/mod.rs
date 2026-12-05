@@ -941,7 +941,10 @@ impl Source {
             250.0,
             objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
         );
-        text.setFrame(NSRect::new(NSPoint::new(29.0, y()), NSSize::new(170.0, 16.0)));
+        text.setFrame(NSRect::new(
+            NSPoint::new(29.0, y()),
+            NSSize::new(170.0, 16.0),
+        ));
         text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
         // A sleeping tab (no live page, not selected) is drawn faded, like Nook and Zen.
         let asleep = !item.is_folder()
@@ -1018,7 +1021,10 @@ impl Source {
             ));
             mark.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             mark.setAccessibilityElement(false);
-            text.setFrame(NSRect::new(NSPoint::new(29.0, y()), NSSize::new(150.0, 16.0)));
+            text.setFrame(NSRect::new(
+                NSPoint::new(29.0, y()),
+                NSSize::new(150.0, 16.0),
+            ));
             cell.addSubview(&mark);
             label.push_str(&extra);
         }

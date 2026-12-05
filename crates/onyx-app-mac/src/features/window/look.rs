@@ -11,9 +11,9 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSBezierPath, NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace, NSCompositingOperation,
-    NSDeviceRGBColorSpace, NSGraphicsContext, NSImage, NSRectFillUsingOperation, NSSplitView, NSTitlePosition, NSView,
-    NSWorkspace,
+    NSBezierPath, NSBitmapImageRep, NSBox, NSBoxType, NSColor, NSColorSpace,
+    NSCompositingOperation, NSDeviceRGBColorSpace, NSGraphicsContext, NSImage,
+    NSRectFillUsingOperation, NSSplitView, NSTitlePosition, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize};
 use onyx_core::theme::gradient::{Env, Resolved, rasterize};

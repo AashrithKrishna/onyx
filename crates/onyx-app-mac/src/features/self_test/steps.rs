@@ -166,6 +166,7 @@ pub fn all() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(app());
     v.extend(themes());
+    v.extend(super::theme_editor::steps());
     v.extend(spaces());
     v.extend(tabs());
     v.extend(x::pages());

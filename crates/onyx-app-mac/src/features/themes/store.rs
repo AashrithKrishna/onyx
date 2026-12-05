@@ -74,11 +74,12 @@ impl Saved {
     }
 }
 
-/// The first `.theme` file among dropped paths.
+/// The first `.theme` or `.onyxtheme` file or folder among dropped paths.
 pub fn theme_path(paths: &[PathBuf]) -> Option<&PathBuf> {
-    paths
-        .iter()
-        .find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("theme")))
+    paths.iter().find(|p| {
+        p.extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("theme") || e.eq_ignore_ascii_case("onyxtheme"))
+    })
 }
 
 /// Reads a `.theme` file. Anything over the cap is refused before it is read whole.
@@ -194,5 +195,7 @@ mod tests {
         let paths = vec![PathBuf::from("/a/b.png"), PathBuf::from("/a/c.THEME")];
         assert_eq!(theme_path(&paths), Some(&paths[1]));
         assert_eq!(theme_path(&paths[..1]), None);
+        let packed = vec![PathBuf::from("/a/Quiet.onyxtheme")];
+        assert_eq!(theme_path(&packed), Some(&packed[0]));
     }
 }

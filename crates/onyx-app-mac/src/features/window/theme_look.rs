@@ -133,12 +133,7 @@ pub(crate) fn set_look(l: Look) {
 
 /// A tone's colour and alpha.
 pub(crate) fn tone(t: Tone, dark: bool) -> (Rgb, f64) {
-    tone_for(
-        t,
-        dark,
-        INCREASE_CONTRAST.load(Ordering::Relaxed),
-        &look(),
-    )
+    tone_for(t, dark, INCREASE_CONTRAST.load(Ordering::Relaxed), &look())
 }
 
 /// A tone under an explicit `look` (the editor's preview draws with its own, not the window's).
@@ -417,7 +412,12 @@ mod tests {
                                     bg,
                                 ),
                             };
-                            let c = worst_tone(bg, r.dark, target > contrast::WCAG_AA, &Look::default());
+                            let c = worst_tone(
+                                bg,
+                                r.dark,
+                                target > contrast::WCAG_AA,
+                                &Look::default(),
+                            );
                             assert!(c >= target, "{theme:?} {env:?}: {c:.2} < {target}");
                         }
                     }
@@ -455,7 +455,14 @@ mod tests {
         let l = Look::from(&Overrides::default());
         assert_eq!(l, Look::default());
         for dark in [false, true] {
-            for t in [Tone::Ink, Tone::Ink2, Tone::Ink3, Tone::Glass, Tone::Hover, Tone::Selected] {
+            for t in [
+                Tone::Ink,
+                Tone::Ink2,
+                Tone::Ink3,
+                Tone::Glass,
+                Tone::Hover,
+                Tone::Selected,
+            ] {
                 let (c, a) = tone_for(t, dark, false, &l);
                 let ink = if dark { DARK_INK } else { LIGHT_INK };
                 match t {
@@ -479,12 +486,24 @@ mod tests {
         });
         assert_eq!(tone_for(Tone::Ink, true, false, &l), ([1.0, 0.0, 0.0], 1.0));
         // Secondary text follows the primary until it has its own colour.
-        assert_eq!(tone_for(Tone::Ink2, true, false, &l), ([1.0, 0.0, 0.0], 0.82));
-        assert_eq!(tone_for(Tone::Selected, false, false, &l).0, [0.0, 0.0, 1.0]);
+        assert_eq!(
+            tone_for(Tone::Ink2, true, false, &l),
+            ([1.0, 0.0, 0.0], 0.82)
+        );
+        assert_eq!(
+            tone_for(Tone::Selected, false, false, &l).0,
+            [0.0, 0.0, 1.0]
+        );
         assert_eq!(tone_for(Tone::Hover, true, false, &l).0, [0.0, 0.0, 1.0]);
         let l2 = look_of(|o| o.text_secondary = Some(blue));
-        assert_eq!(tone_for(Tone::Ink2, true, false, &l2), ([0.0, 0.0, 1.0], 1.0));
-        assert_eq!(tone_for(Tone::Ink3, true, false, &l2), ([0.0, 0.0, 1.0], 0.85));
+        assert_eq!(
+            tone_for(Tone::Ink2, true, false, &l2),
+            ([0.0, 0.0, 1.0], 1.0)
+        );
+        assert_eq!(
+            tone_for(Tone::Ink3, true, false, &l2),
+            ([0.0, 0.0, 1.0], 0.85)
+        );
     }
 
     #[test]

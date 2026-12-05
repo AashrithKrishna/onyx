@@ -10,6 +10,7 @@ mod server;
 mod snap;
 mod steps;
 mod steps2;
+mod theme_editor;
 mod ui;
 
 use std::cell::RefCell;
