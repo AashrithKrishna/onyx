@@ -157,11 +157,10 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
     ] {
         a.constraintEqualToAnchor(&b).setActive(true);
     }
-    for (a, b) in [
-        (scroll.bottomAnchor(), root.bottomAnchor()),
-    ] {
-        a.constraintEqualToAnchor(&b).setActive(true);
-    }
+    scroll
+        .bottomAnchor()
+        .constraintEqualToAnchor(&root.bottomAnchor())
+        .setActive(true);
 
     STATE.with(|s| {
         *s.borrow_mut() = Some(State {
