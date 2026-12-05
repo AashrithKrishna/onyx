@@ -117,6 +117,11 @@ pub(crate) fn style_toast(toast: &NSTextField) {
             10.0
         });
         layer.setMasksToBounds(true);
+        // A hairline keeps the pill visible on a page of its own colour.
+        layer.setBorderWidth(0.5);
+        let edge = NSColor::colorWithSRGBRed_green_blue_alpha(0.5, 0.5, 0.5, 0.45).CGColor();
+        // SAFETY: -[CALayer setBorderColor:] takes a CGColor, which the layer retains.
+        let () = unsafe { objc2::msg_send![&*layer, setBorderColor: &*edge] };
     }
 }
 
