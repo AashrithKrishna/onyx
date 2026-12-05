@@ -118,13 +118,12 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
     let (Some(f), Some(p)) = (fades(), super::pager()) else {
         return;
     };
+    paint_neighbours(cx);
     let center = p.center();
-    f.center.set(center);
-    for (slot, index) in [center.checked_sub(1), Some(center + 1)].into_iter().enumerate() {
+    for index in [center.checked_sub(1), Some(center + 1)] {
         let Some(space) = index.and_then(|i| p.space_at(i)) else {
             continue;
         };
-        paint(cx, &f, slot, space);
         if !f.pictures.borrow().contains_key(&space)
             && let Some(image) = decode(cx, space)
         {
@@ -134,11 +133,29 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
     f.pictures.borrow_mut().retain(|id, _| keep.contains(id));
 }
 
+/// Paints (and rasterises) the previous and next spaces' themes into their backdrops, unless
+/// they already are. Cheap when nothing changed, so it runs the moment a swipe lands and again
+/// when the next one begins: the theme then cross-fades in step with the fingers from the
+/// first frame, never waiting for the sidebar to be still.
+pub(super) fn paint_neighbours(cx: &AppContext) {
+    let (Some(f), Some(p)) = (fades(), super::pager()) else {
+        return;
+    };
+    let center = p.center();
+    f.center.set(center);
+    for (slot, index) in [center.checked_sub(1), Some(center + 1)].into_iter().enumerate() {
+        if let Some(space) = index.and_then(|i| p.space_at(i)) {
+            paint(cx, &f, slot, space);
+        }
+    }
+}
+
 fn paint(cx: &AppContext, f: &Fades, slot: usize, space: Uuid) {
     if f.painted[slot].get() != Some(space)
         && let Some(theme) = space_theme(cx, space)
     {
         f.themes[slot].set_theme(theme, crate::features::themes::env(cx));
+        f.themes[slot].warm();
         f.painted[slot].set(Some(space));
     }
 }
@@ -165,9 +182,10 @@ fn decode(cx: &AppContext, space: Uuid) -> Option<Retained<NSImage>> {
     Some(image)
 }
 
-pub(super) fn on_begin(center: usize) {
+pub(super) fn on_begin(cx: &AppContext, center: usize) {
     let Some(f) = fades() else { return };
     f.center.set(center);
+    paint_neighbours(cx);
     f.showing.set(None);
     f.landing.set(None);
     for t in &f.themes {
@@ -251,6 +269,8 @@ pub(super) fn after_settle(cx: &AppContext) {
     if let Some(space) = f.landing.take() {
         announce(cx, space);
     }
+    // The slots now mean other spaces: paint them before the next swipe, not after idle.
+    paint_neighbours(cx);
 }
 
 /// VoiceOver: "Space 2 of 3, School".

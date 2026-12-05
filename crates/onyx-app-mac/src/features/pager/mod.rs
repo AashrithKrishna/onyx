@@ -153,19 +153,29 @@ impl Feature for Pager {
         if input.phase == Phase::Changed {
             frame_test::on_finger(input.dx);
         }
-        // A new gesture or a wheel notch starts from the spaces as they are now.
+        // A new gesture or a wheel notch starts from the spaces as they are now; so does a
+        // sideways move with no `Began` before it (it starts the swipe).
         let fresh = matches!(input.phase, Phase::Began | Phase::None) && input.momentum == Phase::None;
-        if fresh && !dragging {
+        let sideways = input.phase == Phase::Changed
+            && input.momentum == Phase::None
+            && input.dx.abs() > input.dy.abs()
+            && p.gesture.borrow().can_start();
+        if (fresh || sideways) && !dragging {
             p.refresh_pages(cx);
             p.gesture
                 .borrow_mut()
                 .set_natural(setting(cx, |k| &k.natural, false));
         }
-        let settling_at = (input.phase == Phase::Began && !dragging)
+        let settling_at = (matches!(input.phase, Phase::Began | Phase::Changed) && !dragging)
             .then(|| p.presented())
             .flatten();
         let command = p.gesture.borrow_mut().handle(&input, settling_at);
-        p.apply(cx, command)
+        let ours = p.apply(cx, command);
+        let followup = p.gesture.borrow_mut().take_followup();
+        if let Some(next) = followup {
+            p.apply(cx, next);
+        }
+        ours
     }
 
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {

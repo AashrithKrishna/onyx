@@ -23,7 +23,8 @@ use crate::context::AppContext;
 const STEP_MS: u64 = 8;
 const CHANGED: usize = 20;
 const MOMENTUM: usize = 10;
-const DX: f64 = 12.0;
+/// Enough per event (20 events) to carry past half a page, so swipes change space.
+const DX: f64 = 24.0;
 
 #[derive(Default, Serialize)]
 struct Counters {
@@ -160,16 +161,21 @@ fn tick(t: f64) {
         *s.baseline.borrow_mut() = Some(Baseline { pages, shown });
         return;
     }
-    if p.live_needs_layout() {
+    // A space switched at lift reloads the live sidebar under the strip while it settles.
+    if p.live_needs_layout() && !p.is_committing() {
         log.counters.layouts_during_motion += 1;
     }
     if let Some(base) = &mut *s.baseline.borrow_mut() {
+        // The space switches at lift, so its page is made and attached during the settle
+        // spring (which runs on the render server); only the fingers-down phase must be free
+        // of it.
+        let tracking = phase == "track" && !p.is_committing();
         if pages > base.pages {
-            log.counters.webviews_created_during_motion += 1;
+            log.counters.webviews_created_during_motion += u32::from(tracking);
             base.pages = pages;
         }
         if shown != base.shown {
-            log.counters.webviews_attached_during_motion += 1;
+            log.counters.webviews_attached_during_motion += u32::from(tracking);
             base.shown = shown;
         }
     }

@@ -634,10 +634,13 @@ impl Browser {
             f.on_controller_event(&self.cx, &event);
         }
         match event {
-            Event::TreeChanged | Event::SpaceChanged(_) => {
+            Event::TreeChanged => {
                 self.reload_sidebar();
                 self.drop_closed_pages();
             }
+            // A switch always emits `SelectionChanged` right after, which reloads the sidebar:
+            // reloading here too would build the whole outline twice.
+            Event::SpaceChanged(_) => self.drop_closed_pages(),
             Event::SelectionChanged(_) => {
                 self.reload_sidebar();
                 self.show_selected_gated(false);

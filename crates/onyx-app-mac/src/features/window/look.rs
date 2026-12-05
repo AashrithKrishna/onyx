@@ -186,6 +186,17 @@ impl Backdrop {
         }
     }
 
+    /// Rasterises the gradient and texture and draws them into the layer now, so the first
+    /// frame that shows this backdrop (mid-swipe, at some opacity) only composites.
+    pub(crate) fn warm(&self) {
+        let resolved = self.ivars().resolved.borrow().clone();
+        if let Some(resolved) = resolved {
+            let _ = self.gradient_image(&resolved);
+            let _ = self.texture_pattern(&resolved);
+            self.displayIfNeeded();
+        }
+    }
+
     /// The paint now on screen.
     pub(crate) fn resolved(&self) -> Option<Resolved> {
         self.ivars().resolved.borrow().clone()

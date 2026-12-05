@@ -9,8 +9,9 @@
 pub const VELOCITY_WINDOW: f64 = 0.1;
 /// Faster than this (points a second) at lift, a flick moves one page its way.
 pub const FLING_VELOCITY: f64 = 5.0;
-/// The settle spring's response in seconds (critically damped).
-pub const SPRING_RESPONSE: f64 = 0.25;
+/// The settle spring's response in seconds (critically damped). A page settles in about
+/// a quarter of a second.
+pub const SPRING_RESPONSE: f64 = 0.2;
 /// The strip moves at half the finger's speed.
 pub const FINGER_SCALE: f64 = 0.5;
 /// The rubber band never shows more than this past either end.
@@ -20,6 +21,12 @@ pub const ADD_SPACE_FRACTION: f64 = 0.4;
 /// Wheel paging waits this long between pages (Nook's cooldown).
 const WHEEL_COOLDOWN: f64 = 0.25;
 const SAMPLE_STEP: f64 = 1.0 / 240.0;
+/// A gesture's axis is decided once its first movement adds up to this many points; a first
+/// event with no (or hardly any) movement leaves it open instead of passing the whole swipe.
+const LOCK_DISTANCE: f64 = 1.5;
+/// A settle is over once it is this close (points) and this slow (points a second).
+const REST_DISTANCE: f64 = 0.5;
+const REST_SPEED: f64 = 10.0;
 
 /// Arc's end resistance: at most [`RUBBER_MAX`] points past either end of `0..=upper`.
 pub fn rubber_band(raw: f64, upper: f64) -> f64 {
@@ -125,8 +132,8 @@ impl Spring {
         (distance + (v0 + w * distance) * t) * (-w * t).exp()
     }
 
-    /// Seconds until it rests: under 0.1 pt from the target and under 1 pt a second, as
-    /// Nook's sampling loop stops. At most 2 s.
+    /// Seconds until it rests: within half a point of the target (below what a retina screen
+    /// shows) and under 10 pt a second. At most 2 s.
     pub fn settling_duration(&self) -> f64 {
         let w = (self.stiffness / self.mass).sqrt();
         let x0 = self.distance;
@@ -136,7 +143,7 @@ impl Spring {
             let decay = (-w * t).exp();
             let x = (x0 + (v0 + w * x0) * t) * decay;
             let v = (v0 - w * (v0 + w * x0) * t) * decay;
-            if x.abs() < 0.1 && v.abs() < 1.0 {
+            if x.abs() < REST_DISTANCE && v.abs() < REST_SPEED {
                 return t;
             }
             t += SAMPLE_STEP;
@@ -202,6 +209,11 @@ enum State {
     Idle,
     /// A vertical gesture: the rest of it passes through.
     Passing,
+    /// A gesture whose first events moved too little to tell its axis: what they added up to.
+    Undecided {
+        dx: f64,
+        dy: f64,
+    },
     Dragging {
         samples: Vec<(f64, f64)>,
         adopted: bool,
@@ -222,6 +234,8 @@ pub struct PagerGesture {
     state: State,
     pulling: bool,
     last_wheel: f64,
+    /// A command to run right after the one `handle` returned (the move that decided a swipe).
+    followup: Option<Command>,
 }
 
 impl PagerGesture {
@@ -236,6 +250,7 @@ impl PagerGesture {
             state: State::Idle,
             pulling: false,
             last_wheel: f64::NEG_INFINITY,
+            followup: None,
         }
     }
 
@@ -262,6 +277,20 @@ impl PagerGesture {
     pub fn set_width(&mut self, width: f64) {
         self.width = width;
         self.raw = self.selected as f64 * width;
+    }
+
+    /// The command that goes with the one `handle` just returned, if any (a swipe that starts
+    /// on a later event than its first is begun and then tracked to where that event moved it).
+    pub fn take_followup(&mut self) -> Option<Command> {
+        self.followup.take()
+    }
+
+    /// Whether the next sideways movement can still start a swipe (no gesture owns it).
+    pub fn can_start(&self) -> bool {
+        matches!(
+            self.state,
+            State::Idle | State::Momentum | State::Undecided { .. }
+        )
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -310,23 +339,30 @@ impl PagerGesture {
 
         match input.phase {
             Phase::Began => {
-                if !horizontal || self.width <= 0.0 || (self.count <= 1 && !self.leading) {
+                self.followup = None;
+                if self.width <= 0.0 || (self.count <= 1 && !self.leading) {
                     self.state = State::Passing;
                     return Command::Pass;
                 }
-                let adopted = settling_at.is_some();
-                self.raw = match settling_at {
-                    Some(shown) => inverse_rubber_band(shown, self.upper()),
-                    None => self.selected as f64 * self.width,
-                };
-                self.pulling = false;
-                self.state = State::Dragging {
-                    samples: Vec::new(),
-                    adopted,
-                };
-                Command::Begin { from: self.raw }
+                self.lock(input, 0.0, 0.0, settling_at, false)
             }
-            Phase::Changed => self.changed(dx, input.time),
+            Phase::Changed => match self.state {
+                State::Dragging { .. } => self.changed(dx, input.time),
+                State::Passing => Command::Pass,
+                // The swipe's own `Began` was missed (it began elsewhere, or AppKit skipped
+                // it) or too small to tell: this movement decides.
+                State::Undecided { dx: ax, dy: ay } => self.lock(input, ax, ay, settling_at, true),
+                State::Idle | State::Momentum => {
+                    if self.width <= 0.0 || (self.count <= 1 && !self.leading) {
+                        return Command::Pass;
+                    }
+                    self.lock(input, 0.0, 0.0, settling_at, true)
+                }
+            },
+            Phase::Ended if matches!(self.state, State::Passing | State::Undecided { .. }) => {
+                self.state = State::Idle;
+                Command::Pass
+            }
             Phase::Ended => self.ended(),
             Phase::Cancelled => {
                 if !self.is_dragging() {
@@ -351,6 +387,46 @@ impl PagerGesture {
             _ if self.is_dragging() => Command::Swallow,
             _ => Command::Pass,
         }
+    }
+
+    /// Decides a gesture's axis from what it has moved so far (`ax`, `ay` before this event,
+    /// plus this event's move). Sideways starts the drag; up and down passes the whole gesture
+    /// on; too little movement waits for the next event. `moved`: this is a `Changed` event,
+    /// so its move is applied to the strip right after the begin.
+    fn lock(
+        &mut self,
+        input: &ScrollInput,
+        ax: f64,
+        ay: f64,
+        settling_at: Option<f64>,
+        moved: bool,
+    ) -> Command {
+        let (tx, ty) = (ax + input.dx, ay + input.dy);
+        if tx.abs() + ty.abs() < LOCK_DISTANCE {
+            self.state = State::Undecided { dx: tx, dy: ty };
+            return Command::Pass;
+        }
+        if tx.abs() <= ty.abs() {
+            self.state = State::Passing;
+            return Command::Pass;
+        }
+        let adopted = settling_at.is_some();
+        self.raw = match settling_at {
+            Some(shown) => inverse_rubber_band(shown, self.upper()),
+            None => self.selected as f64 * self.width,
+        };
+        self.pulling = false;
+        self.state = State::Dragging {
+            samples: Vec::new(),
+            adopted,
+        };
+        let begin = Command::Begin { from: self.raw };
+        if moved {
+            // Everything the swipe has moved since it began counts, not just this event.
+            let dx = if self.natural { -tx } else { tx };
+            self.followup = Some(self.changed(dx, input.time));
+        }
+        begin
     }
 
     fn changed(&mut self, dx: f64, time: f64) -> Command {
@@ -541,9 +617,18 @@ mod tests {
     }
 
     #[test]
-    fn settling_duration_is_under_half_a_second_for_one_page() {
+    fn settling_duration_is_about_a_quarter_second_for_one_page() {
         let d = Spring::settle(W, 0.0).settling_duration();
-        assert!(d > 0.2 && d < 0.5, "{d}");
+        assert!(d > 0.2 && d <= 0.3, "{d}");
+        // A flick toward the target is quicker still, never slower.
+        assert!(Spring::settle(W, 2000.0).settling_duration() <= d);
+    }
+
+    #[test]
+    fn spring_is_at_rest_when_the_settle_ends() {
+        let s = Spring::settle(W, 0.0);
+        let end = s.offset_at(W, s.settling_duration());
+        assert!(end.abs() <= REST_DISTANCE, "{end}");
     }
 
     // MARK: State machine
@@ -622,6 +707,118 @@ mod tests {
             Command::Pass
         );
         assert_eq!(g.handle(&ev(Phase::Ended, 0.0, 0.02), None), Command::Pass);
+    }
+
+    // Sequences that used to drop a deliberate swipe.
+
+    #[test]
+    fn began_without_movement_waits_for_the_axis() {
+        // Many trackpad swipes open with an event that has no delta yet.
+        let mut g = PagerGesture::new(3, 1, W, false);
+        assert_eq!(g.handle(&ev(Phase::Began, 0.0, 0.0), None), Command::Pass);
+        assert!(g.can_start());
+        assert_eq!(
+            g.handle(&ev(Phase::Changed, -30.0, 0.008), None),
+            Command::Begin { from: W }
+        );
+        // The move that decided it is applied at once, not lost.
+        assert_eq!(
+            g.take_followup(),
+            Some(Command::Track {
+                shown: W + 15.0,
+                progress: 15.0 / W,
+                neighbour: Some(2)
+            })
+        );
+        assert_eq!(g.take_followup(), None);
+        assert!(g.is_dragging());
+    }
+
+    #[test]
+    fn tiny_first_events_add_up() {
+        let mut g = PagerGesture::new(3, 1, W, false);
+        g.handle(&ev(Phase::Began, -0.5, 0.0), None);
+        assert_eq!(
+            g.handle(&ev(Phase::Changed, -0.5, 0.008), None),
+            Command::Pass
+        );
+        assert!(matches!(
+            g.handle(&ev(Phase::Changed, -1.0, 0.016), None),
+            Command::Begin { .. }
+        ));
+        let Some(Command::Track { shown, .. }) = g.take_followup() else {
+            panic!("expected a track")
+        };
+        // Both Changed moves count (the Began's own tiny move does not).
+        assert!((shown - (W + 1.0)).abs() < 0.6 + 1e-9, "{shown}");
+    }
+
+    #[test]
+    fn undecided_gesture_that_goes_vertical_passes() {
+        let mut g = PagerGesture::new(3, 1, W, false);
+        g.handle(&ev(Phase::Began, 0.0, 0.0), None);
+        let mut down = ev(Phase::Changed, 1.0, 0.008);
+        down.dy = 12.0;
+        assert_eq!(g.handle(&down, None), Command::Pass);
+        assert_eq!(
+            g.handle(&ev(Phase::Changed, -50.0, 0.016), None),
+            Command::Pass
+        );
+        assert!(!g.is_dragging());
+    }
+
+    #[test]
+    fn changed_without_began_starts_a_swipe() {
+        // The Began went elsewhere (or never came): the first sideways movement starts it.
+        let mut g = PagerGesture::new(3, 1, W, false);
+        assert_eq!(
+            g.handle(&ev(Phase::Changed, -20.0, 0.0), None),
+            Command::Begin { from: W }
+        );
+        assert!(matches!(g.take_followup(), Some(Command::Track { .. })));
+        assert!(matches!(
+            g.handle(&ev(Phase::Changed, -20.0, 0.008), None),
+            Command::Track { .. }
+        ));
+        assert!(matches!(
+            g.handle(&ev(Phase::Ended, 0.0, 0.016), None),
+            Command::Settle { .. }
+        ));
+    }
+
+    #[test]
+    fn swipe_during_a_previous_ones_momentum_starts() {
+        let mut g = PagerGesture::new(3, 1, W, false);
+        drag(&mut g, -40.0, 8);
+        g.handle(&ev(Phase::Ended, 0.0, 0.07), None);
+        // The momentum has not ended when the fingers land again, with no Began seen.
+        assert!(matches!(
+            g.handle(&ev(Phase::Changed, 30.0, 0.1), None),
+            Command::Begin { .. }
+        ));
+    }
+
+    #[test]
+    fn a_vertical_gesture_does_not_block_the_next_sideways_one() {
+        let mut g = PagerGesture::new(3, 1, W, false);
+        let mut down = ev(Phase::Began, 0.0, 0.0);
+        down.dy = 10.0;
+        g.handle(&down, None);
+        assert_eq!(g.handle(&ev(Phase::Ended, 0.0, 0.01), None), Command::Pass);
+        assert!(g.can_start());
+        assert!(matches!(
+            g.handle(&ev(Phase::Changed, -20.0, 0.1), None),
+            Command::Begin { .. }
+        ));
+    }
+
+    #[test]
+    fn grab_mid_spring_without_began_adopts_too() {
+        let mut g = PagerGesture::new(3, 1, W, false);
+        let Command::Begin { from } = g.handle(&ev(Phase::Changed, -20.0, 0.0), Some(300.0)) else {
+            panic!("expected a begin")
+        };
+        assert_eq!(from, 300.0);
     }
 
     #[test]

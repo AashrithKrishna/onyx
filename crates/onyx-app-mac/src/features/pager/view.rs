@@ -77,10 +77,11 @@ pub struct SpacePager {
     moving: Cell<bool>,
     /// A space switch this pager made itself (its event must not animate again).
     own_switch: Cell<Option<Uuid>>,
-    /// The space a settle lands on; the switch happens when it lands.
-    landing: Cell<Option<Uuid>>,
     last_shown: Cell<f64>,
     idle: Cell<u64>,
+    /// A switch made at lift that the strip has not landed on yet; a swipe that grabs the
+    /// strip in that time still sees its page attach.
+    committing: Cell<bool>,
 }
 
 impl SpacePager {
@@ -133,10 +134,15 @@ impl SpacePager {
             settling: Cell::new(false),
             moving: Cell::new(false),
             own_switch: Cell::new(None),
-            landing: Cell::new(None),
             last_shown: Cell::new(0.0),
             idle: Cell::new(0),
+            committing: Cell::new(false),
         })
+    }
+
+    /// Whether a switch made at lift is still waiting for its strip to land.
+    pub(super) fn is_committing(&self) -> bool {
+        self.committing.get()
     }
 
     pub(super) fn is_settling(&self) -> bool {
@@ -279,34 +285,58 @@ impl SpacePager {
         CATransaction::commit();
     }
 
-    /// Back to the live sidebar.
-    /// The strip landed: the space switches now (so no web view is made or attached while it
-    /// moves), and the live sidebar comes back once the window has redrawn it.
+    /// The strip landed: the live sidebar (already showing the new space, which switched at
+    /// lift) comes back.
     fn finish(&self) {
         self.settling.set(false);
-        let landing = self.landing.take();
-        let was_moving = self.moving.replace(false);
-        let switched = match (landing, crate::context::context()) {
-            (Some(id), Some(cx)) if cx.controller.borrow().current_space() != id => {
-                self.own_switch.set(Some(id));
-                if let Err(e) = cx.controller.borrow_mut().switch_space(id) {
-                    eprintln!("onyx: couldn't switch space: {e}");
-                }
-                true
-            }
-            _ => false,
-        };
-        if switched {
-            // The window redraws on the next turns of the main queue; reveal after it.
-            dispatch2::DispatchQueue::main().exec_async(|| {
-                if let Some(p) = super::pager() {
-                    p.reveal();
-                }
-            });
-        } else if was_moving {
+        self.committing.set(false);
+        self.center.set(self.gesture.borrow().selected());
+        if self.moving.replace(false) {
             self.reveal();
         }
         self.schedule_idle();
+    }
+
+    /// The outcome is known at lift, so the space switches then: its sidebar, page and theme
+    /// are built while the spring runs (it animates on the render server, so a busy main
+    /// thread cannot stall it) and are ready the moment the strip lands. Its picture is
+    /// retaken from the live sidebar once the window has reloaded it.
+    fn commit(&self, id: Uuid) {
+        let Some(cx) = crate::context::context() else {
+            return;
+        };
+        self.own_switch.set(Some(id));
+        if let Err(e) = cx.controller.borrow_mut().switch_space(id) {
+            eprintln!("onyx: couldn't switch space: {e}");
+            self.own_switch.set(None);
+            return;
+        }
+        let motion = self.motion.get();
+        self.committing.set(true);
+        // Queued after the window's own handlers for the switch, so they have run.
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let Some(p) = super::pager() else { return };
+            // Fingers are down again already: the picture is retaken when still instead.
+            if p.gesture.borrow().is_dragging() {
+                return;
+            }
+            p.capture(id);
+            if p.motion.get() == motion && p.settling.get() {
+                let (slot, image) = (p.slot_of(id), p.images.borrow().get(&id).cloned());
+                if let Some(view) = slot.and_then(|s| p.pages.get(s)) {
+                    view.setImage(image.as_deref());
+                }
+            }
+        });
+    }
+
+    /// The ring slot (0 previous, 1 current, 2 next) showing `space`.
+    fn slot_of(&self, space: Uuid) -> Option<usize> {
+        let order = self.order.borrow();
+        let center = self.center.get();
+        ring(center, order.len())
+            .iter()
+            .position(|i| i.is_some_and(|i| order[i] == space))
     }
 
     fn reveal(&self) {
@@ -332,7 +362,7 @@ impl SpacePager {
                 let center = self.gesture.borrow().selected();
                 self.ensure_current_image(cx);
                 self.show(center);
-                super::fades::on_begin(center);
+                super::fades::on_begin(cx, center);
                 let upper = self.order.borrow().len().saturating_sub(1) as f64 * self.width();
                 self.place(onyx_core::pager::rubber_band(from, upper));
             }
@@ -376,11 +406,12 @@ impl SpacePager {
         }
         let id = self.order.borrow().get(to).copied();
         let current = cx.controller.borrow().current_space();
-        self.landing.set(id.filter(|&id| id != current));
+        let switching = id.filter(|&id| id != current);
         let goal = to as f64 * w;
         let duration = self.animate(from, goal, velocity);
         super::fades::on_settle(to, duration);
-        if self.landing.get().is_some() {
+        if let Some(id) = switching {
+            self.commit(id);
             NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
                 NSHapticFeedbackPattern::Alignment,
                 NSHapticFeedbackPerformanceTime::Now,
@@ -502,7 +533,21 @@ impl SpacePager {
         for v in &extras {
             v.setHidden(true);
         }
+        // While moving, the live sidebar is transparent under the strip: show it for the
+        // picture, within the same turn so nothing on screen changes.
+        let moving = self.moving.get();
+        if moving {
+            for v in arranged.iter() {
+                v.setAlphaValue(1.0);
+            }
+            self.sidebar.layoutSubtreeIfNeeded();
+        }
         self.sidebar.cacheDisplayInRect_toBitmapImageRep(bounds, &rep);
+        if moving {
+            for v in arranged.iter() {
+                v.setAlphaValue(0.0);
+            }
+        }
         for v in &extras {
             v.setHidden(false);
         }
