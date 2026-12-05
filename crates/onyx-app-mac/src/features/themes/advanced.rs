@@ -21,9 +21,8 @@ use objc2_app_kit::{
     NSPopUpButton, NSSavePanel, NSScrollView, NSSegmentSwitchTracking, NSSegmentedControl,
     NSSlider, NSStackView, NSStackViewGravity, NSSwitch, NSTextAlignment, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
-    NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSEdgeInsets, NSInteger, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSEdgeInsets, NSInteger, NSPoint, NSRect, NSSize, NSString};
 use onyx_core::theme::overrides::{
     BASE_RADIUS, BASE_ROW_HEIGHT, BLUR_MAX, Background, DIM_MAX, Density, Fit, Overrides,
     RADIUS_MAX, ROW_HEIGHT_MAX, ROW_HEIGHT_MIN,
@@ -1496,7 +1495,12 @@ impl Adv {
         dev::write_dev_folder(&cx.data_dir, self.space, &self.name, &theme).ok()
     }
 
-    fn edit_as_text(self: &Rc<Self>) {
+    /// The theme the window opened with (what Revert goes back to).
+    pub fn original_theme(&self) -> Option<SpaceTheme> {
+        self.original.clone()
+    }
+
+    pub fn edit_as_text(self: &Rc<Self>) {
         let Some(cx) = self.cx() else { return };
         if self.dirty.get() {
             self.commit();
@@ -1509,8 +1513,7 @@ impl Adv {
         let space = self.space;
         dev::watch(&dir, move || reload_from_file(space));
         let file = dir.join(onyx_core::theme::package::THEME_JSON);
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
-        let opened = NSWorkspace::sharedWorkspace().openURL(&url);
+        let opened = dev::open_in_editor(&file);
         let _ = cx;
         self.set_status(&if opened {
             "Editing theme.json. Each valid save applies at once.".to_owned()
@@ -1519,14 +1522,13 @@ impl Adv {
         });
     }
 
-    fn reveal(self: &Rc<Self>) {
+    pub fn reveal(self: &Rc<Self>) {
         let Some(dir) = self.folder() else {
             self.set_errors("Onyx couldn't write the theme file.");
             return;
         };
         let file = dir.join(onyx_core::theme::package::THEME_JSON);
-        let url = NSURL::fileURLWithPath(&NSString::from_str(&file.to_string_lossy()));
-        NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&NSArray::from_retained_slice(&[url]));
+        dev::reveal_in_finder(&file);
         self.set_status("The theme file is selected in Finder.");
     }
 

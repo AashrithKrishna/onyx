@@ -750,9 +750,16 @@ pub(crate) fn write(space: Uuid, theme: Option<SpaceTheme>) {
     if let Some(t) = &theme {
         super::schedule::note_edit(&cx, space, t);
     }
+    // An image nothing names any more goes (a minute's grace for one just chosen).
+    super::prune_images(&cx, std::time::Duration::from_secs(60));
 }
 
 impl Editor {
+    /// The theme the popover opened with.
+    pub fn original_theme(&self) -> Option<SpaceTheme> {
+        self.original.clone()
+    }
+
     fn changed(self: &Rc<Self>, next: SpaceTheme) {
         if *self.theme.borrow() == next {
             return;

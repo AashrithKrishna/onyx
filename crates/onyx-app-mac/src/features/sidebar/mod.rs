@@ -41,9 +41,6 @@ const TABS: &str = "tabs";
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
 const LABEL_SIZE: f64 = 12.0;
-/// The row height before a theme's override: 13 pt text plus 7 pt above and below, as in the
-/// mockup.
-const ROW_HEIGHT: f64 = onyx_core::theme::overrides::BASE_ROW_HEIGHT;
 const GROUP_HEIGHT: f64 = 26.0;
 /// The row height now: the theme's override, with its density.
 fn row_height() -> f64 {
@@ -71,6 +68,8 @@ pub struct Sidebar {
     favorites: Retained<NSStackView>,
     outline: Retained<Outline>,
     source: Retained<Source>,
+    /// The "New tab" button's height, which follows the theme's row height.
+    new_tab_height: Retained<objc2_app_kit::NSLayoutConstraint>,
 }
 
 impl Sidebar {
@@ -171,7 +170,8 @@ impl Sidebar {
                 mtm,
             )
         };
-        style_row_button(&new_tab, "New tab", &source.ivars().font, Tone::Ink2);
+        let new_tab_height =
+            style_row_button(&new_tab, "New tab", &source.ivars().font, Tone::Ink2);
         new_tab.setAccessibilityLabel(Some(ns_string!("New tab")));
 
         let spaces = NSStackView::new(mtm);
@@ -233,6 +233,7 @@ impl Sidebar {
             favorites,
             outline,
             source,
+            new_tab_height,
         }
     }
 
@@ -298,6 +299,7 @@ impl Sidebar {
 
     pub fn reload(&self) {
         let mtm = self.source.mtm();
+        self.new_tab_height.setConstant(row_height());
         let ivars = self.source.ivars();
         let controller = ivars.controller.borrow();
         let tree = controller.tree();
@@ -359,7 +361,12 @@ impl Sidebar {
 }
 
 /// A borderless, left-aligned row button: title in `tone`, template icons in the secondary ink.
-fn style_row_button(b: &NSButton, title: &str, font: &NSFont, tone: Tone) {
+fn style_row_button(
+    b: &NSButton,
+    title: &str,
+    font: &NSFont,
+    tone: Tone,
+) -> Retained<objc2_app_kit::NSLayoutConstraint> {
     b.setBordered(false);
     b.setImagePosition(NSCellImagePosition::ImageLeading);
     b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
@@ -372,9 +379,10 @@ fn style_row_button(b: &NSButton, title: &str, font: &NSFont, tone: Tone) {
         250.0,
         objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
     );
-    b.heightAnchor()
-        .constraintEqualToConstant(ROW_HEIGHT)
-        .setActive(true);
+    // Kept, so a theme's row height reaches this button too.
+    let height = b.heightAnchor().constraintEqualToConstant(row_height());
+    height.setActive(true);
+    height
 }
 
 fn symbol(name: &str) -> Retained<NSImage> {

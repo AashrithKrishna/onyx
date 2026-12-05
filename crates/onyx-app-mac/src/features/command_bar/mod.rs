@@ -1333,6 +1333,18 @@ pub(crate) fn test_open_with(text: &str) {
     });
 }
 
+/// Self-test hook: makes the bar take the interface font as it is now and answers with the
+/// families of its field and its rows. The bar is made if needed, and left closed.
+pub(crate) fn test_bar_fonts() -> Option<(String, String)> {
+    open_bar();
+    with_bar(|bar, b| {
+        bar.panel.refresh_fonts();
+        let out = bar.panel.font_families();
+        bar.close(b);
+        out
+    })
+}
+
 /// Self-test hook: the Ctrl+Tab card, as `ONYX_DEBUG_CARD` shows it.
 pub(crate) fn test_card() -> bool {
     let Some(b) = browser() else { return false };

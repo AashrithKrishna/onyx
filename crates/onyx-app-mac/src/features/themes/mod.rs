@@ -153,6 +153,7 @@ impl Feature for Themes {
         if crate::features::settings_ui::is_main(cx) {
             schedule::start();
             schedule::evaluate(cx);
+            prune_images(cx, std::time::Duration::ZERO);
             crate::features::settings_ui::contribute(
                 onyx_settings::Tab::Appearance,
                 Box::new(settings_body),
@@ -294,6 +295,41 @@ fn debug_hooks(cx: &AppContext) {
             }
         });
     }
+}
+
+/// Every stored background image some theme still names: the spaces' themes, schedules, your
+/// presets, and what an open editor holds (its current theme and the one it opened with).
+fn referenced_images(cx: &AppContext) -> std::collections::HashSet<String> {
+    let mut themes: Vec<SpaceTheme> = cx
+        .controller
+        .borrow()
+        .tree()
+        .spaces
+        .iter()
+        .filter_map(|s| s.theme.clone())
+        .collect();
+    for s in schedule::load(&cx.data_dir).into_values() {
+        themes.extend(s.first);
+        themes.extend(s.second);
+    }
+    themes.extend(store::Saved::load(&cx.data_dir).presets.into_iter().map(|p| p.theme));
+    if let Some(a) = advanced::current() {
+        themes.push(a.theme.borrow().clone());
+        themes.extend(a.original_theme());
+    }
+    if let Some(e) = editor::current() {
+        themes.push(e.theme.borrow().clone());
+        themes.extend(e.original_theme());
+    }
+    themes
+        .into_iter()
+        .filter_map(|t| t.overrides.background.map(|b| b.image))
+        .collect()
+}
+
+/// Deletes stored images no theme names any more (older than `min_age`).
+pub(crate) fn prune_images(cx: &AppContext, min_age: std::time::Duration) -> usize {
+    background::prune(&cx.data_dir, &referenced_images(cx), min_age)
 }
 
 /// The space an editor (the popover or the full window) is editing, if one is open.

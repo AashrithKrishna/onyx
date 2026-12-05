@@ -251,7 +251,7 @@ pub struct Panel {
     hits: RefCell<Vec<(NSRect, usize)>>,
     ink: Cell<Ink>,
     _delegate: Retained<FieldDelegate>,
-    fonts: Fonts,
+    fonts: RefCell<Fonts>,
 }
 
 struct Fonts {
@@ -261,14 +261,20 @@ struct Fonts {
     small: Retained<NSFont>,
 }
 
-impl Panel {
-    pub fn new(mtm: MainThreadMarker, typography: &Typography) -> Panel {
-        let fonts = Fonts {
+impl Fonts {
+    fn new(typography: &Typography) -> Fonts {
+        Fonts {
             field: typography.font(19.0, false),
             row: typography.font(14.0, false),
             row_mark: typography.font(14.0, true),
             small: typography.font(12.0, false),
-        };
+        }
+    }
+}
+
+impl Panel {
+    pub fn new(mtm: MainThreadMarker, typography: &Typography) -> Panel {
+        let fonts = Fonts::new(typography);
         // SAFETY: NSPanel's initialiser on the main thread.
         let panel: Retained<KeyPanel> = unsafe {
             msg_send![
@@ -335,7 +341,7 @@ impl Panel {
             hits: RefCell::default(),
             ink: Cell::new(Ink { light: true }),
             _delegate: delegate,
-            fonts,
+            fonts: RefCell::new(fonts),
         }
     }
 
@@ -348,7 +354,24 @@ impl Panel {
     }
 
     /// Recolours the panel for a space.
+    /// Takes the interface font as it is now, so a change in Settings or a theme reaches the
+    /// bar the next time it shows.
+    pub(crate) fn refresh_fonts(&self) {
+        let fonts = Fonts::new(&Typography);
+        self.field.setFont(Some(&fonts.field));
+        self.chip_label.setFont(Some(&fonts.small));
+        *self.fonts.borrow_mut() = fonts;
+    }
+
+    /// The families of the field's and the rows' fonts (for the self-test).
+    pub(crate) fn font_families(&self) -> (String, String) {
+        let name = |f: &NSFont| f.familyName().map(|n| n.to_string()).unwrap_or_default();
+        let fonts = self.fonts.borrow();
+        (name(&fonts.field), name(&fonts.row))
+    }
+
     pub fn set_tint(&self, tint: Tint, space: &str) {
+        self.refresh_fonts();
         let ink = Ink {
             light: tint.light_text,
         };
@@ -366,7 +389,7 @@ impl Panel {
         let placeholder = NSMutableAttributedString::from_nsstring(ns_string!(
             "Search tabs, history and commands"
         ));
-        self.attr(&placeholder, None, &ink.color(0.6), &self.fonts.field);
+        self.attr(&placeholder, None, &ink.color(0.6), &self.fonts.borrow().field);
         self.field
             .setPlaceholderAttributedString(Some(&placeholder));
         self.glass.setContentTintColor(Some(&ink.color(0.75)));
@@ -450,9 +473,9 @@ impl Panel {
     fn title_field(&self, title: &str, mark: &str, color: &NSColor) -> Retained<NSTextField> {
         let ink = self.ink.get();
         let s = NSMutableAttributedString::from_nsstring(&NSString::from_str(title));
-        self.attr(&s, None, color, &self.fonts.row);
+        self.attr(&s, None, color, &self.fonts.borrow().row);
         if let Some(range) = mark_range(title, mark) {
-            self.attr(&s, Some(range), &ink.color(1.0), &self.fonts.row_mark);
+            self.attr(&s, Some(range), &ink.color(1.0), &self.fonts.borrow().row_mark);
             // SAFETY: as in `attr`; the underline style is an NSNumber.
             unsafe {
                 s.addAttribute_value_range(
@@ -564,7 +587,7 @@ impl Panel {
             match row {
                 Row::Header(text) => {
                     y -= HEADER_H;
-                    let l = label(mtm, text, &self.fonts.small, &ink.color(0.6));
+                    let l = label(mtm, text, &self.fonts.borrow().small, &ink.color(0.6));
                     l.setFrame(NSRect::new(
                         NSPoint::new(PAD + 10.0, y + 4.0),
                         NSSize::new(WIDTH - 2.0 * PAD - 20.0, 16.0),
@@ -622,7 +645,7 @@ impl Panel {
                     tile.addSubview(&image);
                     cell.addSubview(&tile);
 
-                    let detail_l = label(mtm, detail, &self.fonts.small, &ink.color(0.6));
+                    let detail_l = label(mtm, detail, &self.fonts.borrow().small, &ink.color(0.6));
                     detail_l.setAlignment(NSTextAlignment::Right);
                     let dw = detail_l.fittingSize().width.min(220.0);
                     detail_l.setFrame(NSRect::new(
@@ -669,8 +692,8 @@ impl Panel {
                 .filter(|h| h.left)
                 .chain(hints.iter().filter(|h| !h.left).rev());
             for h in order {
-                let key = label(mtm, h.key, &self.fonts.small, &ink.color(0.75));
-                let text = label(mtm, &h.label, &self.fonts.small, &ink.color(0.6));
+                let key = label(mtm, h.key, &self.fonts.borrow().small, &ink.color(0.75));
+                let text = label(mtm, &h.label, &self.fonts.borrow().small, &ink.color(0.6));
                 let kw = key.fittingSize().width + 12.0;
                 let tw = text.fittingSize().width;
                 let x = if h.left {
