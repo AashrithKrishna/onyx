@@ -13,7 +13,7 @@ use onyx_history::autofill::best_host;
 use onyx_history::url_utils::is_likely_url;
 use onyx_history::{
     Candidate, EngineList, GroupKind, HostStat, LearnerScores, PageMatch, RankInput, Ranker,
-    Ranking, SiteSearchRegistry, SiteSearchState, Source, TopRow,
+    Ranking, SiteSearchEntry, SiteSearchRegistry, SiteSearchState, Source, TopRow,
 };
 use onyx_settings::Registry;
 use url::Url;
@@ -137,6 +137,19 @@ pub fn row_subtitle(url: &str) -> Subtitle {
             warning: None,
         },
     }
+}
+
+/// The entry whose keyword is the first word of `typed` and the text after it: "w rust".
+fn keyword_search<'t>(typed: &'t str, sites: &[SiteSearchEntry]) -> Option<(usize, &'t str)> {
+    let (first, rest) = typed.split_once(char::is_whitespace)?;
+    let rest = rest.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let i = sites
+        .iter()
+        .position(|s| s.keywords.iter().any(|k| k.eq_ignore_ascii_case(first)))?;
+    Some((i, rest))
 }
 
 pub struct BarContext<'a> {
@@ -325,7 +338,9 @@ impl<'a> BarSession<'a> {
         typed.clone_into(&mut self.typed);
         self.text.clear();
         self.suggestions.clear();
-        let searching = !self.typed.trim().is_empty() && self.site_active.is_none();
+        let searching = !self.typed.trim().is_empty()
+            && self.site_active.is_none()
+            && keyword_search(self.typed.trim(), &self.ctx.sites.entries).is_none();
         self.awaiting_text = searching;
         self.awaiting_suggestions = searching && self.want_suggestions(typed);
         self.refresh()
@@ -354,17 +369,27 @@ impl<'a> BarSession<'a> {
     }
 
     fn rank(&self) -> Ranking {
-        let typed = self.typed.trim();
+        let mut typed = self.typed.trim();
         let sites = &self.ctx.sites.entries;
-        let site_search = match (self.site_active, self.site_hint()) {
-            (Some(i), _) => SiteSearchState::Active(&sites[i]),
-            (None, Some(i)) => SiteSearchState::Hint(&sites[i]),
-            (None, None) => SiteSearchState::Off,
+        // "w rust": a site's keyword, a space and the search, without pressing Tab.
+        let keyword = if self.site_active.is_none() {
+            keyword_search(typed, sites)
+        } else {
+            None
+        };
+        let site_search = match (self.site_active, keyword, self.site_hint()) {
+            (Some(i), ..) => SiteSearchState::Active(&sites[i]),
+            (None, Some((i, rest)), _) => {
+                typed = rest;
+                SiteSearchState::Active(&sites[i])
+            }
+            (None, None, Some(i)) => SiteSearchState::Hint(&sites[i]),
+            (None, None, None) => SiteSearchState::Off,
         };
         let mut candidates = self.index.candidates.clone();
         let mut learner = LearnerScores::default();
         let mut autofill = None;
-        if !typed.is_empty() && self.site_active.is_none() {
+        if !typed.is_empty() && self.site_active.is_none() && keyword.is_none() {
             let q: String = typed.chars().take(QUERY_CAP).collect();
             candidates.extend(self.commands.iter().cloned());
             let hits = self.ctx.settings.borrow().search_hits(&q);
@@ -402,7 +427,7 @@ impl<'a> BarSession<'a> {
             candidates.extend(self.suggestions.iter().map(|s| Candidate::suggestion(s)));
         }
         self.ctx.ranker.rank(&RankInput {
-            query: &self.typed,
+            query: typed,
             candidates: &candidates,
             autofill_host: autofill.as_deref(),
             learner: &learner,
@@ -1315,6 +1340,22 @@ mod tests {
         assert!(url.host_str().unwrap().contains("youtube"));
         s.set_query("");
         assert_eq!(s.accept(&ResultRef::Top, "", false), BarOutcome::Nothing);
+    }
+
+    #[test]
+    fn keyword_then_text_searches_that_site_without_tab() {
+        let env = Env::new();
+        let mut s = env.session(BarMode::NewTab, false);
+        let v = s.set_query("yt rust talks");
+        assert!(matches!(v.ranking.top, Some(TopRow::SiteSearch { .. })));
+        let (url, _) = open_url(s.accept(&ResultRef::Top, "yt rust talks", false));
+        assert!(url.host_str().unwrap().contains("youtube"));
+        assert!(url.query().unwrap().contains("rust%20talks"));
+        // A keyword alone still waits for Tab, and unknown first words are a plain search.
+        let v = s.set_query("yt");
+        assert!(!matches!(v.ranking.top, Some(TopRow::SiteSearch { .. })));
+        let v = s.set_query("zzz rust");
+        assert!(!matches!(v.ranking.top, Some(TopRow::SiteSearch { .. })));
     }
 
     #[test]

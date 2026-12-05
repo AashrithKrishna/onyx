@@ -10,7 +10,7 @@ const QUERY: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-/// Percent-encodes `query` into `template`. Accepts `{query}` and Nook's `%@`. Plain text
+/// Percent-encodes `query` into `template`. Accepts `{query}`, Nook's `%@` and `%s`. Plain text
 /// replacement, so a stray `%d` in a user template is left alone.
 pub fn fill_template(template: &str, query: &str) -> String {
     let mut encoded = utf8_percent_encode(query, QUERY).to_string();
@@ -21,6 +21,7 @@ pub fn fill_template(template: &str, query: &str) -> String {
     template
         .replace("{query}", &encoded)
         .replace("%@", &encoded)
+        .replace("%s", &encoded)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -34,10 +35,11 @@ pub enum SearchEngine {
     Unduck,
     Ecosia,
     Kagi,
+    Startpage,
 }
 
 impl SearchEngine {
-    pub const ALL: [SearchEngine; 9] = [
+    pub const ALL: [SearchEngine; 10] = [
         Self::Google,
         Self::DuckDuckGo,
         Self::Bing,
@@ -47,6 +49,7 @@ impl SearchEngine {
         Self::Unduck,
         Self::Ecosia,
         Self::Kagi,
+        Self::Startpage,
     ];
 
     /// Same raw values as Nook's `SearchProvider`, so a settings value carries over.
@@ -61,6 +64,7 @@ impl SearchEngine {
             Self::Unduck => "unduck",
             Self::Ecosia => "ecosia",
             Self::Kagi => "kagi",
+            Self::Startpage => "startpage",
         }
     }
 
@@ -75,6 +79,7 @@ impl SearchEngine {
             Self::Unduck => "Unduck",
             Self::Ecosia => "Ecosia",
             Self::Kagi => "Kagi",
+            Self::Startpage => "Startpage",
         }
     }
 
@@ -89,11 +94,78 @@ impl SearchEngine {
             Self::Unduck => "https://unduck.link?q={query}",
             Self::Ecosia => "https://www.ecosia.org/search?q={query}",
             Self::Kagi => "https://kagi.com/search?q={query}",
+            Self::Startpage => "https://www.startpage.com/do/search?q={query}",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|e| e.id() == id)
+    }
+}
+
+/// A search engine the user added in Settings: `search.custom_engines` is a list of these.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserEngine {
+    pub name: String,
+    pub keyword: String,
+    /// The address, with `%s` where the search goes.
+    pub url: String,
+}
+
+impl UserEngine {
+    /// Why this engine cannot be used, in a sentence for the user; `Ok` if it can.
+    pub fn check(&self) -> Result<(), &'static str> {
+        if self.name.trim().is_empty() {
+            return Err("Give the search engine a name.");
+        }
+        let k = self.keyword.trim();
+        if k.is_empty() || k.contains(char::is_whitespace) {
+            return Err("A keyword is one word, such as w for Wikipedia.");
+        }
+        if !self.url.contains("%s") {
+            return Err("The address needs %s where the search goes.");
+        }
+        match url::Url::parse(&self.url.replace("%s", "x")) {
+            Ok(u) if matches!(u.scheme(), "http" | "https") && u.host_str().is_some() => Ok(()),
+            _ => Err("The address must be a web address, starting with https://."),
+        }
+    }
+
+    /// The usable engines of a saved list, in order; a bad entry is skipped.
+    pub fn parse_list(v: &serde_json::Value) -> Vec<UserEngine> {
+        let list: Vec<UserEngine> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| serde_json::from_value(e.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        list.into_iter().filter(|e| e.check().is_ok()).collect()
+    }
+
+    /// As a site search: typing the keyword, then Tab or a space, searches this engine.
+    pub fn site_entry(&self) -> crate::site_search::SiteSearchEntry {
+        let host = url::Url::parse(&self.url.replace("%s", "x"))
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string))
+            .unwrap_or_default();
+        crate::site_search::SiteSearchEntry::new(
+            self.name.trim(),
+            &host,
+            &self.url.replace("%s", "{query}"),
+            "#2A9D8F",
+            &[self.keyword.trim()],
+        )
+    }
+
+    /// As an entry of an [`EngineList`], found by `custom:<keyword>`.
+    pub fn custom(&self) -> CustomEngine {
+        CustomEngine {
+            id: format!("custom:{}", self.keyword.trim()),
+            name: self.name.trim().to_string(),
+            template: self.url.replace("%s", "{query}"),
+        }
     }
 }
 
@@ -132,7 +204,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn nine_builtins_in_nook_order() {
+    fn ten_builtins_in_nook_order_then_startpage() {
         let ids: Vec<_> = SearchEngine::ALL.iter().map(|e| e.id()).collect();
         assert_eq!(
             ids,
@@ -145,7 +217,8 @@ mod tests {
                 "perplexity",
                 "unduck",
                 "ecosia",
-                "kagi"
+                "kagi",
+                "startpage"
             ]
         );
         assert!(
@@ -207,6 +280,61 @@ mod tests {
         assert_eq!(
             list.search_url("kagi", "x").unwrap(),
             "https://kagi.com/search?q=x"
+        );
+    }
+
+    fn user(name: &str, keyword: &str, url: &str) -> UserEngine {
+        UserEngine {
+            name: name.into(),
+            keyword: keyword.into(),
+            url: url.into(),
+        }
+    }
+
+    #[test]
+    fn user_engines_are_checked_and_bad_ones_skipped() {
+        let ok = user(
+            "Wikipedia",
+            "w",
+            "https://en.wikipedia.org/w/index.php?search=%s",
+        );
+        assert_eq!(ok.check(), Ok(()));
+        assert!(user("", "w", &ok.url).check().is_err());
+        assert!(user("W", "two words", &ok.url).check().is_err());
+        assert!(user("W", "w", "https://x.test/").check().is_err());
+        assert!(user("W", "w", "javascript:%s").check().is_err());
+        let v = serde_json::json!([ok, {"name": "x"}, {"name": "B", "keyword": "b", "url": "no"}]);
+        assert_eq!(UserEngine::parse_list(&v), vec![ok]);
+        assert!(UserEngine::parse_list(&serde_json::json!("nope")).is_empty());
+    }
+
+    #[test]
+    fn user_engine_becomes_a_site_search_and_a_custom_engine() {
+        let e = user("Wikipedia", " w ", "https://en.wikipedia.org/?search=%s");
+        let site = e.site_entry();
+        assert!(site.matches("w"));
+        assert_eq!(
+            site.search_url("rust lang").unwrap(),
+            "https://en.wikipedia.org/?search=rust%20lang"
+        );
+        let list = EngineList {
+            custom: vec![e.custom()],
+        };
+        assert_eq!(
+            list.search_url("custom:w", "a b").unwrap(),
+            "https://en.wikipedia.org/?search=a%20b"
+        );
+        assert_eq!(
+            fill_template("https://x.test/?q=%s", "a b"),
+            "https://x.test/?q=a%20b"
+        );
+    }
+
+    #[test]
+    fn startpage_is_a_builtin() {
+        assert_eq!(
+            SearchEngine::from_id("startpage").unwrap().template(),
+            "https://www.startpage.com/do/search?q={query}"
         );
     }
 
