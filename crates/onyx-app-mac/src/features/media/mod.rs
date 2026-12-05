@@ -86,9 +86,7 @@ thread_local! {
 /// Self-test hook: the card follows `tab` as if it were on a media site, and asks it for its state.
 pub fn test_follow(tab: Uuid) {
     TEST_TAB.set(Some(tab));
-    if let Some(w) = crate::features::window::browser().and_then(|b| win(b.id)) {
-        w.poll_once();
-    }
+    test_poll();
 }
 
 /// Self-test hook: the card goes back to following media sites only.
@@ -98,8 +96,8 @@ pub fn test_unfollow() {
 
 /// Self-test hook: asks the followed tab for its state again, which redraws the card.
 pub fn test_poll() {
-    if let Some(w) = crate::features::window::browser().and_then(|b| win(b.id)) {
-        w.poll_once();
+    if let (Some(w), Some(tab)) = (crate::features::window::browser().and_then(|b| win(b.id)), TEST_TAB.get()) {
+        w.poll_tab(tab);
     }
 }
 
@@ -119,10 +117,14 @@ pub fn test_press_mute() {
 fn media_tabs(id: u64) -> Vec<Uuid> {
     let Some(b) = find(id) else { return Vec::new() };
     let pages = b.pages.borrow();
+    // The self-test follows one tab alone, so other media tabs never take the card.
+    if let Some(t) = TEST_TAB.get() {
+        return pages.ids().into_iter().filter(|x| *x == t).collect();
+    }
     pages
         .ids()
         .into_iter()
-        .filter(|t| TEST_TAB.get() == Some(*t) || pages.page_info(*t).and_then(|(u, _)| u).is_some_and(|u| is_media_host(&u)))
+        .filter(|t| pages.page_info(*t).and_then(|(u, _)| u).is_some_and(|u| is_media_host(&u)))
         .collect()
 }
 
@@ -144,6 +146,11 @@ impl Win {
         let Some(tab) = self.tracker.borrow_mut().next_to_poll(&tabs) else {
             return self.refresh_card();
         };
+        self.poll_tab(tab);
+    }
+
+    /// Asks `tab` for its state, then redraws the card.
+    fn poll_tab(self: &Rc<Self>, tab: Uuid) {
         let Some(page) = find(self.id).and_then(|b| b.pages.borrow().get(tab)) else {
             return;
         };
