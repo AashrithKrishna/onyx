@@ -208,7 +208,7 @@ impl Shield {
     /// Before a download writes to `path`: an existing file there moves aside (a download needs a
     /// free path) and is kept until [`Shield::settle`] says how the download ended. `Err` when it
     /// can't be moved, and the download should not start.
-    pub fn reserve(&self, path: &Path, expected_len: Option<u64>) -> std::io::Result<()> {
+    pub fn reserve(&self, path: &Path, expected_len: Option<u64>, journal: bool) -> std::io::Result<()> {
         if !path.exists() {
             return Ok(());
         }
@@ -225,9 +225,13 @@ impl Shield {
         if let Some(len) = expected_len {
             let _ = std::fs::write(sidecar(&backup), len.to_string());
         }
-        let mut all = journal_read(&self.journal);
-        all.push(Replacement { target: path.to_path_buf(), backup: backup.clone(), expected: expected_len });
-        journal_write(&self.journal, &all);
+        // A private window's download never leaves its target path on disk: no journal entry
+        // (a crash mid-download leaves the hidden backup next to the file instead).
+        if journal {
+            let mut all = journal_read(&self.journal);
+            all.push(Replacement { target: path.to_path_buf(), backup: backup.clone(), expected: expected_len });
+            journal_write(&self.journal, &all);
+        }
         self.backups.borrow_mut().insert(path.to_path_buf(), backup);
         Ok(())
     }
@@ -417,6 +421,7 @@ impl PageHost for TabHost {
         let env = self.env.clone();
         let shield_for_reserve = self.shield.clone();
         let expected = req.expected_len;
+        let journal = self.persist;
         // A download killed earlier may have left a file waiting to be put back.
         recover_orphans(&dir, &self.shield.active_backups());
         recover_journal(self.shield.journal.parent().unwrap_or(Path::new(".")), &self.shield.active_backups());
@@ -439,7 +444,7 @@ impl PageHost for TabHost {
                     &dir,
                     Box::new(move |path| {
                         // A file the user chose to replace waits until the download ends.
-                        let path = path.filter(|p| match shield.reserve(p, expected) {
+                        let path = path.filter(|p| match shield.reserve(p, expected, journal) {
                             Ok(()) => true,
                             Err(e) => {
                                 notifier.notify(&format!("Couldn't replace the existing file, so the download was cancelled: {e}"));
@@ -845,7 +850,7 @@ mod tests {
         let elsewhere = tempfile::tempdir().unwrap();
         let target = elsewhere.path().join("report.pdf");
         std::fs::write(&target, b"precious").unwrap();
-        r.shield.reserve(&target, Some(10)).unwrap();
+        r.shield.reserve(&target, Some(10), true).unwrap();
         std::fs::write(&target, b"half").unwrap();
         // The app is killed here: a new launch (no downloads running) finds the journal.
         let none = std::collections::HashSet::new();
@@ -856,10 +861,23 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"precious");
         assert!(!r._dir.path().join(JOURNAL).exists());
         // A download that ends well or badly leaves nothing in the journal.
-        r.shield.reserve(&target, None).unwrap();
+        r.shield.reserve(&target, None, true).unwrap();
         r.shield.settle(&target, true);
         assert!(!r._dir.path().join(JOURNAL).exists());
         assert_eq!(recover_journal(r._dir.path(), &none), 0);
+    }
+
+    #[test]
+    fn a_private_replacement_is_never_journaled() {
+        let r = rig();
+        let target = r._dir.path().join("private.pdf");
+        std::fs::write(&target, b"mine").unwrap();
+        r.shield.reserve(&target, Some(10), false).unwrap();
+        assert!(!r._dir.path().join(JOURNAL).exists());
+        // It still settles normally: the original comes back when the download fails.
+        std::fs::write(&target, b"half").unwrap();
+        r.shield.settle(&target, false);
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
     }
 
     #[test]
