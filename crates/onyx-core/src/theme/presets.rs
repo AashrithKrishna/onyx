@@ -45,7 +45,7 @@ impl Preset {
 pub const ONYX_NAME: &str = "Onyx";
 
 /// The welcome tour's deep teal gradient (`--g1`, `--g2`, `--g3` in `welcome.css`): three
-/// custom dots painted exactly as given, dark, no grain.
+/// wheel dots painted exactly as given until dragged, dark, no grain.
 pub fn onyx_theme() -> SpaceTheme {
     let dot = |hex: &str, x: f64, y: f64, primary: bool| {
         let rgb = Rgb::from_hex(hex).expect("valid hex");
@@ -55,7 +55,7 @@ pub fn onyx_theme() -> SpaceTheme {
             primary,
             lightness: super::harmony::initial_lightness(rgb),
             kind: DotKind::Wheel,
-            custom: true,
+            custom: false,
         }
     };
     SpaceTheme {
@@ -210,7 +210,7 @@ mod tests {
         assert_eq!(t.texture_kind, super::super::Texture::None);
         assert_eq!(t.texture, 0.0);
         assert_eq!(t.scheme, super::super::Scheme::Dark);
-        assert!(t.dots.iter().all(|d| !is_excluded_hue(d.rgb)));
+        assert!(t.dots.iter().all(|d| !is_excluded_hue(d.rgb) && !d.custom));
     }
 
     #[test]

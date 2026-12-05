@@ -440,6 +440,19 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
             item(mtm, &m, "Remove from split", &format!("unsplit:{id}"));
         }
     }
+    if !it.is_folder() {
+        if it.url().is_some() {
+            item(mtm, &m, "Copy link", &format!("copy-link:{id}"));
+        }
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+        let shown = b.pages.borrow().shown();
+        if b.is_awake(id) && shown != Some(id) {
+            item(mtm, &m, "Put tab to sleep", &format!("sleep:{id}"));
+        }
+        if !b.pages.borrow().sleepable().is_empty() {
+            item(mtm, &m, "Put other tabs to sleep", "sleep-others");
+        }
+    }
     if !private {
         move_to_space(mtm, &c, &m, id);
     }
@@ -637,6 +650,17 @@ pub fn run(cmd: &str) {
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
+        ("sleep", Some(id)) => b.sleep(vec![id]),
+        ("sleep-others", _) => b.sleep_others(),
+        ("copy-link", Some(id)) => {
+            let url = ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string()));
+            if let Some(url) = url {
+                let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+                pb.clearContents();
+                // SAFETY: NSPasteboardTypeString is a static AppKit constant.
+                pb.setString_forType(&NSString::from_str(&url), unsafe { objc2_app_kit::NSPasteboardTypeString });
+            }
+        }
         _ => eprintln!("onyx: unknown sidebar command {cmd}"),
     }
 }
@@ -821,7 +845,7 @@ thread_local! {
     static HOVER: Cell<u64> = const { Cell::new(0) };
 }
 
-fn target(mtm: MainThreadMarker) -> Retained<Target> {
+pub(crate) fn target(mtm: MainThreadMarker) -> Retained<Target> {
     TARGET.with(|t| {
         t.borrow_mut()
             .get_or_insert_with(|| {

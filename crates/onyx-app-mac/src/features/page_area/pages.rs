@@ -118,6 +118,15 @@ impl Pages {
         }
     }
 
+    /// Live tabs that may be put to sleep by hand: all but the shown one and the split on screen.
+    pub fn sleepable(&self) -> Vec<Uuid> {
+        self.live
+            .keys()
+            .copied()
+            .filter(|id| self.shown != Some(*id) && !self.visible_split.contains(id))
+            .collect()
+    }
+
     /// The tabs of the split group on screen (empty when none).
     pub fn set_visible_split(&mut self, ids: Vec<Uuid>) {
         self.visible_split = ids;
