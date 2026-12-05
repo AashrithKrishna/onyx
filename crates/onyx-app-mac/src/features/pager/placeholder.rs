@@ -275,6 +275,9 @@ pub(super) fn render_sidebar(spec: SidebarSpec) -> Option<Retained<NSImage>> {
                 break;
             }
             if let Some(icon) = &icon.0 {
+                // A symbol (the globe) would draw black: fill it with the theme's text colour.
+                let tinted = tinted(icon, &ink(&resolved, 0.85), 16.0);
+                let icon = tinted.as_deref().unwrap_or(icon);
                 icon.drawInRect_fromRect_operation_fraction(
                     NSRect::new(NSPoint::new(pad + 4.0, y + 3.0), NSSize::new(16.0, 16.0)),
                     NSRect::ZERO,
@@ -367,5 +370,49 @@ mod tests {
     fn template_icons_show_on_dark_and_light_themes() {
         assert!(icon_contrast(false) > 0.35, "light: {}", icon_contrast(false));
         assert!(icon_contrast(true) > 0.35, "dark: {}", icon_contrast(true));
+    }
+
+    /// The sidebar stand-in's symbol icon is drawn in the theme's text colour, so it shows on a
+    /// dark theme instead of black on black.
+    #[test]
+    fn sidebar_symbol_icons_use_the_text_colour() {
+        let env = Env { system_dark: true, ..Env::default() };
+        let size = NSSize::new(260.0, 300.0);
+        let resolved = SpaceTheme::default().resolve(&env);
+        let light_text = resolved.text.0 > 128.0;
+        assert!(light_text, "a dark system theme has light text");
+        let spec = SidebarSpec {
+            size,
+            resolved,
+            name: String::new(),
+            rows: vec![(
+                Hand(NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    &NSString::from_str("globe"),
+                    None,
+                )),
+                String::new(),
+            )],
+        };
+        let image = render_sidebar(spec).expect("a picture");
+        let tiff = image.TIFFRepresentation().expect("pixels");
+        let rep = NSBitmapImageRep::imageRepWithData(&tiff).expect("a bitmap");
+        let (h, row, spp) = (rep.pixelsHigh() as usize, rep.bytesPerRow() as usize, rep.samplesPerPixel() as usize);
+        // SAFETY: the rep owns `row * h` bytes.
+        let px = unsafe { std::slice::from_raw_parts(rep.bitmapData(), row * h) };
+        // The icon box: x 18..34 points, y 95..111 points from the top.
+        let scale = rep.pixelsWide() as f64 / size.width;
+        let mut brightest = 0.0f64;
+        let mut drawn = false;
+        for y in (95.0 * scale) as usize..(111.0 * scale) as usize {
+            for x in (18.0 * scale) as usize..(34.0 * scale) as usize {
+                let p = &px[y * row + x * spp..];
+                if spp == 4 && p[3] > 128 {
+                    drawn = true;
+                    brightest = brightest.max(f64::from(p[0]) / 255.0);
+                }
+            }
+        }
+        assert!(drawn, "the icon was not drawn");
+        assert_eq!(brightest > 0.5, light_text, "icon brightness {brightest}");
     }
 }
