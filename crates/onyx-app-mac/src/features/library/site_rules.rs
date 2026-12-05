@@ -173,8 +173,7 @@ fn edit_dialog(cx: &AppContext, id: Option<Uuid>) {
     if known.is_empty() {
         return;
     }
-    let mut table = routing::load(&cx.data_dir);
-    let current = id.and_then(|id| table.rules.iter().find(|r| r.id == id).cloned());
+    let current = id.and_then(|id| routing::load(&cx.data_dir).rules.iter().find(|r| r.id == id).cloned());
     let a = NSAlert::new(mtm);
     a.setMessageText(&NSString::from_str(if current.is_some() { "Edit site rule" } else { "Add site rule" }));
     a.setInformativeText(&NSString::from_str("Links to this site, and its subdomains, open in the space you choose."));
@@ -206,7 +205,9 @@ fn edit_dialog(cx: &AppContext, id: Option<Uuid>) {
         }
         let target = usize::try_from(space.indexOfSelectedItem()).ok().and_then(|i| known.get(i)).map(|(s, _)| *s);
         let (domain, Some(target)) = (site.stringValue().to_string(), target) else { return };
-        let ok = match id {
+        // The table as it is now: a rule changed in another window while the sheet was up stays.
+        let mut table = routing::load(&cx.data_dir);
+        let ok = match id.filter(|id| table.rules.iter().any(|r| r.id == *id)) {
             Some(id) => routing::edit_rule(&mut table, id, &domain, target),
             None => routing::add_rule(&mut table, &domain, target),
         };
