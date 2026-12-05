@@ -360,18 +360,51 @@ fn moon_button(mtm: MainThreadMarker, id: Uuid) -> Retained<NSButton> {
     b
 }
 
-/// Shows or hides the moon button in `row`'s cell, if it has one.
+/// Shows or hides the moon button in `row`'s cell, if it has one. While it shows, the row's
+/// trailing badge steps aside and the title ends before the moon, so nothing overlaps.
 fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
-    let Some(cell) = outline.viewAtColumn_row_makeIfNecessary(0, row, false) else {
+    let Some(cell) = outline
+        .viewAtColumn_row_makeIfNecessary(0, row, false)
+        .and_then(|v| v.downcast::<NSTableCellView>().ok())
+    else {
         return;
     };
-    for v in cell.subviews() {
-        let is_moon = v
-            .identifier()
-            .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD));
-        if is_moon {
-            v.setHidden(!on);
+    let is_moon = |v: &NSView| {
+        v.identifier()
+            .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD))
+    };
+    let views = cell.subviews();
+    let Some(moon) = views.iter().find(|v| is_moon(v)) else {
+        return;
+    };
+    // SAFETY: weak outlets read on the main thread; `cell` keeps both views alive.
+    let (text, image) = unsafe { (cell.textField(), cell.imageView()) };
+    let mut end = cell.bounds().size.width;
+    for v in views.iter() {
+        let own = is_moon(&v)
+            || text.as_deref().is_some_and(|t| {
+                let t: &NSView = t;
+                std::ptr::eq(t, &*v)
+            })
+            || image.as_deref().is_some_and(|i| {
+                let i: &NSView = i;
+                std::ptr::eq(i, &*v)
+            });
+        if own {
+            continue;
         }
+        // A trailing badge or mark.
+        v.setHidden(on);
+        end = end.min(v.frame().origin.x);
+    }
+    moon.setHidden(!on);
+    if on {
+        end = end.min(moon.frame().origin.x);
+    }
+    if let Some(t) = text {
+        let mut f = t.frame();
+        f.size.width = (end - f.origin.x - 4.0).max(20.0);
+        t.setFrame(f);
     }
 }
 
