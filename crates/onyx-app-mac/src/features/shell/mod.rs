@@ -410,6 +410,9 @@ fn quit_on_sigterm() {
 
 extern "C" fn on_sigterm(_context: *mut std::ffi::c_void) {
     let mtm = MainThreadMarker::new().expect("signal source runs on the main queue");
+    if cfg!(debug_assertions) {
+        eprintln!("onyx: SIGTERM received, quitting");
+    }
     SIGTERM_QUIT.with(|q| q.set(true));
     NSApplication::sharedApplication(mtm).terminate(None);
 }

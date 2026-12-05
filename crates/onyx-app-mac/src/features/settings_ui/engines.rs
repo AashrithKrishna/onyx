@@ -114,6 +114,7 @@ fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
                 NOTES.with(|n| {
                     if let Some(l) = n.borrow().get(i) {
                         l.setStringValue(&NSString::from_str(note));
+                        l.setHidden(note.is_empty());
                     }
                 });
             }
@@ -143,6 +144,7 @@ fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
     first.addArrangedSubview(&remove);
 
     let note = super::window::secondary(mtm, problem(row), 11.0);
+    note.setHidden(problem(row).is_empty());
     NOTES.with(|n| n.borrow_mut().push(note.clone()));
 
     let stack = NSStackView::new(mtm);
@@ -177,7 +179,7 @@ pub(super) fn card(cx: &AppContext) -> Retained<NSView> {
     } else {
         "Type a keyword and press Tab, or the keyword, a space and your search."
     };
-    views.push(super::window::simple_row(mtm, "Custom search engines", note, &[&add]));
+    views.push(super::window::simple_row(mtm, "Add a search engine", note, &[&add]));
     super::window::titled_card(mtm, "Custom search engines", &views)
 }
 

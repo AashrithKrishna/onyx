@@ -7,7 +7,7 @@
 //! `snap <name>`, `alert <button title>` and `sheet ok|cancel` (answer a dialog or save sheet),
 //! `quit` (as Cmd-Q), `log <text>`, `set <key> <json>`, `state` (windows, tabs, bar),
 //! `mainmenu` (the Navigate menu with its keys), `ls <dir>`, `downloads-dir`, `closebuttons`,
-//! `hover <row>`, `buttons` / `sclick <title>` / `fields` / `sfield <n> <text>` (the Settings
+//! `get <key>`, `searchurl <text>`, `popup <key>`, `settings-size <height>`, `hover <row>`, `buttons` / `sclick <title>` / `fields` / `sfield <n> <text>` (the Settings
 //! window's controls) and `exit`. With `ONYX_DEBUG_HEADLESS` set nothing is ever shown.
 
 use std::ptr::NonNull;
@@ -16,9 +16,9 @@ use block2::RcBlock;
 use objc2::Message;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSButton, NSSavePanel, NSView, NSWindow,
+    NSApplication, NSBitmapImageFileType, NSModalResponseCancel, NSModalResponseOK, NSBitmapImageRep, NSButton, NSSavePanel, NSView, NSWindow,
 };
-use objc2_app_kit::NSTextField;
+use objc2_app_kit::{NSTextField, NSUserInterfaceItemIdentification};
 use objc2_foundation::{NSDictionary, NSRunLoop, NSRunLoopCommonModes, NSString, NSTimer};
 use uuid::Uuid;
 
@@ -212,14 +212,18 @@ fn run(step: &str) {
             }
         }
         "sheet" => {
-            let panel = browser()
-                .and_then(|b| b.window.attachedSheet())
-                .and_then(|s| s.downcast::<NSSavePanel>().ok());
-            match (panel, arg.as_str()) {
-                // SAFETY: `ok:` and `cancel:` take a sender that may be nil.
-                (Some(p), "ok") => unsafe { p.ok(None) },
-                (Some(p), _) => unsafe { p.cancel(None) },
-                (None, _) => say!("no save sheet"),
+            let window = browser().map(|b| b.window.clone());
+            let sheet = window.as_ref().and_then(|w| w.attachedSheet());
+            let panel = sheet.as_ref().and_then(|s| s.downcast_ref::<NSSavePanel>());
+            match (window, panel, arg.as_str()) {
+                (Some(_), Some(p), "info") => say!(
+                    "save sheet: name {:?}, folder {:?}",
+                    p.nameFieldStringValue().to_string(),
+                    p.directoryURL().and_then(|u| u.path()).map(|p| p.to_string())
+                ),
+                (Some(w), Some(p), "ok") => w.endSheet_returnCode(p, NSModalResponseOK),
+                (Some(w), Some(p), _) => w.endSheet_returnCode(p, NSModalResponseCancel),
+                _ => say!("no save sheet"),
             }
         }
         "quit" => NSApplication::sharedApplication(mtm).terminate(None),
@@ -232,6 +236,16 @@ fn run(step: &str) {
             say!("set {key} = {json}: {}", if ok { "ok" } else { "refused" });
         }
         "state" => state(),
+        "get" => say!("{arg} = {}", cx.settings.borrow().value_json(&arg).unwrap_or_default()),
+        "searchurl" => {
+            use onyx_core::url_input::{Navigation, interpret};
+            let template = crate::features::window::search_template();
+            match interpret(&arg, &template) {
+                Navigation::Go(u) => say!("{arg:?} opens {u}"),
+                Navigation::Search(u) => say!("{arg:?} searches {u}"),
+                Navigation::Refused(r) => say!("{arg:?} refused {r:?}"),
+            }
+        }
         "mainmenu" => main_menu(mtm),
         "ls" => {
             let mut names: Vec<String> = std::fs::read_dir(&arg)
@@ -261,6 +275,27 @@ fn run(step: &str) {
         "hover" => {
             if let (Some(b), Ok(row)) = (browser(), arg.parse::<isize>()) {
                 b.sidebar.debug_hover(row);
+            }
+        }
+        "popup" => {
+            let mut found = None;
+            if let Some(c) = settings_window().and_then(|w| w.contentView()) {
+                popups(&c, &arg, &mut found);
+            }
+            match found {
+                Some(p) => say!(
+                    "popup {arg}: {:?} selected {:?}",
+                    p.itemTitles().iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+                    p.titleOfSelectedItem().map(|t| t.to_string())
+                ),
+                None => say!("no popup {arg}"),
+            }
+        }
+        "settings-size" => {
+            if let (Some(w), Ok(h)) = (settings_window(), arg.parse::<f64>()) {
+                let mut f = w.frame();
+                f.size.height = h;
+                w.setFrame_display(f, true);
             }
         }
         "buttons" => {
@@ -311,6 +346,17 @@ fn settings_window() -> Option<Retained<NSWindow>> {
         .windows()
         .iter()
         .find(|w| w.title().to_string() == "Settings")
+}
+
+fn popups(view: &NSView, key: &str, out: &mut Option<Retained<objc2_app_kit::NSPopUpButton>>) {
+    for v in view.subviews().iter() {
+        if let Some(p) = v.downcast_ref::<objc2_app_kit::NSPopUpButton>()
+            && p.identifier().is_some_and(|i| i.to_string() == key)
+        {
+            *out = Some(p.retain());
+        }
+        popups(&v, key, out);
+    }
 }
 
 fn settings_buttons() -> Vec<Retained<NSButton>> {
@@ -381,11 +427,13 @@ fn state() {
 
 fn main_menu(mtm: objc2::MainThreadMarker) {
     let app = NSApplication::sharedApplication(mtm);
-    let Some(nav) = app
-        .mainMenu()
-        .and_then(|m| m.itemWithTitle(&NSString::from_str("Navigate")))
-        .and_then(|i| i.submenu())
-    else {
+    let nav = app.mainMenu().and_then(|m| {
+        m.itemArray()
+            .iter()
+            .filter_map(|i| i.submenu())
+            .find(|sub| sub.title().to_string() == "Navigate")
+    });
+    let Some(nav) = nav else {
         return say!("no Navigate menu");
     };
     let items: Vec<String> = nav
