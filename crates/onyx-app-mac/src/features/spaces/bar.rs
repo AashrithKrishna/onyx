@@ -651,7 +651,7 @@ pub fn run(cmd: &str) {
             let c = ctl.clone();
             ask_text(&b, "Edit pinned URL", &url, "Save", Box::new(move |s| {
                 use onyx_core::url_input::{Navigation, interpret};
-                match interpret(&s, crate::features::window::SEARCH_TEMPLATE) {
+                match interpret(&s, &crate::features::window::search_template()) {
                     Navigation::Go(u) => report("change the pinned URL", c.borrow_mut().set_home_url(id, u)),
                     _ => eprintln!("onyx: not a web address: {s:?}"),
                 }

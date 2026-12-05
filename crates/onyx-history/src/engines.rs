@@ -169,6 +169,20 @@ impl UserEngine {
     }
 }
 
+/// The `{q}` template `interpret` expects for engine `id`: a built-in's, or the user engine
+/// `custom:<keyword>`; Google when the id is unknown (an engine removed since it was chosen).
+pub fn q_template(id: &str, user: &[UserEngine]) -> String {
+    let template = SearchEngine::from_id(id)
+        .map(|e| e.template().to_string())
+        .or_else(|| {
+            user.iter()
+                .find(|e| e.custom().id == id)
+                .map(|e| e.custom().template)
+        })
+        .unwrap_or_else(|| SearchEngine::Google.template().to_string());
+    template.replace("{query}", "{q}").replace("%@", "{q}")
+}
+
 /// The engines and site searches the command bar uses: the built-ins plus `user`'s engines,
 /// whose keywords come first so one overrides a built-in with the same keyword.
 pub fn search_sets(user: &[UserEngine]) -> (EngineList, crate::site_search::SiteSearchRegistry) {
@@ -352,6 +366,24 @@ mod tests {
         assert_eq!(
             engines.search_url("custom:yt", "a").unwrap(),
             "https://v.test/?q=a"
+        );
+    }
+
+    #[test]
+    fn q_template_resolves_built_in_custom_and_unknown_engines() {
+        let w = user("Wiki", "w", "https://w.test/?s=%s");
+        assert_eq!(
+            q_template("kagi", std::slice::from_ref(&w)),
+            "https://kagi.com/search?q={q}"
+        );
+        assert_eq!(
+            q_template("custom:w", std::slice::from_ref(&w)),
+            "https://w.test/?s={q}"
+        );
+        // A removed custom engine falls back to Google rather than failing.
+        assert_eq!(
+            q_template("custom:gone", &[]),
+            "https://www.google.com/search?q={q}"
         );
     }
 

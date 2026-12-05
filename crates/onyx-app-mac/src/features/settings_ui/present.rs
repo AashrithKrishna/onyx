@@ -440,10 +440,28 @@ pub fn groups(tab: Tab, entries: Vec<Entry>) -> Vec<Group> {
     out
 }
 
-/// The popup items for `current`, adding the raw value as an extra item when it isn't listed.
-pub fn popup_items(options: Options, current: &str) -> (Vec<String>, usize) {
-    let mut titles: Vec<String> = options.iter().map(|(_, t)| (*t).to_string()).collect();
-    let i = options.iter().position(|(v, _)| *v == current).unwrap_or_else(|| {
+/// A popup's (value, title) pairs, owned because the Search engine popup also lists the user's
+/// engines.
+pub type Choices = Vec<(String, String)>;
+
+/// The popup choices for `key`: its fixed `options`, and for the Search engine popup the usable
+/// custom engines after the built-ins, as `custom:<keyword>`.
+pub fn choices_for(key: &str, options: Options, custom: &serde_json::Value) -> Choices {
+    let mut out: Choices = options.iter().map(|(v, t)| ((*v).to_string(), (*t).to_string())).collect();
+    if key == "bar.search_engine" {
+        for e in onyx_history::UserEngine::parse_list(custom) {
+            let c = e.custom();
+            out.push((c.id, c.name));
+        }
+    }
+    out
+}
+
+/// Titles for `choices` and the index to select for `current`, adding the raw value as an
+/// extra item when it isn't listed.
+pub fn choice_items(choices: &[(String, String)], current: &str) -> (Vec<String>, usize) {
+    let mut titles: Vec<String> = choices.iter().map(|(_, t)| t.clone()).collect();
+    let i = choices.iter().position(|(v, _)| v == current).unwrap_or_else(|| {
         titles.push(format!("Other ({current})"));
         titles.len() - 1
     });
@@ -474,13 +492,31 @@ mod tests {
     }
 
     #[test]
+    fn the_search_engine_popup_lists_custom_engines_after_the_built_ins() {
+        let custom = json!([
+            {"name": "Wiki", "keyword": "w", "url": "https://w.test/?s=%s"},
+            {"name": "Broken", "keyword": "", "url": ""}
+        ]);
+        let choices = choices_for("bar.search_engine", SEARCH_ENGINES, &custom);
+        assert_eq!(choices.len(), SEARCH_ENGINES.len() + 1);
+        assert_eq!(choices.last().unwrap(), &("custom:w".to_string(), "Wiki".to_string()));
+        let (titles, i) = choice_items(&choices, "custom:w");
+        assert_eq!(titles[i], "Wiki");
+        // A removed engine still shows what is saved instead of silently changing it.
+        let (titles, i) = choice_items(&choices, "custom:gone");
+        assert_eq!(titles[i], "Other (custom:gone)");
+        assert_eq!(choices_for("tabs.sleep.mode", SLEEP_MODE, &custom).len(), SLEEP_MODE.len());
+    }
+
+    #[test]
     fn enum_text_keys_become_popups_with_titles() {
         let e = entry("bar.search_engine", Widget::Text, json!("google"));
         let Widget::Popup(items) = widget_for(&e) else { panic!("not a popup") };
         assert_eq!(items[0], ("google", "Google"));
-        let (titles, i) = popup_items(items, "kagi");
+        let choices = choices_for("bar.search_engine", items, &json!([]));
+        let (titles, i) = choice_items(&choices, "kagi");
         assert_eq!(titles[i], "Kagi");
-        let (titles, i) = popup_items(items, "mystery");
+        let (titles, i) = choice_items(&choices, "mystery");
         assert_eq!(titles[i], "Other (mystery)");
     }
 

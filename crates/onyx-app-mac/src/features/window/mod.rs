@@ -48,7 +48,23 @@ use crate::features::sidebar::Sidebar;
 use crate::features::{FEATURES, WindowEvent, toasts};
 use theme_look::Tone;
 
-pub(crate) const SEARCH_TEMPLATE: &str = "https://www.google.com/search?q={q}";
+/// The `{q}` template for turning typed text into a search: the engine chosen in Settings
+/// (`bar.search_engine`, a built-in or a custom one), Google if that can't be read. Every place
+/// that searches for typed text goes through this.
+pub(crate) fn search_template() -> String {
+    let (id, custom) = crate::context::context()
+        .map(|cx| {
+            let s = cx.settings.borrow();
+            (
+                s.value_json("bar.search_engine")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_default(),
+                s.value_json("search.custom_engines").unwrap_or_default(),
+            )
+        })
+        .unwrap_or_default();
+    onyx_history::q_template(&id, &onyx_history::UserEngine::parse_list(&custom))
+}
 
 thread_local! {
     /// Every open window: the one normal window (window sync is step 12) and any private ones.
@@ -598,7 +614,7 @@ impl Browser {
                 eprintln!("onyx: ignoring command URL {s}");
                 continue;
             }
-            match interpret(s, SEARCH_TEMPLATE) {
+            match interpret(s, &search_template()) {
                 Navigation::Go(u) | Navigation::Search(u) => {
                     if !crate::features::new_tab_request(&self.cx, &u) {
                         self.open_tab(u);

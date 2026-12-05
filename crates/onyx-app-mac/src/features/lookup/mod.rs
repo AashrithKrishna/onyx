@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::context::AppContext;
 use crate::features::ai::{self, keychain, model::provider_name};
 use crate::features::window::{
-    Browser, SEARCH_TEMPLATE, WindowKind, find, for_context, owner_of_view,
+    Browser, WindowKind, find, for_context, owner_of_view,
 };
 use crate::features::Feature;
 use model::Body;
@@ -110,7 +110,7 @@ fn write_files(a: &Answer, body: &str) {
     let html = model::page_html(
         &a.query,
         body,
-        &model::search_url(SEARCH_TEMPLATE, &a.query),
+        &model::search_url(&crate::features::window::search_template(), &a.query),
         &a.note,
     );
     let ok = std::fs::create_dir_all(&a.root).is_ok()

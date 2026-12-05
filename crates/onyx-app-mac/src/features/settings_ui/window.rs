@@ -815,6 +815,36 @@ fn point_at(ui: &Ui, key: &str) {
     );
 }
 
+/// The popup choices for `key` as they are now (the Search engine popup includes custom engines).
+fn choices(key: &str, items: present::Options) -> present::Choices {
+    let custom = context()
+        .and_then(|cx| cx.settings.borrow().value_json("search.custom_engines"))
+        .unwrap_or_default();
+    present::choices_for(key, items, &custom)
+}
+
+/// Rebuilds the Search engine popup in place after the custom engines changed, keeping focus
+/// where the user is typing.
+pub(super) fn refresh_engine_popup() {
+    let (Some(ui), Some(cx)) = (ui(), context()) else { return };
+    let Some(row) = ui.rows.borrow().get("bar.search_engine").cloned() else { return };
+    let Some(p) = control_in(&row, "bar.search_engine").and_then(|v| v.downcast::<NSPopUpButton>().ok()) else {
+        return;
+    };
+    let current = cx
+        .settings
+        .borrow()
+        .value_json("bar.search_engine")
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    let (titles, i) = present::choice_items(&choices("bar.search_engine", present::SEARCH_ENGINES), &current);
+    p.removeAllItems();
+    for t in &titles {
+        p.addItemWithTitle(&NSString::from_str(t));
+    }
+    p.selectItemAtIndex(i as isize);
+}
+
 /// The control inside `row` that edits `key`.
 fn control_in(row: &NSView, key: &str) -> Option<Retained<NSView>> {
     for v in row.subviews() {
@@ -958,7 +988,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
                 NSRect::ZERO,
                 false,
             );
-            let (titles, i) = present::popup_items(items, v.as_str().unwrap_or(""));
+            let (titles, i) = present::choice_items(&choices(key, items), v.as_str().unwrap_or(""));
             for t in &titles {
                 p.addItemWithTitle(&NSString::from_str(t));
             }
@@ -1140,7 +1170,7 @@ fn read(e: &Entry, sender: &NSControl) -> Option<Value> {
         Widget::Popup(items) => {
             let i = usize::try_from(sender.downcast_ref::<NSPopUpButton>()?.indexOfSelectedItem()).ok()?;
             // The extra "Other" item (an unlisted value) writes nothing.
-            Value::from(items.get(i)?.0)
+            Value::from(choices(e.key, items).get(i)?.0.clone())
         }
         Widget::Text => Value::from(sender.stringValue().to_string()),
         Widget::Custom if e.default.is_string() => Value::from(sender.stringValue().to_string()),

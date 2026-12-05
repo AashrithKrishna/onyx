@@ -13,7 +13,7 @@ use onyx_history::autofill::best_host;
 use onyx_history::url_utils::is_likely_url;
 use onyx_history::{
     Candidate, EngineList, GroupKind, HostStat, LearnerScores, PageMatch, RankInput, Ranker,
-    Ranking, SiteSearchEntry, SiteSearchRegistry, SiteSearchState, Source, TopRow,
+    Ranking, SearchEngine, SiteSearchEntry, SiteSearchRegistry, SiteSearchState, Source, TopRow,
 };
 use onyx_settings::Registry;
 use url::Url;
@@ -498,13 +498,16 @@ impl<'a> BarSession<'a> {
 
     /// Engine template with the `{q}` placeholder `interpret` expects.
     fn q_template(&self) -> String {
-        const GOOGLE: &str = "https://www.google.com/search?q={q}";
-        self.ctx
-            .engines
-            .template(self.ctx.engine_id)
-            .unwrap_or_else(|| GOOGLE.to_owned())
-            .replace("{query}", "{q}")
-            .replace("%@", "{q}")
+        let id = self.ctx.engine_id;
+        match SearchEngine::from_id(id) {
+            Some(e) => e.template().replace("{query}", "{q}"),
+            None => self
+                .ctx
+                .engines
+                .template(id)
+                .unwrap_or_else(|| SearchEngine::Google.template().to_owned())
+                .replace("{query}", "{q}"),
+        }
     }
 
     /// Everything that opens a page goes through `interpret`, so a refused scheme never opens.
@@ -1313,6 +1316,22 @@ mod tests {
         let (url, _) = open_url(s.accept(&ResultRef::Top, "rust lifetimes", false));
         assert_eq!(url.host_str(), Some("duckduckgo.com"));
         assert!(url.query().unwrap().starts_with("q=rust"));
+    }
+
+    #[test]
+    fn a_custom_engine_can_be_the_default_search() {
+        let mut env = Env::new();
+        env.engines.custom.push(onyx_history::CustomEngine {
+            id: "custom:w".into(),
+            name: "Wiki".into(),
+            template: "https://wiki.test/?s={query}".into(),
+        });
+        env.engine_id = "custom:w".into();
+        let mut s = env.session(BarMode::NewTab, false);
+        s.set_query("rust lifetimes");
+        let (url, _) = open_url(s.accept(&ResultRef::Top, "rust lifetimes", false));
+        assert_eq!(url.host_str(), Some("wiki.test"));
+        assert!(url.query().unwrap().starts_with("s=rust"));
     }
 
     #[test]

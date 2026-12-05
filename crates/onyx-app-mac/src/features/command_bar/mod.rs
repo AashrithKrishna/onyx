@@ -345,6 +345,16 @@ impl Bar {
             )
         };
         let (engines, sites) = search_sets(cx);
+        let engine_id = SearchEngine::from_id(&engine)
+            .map(SearchEngine::id)
+            .or_else(|| {
+                engines
+                    .custom
+                    .iter()
+                    .find(|c| c.id == engine)
+                    .map(|c| c.id.as_str())
+            })
+            .unwrap_or("google");
         let session = BarSession::open(
             BarMode::NewTab,
             index,
@@ -353,7 +363,7 @@ impl Bar {
                 ranker: &RANKER,
                 sites,
                 engines,
-                engine_id: SearchEngine::from_id(&engine).map_or("google", SearchEngine::id),
+                engine_id,
                 commands: &COMMANDS,
                 supported: &SUPPORTED,
                 command_ctx,

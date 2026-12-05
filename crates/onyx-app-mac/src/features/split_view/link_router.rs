@@ -169,7 +169,7 @@ fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
         ContextAction::OpenInPeek(url) => super::peek::open(cx, url.clone(), tab),
         ContextAction::OpenInSplit(url) => super::split::open_in_split(cx, url.clone(), tab),
         ContextAction::SearchInPeek(text) => {
-            if let Some(url) = search_url(crate::features::window::SEARCH_TEMPLATE, text) {
+            if let Some(url) = search_url(&crate::features::window::search_template(), text) {
                 super::peek::open(cx, url, tab);
             }
         }

@@ -110,6 +110,7 @@ fn row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
             let updated = edited(rows(&cx), i, name, &text);
             let note = updated.get(i).map(problem).unwrap_or("");
             if save(&cx, updated) {
+                super::window::refresh_engine_popup();
                 NOTES.with(|n| {
                     if let Some(l) = n.borrow().get(i) {
                         l.setStringValue(&NSString::from_str(note));
