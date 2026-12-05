@@ -16,8 +16,16 @@ pub const SPRING_RESPONSE: f64 = 0.2;
 pub const FINGER_SCALE: f64 = 0.5;
 /// The rubber band never shows more than this past either end.
 pub const RUBBER_MAX: f64 = 255.0;
-/// A release this far (times the width) past the last space offers a new one (Zen).
-pub const ADD_SPACE_FRACTION: f64 = 0.4;
+/// Gecko's gesture amount (`SwipeTracker`) is finger travel over this many pixels
+/// (`widget.swipe.pixel-size`): an amount of 1 is a full-page swipe. Zen's thresholds are in it.
+pub const SWIPE_PIXEL_SIZE: f64 = 550.0;
+/// A release moving away from the swipe's direction faster than this (amounts a second)
+/// aborts it (`widget.swipe.velocity-twitch-tolerance`).
+pub const SWIPE_TWITCH_TOLERANCE: f64 = 0.000_000_1;
+/// Zen's add-space swipe: succeeds from this amount past the last space, with no help from
+/// the velocity (`ZenSpaceAddSwipe.SUCCESS_THRESHOLD` and `SUCCESS_VELOCITY_CONTRIBUTION`).
+pub const ADD_SPACE_THRESHOLD: f64 = 0.8;
+pub const ADD_SPACE_VELOCITY_CONTRIBUTION: f64 = 0.0;
 /// Wheel paging waits this long between pages (Nook's cooldown).
 const WHEEL_COOLDOWN: f64 = 0.25;
 const SAMPLE_STEP: f64 = 1.0 / 240.0;
@@ -97,26 +105,43 @@ pub fn target(position: f64, velocity: f64, width: f64, count: usize, adopted: b
     pick.max(floor - 1).max(0).min(floor + 1).min(last) as usize
 }
 
-/// Zen's success threshold: a release judged at this fraction of a page from the page the
-/// swipe started on moves to the neighbour (`ZenSpacesSwipe.SUCCESS_THRESHOLD`).
-pub const SUCCESS_FRACTION: f64 = 0.25;
-/// How much of the release velocity counts toward that (`SUCCESS_VELOCITY_CONTRIBUTION`).
+/// Zen's success threshold for moving between spaces, in Gecko's gesture amount
+/// (`ZenSpacesSwipe.SUCCESS_THRESHOLD`).
+pub const SUCCESS_THRESHOLD: f64 = 0.25;
+/// How much of the release velocity counts toward it (`SUCCESS_VELOCITY_CONTRIBUTION`).
 pub const SUCCESS_VELOCITY_CONTRIBUTION: f64 = 0.5;
 
-/// The progress Zen judges: the fraction of a page the strip is from where the swipe started,
-/// plus [`SUCCESS_VELOCITY_CONTRIBUTION`] of the velocity, taken as how many pages the strip
-/// would travel in [`VELOCITY_WINDOW`] at that speed (Gecko's swipe tracker normalises both to
-/// the page width). Signed: positive toward the next page.
-pub fn swipe_progress(moved: f64, velocity: f64, width: f64) -> f64 {
-    if width <= 0.0 {
-        return 0.0;
+/// Strip points as Gecko's gesture amount: the fingers moved `1 / FINGER_SCALE` times as far.
+pub fn gesture_amount(strip_points: f64) -> f64 {
+    strip_points / FINGER_SCALE / SWIPE_PIXEL_SIZE
+}
+
+/// Points a second between the last two samples, with Gecko's 8 ms floor on the interval
+/// (`SwipeTracker::ProcessEvent` takes the velocity of the last event alone); 0 with fewer
+/// than two samples.
+pub fn last_velocity(samples: &[(f64, f64)]) -> f64 {
+    match samples {
+        [.., a, b] => (b.1 - a.1) / (b.0 - a.0).max(0.008),
+        _ => 0.0,
     }
-    (moved + SUCCESS_VELOCITY_CONTRIBUTION * velocity * VELOCITY_WINDOW) / width
+}
+
+/// Gecko's `ComputeSwipeSuccess`: `moved` strip points from where the swipe started, `velocity`
+/// points a second at the lift, both positive toward where the swipe is heading. Moving away at
+/// the lift aborts; otherwise the amount plus `contribution` times the velocity (both in
+/// Gecko's amounts) must reach `threshold`.
+pub fn swipe_succeeds(moved: f64, velocity: f64, threshold: f64, contribution: f64) -> bool {
+    let (amount, speed) = (gesture_amount(moved), gesture_amount(velocity));
+    if speed < -SWIPE_TWITCH_TOLERANCE {
+        return false;
+    }
+    amount + speed * contribution >= threshold
 }
 
 /// Where a release that would snap back to `from` goes instead: one page its way once
-/// [`swipe_progress`] reaches [`SUCCESS_FRACTION`], so a deliberate but slow swipe never snaps
-/// back, while a flick back toward the start after a long drag still returns there.
+/// [`swipe_succeeds`] says so, so a deliberate but slow swipe never snaps back, while a flick
+/// back toward the start (or any movement away at the lift) still returns there. `velocity` is
+/// the last event's ([`last_velocity`]).
 pub fn past_threshold(
     to: usize,
     from: usize,
@@ -129,14 +154,21 @@ pub fn past_threshold(
         return to;
     }
     let moved = position - from as f64 * width;
-    let progress = swipe_progress(moved, velocity, width);
-    // The drag must lean the way the progress does: a flick back from a drag is no success.
-    if progress >= SUCCESS_FRACTION && moved > 0.0 {
+    let toward = moved.signum();
+    if moved == 0.0
+        || !swipe_succeeds(
+            moved.abs(),
+            velocity * toward,
+            SUCCESS_THRESHOLD,
+            SUCCESS_VELOCITY_CONTRIBUTION,
+        )
+    {
+        return to;
+    }
+    if moved > 0.0 {
         (from + 1).min(count - 1)
-    } else if progress <= -SUCCESS_FRACTION && moved < 0.0 {
-        from.saturating_sub(1)
     } else {
-        to
+        from.saturating_sub(1)
     }
 }
 
@@ -580,13 +612,26 @@ impl PagerGesture {
         }
         let from = self.shown();
         self.carry = 0.0;
-        let over = from - self.upper();
-        if over > ADD_SPACE_FRACTION * self.width {
+        // Zen's add-space swipe: far enough past the last space, not moving back at the lift.
+        let last = last_velocity(&samples);
+        if swipe_succeeds(
+            self.raw - self.upper(),
+            last,
+            ADD_SPACE_THRESHOLD,
+            ADD_SPACE_VELOCITY_CONTRIBUTION,
+        ) && self.selected + 1 == self.count
+        {
             self.raw = self.selected as f64 * self.width;
             return Command::AddSpace;
         }
-        let to = target(self.raw, v, self.width, self.count, adopted);
-        let to = past_threshold(to, self.selected, self.raw, v, self.width, self.count);
+        let mut to = target(self.raw, v, self.width, self.count, adopted);
+        // Gecko's twitch rule outranks Arc's fling: fingers moving back toward the start at the
+        // lift abort the swipe.
+        let moved = self.raw - self.selected as f64 * self.width;
+        if moved != 0.0 && gesture_amount(last * moved.signum()) < -SWIPE_TWITCH_TOLERANCE {
+            to = self.selected;
+        }
+        let to = past_threshold(to, self.selected, self.raw, last, self.width, self.count);
         let goal = to as f64 * self.width;
         // Carry the flick into the spring only when it heads for the target.
         if (v >= 0.0) == (goal < self.raw) {
@@ -669,59 +714,84 @@ mod tests {
         assert_eq!(target(312.0, 400.0, W, 3, true), 2);
     }
 
+    /// Strip points of a given Gecko gesture amount.
+    fn pts(amount: f64) -> f64 {
+        amount * FINGER_SCALE * SWIPE_PIXEL_SIZE
+    }
+
+    #[test]
+    fn amounts_are_geckos() {
+        // A full-page swipe is 550 pt of finger travel: 275 pt of strip.
+        assert!((gesture_amount(275.0) - 1.0).abs() < 1e-12);
+        assert!((pts(0.25) - 68.75).abs() < 1e-12);
+    }
+
+    #[test]
+    fn last_velocity_is_the_last_event_alone() {
+        assert_eq!(last_velocity(&[(0.0, 0.0)]), 0.0);
+        // 10 pt in 10 ms.
+        assert!((last_velocity(&[(0.0, 0.0), (0.01, 10.0)]) - 1000.0).abs() < 1e-9);
+        // Gecko floors the interval at 8 ms.
+        assert!((last_velocity(&[(0.0, 0.0), (0.001, 8.0)]) - 1000.0).abs() < 1e-9);
+        // Only the last two count.
+        assert!((last_velocity(&[(0.0, 0.0), (0.5, 100.0), (0.51, 90.0)]) + 1000.0).abs() < 1e-9);
+    }
+
     #[test]
     fn slow_quarter_swipe_still_moves() {
-        // From page 1 of 3: a quarter page either way moves; less snaps back; ends clamp.
-        assert_eq!(past_threshold(1, 1, W + 0.25 * W, 0.0, W, 3), 2);
-        assert_eq!(past_threshold(1, 1, W - 0.25 * W, 0.0, W, 3), 0);
-        assert_eq!(past_threshold(1, 1, W + 0.2 * W, 0.0, W, 3), 1);
-        assert_eq!(past_threshold(2, 2, 2.3 * W, 0.0, W, 3), 2);
-        assert_eq!(past_threshold(0, 0, -0.3 * W, 0.0, W, 3), 0);
+        // From page 1 of 3: a quarter amount either way moves; less snaps back; ends clamp.
+        assert_eq!(past_threshold(1, 1, W + pts(0.25), 0.0, W, 3), 2);
+        assert_eq!(past_threshold(1, 1, W - pts(0.25), 0.0, W, 3), 0);
+        assert_eq!(past_threshold(1, 1, W + pts(0.2), 0.0, W, 3), 1);
+        assert_eq!(past_threshold(2, 2, 2.0 * W + pts(0.3), 0.0, W, 3), 2);
+        assert_eq!(past_threshold(0, 0, -pts(0.3), 0.0, W, 3), 0);
         // A release already heading elsewhere is left alone.
         assert_eq!(past_threshold(2, 1, 1.6 * W, 0.0, W, 3), 2);
-        // A hair of drift the other way does not undo a quarter page.
-        assert_eq!(past_threshold(1, 1, W + 0.3 * W, -3.0, W, 3), 2);
+    }
+
+    #[test]
+    fn moving_away_at_the_lift_aborts_like_geckos_twitch_rule() {
+        // Any backward speed at the lift aborts, however far the drag went...
+        assert_eq!(past_threshold(1, 1, W + pts(0.6), -1.0, W, 3), 1);
+        // ... and a flick back from a long drag returns to the start.
+        assert_eq!(past_threshold(1, 1, W + pts(0.3), -1000.0, W, 3), 1);
+        assert_eq!(past_threshold(1, 1, W - pts(0.3), 1000.0, W, 3), 1);
+    }
+
+    #[test]
+    fn velocity_adds_half_of_itself_to_the_amount() {
+        // 0.1 amount of drag and 0.3 amounts a second forward: 0.1 + 0.5 * 0.3 = 0.25.
+        assert!(swipe_succeeds(
+            pts(0.1),
+            pts(0.3),
+            SUCCESS_THRESHOLD,
+            SUCCESS_VELOCITY_CONTRIBUTION
+        ));
+        assert!(!swipe_succeeds(
+            pts(0.1),
+            pts(0.29),
+            SUCCESS_THRESHOLD,
+            SUCCESS_VELOCITY_CONTRIBUTION
+        ));
+        assert_eq!(past_threshold(1, 1, W + pts(0.1), pts(0.3), W, 3), 2);
     }
 
     #[test]
     fn flick_back_after_a_long_drag_returns_to_the_start() {
-        // Dragged 0.3 page toward the next space, then flicked back: lifting at 0.26 page.
-        assert_eq!(past_threshold(1, 1, W + 0.26 * W, -1000.0, W, 3), 1);
-        assert_eq!(past_threshold(1, 1, W - 0.26 * W, 1000.0, W, 3), 1);
-        // Through the whole state machine: the release velocity is the flick's.
+        // Through the whole state machine: five moves forward (0.36 amount), then one back.
         let mut g = PagerGesture::new(3, 1, W, false);
-        g.handle(&ev(Phase::Began, -2.0, 0.0), None);
+        g.handle(&ev(Phase::Began, -6.0, 0.0), None);
         let mut t = 0.0;
-        // 0.3 page forward (each event of -40 moves the strip 20 pt, so 4 events = 80 pt)...
-        for _ in 0..4 {
+        for _ in 0..5 {
             t += 0.008;
             g.handle(&ev(Phase::Changed, -40.0, t), None);
         }
-        // ... then back at 20 pt per 8 ms (2500 pt/s) for 3 events: 20 pt short of start+0.3.
-        for _ in 0..3 {
-            t += 0.008;
-            g.handle(&ev(Phase::Changed, 40.0, t), None);
-        }
+        t += 0.008;
+        g.handle(&ev(Phase::Changed, 40.0, t), None);
         let Command::Settle { to, .. } = g.handle(&ev(Phase::Ended, 0.0, t + 0.001), None) else {
             panic!("expected a settle")
         };
         assert_eq!(to, 1, "a flick back must cancel the swipe");
-    }
-
-    #[test]
-    fn flick_forward_from_a_short_drag_moves() {
-        // 0.1 page and a flick forward: the fling rule takes it, and so does the progress.
-        assert!(swipe_progress(0.1 * W, 1500.0, W) >= SUCCESS_FRACTION);
-        assert_eq!(target(W + 0.1 * W, 1500.0, W, 3, false), 2);
-        assert_eq!(past_threshold(1, 1, W + 0.1 * W, 1500.0, W, 3), 2);
-    }
-
-    #[test]
-    fn progress_counts_half_the_velocity_over_the_window() {
-        assert_eq!(swipe_progress(0.0, 0.0, W), 0.0);
-        // 2600 pt/s over a 260 pt page: 10 pages/s, half of 0.1 s of it is 0.5 page.
-        assert!((swipe_progress(0.0, 2600.0, W) - 0.5).abs() < 1e-12);
-        assert!((swipe_progress(0.1 * W, -2600.0, W) + 0.4).abs() < 1e-12);
     }
 
     #[test]
@@ -1111,11 +1181,12 @@ mod tests {
         assert_eq!(g.selected(), 0);
     }
 
+    /// Moves `n` times by `dx` (a finger move of -dx*... on the strip) 8 ms apart after a begin.
     #[test]
-    fn trailing_overscroll_adds_space_past_40_percent() {
+    fn trailing_overscroll_adds_space_at_geckos_point_eight() {
         let mut g = PagerGesture::new(2, 1, W, false);
-        // 0.4 * 260 = 104 pt shown needs about 1000 pt raw past the end.
-        drag(&mut g, -100.0, 30);
+        // Each -40 moves the strip 20 pt: 0.8 amount is 220 pt past the end, 11 moves.
+        drag(&mut g, -40.0, 12);
         assert_eq!(
             g.handle(&ev(Phase::Ended, 0.0, 0.5), None),
             Command::AddSpace
@@ -1124,14 +1195,25 @@ mod tests {
     }
 
     #[test]
-    fn trailing_overscroll_under_40_percent_settles_back() {
+    fn trailing_overscroll_short_of_it_settles_back() {
         let mut g = PagerGesture::new(2, 1, W, false);
-        drag(&mut g, -20.0, 5);
-        let Command::Settle { to, from, .. } = g.handle(&ev(Phase::Ended, 0.0, 0.5), None) else {
+        drag(&mut g, -40.0, 10);
+        let Command::Settle { to, .. } = g.handle(&ev(Phase::Ended, 0.0, 0.5), None) else {
             panic!("expected a settle")
         };
         assert_eq!(to, 1);
-        assert!(from > W && from < W + ADD_SPACE_FRACTION * W);
+    }
+
+    #[test]
+    fn pulling_back_at_the_lift_cancels_add_space() {
+        let mut g = PagerGesture::new(2, 1, W, false);
+        drag(&mut g, -40.0, 14);
+        // The last move goes back: Gecko's twitch rule aborts.
+        g.handle(&ev(Phase::Changed, 4.0, 14.0 * 0.008 + 0.008), None);
+        assert!(matches!(
+            g.handle(&ev(Phase::Ended, 0.0, 0.5), None),
+            Command::Settle { .. }
+        ));
     }
 
     #[test]

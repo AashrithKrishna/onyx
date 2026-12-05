@@ -813,21 +813,51 @@ thread_local! {
     static NEW_SPACE: RefCell<Option<NewSpace>> = const { RefCell::new(None) };
 }
 
-/// The new-space sheet: name, icon, and which logins the space uses.
-fn new_space(b: &Browser) {
+/// A new-space sheet, built but not yet shown.
+struct Built {
+    alert: Retained<NSAlert>,
+    name: Retained<NSTextField>,
+    choose: Retained<NSButton>,
+    logins: Retained<NSPopUpButton>,
+    icon: Rc<RefCell<Icon>>,
+}
+
+thread_local! {
+    /// A sheet built ahead (building one takes tens of milliseconds, which a pull past the last
+    /// space would otherwise spend in the middle of its settle); a fresh one is made after each use.
+    static PREBUILT: RefCell<Option<Built>> = const { RefCell::new(None) };
+}
+
+/// The current space's profile name and accent, which the sheet offers.
+fn sheet_defaults(b: &Browser) -> (String, Rgb) {
+    let c = b.controller.borrow();
+    let space = c.current_space();
+    let accent = c.tree().space(space).map(|s| s.icon_value().colour);
+    (
+        c.tree().profile_of_space(space).map(|p| p.name).unwrap_or_default(),
+        accent
+            .or_else(|| Rgb::from_hex(onyx_core::icon::DEFAULT_HEX))
+            .expect("default hex parses"),
+    )
+}
+
+/// Builds the new-space sheet ahead of time (once; a no-op while one waits).
+pub fn prepare_new_space() {
+    if PREBUILT.with(|p| p.borrow().is_some()) {
+        return;
+    }
+    let Some(b) = browser() else { return };
+    if b.controller.borrow().is_private() {
+        return;
+    }
+    let built = build_new_space(&b);
+    PREBUILT.with(|p| *p.borrow_mut() = Some(built));
+}
+
+fn build_new_space(b: &Browser) -> Built {
     let mtm = b.window.mtm();
-    let (profile, accent) = {
-        let c = b.controller.borrow();
-        let space = c.current_space();
-        (
-            c.tree().profile_of_space(space).map(|p| p.name).unwrap_or_default(),
-            c.tree().space(space).map(|s| s.icon_value().colour),
-        )
-    };
-    let icon = Rc::new(RefCell::new(Icon {
-        glyph: Glyph::Dot,
-        colour: accent.or_else(|| Rgb::from_hex(onyx_core::icon::DEFAULT_HEX)).expect("default hex parses"),
-    }));
+    let (profile, colour) = sheet_defaults(b);
+    let icon = Rc::new(RefCell::new(Icon { glyph: Glyph::Dot, colour }));
     let alert = NSAlert::new(mtm);
     alert.setMessageText(ns_string!("New space"));
     alert.addButtonWithTitle(ns_string!("Create"));
@@ -860,6 +890,22 @@ fn new_space(b: &Browser) {
     stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 130.0)));
     alert.setAccessoryView(Some(&stack));
     alert.window().setInitialFirstResponder(Some(&name));
+    Built { alert, name, choose, logins, icon }
+}
+
+/// The new-space sheet: name, icon, and which logins the space uses.
+fn new_space(b: &Browser) {
+    let built = PREBUILT.with(|p| p.borrow_mut().take()).unwrap_or_else(|| build_new_space(b));
+    let Built { alert, name, choose, logins, icon } = built;
+    // A sheet built ahead was made for whichever space was current then.
+    let (profile, colour) = sheet_defaults(b);
+    name.setStringValue(ns_string!(""));
+    logins.selectItemAtIndex(0);
+    if let Some(item) = logins.itemAtIndex(0) {
+        item.setTitle(&NSString::from_str(&format!("Same as {profile}")));
+    }
+    *icon.borrow_mut() = Icon { glyph: Glyph::Dot, colour };
+    choose.setImage(Some(&icons::image(&icon.borrow(), 22.0, &icons_dir(), true)));
     NEW_SPACE.with(|n| *n.borrow_mut() = Some((icon.clone(), choose.clone())));
 
     let controller = b.controller.clone();
@@ -881,6 +927,8 @@ fn new_space(b: &Browser) {
         );
     });
     alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+    // The next one is built in a moment, off the critical path.
+    crate::later(2000, prepare_new_space);
 }
 
 /// The new-space sheet's icon button.

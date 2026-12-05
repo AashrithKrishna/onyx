@@ -599,7 +599,8 @@ impl SpacePager {
     /// not wait for one.
     pub(super) fn end_passed_scroll(&self) {
         use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
-        let Some(scroll) = find_scroll_view(&self.sidebar) else {
+        super::frame_test::on_handoff();
+        let Some(scroll) = super::frame_test::probe_scroll().or_else(|| find_scroll_view(&self.sidebar)) else {
             return;
         };
         let Some(event) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, 0, 0)
@@ -623,6 +624,11 @@ impl SpacePager {
     /// at a time in turns of their own, and the page stand-ins beside them.
     pub(super) fn ensure_stand_ins(&self) {
         super::fades::ensure_placeholders();
+        if self.gesture.borrow().selected() + 1 == self.order.borrow().len() {
+            // A pull past the last space opens the new-space sheet: build it now, in a turn of
+            // its own, so presenting it costs a frame at most.
+            crate::later(140, crate::features::spaces::bar::prepare_new_space);
+        }
         if self.gesture.borrow().selected() == 0 {
             // The pull past the first space shows the Library: build it now, in a turn of its
             // own, rather than on the first frame of the pull.

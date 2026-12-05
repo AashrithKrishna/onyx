@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
-use objc2_app_kit::NSScreen;
+use objc2::{MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::{NSEvent, NSEventPhase, NSScreen, NSScrollView};
 use objc2_foundation::NSProcessInfo;
 use onyx_core::pager::{Phase, ScrollInput};
 use serde::Serialize;
@@ -25,6 +26,44 @@ const CHANGED: usize = 20;
 const MOMENTUM: usize = 10;
 /// Enough per event (20 events) to carry past half a page, so swipes change space.
 const DX: f64 = 24.0;
+
+define_class!(
+    /// A scroll view that counts the `Ended` phases it is given, standing in the sidebar's own
+    /// for the check that a swipe the pager takes over closes the scroll sequence it had begun.
+    // SAFETY: NSScrollView may be subclassed; the class has no ivars or Drop.
+    #[unsafe(super(NSScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxProbeScrollView"]
+    struct ProbeScroll;
+
+    impl ProbeScroll {
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &NSEvent) {
+            if event.phase() == NSEventPhase::Ended {
+                HANDOFF_ENDED.with(|c| c.set(c.get() + 1));
+            }
+        }
+    }
+);
+
+thread_local! {
+    static PROBE: RefCell<Option<Retained<ProbeScroll>>> = const { RefCell::new(None) };
+    static HANDOFF_ENDED: Cell<u32> = const { Cell::new(0) };
+    static HANDOFFS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// The frame test's stand-in scroll view, which gets the synthetic `Ended` in place of the
+/// sidebar's own while the test runs.
+pub(super) fn probe_scroll() -> Option<Retained<NSScrollView>> {
+    PROBE.with(|p| p.borrow().as_ref().map(|p| Retained::into_super(p.clone())))
+}
+
+/// The pager took over a swipe whose first events had gone to the page under it.
+pub(super) fn on_handoff() {
+    if state().is_some() {
+        HANDOFFS.with(|c| c.set(c.get() + 1));
+    }
+}
 
 #[derive(Default, Serialize)]
 struct Counters {
@@ -76,6 +115,10 @@ struct Log {
     landings: Vec<Landing>,
     /// Windows of this process the window server lists on screen (must be 0).
     visible_windows: u32,
+    /// Swipes the pager took over after the page had seen their first events, and how many
+    /// `Ended` phases the (stand-in) scroll view was then given: they must match.
+    handoffs: u32,
+    handoff_ended: u32,
     /// Main-thread time each switch made at lift took to build (sidebar, page, theme), ms.
     switch_work_ms: Vec<f64>,
 }
@@ -399,6 +442,17 @@ pub(super) fn start(cx: &AppContext) {
             _ => t + 600,
         };
     }
+    // The stand-in scroll view the synthetic `Ended` is checked on.
+    // SAFETY: NSScrollView's `init`, on the main thread.
+    let probe: Retained<ProbeScroll> = unsafe { msg_send![ProbeScroll::alloc(mtm), init] };
+    PROBE.with(|p| *p.borrow_mut() = Some(probe));
+    // A swipe that opens with a move too small to tell its axis (the page sees it), then turns
+    // sideways: the pager takes it over and must close the page's scroll sequence.
+    plan.push((t + 700, 1, 0, 0.0));
+    plan.push((t + 708, 2, 0, -1.0));
+    plan.push((t + 716, 2, 0, -8.0));
+    plan.push((t + 724, 4, 0, 0.0));
+    t += 1000;
     // Before the first swipe: nothing of ours may be on screen. If something is, stop at once.
     after(1500, || {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
@@ -454,6 +508,11 @@ fn post(phase: i64, momentum: i64, dx: f64) {
 fn finish() {
     let Some(s) = state() else { return };
     ENDED.with(|e| e.set(true));
+    {
+        let mut log = s.log.borrow_mut();
+        log.handoffs = HANDOFFS.with(Cell::get);
+        log.handoff_ended = HANDOFF_ENDED.with(Cell::get);
+    }
     let json = serde_json::to_string_pretty(&*s.log.borrow()).unwrap_or_default();
     if let Err(e) = std::fs::write(&s.out, json) {
         eprintln!("onyx: couldn't write the frame log: {e}");

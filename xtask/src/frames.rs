@@ -33,6 +33,10 @@ pub struct Log {
     pub visible_windows: u32,
     #[serde(default)]
     pub switch_work_ms: Vec<f64>,
+    #[serde(default)]
+    pub handoffs: u32,
+    #[serde(default)]
+    pub handoff_ended: u32,
 }
 
 /// The settle phase's budget: the main thread builds the new space while the spring runs on
@@ -150,6 +154,11 @@ pub fn analyse(log: &Log, allow_60hz: bool) -> FrameReport {
     } else if hz < 120 && !allow_60hz {
         Verdict::Skipped(format!(
             "the screen runs at {hz} Hz; pass --allow-60hz for a provisional run"
+        ))
+    } else if log.handoffs != log.handoff_ended {
+        Verdict::Fail(format!(
+            "{} swipe(s) taken over after the page saw them, but the scroll view got {} Ended",
+            log.handoffs, log.handoff_ended
         ))
     } else if log.visible_windows > 0 {
         Verdict::Fail(format!("{} window(s) were on screen", log.visible_windows))
@@ -479,6 +488,8 @@ mod tests {
             landings: Vec::new(),
             visible_windows: 0,
             switch_work_ms: Vec::new(),
+            handoffs: 0,
+            handoff_ended: 0,
         }
     }
 
@@ -505,6 +516,15 @@ mod tests {
         let mut f = frames("track", 0.0, 10, HZ120);
         f.extend(frames("settle", 1.0, 5, 0.05));
         assert_eq!(analyse(&log(f), false).verdict, Verdict::Pass);
+    }
+
+    #[test]
+    fn a_handoff_without_its_ended_fails() {
+        let mut l = log(frames("track", 0.0, 10, HZ120));
+        l.handoffs = 1;
+        assert!(matches!(analyse(&l, false).verdict, Verdict::Fail(_)));
+        l.handoff_ended = 1;
+        assert_eq!(analyse(&l, false).verdict, Verdict::Pass);
     }
 
     #[test]
