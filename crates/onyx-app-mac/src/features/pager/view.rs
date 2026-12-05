@@ -741,9 +741,17 @@ fn build_stand_in(id: Uuid, ms: u64, tries: u32) {
         if p.placeholders.borrow().get(&id).is_some_and(|(k, _)| *k == key) {
             return;
         }
-        if let Some(image) = super::placeholder::sidebar(&cx, id, size) {
-            p.placeholders.borrow_mut().insert(id, (key, image));
-        }
+        let Some(spec) = super::placeholder::sidebar_spec(&cx, id, size) else {
+            return;
+        };
+        super::placeholder::off_main(
+            move || super::placeholder::render_sidebar(spec),
+            move |image| {
+                if let (Some(p), Some(image)) = (super::pager(), image) {
+                    p.placeholders.borrow_mut().insert(id, (key, image));
+                }
+            },
+        );
     });
 }
 

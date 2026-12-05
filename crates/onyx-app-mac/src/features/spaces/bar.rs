@@ -893,7 +893,25 @@ fn sheet_defaults(b: &Browser) -> (String, Rgb) {
     )
 }
 
-/// Builds the new-space sheet ahead of time (once; a no-op while one waits).
+/// A new-space sheet partly built (it is made in four small steps, each in a run-loop turn).
+#[derive(Default)]
+struct Partial {
+    step: u8,
+    icon: Option<Rc<RefCell<Icon>>>,
+    alert: Option<Retained<NSAlert>>,
+    name: Option<Retained<NSTextField>>,
+    choose: Option<Retained<NSButton>>,
+    logins: Option<Retained<NSPopUpButton>>,
+    note: Option<Retained<NSTextField>>,
+}
+
+thread_local! {
+    static PARTIAL: RefCell<Option<Partial>> = const { RefCell::new(None) };
+}
+
+/// Builds the new-space sheet ahead of time, one small step per call, in turns of its own
+/// (building it whole took 35–70 ms, which a swipe could run into). Steps wait while the pager
+/// is not quiet; a call with a sheet waiting does nothing.
 pub fn prepare_new_space() {
     if PREBUILT.with(|p| p.borrow().is_some()) {
         return;
@@ -902,47 +920,93 @@ pub fn prepare_new_space() {
     if b.controller.borrow().is_private() {
         return;
     }
-    let built = build_new_space(&b);
-    PREBUILT.with(|p| *p.borrow_mut() = Some(built));
+    if !crate::features::pager::is_quiet() {
+        crate::later(150, prepare_new_space);
+        return;
+    }
+    let mut partial = PARTIAL.with(|p| p.borrow_mut().take()).unwrap_or_default();
+    if let Some(built) = build_step(&b, &mut partial) {
+        PREBUILT.with(|p| *p.borrow_mut() = Some(built));
+        return;
+    }
+    PARTIAL.with(|p| *p.borrow_mut() = Some(partial));
+    crate::later(4, prepare_new_space);
 }
 
-fn build_new_space(b: &Browser) -> Built {
+/// One step of building the sheet; the sheet when that was the last.
+fn build_step(b: &Browser, p: &mut Partial) -> Option<Built> {
     let mtm = b.window.mtm();
-    let (profile, colour) = sheet_defaults(b);
-    let icon = Rc::new(RefCell::new(Icon { glyph: Glyph::Dot, colour }));
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(ns_string!("New space"));
-    alert.addButtonWithTitle(ns_string!("Create"));
-    alert.addButtonWithTitle(ns_string!("Cancel"));
-
-    let name = NSTextField::textFieldWithString(ns_string!(""), mtm);
-    name.setPlaceholderString(Some(ns_string!("Name")));
-    name.setAccessibilityLabel(Some(ns_string!("Space name")));
-    let choose = command_button(mtm, &icons::image(&icon.borrow(), 22.0, &icons_dir(), true), "new-space-icon", "Space icon");
-    choose.setTitle(ns_string!("  Choose icon…"));
-    choose.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
-    let logins = NSPopUpButton::new(mtm);
-    logins.addItemWithTitle(&NSString::from_str(&format!("Same as {profile}")));
-    logins.addItemWithTitle(ns_string!("Separate logins"));
-    logins.setAccessibilityLabel(Some(ns_string!("Logins")));
-    let note = NSTextField::wrappingLabelWithString(
-        ns_string!("Separate logins keep cookies and sign-ins apart, and use more memory."),
-        mtm,
-    );
-    note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(NSLayoutAttribute::Leading);
-    stack.setSpacing(8.0);
-    for v in [&*name as &NSView, &choose, &logins, &note] {
-        stack.addArrangedSubview(v);
-        v.widthAnchor().constraintEqualToConstant(260.0).setActive(true);
+    match p.step {
+        0 => {
+            let (_, colour) = sheet_defaults(b);
+            p.icon = Some(Rc::new(RefCell::new(Icon { glyph: Glyph::Dot, colour })));
+            let alert = NSAlert::new(mtm);
+            alert.setMessageText(ns_string!("New space"));
+            alert.addButtonWithTitle(ns_string!("Create"));
+            alert.addButtonWithTitle(ns_string!("Cancel"));
+            p.alert = Some(alert);
+        }
+        1 => {
+            let icon = p.icon.as_ref()?;
+            let name = NSTextField::textFieldWithString(ns_string!(""), mtm);
+            name.setPlaceholderString(Some(ns_string!("Name")));
+            name.setAccessibilityLabel(Some(ns_string!("Space name")));
+            let choose = command_button(mtm, &icons::image(&icon.borrow(), 22.0, &icons_dir(), true), "new-space-icon", "Space icon");
+            choose.setTitle(ns_string!("  Choose icon…"));
+            choose.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+            p.name = Some(name);
+            p.choose = Some(choose);
+        }
+        2 => {
+            let (profile, _) = sheet_defaults(b);
+            let logins = NSPopUpButton::new(mtm);
+            logins.addItemWithTitle(&NSString::from_str(&format!("Same as {profile}")));
+            logins.addItemWithTitle(ns_string!("Separate logins"));
+            logins.setAccessibilityLabel(Some(ns_string!("Logins")));
+            let note = NSTextField::wrappingLabelWithString(
+                ns_string!("Separate logins keep cookies and sign-ins apart, and use more memory."),
+                mtm,
+            );
+            note.setTextColor(Some(&NSColor::secondaryLabelColor()));
+            note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            p.logins = Some(logins);
+            p.note = Some(note);
+        }
+        _ => {
+            let (alert, name, choose, logins, note, icon) = (
+                p.alert.take()?,
+                p.name.take()?,
+                p.choose.take()?,
+                p.logins.take()?,
+                p.note.take()?,
+                p.icon.take()?,
+            );
+            let stack = NSStackView::new(mtm);
+            stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+            stack.setAlignment(NSLayoutAttribute::Leading);
+            stack.setSpacing(8.0);
+            for v in [&*name as &NSView, &choose, &logins, &note] {
+                stack.addArrangedSubview(v);
+                v.widthAnchor().constraintEqualToConstant(260.0).setActive(true);
+            }
+            stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 130.0)));
+            alert.setAccessoryView(Some(&stack));
+            alert.window().setInitialFirstResponder(Some(&name));
+            return Some(Built { alert, name, choose, logins, icon });
+        }
     }
-    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(260.0, 130.0)));
-    alert.setAccessoryView(Some(&stack));
-    alert.window().setInitialFirstResponder(Some(&name));
-    Built { alert, name, choose, logins, icon }
+    p.step += 1;
+    None
+}
+
+/// The whole sheet at once (the user asked for it now).
+fn build_new_space(b: &Browser) -> Built {
+    let mut p = PARTIAL.with(|p| p.borrow_mut().take()).unwrap_or_default();
+    loop {
+        if let Some(built) = build_step(b, &mut p) {
+            return built;
+        }
+    }
 }
 
 /// The new-space sheet: name, icon, and which logins the space uses.

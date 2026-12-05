@@ -57,6 +57,11 @@ fn fades() -> Option<std::rc::Rc<Fades>> {
     FADES.with(|f| f.borrow().clone())
 }
 
+/// The window the fades belonged to is going: nothing of them is left to find.
+pub(super) fn uninstall() {
+    FADES.with(|f| f.borrow_mut().take());
+}
+
 pub(super) fn install(cx: &AppContext) {
     let Some(b) = crate::features::window::normal() else {
         return;
@@ -204,9 +209,18 @@ fn build_placeholder(space: Uuid, ms: u64, tries: u32) {
         if f.placeholders.borrow().get(&space).is_some_and(|(k, _)| *k == key) {
             return;
         }
-        if let Some(image) = super::placeholder::page(&cx, space, size) {
-            f.placeholders.borrow_mut().insert(space, (key, image));
-        }
+        let Some(spec) = super::placeholder::page_spec(&cx, space, size) else {
+            return;
+        };
+        // Drawn off the main thread; only the swap-in below runs here.
+        super::placeholder::off_main(
+            move || super::placeholder::render_page(spec),
+            move |image| {
+                if let (Some(f), Some(image)) = (fades(), image) {
+                    f.placeholders.borrow_mut().insert(space, (key, image));
+                }
+            },
+        );
     });
 }
 
