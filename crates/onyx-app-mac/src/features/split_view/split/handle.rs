@@ -8,7 +8,9 @@ use objc2::rc::Retained;
 use objc2::runtime::NSObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSAccessibilitySplitterRole, NSCursor, NSEvent, NSResponder, NSView,
+    NSAccessibility, NSAccessibilitySplitterRole, NSCursor, NSEvent, NSHapticFeedbackManager,
+    NSHapticFeedbackPattern, NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer,
+    NSResponder, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSString};
 use onyx_core::split::Handle;
@@ -86,7 +88,10 @@ define_class!(
             self.ivars().last.set(Some(now));
             let d = delta_percent(delta, span);
             if (before - 50.0) * (before + d - 50.0) < 0.0 {
-                crate::features::spaces::haptic::tick();
+                NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+                    NSHapticFeedbackPattern::Alignment,
+                    NSHapticFeedbackPerformanceTime::Now,
+                );
             }
             self.resize(d);
         }

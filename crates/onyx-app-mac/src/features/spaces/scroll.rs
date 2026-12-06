@@ -179,11 +179,9 @@ pub fn on_event(cx: &AppContext, event: &NSEvent) -> bool {
     true
 }
 
-/// One step; the haptic tick goes with it.
+/// One step. shortcut: no haptic tick yet; add `window::chrome::haptic()` after merging stream A.
 pub fn switch(b: &crate::features::window::Browser, forward: bool) -> Result<(), onyx_core::model::TreeError> {
-    let r = b.controller.borrow_mut().next_space(forward);
-    super::haptic::tick();
-    r
+    b.controller.borrow_mut().next_space(forward)
 }
 
 #[cfg(test)]

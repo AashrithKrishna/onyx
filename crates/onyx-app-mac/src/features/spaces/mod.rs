@@ -8,7 +8,6 @@
 pub mod bar;
 pub(crate) mod bulk;
 pub(crate) mod edge;
-pub(crate) mod haptic;
 pub(crate) mod icons;
 mod picker;
 pub mod profiles;

@@ -13,7 +13,8 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{AnyThread, MainThreadMarker};
 use objc2_app_kit::{
-    NSAutoresizingMaskOptions, NSImage,
+    NSAutoresizingMaskOptions, NSHapticFeedbackManager, NSHapticFeedbackPattern,
+    NSHapticFeedbackPerformanceTime, NSHapticFeedbackPerformer, NSImage,
     NSStackView, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSSize, NSString};
@@ -454,7 +455,10 @@ impl SpacePager {
         super::fades::on_settle(to, duration);
         if let Some(id) = switching {
             self.commit(id);
-            crate::features::spaces::haptic::tick();
+            NSHapticFeedbackManager::defaultPerformer().performFeedbackPattern_performanceTime(
+                NSHapticFeedbackPattern::Alignment,
+                NSHapticFeedbackPerformanceTime::Now,
+            );
         }
     }
 

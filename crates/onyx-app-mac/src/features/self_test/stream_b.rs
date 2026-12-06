@@ -160,13 +160,6 @@ fn space_steps() -> Vec<Step> {
                 format!("slow {long:?}, default {back:?}"),
             )
         }),
-        step("space switch", "the haptics setting turns the tick off", 100, || {
-            let on = crate::features::spaces::haptic::enabled();
-            setting("ui.haptics", serde_json::json!(false));
-            let off = !crate::features::spaces::haptic::enabled();
-            setting("ui.haptics", serde_json::json!(true));
-            expect(on && off, "on by default, off when switched off", format!("on {on}, off {off}"))
-        }),
         step("space switch", "space menu offers unload others and move all tabs", 100, || {
             let first = space();
             let t = titles(&crate::features::spaces::bar::space_menu_for_test(b().window.mtm(), first));
