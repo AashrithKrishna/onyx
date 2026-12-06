@@ -224,6 +224,19 @@ impl TabTree {
         Ok(change)
     }
 
+    /// Sets or clears (`None`) the item's own icon.
+    pub fn set_icon(&mut self, id: Uuid, icon: Option<&str>, now: Date) -> Result<Change, TreeError> {
+        let mut target = self.item(id).cloned().ok_or(TreeError::MissingItem)?;
+        target.custom_icon = icon.map(str::to_owned);
+        if self.raw_item(id) == Some(&target) {
+            return Ok(Change::default());
+        }
+        target.modified_at = now;
+        let mut change = Change::default();
+        self.record(&mut change, target);
+        Ok(change)
+    }
+
     pub fn set_url(&mut self, id: Uuid, url: Url, now: Date) -> Result<Change, TreeError> {
         self.edit_tab(id, now, |old_url, _| {
             (*old_url != url).then(|| std::mem::replace(old_url, url))
@@ -717,6 +730,7 @@ fn new_item(
         order,
         kind,
         custom_title,
+        custom_icon: None,
         modified_at: now,
         deleted_at: None,
         live: None,

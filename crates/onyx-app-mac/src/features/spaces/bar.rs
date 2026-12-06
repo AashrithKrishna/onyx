@@ -434,9 +434,10 @@ fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, f
         (None, "") => item.url().map_or("Untitled".to_string(), |u| u.to_string()),
         (None, t) => t.to_string(),
     };
-    let image = match item.url() {
-        Some(u) => favicons.row_icon(u, 22.0),
-        None => symbol("globe", &title),
+    let image = match (super::item_icon(c, item, 22.0), item.url()) {
+        (Some(own), _) => own,
+        (None, Some(u)) => favicons.row_icon(u, 22.0),
+        (None, None) => symbol("globe", &title),
     };
     let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("select:{}", item.id), &title);
     b.setContentTintColor(Some(&color(Tone::Ink)));
@@ -529,6 +530,14 @@ fn move_to_space(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, id: Uuid) {
     for s in others {
         let i = item(mtm, &sub, &s.name, &format!("move:{id}:{}", s.id));
         i.setImage(Some(&icons::image(&s.icon_value(), 16.0, &icons_dir(), true)));
+    }
+}
+
+/// "Change icon…", and "Reset icon" while the item has its own.
+fn icon_items(mtm: MainThreadMarker, m: &NSMenu, id: Uuid, custom: bool) {
+    item(mtm, m, "Change icon…", &format!("item-icon:{id}"));
+    if custom {
+        item(mtm, m, "Reset icon", &format!("reset-icon:{id}"));
     }
 }
 
@@ -625,6 +634,7 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         item(mtm, &m, "Reload tab", &format!("reload-tab:{id}"));
         item(mtm, &m, "Duplicate tab", &format!("duplicate:{id}"));
         item(mtm, &m, "Rename tab", &format!("rename:{id}"));
+        icon_items(mtm, &m, id, it.custom_icon.is_some());
         // A sleeping tab makes no sound, but a mute the user chose stays until they undo it.
         let live = b
             .pages
@@ -644,6 +654,7 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
             item(mtm, &m, "Convert to space", &format!("to-space:{id}"));
         }
         item(mtm, &m, "Rename folder", &format!("rename:{id}"));
+        icon_items(mtm, &m, id, it.custom_icon.is_some());
         m.addItem(&NSMenuItem::separatorItem(mtm));
         item(mtm, &m, "Sort tabs A to Z", &format!("sort-folder:{id}"));
         if !c.tabs_in_folder(id).is_empty() {
@@ -973,6 +984,23 @@ pub fn run(cmd: &str) {
             let ids = ctl.borrow().tabs_above(id);
             super::bulk::close_many(&b, ids);
         }
+        ("item-icon", Some(id)) => {
+            let Some(it) = ctl.borrow().tree().item(id).cloned() else { return };
+            let colour = ctl
+                .borrow()
+                .tree()
+                .space_id_of(id)
+                .and_then(|s| ctl.borrow().tree().space(s).map(|s| s.icon_value().colour))
+                .or_else(|| Rgb::from_hex(onyx_core::icon::DEFAULT_HEX))
+                .expect("default hex parses");
+            let current = Icon { glyph: Glyph::parse(it.custom_icon.as_deref().unwrap_or("")), colour };
+            let c = ctl.clone();
+            let title = if it.is_folder() { "Folder icon" } else { "Tab icon" };
+            IconPicker::show(mtm, &b.sidebar.header_view(), current, title, false, icons_dir(), Box::new(move |i| {
+                report("change the icon", c.borrow_mut().set_item_icon(id, Some(&i.glyph.to_wire())));
+            }));
+        }
+        ("reset-icon", Some(id)) => report("reset the icon", ctl.borrow_mut().set_item_icon(id, None)),
         ("sort-folder", Some(id)) => report("sort the folder", ctl.borrow_mut().sort_folder(id)),
         ("unload-folder", Some(id)) => {
             let ids = {

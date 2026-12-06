@@ -543,6 +543,7 @@ mod tests {
                     page_title: format!("Page {i}"),
                 },
                 custom_title: None,
+                custom_icon: None,
                 modified_at: 0.0,
                 deleted_at: None,
                 live: None,

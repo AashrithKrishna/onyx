@@ -116,6 +116,12 @@ impl Controller {
         Ok(folder)
     }
 
+    /// Gives a tab, pinned tab, favourite or folder its own icon (a space icon's wire value),
+    /// or with `None` takes it back. Undoable.
+    pub fn set_item_icon(&mut self, item: Uuid, icon: Option<&str>) -> Result<(), TreeError> {
+        self.edit(|tree, now| tree.set_icon(item, icon, now))
+    }
+
     /// The space used before this one, if it still exists and is not this one ("most recent
     /// space" in a routing rule).
     pub fn recent_space(&self) -> Option<Uuid> {
@@ -229,6 +235,30 @@ mod tests {
             c.open_in_space(Url::parse("https://a.b/").unwrap(), Uuid::new_v4())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn custom_icons_set_clear_undo_and_round_trip() {
+        let mut c = Controller::new_private(now());
+        let t = tab(&mut c, "i");
+        let folder = c.folder_with(&[t], "F").unwrap();
+        for id in [t, folder] {
+            c.set_item_icon(id, Some("star")).unwrap();
+            assert_eq!(c.tree().item(id).unwrap().custom_icon.as_deref(), Some("star"));
+            c.set_item_icon(id, None).unwrap();
+            assert_eq!(c.tree().item(id).unwrap().custom_icon, None);
+        }
+        c.set_item_icon(t, Some("")).unwrap();
+        assert_eq!(c.tree().item(t).unwrap().custom_icon.as_deref(), Some(""));
+        c.undo().unwrap();
+        assert_eq!(c.tree().item(t).unwrap().custom_icon, None);
+        // The wire value survives a save and load; an unset icon adds no key.
+        let item = c.tree().item(t).unwrap().clone();
+        assert!(!serde_json::to_string(&item).unwrap().contains("customIcon"));
+        let mut with = item;
+        with.custom_icon = Some("image:AB".into());
+        let back: onyx_core::model::Item = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        assert_eq!(back.custom_icon.as_deref(), Some("image:AB"));
     }
 
     #[test]

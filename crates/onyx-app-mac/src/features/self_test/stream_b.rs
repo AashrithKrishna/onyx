@@ -303,10 +303,67 @@ fn space_steps() -> Vec<Step> {
     ]
 }
 
+fn icon_steps() -> Vec<Step> {
+    vec![
+        step("custom icons", "tabs, pinned tabs, favourites and folders take and lose an icon", 200, || {
+            let (t, p, f) = (tab("ic-tab"), tab("ic-pin"), tab("ic-fav"));
+            let space = space();
+            let _ = ctl().borrow_mut().move_item(p, Parent::Pinned { space_id: space }, None);
+            let _ = ctl().borrow_mut().make_favorite(f);
+            let folder = ctl().borrow_mut().create_folder("ic-folder", Parent::Tabs { space_id: space }).unwrap();
+            let all = [t, p, f, folder];
+            let mut seen = Vec::new();
+            for id in all {
+                let none = {
+                    let c = ctl();
+                    let c = c.borrow();
+                    crate::features::spaces::item_icon(&c, c.tree().item(id).unwrap(), 16.0).is_none()
+                };
+                let menu = titles(&crate::features::spaces::bar::row_menu(b().window.mtm(), id));
+                let before = menu.iter().any(|x| x == "Change icon…") && !menu.iter().any(|x| x == "Reset icon");
+                let _ = ctl().borrow_mut().set_item_icon(id, Some("star"));
+                let (some, after) = {
+                    let c = ctl();
+                    let c = c.borrow();
+                    let menu = titles(&crate::features::spaces::bar::row_menu(b().window.mtm(), id));
+                    (
+                        crate::features::spaces::item_icon(&c, c.tree().item(id).unwrap(), 16.0).is_some(),
+                        menu.iter().any(|x| x == "Reset icon"),
+                    )
+                };
+                cmd(&format!("reset-icon:{id}"));
+                let gone = ctl().borrow().tree().item(id).unwrap().custom_icon.is_none();
+                seen.push(none && before && some && after && gone);
+            }
+            set_id("b_icon_tab", t);
+            set_id("b_icon_folder", folder);
+            expect(seen.iter().all(|x| *x), "all four kinds: menu, picture, reset", format!("{seen:?}"))
+        }),
+        step("custom icons", "a picture icon keeps its file from clean-up", 100, || {
+            let t = id("b_icon_tab").unwrap();
+            let pic = uuid::Uuid::new_v4();
+            let wire = onyx_core::icon::Glyph::Image(pic).to_wire();
+            let _ = ctl().borrow_mut().set_item_icon(t, Some(&wire));
+            let used = crate::features::spaces::icons::pictures_in_use(ctl().borrow().tree()).contains(&pic);
+            let _ = ctl().borrow_mut().set_item_icon(t, None);
+            expect(used, "the picture counts as in use", "clean-up would delete the picture")
+        }),
+        step("custom icons", "clean up", 100, || {
+            for k in ["b_icon_tab", "b_icon_folder"] {
+                if let Some(i) = id(k) {
+                    let _ = ctl().borrow_mut().close(i);
+                }
+            }
+            pass("closed the test items")
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
     let mut v = folder_steps();
     v.extend(bulk_steps());
     v.extend(space_steps());
+    v.extend(icon_steps());
     v
 }
 

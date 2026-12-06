@@ -247,6 +247,7 @@ mod tests {
                     order: OrderKey("V".into()),
                     kind: ItemKind::Folder {},
                     custom_title: None,
+                    custom_icon: None,
                     modified_at: 0.0,
                     deleted_at: None,
                     live: None,

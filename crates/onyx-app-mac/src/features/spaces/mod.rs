@@ -91,6 +91,20 @@ fn menu_key(action: Action) -> (String, NSEventModifierFlags) {
     (key.to_string(), mask)
 }
 
+/// The picture of an item's own icon (set with "Change icon…") at `size` points, in its
+/// space's colour; `None` when it has none, so the caller draws the page's icon.
+pub(crate) fn item_icon(
+    c: &onyx_browser::Controller,
+    item: &onyx_core::model::Item,
+    size: f64,
+) -> Option<Retained<objc2_app_kit::NSImage>> {
+    let wire = item.custom_icon.as_deref()?;
+    let colour = c.tree().space_id_of(item.id).and_then(|s| c.tree().space(s)).map(|s| s.icon_value().colour);
+    let colour = colour.or_else(|| onyx_core::icon::Rgb::from_hex(onyx_core::icon::DEFAULT_HEX))?;
+    let icon = onyx_core::icon::Icon { glyph: onyx_core::icon::Glyph::parse(wire), colour };
+    Some(icons::image(&icon, size, &icons::icons_dir(&crate::data_dir()), false))
+}
+
 /// The spaces "Open link in space" offers in `cx`'s window: every other space, as (id, name).
 pub(crate) fn link_spaces(cx: &AppContext) -> Vec<(String, String)> {
     let c = cx.controller.borrow();

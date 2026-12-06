@@ -186,6 +186,7 @@ mod tests {
             order: OrderKey("V".into()),
             kind,
             custom_title: None,
+            custom_icon: None,
             modified_at: FIXED_NOW,
             deleted_at: None,
             live: None,
