@@ -10,7 +10,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSUserInterfaceItemIdentification,
     NSAccessibility, NSAccessibilityGroupRole, NSButton, NSCellImagePosition, NSDragOperation, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSMenu,
-    NSScrollView, NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableView,
+    NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableView,
     NSTableViewStyle, NSView,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
@@ -51,7 +51,7 @@ impl Spaces {
             bottom: 20.0,
             right: 20.0,
         });
-        let scroll = NSScrollView::new(mtm);
+        let scroll = crate::features::sidebar::PlainScroll::new(mtm);
         scroll.setDrawsBackground(false);
         scroll.setHasHorizontalScroller(true);
         scroll.setAutohidesScrollers(true);
@@ -89,7 +89,7 @@ impl Spaces {
         add.widthAnchor().constraintEqualToConstant(38.0).setActive(true);
         add.heightAnchor().constraintEqualToConstant(38.0).setActive(true);
         Spaces {
-            view: Retained::into_super(scroll),
+            view: Retained::into_super(Retained::into_super(scroll)),
             stack,
             add,
             columns: RefCell::default(),
@@ -303,7 +303,7 @@ fn column_view(
     stack.addView_inGravity(&header, NSStackViewGravity::Top);
     stack.setCustomSpacing_afterView(8.0, &header);
 
-    let scroll = NSScrollView::new(mtm);
+    let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
     scroll.setAutohidesScrollers(true);

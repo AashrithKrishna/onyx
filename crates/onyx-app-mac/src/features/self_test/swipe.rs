@@ -8,7 +8,7 @@
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send};
 use objc2_app_kit::{NSEvent, NSView};
-use objc2_foundation::NSPoint;
+use objc2_foundation::{NSPoint, NSRect};
 
 use super::steps::{b, ctl};
 use super::ui;
@@ -19,6 +19,7 @@ struct FakeIvars {
     at: NSPoint,
     phase: usize,
     dx: f64,
+    dy: f64,
 }
 
 define_class!(
@@ -61,7 +62,7 @@ define_class!(
         }
         #[unsafe(method(scrollingDeltaY))]
         fn delta_y(&self) -> f64 {
-            0.0
+            self.ivars().dy
         }
         #[unsafe(method(phase))]
         fn phase(&self) -> usize {
@@ -76,12 +77,121 @@ define_class!(
 
 /// A scroll event over window point `at`, with `phase` (1 began, 4 changed, 8 ended: AppKit's
 /// `NSEventPhase` bits).
-fn scroll_event(at: NSPoint, phase: usize, dx: f64) -> Option<Retained<NSEvent>> {
+fn scroll_event(at: NSPoint, phase: usize, dx: f64, dy: f64) -> Option<Retained<NSEvent>> {
     let mtm = objc2::MainThreadMarker::new()?;
-    let this = FakeScroll::alloc(mtm).set_ivars(FakeIvars { window: b().window.clone(), at, phase, dx });
+    let this = FakeScroll::alloc(mtm).set_ivars(FakeIvars { window: b().window.clone(), at, phase, dx, dy });
     // SAFETY: NSObject's `init` (NSEvent's own would refuse to be sent here).
     let this: Retained<FakeScroll> = unsafe { msg_send![super(this), init] };
     Some(Retained::into_super(this))
+}
+
+/// Sends a swipe (a began, twelve moves of `dx`, `dy` each, an ended) over `at` through every
+/// feature's `on_event`, as `OnyxApplication::sendEvent` does first. Returns how many events
+/// some feature took.
+fn send(at: NSPoint, dx: f64, dy: f64) -> Result<usize, String> {
+    let cx = crate::context::context().ok_or("no context")?;
+    let mut phases = vec![(1, 0.0, 0.0)];
+    phases.extend((0..12).map(|_| (4, dx, dy)));
+    phases.push((8, 0.0, 0.0));
+    let mut taken = 0;
+    for (phase, dx, dy) in phases {
+        let event = scroll_event(at, phase, dx, dy).ok_or("couldn't build a scroll event")?;
+        if crate::features::FEATURES.iter().any(|f| f.on_event(&cx, &event)) {
+            taken += 1;
+        }
+    }
+    Ok(taken)
+}
+
+/// The first space, current and settled, with the Library shut.
+fn home() -> Result<(), String> {
+    crate::features::pager::settle_now();
+    crate::features::library::close();
+    let c = ctl();
+    let first = c.borrow().tree().ordered_spaces().first().map(|s| s.id).ok_or("no spaces")?;
+    let _ = c.borrow_mut().switch_space(first);
+    crate::features::pager::settle_now();
+    Ok(())
+}
+
+/// The window point at the middle of the window, which the open Library covers.
+fn window_middle() -> NSPoint {
+    let r = b().window.contentView().map_or(NSRect::ZERO, |v| v.bounds());
+    NSPoint::new(r.size.width / 2.0, r.size.height / 2.0)
+}
+
+fn library_steps() -> Vec<Step> {
+    vec![
+        step("library swipe", "a swipe from the first space opens the Library", 700, || {
+            if let Err(e) = home() {
+                return fail(e);
+            }
+            let Some(rows) = outline() else { return fail("no tab list") };
+            match send(centre(&rows), 24.0, 0.0) {
+                Ok(_) => expect(
+                    crate::features::library::is_open(),
+                    "the Library is open",
+                    "the Library did not open",
+                ),
+                Err(e) => fail(e),
+            }
+        }),
+        step("library swipe", "a vertical scroll over the open Library stays in its list", 300, || {
+            if !crate::features::library::is_open() {
+                return fail("the Library is not open");
+            }
+            let before = crate::features::library::replayed();
+            match send(window_middle(), 0.0, -20.0) {
+                Ok(_) => {
+                    let replayed = crate::features::library::replayed() - before;
+                    expect(
+                        crate::features::library::is_open() && replayed > 0,
+                        format!("still open; {replayed} held events went on to the list"),
+                        format!("open: {}, replayed {replayed}", crate::features::library::is_open()),
+                    )
+                }
+                Err(e) => fail(e),
+            }
+        }),
+        step("library swipe", "a swipe right over the Library closes it and shows the first space", 700, || {
+            if !crate::features::library::is_open() {
+                return fail("the Library is not open");
+            }
+            let first = ctl().borrow().tree().ordered_spaces().first().map(|s| s.id);
+            match send(window_middle(), -24.0, 0.0) {
+                Ok(taken) => {
+                    let current = ctl().borrow().current_space();
+                    expect(
+                        !crate::features::library::is_open() && Some(current) == first,
+                        format!("shut ({taken} events taken), the first space shown"),
+                        format!(
+                            "open: {}, current {current:?}, first {first:?}",
+                            crate::features::library::is_open()
+                        ),
+                    )
+                }
+                Err(e) => fail(e),
+            }
+        }),
+        step("library swipe", "opening it again still works", 700, || {
+            if let Err(e) = home() {
+                return fail(e);
+            }
+            let Some(rows) = outline() else { return fail("no tab list") };
+            match send(centre(&rows), 24.0, 0.0) {
+                Ok(_) => expect(
+                    crate::features::library::is_open(),
+                    "open again",
+                    "the Library did not open the second time",
+                ),
+                Err(e) => fail(e),
+            }
+        }),
+        step("library swipe", "Back closes it", 300, || {
+            crate::features::library::close();
+            expect(!crate::features::library::is_open(), "closed", "still open")
+        }),
+    ]
 }
 
 /// The middle of `view`, in window coordinates.
@@ -105,7 +215,7 @@ fn swipe_over(at: NSPoint) -> Result<bool, String> {
     phases.extend((0..12).map(|_| (4, -24.0)));
     phases.push((8, 0.0));
     for (i, (phase, dx)) in phases.into_iter().enumerate() {
-        let event = scroll_event(at, phase, dx).ok_or("couldn't build a scroll event")?;
+        let event = scroll_event(at, phase, dx, 0.0).ok_or("couldn't build a scroll event")?;
         // What `OnyxApplication::sendEvent` does first: offer it to every feature.
         let taken = crate::features::FEATURES.iter().position(|f| f.on_event(&cx, &event));
         if i == 0 && taken.is_none() {
@@ -174,7 +284,7 @@ fn no_responsive_scrolling() -> Step {
 }
 
 pub fn steps() -> Vec<Step> {
-    vec![
+    let mut v = vec![
         no_responsive_scrolling(),
         region("the tab rows", outline),
         region("the favourites grid", || Some(b().sidebar.favorites_view())),
@@ -184,5 +294,7 @@ pub fn steps() -> Vec<Step> {
         region("the New tab row", || {
             ui::find(&b().sidebar.view(), "new tab").and_then(|c| unsafe { c.superview() })
         }),
-    ]
+    ];
+    v.extend(library_steps());
+    v
 }

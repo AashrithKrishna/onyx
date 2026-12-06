@@ -7,7 +7,7 @@ use objc2::MainThreadOnly;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSButton, NSLayoutAttribute, NSPopUpButton,
-    NSScrollView, NSStackView, NSTextField, NSView,
+    NSStackView, NSTextField, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_tweaks::RoutingTable;
@@ -65,7 +65,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     let mtm = cx.mtm;
     let controls = FnTarget::new(mtm);
     let list = style::vstack(mtm, 6.0);
-    let scroll = NSScrollView::new(mtm);
+    let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
     scroll.setDocumentView(Some(&list));

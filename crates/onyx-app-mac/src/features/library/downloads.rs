@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use objc2::rc::Retained;
 use objc2::sel;
-use objc2_app_kit::{NSAccessibility, NSButton, NSScrollView, NSSearchField, NSStackView, NSView};
+use objc2_app_kit::{NSAccessibility, NSButton, NSSearchField, NSStackView, NSView};
 use objc2_foundation::NSString;
 
 use super::history::{now, utc_offset};
@@ -59,7 +59,7 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
     bar.addArrangedSubview(&tidy);
     bar.addArrangedSubview(&clear);
     let list = style::vstack(mtm, 8.0);
-    let scroll = NSScrollView::new(mtm);
+    let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
     scroll.setDocumentView(Some(&list));

@@ -4,7 +4,7 @@ use objc2::rc::Retained;
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
     NSUserInterfaceItemIdentification,
-    NSAccessibility, NSImageView, NSLineBreakMode, NSMenu, NSScrollView,
+    NSAccessibility, NSImageView, NSLineBreakMode, NSMenu,
     NSTableCellView, NSTableColumn, NSTableView, NSTableViewStyle, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
@@ -41,7 +41,7 @@ impl ArchiveList {
         table.setIdentifier(Some(&NSString::from_str("archive")));
         table.setAccessibilityLabel(Some(&NSString::from_str("Archived tabs")));
         super::attach(mtm, &table, target);
-        let scroll = NSScrollView::new(mtm);
+        let scroll = crate::features::sidebar::PlainScroll::new(mtm);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);

@@ -9,7 +9,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{
     NSUserInterfaceItemIdentification,
     NSAccessibility, NSAlert, NSAlertStyle, NSImageView, NSLineBreakMode, NSMenu, NSPopUpButton,
-    NSScrollView, NSSearchField, NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableView,
+    NSSearchField, NSStackViewGravity, NSTableCellView, NSTableColumn, NSTableView,
     NSTableViewStyle, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimeZone};
@@ -131,7 +131,7 @@ impl History {
         table.setIdentifier(Some(&NSString::from_str("history")));
         table.setAccessibilityLabel(Some(&NSString::from_str("History")));
         super::attach(mtm, &table, target);
-        let scroll = NSScrollView::new(mtm);
+        let scroll = crate::features::sidebar::PlainScroll::new(mtm);
         scroll.setDrawsBackground(false);
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);

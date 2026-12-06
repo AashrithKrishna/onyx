@@ -40,7 +40,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSIndexSet, NSPoint, NSString};
 use onyx_browser::Event;
-use onyx_core::library::{LibraryTab, opens, shown};
+use onyx_core::library::{CloseCommand, CloseGesture, LibraryTab, opens, shown};
+use onyx_core::pager::ScrollInput;
 use uuid::Uuid;
 
 use crate::context::{AppContext, context};
@@ -63,6 +64,16 @@ thread_local! {
     /// One Library per window, by window number: a second window (private, synced, Little)
     /// must not take over the first one's Library.
     static PANELS: RefCell<std::collections::HashMap<isize, Rc<Panel>>> = RefCell::new(std::collections::HashMap::new());
+}
+
+thread_local! {
+    /// How many held scroll events the self-test's vertical swipe handed back to the list.
+    static REPLAYED: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Held scroll events replayed to the lists so far (for the self-test).
+pub fn replayed() -> usize {
+    REPLAYED.with(Cell::get)
 }
 
 /// The front window's Library (any window's, if none is in front).
@@ -154,19 +165,18 @@ pub fn prewarm() {
     }
 }
 
-#[allow(dead_code, reason = "step 5b's pager calls this")]
 /// A swipe in progress: `distance` is how far out the Library is (0 shut, the window's width
 /// open), measured from shut. The Library follows the fingers, rubber-banding past open.
 pub fn drag(distance: f64) {
     if let Some(p) = panel() {
-        if !p.dragging.replace(true) && !p.warm.replace(false) {
+        // Open already, its content is built: a swipe shut must not rebuild the lists.
+        if !p.dragging.replace(true) && !p.warm.replace(false) && !p.open.get() {
             p.reload();
         }
         p.place(shown(Some(distance), p.open.get(), p.width()));
     }
 }
 
-#[allow(dead_code, reason = "step 5b's pager calls this")]
 /// The swipe ended with `velocity` (points a second, positive toward open): settle open or shut
 /// by Nook's rule. Also call this with 0 velocity when a swipe is cancelled or the window
 /// stops being key mid-swipe, so the Library never stays half out.
@@ -229,10 +239,11 @@ impl Feature for Library {
     }
 
     fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
-        if event.r#type() != NSEventType::KeyDown || !is_open() {
-            return false;
+        match event.r#type() {
+            NSEventType::ScrollWheel => panel().is_some_and(|p| p.scroll(cx, event)),
+            NSEventType::KeyDown if is_open() => panel().is_some_and(|p| p.key_down(cx, event)),
+            _ => false,
         }
-        panel().is_some_and(|p| p.key_down(cx, event))
     }
 
     fn on_controller_event(&self, _cx: &AppContext, event: &Event) {
@@ -343,6 +354,10 @@ struct Panel {
     reload_gen: Cell<u64>,
     /// Bumped on every settle, so only the newest animation's end hides the panel.
     generation: Cell<u64>,
+    /// A sideways swipe over the open Library pulling it shut.
+    closing: RefCell<CloseGesture>,
+    /// That swipe's events kept back while its axis is open.
+    held: RefCell<Vec<Retained<NSEvent>>>,
 }
 
 impl Panel {
@@ -513,6 +528,8 @@ impl Panel {
             warm: Cell::new(false),
             reload_gen: Cell::new(0),
             generation: Cell::new(0),
+            closing: RefCell::new(CloseGesture::new()),
+            held: RefCell::new(Vec::new()),
         });
         p.show_tab(LibraryTab::Spaces);
         p
@@ -605,6 +622,64 @@ impl Panel {
                 cx.window.makeFirstResponder(None);
             }
         }
+    }
+
+    /// A scroll event while the Library is open: a sideways swipe pulls it shut under the
+    /// fingers (and lands by Nook's rule, like the pull that opened it); a vertical one goes to
+    /// the list under the pointer, after the first few points that tell the axis, which are
+    /// held back so no scroll view latches onto a swipe that is ours.
+    fn scroll(&self, cx: &AppContext, event: &NSEvent) -> bool {
+        let ours = event
+            .window(cx.mtm)
+            .is_some_and(|w| std::ptr::eq(&*w, &*cx.window));
+        let active = self.closing.borrow().is_active();
+        if !ours || !(self.open.get() || active) {
+            return false;
+        }
+        let (enabled, natural) = crate::features::pager::swipe_prefs(cx);
+        if !enabled && !active {
+            return false;
+        }
+        let input = ScrollInput {
+            phase: crate::features::pager::phase_of_event(event.phase()),
+            momentum: crate::features::pager::phase_of_event(event.momentumPhase()),
+            dx: event.scrollingDeltaX(),
+            dy: event.scrollingDeltaY(),
+            precise: event.hasPreciseScrollingDeltas(),
+            time: event.timestamp(),
+        };
+        let command = {
+            let mut g = self.closing.borrow_mut();
+            g.configure(self.width(), natural);
+            g.handle(&input)
+        };
+        let swallowed = match command {
+            CloseCommand::Pass | CloseCommand::Replay => false,
+            CloseCommand::Hold | CloseCommand::Swallow => true,
+            CloseCommand::Drag { distance } => {
+                drag(distance);
+                true
+            }
+            CloseCommand::Release { distance, velocity } => {
+                release(distance, velocity);
+                true
+            }
+        };
+        if self.closing.borrow().is_holding() {
+            self.held.borrow_mut().push(event.retain());
+        } else if self.closing.borrow_mut().take_replay() {
+            for held in std::mem::take(&mut *self.held.borrow_mut()) {
+                // The self-test's events are not real ones: AppKit must not see them.
+                if crate::features::self_test::instant() {
+                    REPLAYED.with(|r| r.set(r.get() + 1));
+                } else {
+                    cx.window.sendEvent(&held);
+                }
+            }
+        } else {
+            self.held.borrow_mut().clear();
+        }
+        swallowed
     }
 
     fn show_tab(&self, tab: LibraryTab) {

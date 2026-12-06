@@ -32,7 +32,7 @@ const SAMPLE_STEP: f64 = 1.0 / 240.0;
 /// A gesture's axis is decided once its first movement adds up to this many points (landing
 /// jitter is a point or two); a first event with no (or hardly any) movement leaves it open
 /// instead of passing the whole swipe.
-const LOCK_DISTANCE: f64 = 4.0;
+pub const LOCK_DISTANCE: f64 = 4.0;
 /// A grab's overshoot past the band eases back with this time constant (seconds), by at most
 /// [`CARRY_STEP`] points per move (so the strip never moves more than the fingers do, plus this).
 const CARRY_TAU: f64 = 0.12;
