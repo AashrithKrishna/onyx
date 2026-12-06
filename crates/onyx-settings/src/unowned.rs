@@ -342,8 +342,8 @@ pub fn register_unowned(reg: &mut Registry) {
         "Backups to keep",
         &["backup", "restore"],
         Some(stepper(1.0, 30.0, 1.0)),
-        "",
-        false,
+        "How many tab backups Onyx keeps. The oldest are deleted first.",
+        true,
     );
     add(
         r,
@@ -352,8 +352,8 @@ pub fn register_unowned(reg: &mut Registry) {
         "Hours between backups",
         &["backup"],
         Some(stepper(1.0, 168.0, 1.0)),
-        "",
-        false,
+        "Onyx makes a backup of your tabs when the newest one is older than this.",
+        true,
     );
     add(
         r,

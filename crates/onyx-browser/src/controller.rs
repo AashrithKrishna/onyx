@@ -79,6 +79,13 @@ impl Controller {
         Self::build(Some(store), loaded.tree, loaded.device, archive)
     }
 
+    /// Applies `session.max_backups` and `session.backup_hours` (a store-less controller has none).
+    pub fn set_backup_policy(&self, keep: usize, hours: u32) {
+        if let Some(store) = &self.store {
+            store.set_backup_policy(keep, hours);
+        }
+    }
+
     /// A private window's controller: one space "Private", no favourites, no store.
     pub fn new_private(now: Date) -> Controller {
         let mut tree = TabTree::default();

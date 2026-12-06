@@ -94,8 +94,8 @@ pub static REQUIRED: &[Required] = &[
     r("Compact mode", "compact.enabled", COMPACT, "9", true),
     // Session
         r("Warn before quitting", "session.ask_before_quit", UNOWNED, "10", true),
-    r("Maximum backups", "session.max_backups", UNOWNED, "10", false),
-    r("Hours between backups", "session.backup_hours", UNOWNED, "10", false),
+    r("Maximum backups", "session.max_backups", UNOWNED, "10", true),
+    r("Hours between backups", "session.backup_hours", UNOWNED, "10", true),
     r("Restore unsynced windows", "session.restore_unsynced_windows", UNOWNED, "10", false),
     r("Archive tabs after", "tabs.archive_after_hours", LIBRARY, "5c", true),
     // Tabs (step 3 sleeper)
