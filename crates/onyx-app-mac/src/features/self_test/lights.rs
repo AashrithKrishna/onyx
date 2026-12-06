@@ -1,0 +1,311 @@
+//! The window buttons (red, yellow, green) must never sit on a toolbar control: in each layout
+//! mode, with the sidebar on either side, in a narrow window, and with the buttons laid out
+//! wider than this Mac's (as another macOS version or display scaling makes them).
+
+use objc2::{AnyThread, Message};
+use objc2_app_kit::{NSControl, NSView, NSWindowButton};
+use objc2_foundation::{NSRect, NSSize};
+
+use super::steps::{b, cx};
+use super::*;
+
+const MODES: [&str; 3] = ["sidebar_toolbar", "only_sidebar", "collapsed_sidebar"];
+
+fn rect_in_window(v: &NSView) -> NSRect {
+    v.convertRect_toView(v.bounds(), None)
+}
+
+fn buttons() -> Vec<(&'static str, objc2::rc::Retained<objc2_app_kit::NSButton>)> {
+    let w = b().window.clone();
+    [
+        ("close", NSWindowButton::CloseButton),
+        ("minimise", NSWindowButton::MiniaturizeButton),
+        ("zoom", NSWindowButton::ZoomButton),
+    ]
+    .into_iter()
+    .filter_map(|(n, k)| w.standardWindowButton(k).map(|x| (n, x)))
+    .collect()
+}
+
+/// Every visible control in the window's top strip (toolbar or sidebar row, and the address pill).
+fn top_controls() -> Vec<(String, NSRect)> {
+    fn walk(v: &NSView, out: &mut Vec<(String, NSRect)>) {
+        if v.isHiddenOrHasHiddenAncestor() {
+            return;
+        }
+        if let Some(c) = v.downcast_ref::<NSControl>() {
+            let r = rect_in_window(c);
+            if r.size.width > 0.5 && r.size.height > 0.5 {
+                let name = objc2_app_kit::NSAccessibility::accessibilityLabel(c)
+                    .map_or_else(|| "control".to_string(), |s| s.to_string());
+                out.push((name, r));
+            }
+        }
+        for s in v.subviews().iter() {
+            walk(&s, out);
+        }
+    }
+    let br = b();
+    let mut out = Vec::new();
+    let in_toolbar = unsafe { br.toolbar.superview() }.is_some();
+    if in_toolbar {
+        walk(&br.toolbar, &mut out);
+    } else {
+        walk(&br.sidebar.top_row(), &mut out);
+        walk(&br.pill, &mut out);
+    }
+    out
+}
+
+fn overlaps(a: NSRect, b: NSRect) -> bool {
+    // A point of slack: touching edges are not an overlap.
+    a.origin.x + 1.0 < b.origin.x + b.size.width
+        && b.origin.x + 1.0 < a.origin.x + a.size.width
+        && a.origin.y + 1.0 < b.origin.y + b.size.height
+        && b.origin.y + 1.0 < a.origin.y + a.size.height
+}
+
+fn set(key: &str, v: serde_json::Value) {
+    cx().settings.borrow_mut().set_json(key, v).expect("layout setting");
+}
+
+fn apply(mode: &str, right: bool, size: (f64, f64)) {
+    set("layout.mode", mode.into());
+    set("layout.sidebar_right", right.into());
+    set("layout.sidebar_width", 180.into());
+    let br = b();
+    br.window.setContentSize(NSSize::new(size.0, size.1));
+    br.apply_layout(&cx().settings.borrow());
+    if let Some(v) = br.window.contentView() {
+        v.layoutSubtreeIfNeeded();
+    }
+    br.update_insets();
+    if let Some(v) = br.window.contentView() {
+        v.layoutSubtreeIfNeeded();
+    }
+}
+
+/// A picture of the window's top strip drawn from the frames themselves (the hidden window's own
+/// pixels come out flat): the three buttons as red, yellow and green discs, each toolbar control
+/// as a blue box; a control touching a button is drawn red-outlined.
+fn diagram(path: &std::path::Path, window_height: f64, lights: &[(String, NSRect)], controls: &[(String, NSRect)]) {
+    use objc2_app_kit::{NSBezierPath, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSDeviceRGBColorSpace, NSGraphicsContext};
+    use objc2_foundation::{NSDictionary, NSPoint};
+    const SCALE: f64 = 3.0;
+    let (w, h) = (440.0, 64.0);
+    let (px_w, px_h) = ((w * SCALE) as isize, (h * SCALE) as isize);
+    // SAFETY: null planes ask AppKit to allocate the buffer; 8-bit RGBA.
+    let Some(rep) = (unsafe {
+        NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+            NSBitmapImageRep::alloc(), std::ptr::null_mut(), px_w, px_h, 8, 4, true, false, NSDeviceRGBColorSpace, px_w * 4, 32)
+    }) else { return };
+    let Some(ctx) = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep) else { return };
+    NSGraphicsContext::saveGraphicsState_class();
+    NSGraphicsContext::setCurrentContext(Some(&ctx));
+    NSColor::colorWithSRGBRed_green_blue_alpha(0.12, 0.12, 0.12, 1.0).setFill();
+    NSBezierPath::fillRect(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(px_w as f64, px_h as f64)));
+    // Window y (up) to picture y: the strip is the window's top `h` points.
+    let to = |r: NSRect| NSRect::new(NSPoint::new(r.origin.x * SCALE, (r.origin.y - (window_height - h)) * SCALE), NSSize::new(r.size.width * SCALE, r.size.height * SCALE));
+    for (name, r) in controls {
+        let hit = lights.iter().any(|(_, l)| overlaps(*r, *l));
+        let rect = to(*r);
+        NSColor::colorWithSRGBRed_green_blue_alpha(0.25, 0.5, 0.95, 0.55).setFill();
+        let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(rect, 6.0, 6.0);
+        path.fill();
+        if hit {
+            NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 0.0, 0.0, 1.0).setStroke();
+            path.setLineWidth(3.0);
+            path.stroke();
+        }
+        let _ = name;
+    }
+    for (name, r) in lights {
+        let (red, green, blue) = match name.as_str() {
+            "close" => (1.0, 0.37, 0.34),
+            "minimise" => (1.0, 0.74, 0.18),
+            _ => (0.16, 0.79, 0.25),
+        };
+        NSColor::colorWithSRGBRed_green_blue_alpha(red, green, blue, 1.0).setFill();
+        NSBezierPath::bezierPathWithOvalInRect(to(*r)).fill();
+    }
+    NSGraphicsContext::restoreGraphicsState_class();
+    // SAFETY: a plain PNG encode of a finished bitmap.
+    if let Some(png) = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new()) } {
+        let _ = std::fs::write(path, png.to_vec());
+    }
+}
+
+fn describe(rects: &[(String, NSRect)]) -> String {
+    rects
+        .iter()
+        .map(|(n, r)| format!("{n} x {:.0}..{:.0} y {:.0}..{:.0}", r.origin.x, r.origin.x + r.size.width, r.origin.y, r.origin.y + r.size.height))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+thread_local! {
+    /// Points the layout pretends the yellow and green buttons sit further right (the red stays),
+    /// as another macOS version or display scaling lays them out.
+    static SPREAD: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// The buttons' rectangles with the pretend spread applied (yellow once, green twice).
+fn lights_now() -> Vec<(String, NSRect)> {
+    let spread = SPREAD.with(std::cell::Cell::get);
+    buttons()
+        .into_iter()
+        .map(|(n, x)| {
+            let mut r = rect_in_window(&x);
+            r.origin.x += spread * match n { "minimise" => 1.0, "zoom" => 2.0, _ => 0.0 };
+            (n.to_string(), r)
+        })
+        .collect()
+}
+
+/// One scenario in two steps (the layout needs a moment to settle between them).
+fn scenario(mode: &'static str, right: bool, size: (f64, f64), spread: f64, name: &'static str) -> [Step; 2] {
+    [
+        step("window buttons", "lay out", 100, move || {
+            crate::features::window::set_test_lights_spread(spread);
+            SPREAD.with(|s| s.set(spread));
+            apply(mode, right, size);
+            pass(format!("{mode}, right {right}, {} wide, spread {spread}", size.0))
+        }),
+        step("window buttons", name, 400, move || {
+            let lights = lights_now();
+            let controls = top_controls();
+            let dir = super::with(|r| r.dir.clone());
+            diagram(
+                &dir.join(format!("lights-{mode}-{}-{}-{}.png", if right { "right" } else { "left" }, size.0, spread)),
+                b().window.contentView().map_or(size.1, |v| v.bounds().size.height),
+                &lights,
+                &controls,
+            );
+            let bad: Vec<String> = controls
+                .iter()
+                .flat_map(|(cn, cr)| lights.iter().filter(move |(_, lr)| overlaps(*cr, *lr)).map(move |(ln, _)| format!("{cn} under {ln}")))
+                .collect();
+            let br = b();
+            let row = br.sidebar.top_row();
+            let rr = rect_in_window(&row);
+            let detail = format!(
+                "sidebar {:.0} pt on the {:?}{} (least {:.0}); row x {:.0}..{:.0}, inset {:.0}; buttons: {}; controls: {}",
+                br.sidebar_width(),
+                br.sidebar_edge(),
+                if br.side.isCollapsed() { ", hidden" } else { "" },
+                br.min_sidebar_width(),
+                rr.origin.x,
+                rr.origin.x + rr.size.width,
+                row.edgeInsets().left,
+                describe(&lights),
+                describe(&controls)
+            );
+            crate::features::window::set_test_lights_spread(0.0);
+            SPREAD.with(|s| s.set(0.0));
+            expect(lights.len() == 3 && bad.is_empty(), detail.clone(), format!("{bad:?}; {detail}"))
+        }),
+    ]
+}
+
+/// Hiding and showing the sidebar by hand (Cmd-S) moves the toolbar under the window buttons and
+/// away again: no step of it may leave a control under one.
+fn hide_show_steps() -> Vec<Step> {
+    use crate::features::window::{ChromeMode, set_chrome};
+    let mut v = Vec::new();
+    v.push(step("window buttons", "toolbar layout, sidebar hidden by hand: lay out", 100, || {
+        apply("sidebar_toolbar", false, (900.0, 600.0));
+        set_chrome(&cx(), ChromeMode::Hidden, false);
+        pass("hidden")
+    }));
+    v.push(step("window buttons", "toolbar layout, sidebar hidden by hand: nothing under the buttons", 400, || {
+        let (lights, controls) = (lights_now(), top_controls());
+        let bad: Vec<String> = controls
+            .iter()
+            .flat_map(|(cn, cr)| lights.iter().filter(move |(_, lr)| overlaps(*cr, *lr)).map(move |(ln, _)| format!("{cn} under {ln}")))
+            .collect();
+        let dir = super::with(|r| r.dir.clone());
+        diagram(&dir.join("lights-toolbar-sidebar-hidden.png"), b().window.contentView().map_or(600.0, |v| v.bounds().size.height), &lights, &controls);
+        let detail = format!("buttons: {}; controls: {}", describe(&lights), describe(&controls));
+        expect(!controls.is_empty() && bad.is_empty(), detail.clone(), format!("{bad:?}; {detail}"))
+    }));
+    v.push(step("window buttons", "toolbar layout, sidebar shown again: lay out", 100, || {
+        set_chrome(&cx(), ChromeMode::Docked, false);
+        pass("shown")
+    }));
+    v.push(step("window buttons", "toolbar layout, sidebar shown again: nothing under the buttons", 400, || {
+        let (lights, controls) = (lights_now(), top_controls());
+        let bad: Vec<String> = controls
+            .iter()
+            .flat_map(|(cn, cr)| lights.iter().filter(move |(_, lr)| overlaps(*cr, *lr)).map(move |(ln, _)| format!("{cn} under {ln}")))
+            .collect();
+        let detail = format!("buttons: {}; controls: {}", describe(&lights), describe(&controls));
+        expect(bad.is_empty(), detail.clone(), format!("{bad:?}; {detail}"))
+    }));
+    v
+}
+
+/// The Little window's address bar sits below the title bar, clear of its window buttons.
+fn little_steps() -> Vec<Step> {
+    vec![
+        step("window buttons", "Little window: open", 100, || {
+            match crate::features::little_window::open(&cx(), None) {
+                Some(id) => {
+                    super::set_id("lights_little", id);
+                    pass("opened")
+                }
+                None => fail("no Little window"),
+            }
+        }),
+        step("window buttons", "Little window: the bar is clear of its window buttons", 500, || {
+            let Some(l) = super::id("lights_little").and_then(crate::features::little_window::window) else {
+                return fail("no Little window");
+            };
+            let panel = l.panel.clone();
+            if let Some(v) = panel.contentView() {
+                v.layoutSubtreeIfNeeded();
+            }
+            let lights: Vec<(String, NSRect)> = [
+                ("close", NSWindowButton::CloseButton),
+                ("minimise", NSWindowButton::MiniaturizeButton),
+                ("zoom", NSWindowButton::ZoomButton),
+            ]
+            .into_iter()
+            .filter_map(|(n, k)| panel.standardWindowButton(k).map(|x| (n.to_string(), rect_in_window(&x))))
+            .collect();
+            let bar = rect_in_window(&l.bar.view);
+            let bad: Vec<&String> = lights.iter().filter(|(_, r)| overlaps(*r, bar)).map(|(n, _)| n).collect();
+            let detail = format!("buttons: {}; bar x {:.0}..{:.0} y {:.0}..{:.0}", describe(&lights), bar.origin.x, bar.origin.x + bar.size.width, bar.origin.y, bar.origin.y + bar.size.height);
+            panel.close();
+            expect(lights.len() == 3 && bad.is_empty(), detail.clone(), format!("{bad:?} under the bar; {detail}"))
+        }),
+    ]
+}
+
+pub fn steps() -> Vec<Step> {
+    let mut v = hide_show_steps();
+    v.extend(little_steps());
+    for mode in MODES {
+        for right in [false, true] {
+            for (size, label) in [((1280.0, 800.0), "wide"), ((520.0, 600.0), "narrow")] {
+                let name: &'static str = Box::leak(format!("{mode}, sidebar {}, {label} window", if right { "right" } else { "left" }).into_boxed_str());
+                v.extend(scenario(mode, right, size, 0.0, name));
+            }
+        }
+        // As another macOS version lays them out: wider apart than here.
+        let name: &'static str = Box::leak(format!("{mode}, buttons spread 16 pt wider, narrow window").into_boxed_str());
+        v.extend(scenario(mode, false, (520.0, 600.0), 16.0, name));
+        let name: &'static str = Box::leak(format!("{mode}, sidebar right, buttons spread 16 pt wider").into_boxed_str());
+        v.extend(scenario(mode, true, (1280.0, 800.0), 16.0, name));
+    }
+    v.push(step("window buttons", "put the layout back", 200, || {
+        set("layout.mode", "sidebar_toolbar".into());
+        set("layout.sidebar_right", false.into());
+        set("layout.sidebar_width", 260.into());
+        let br = b();
+        br.window.setContentSize(NSSize::new(1280.0, 800.0));
+        br.apply_layout(&cx().settings.borrow());
+        let _ = br.window.retain();
+        pass("restored")
+    }));
+    v
+}

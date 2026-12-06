@@ -187,6 +187,7 @@ pub fn set_chrome(cx: &AppContext, sidebar: ChromeMode, animate: bool) {
     b.update_insets();
 }
 pub use crate::features::shell::open_window;
+pub(crate) use layout::set_test_lights_spread;
 
 /// The normal window: URLs from the system, favicons and the save check go here.
 pub fn normal() -> Option<Rc<Browser>> {
@@ -645,6 +646,7 @@ impl Browser {
         this.watch_sidebar_drag();
         this.watch_top_row();
         this.watch_active();
+        this.watch_lights();
         // Once more after the first full layout pass, which can move the divider.
         let me = this.id;
         DispatchQueue::main().exec_async(move || {

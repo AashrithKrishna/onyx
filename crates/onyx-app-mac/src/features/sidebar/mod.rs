@@ -288,7 +288,9 @@ impl Sidebar {
             return;
         }
         let spacing = self.top.spacing();
-        let avail = self.top.frame().size.width;
+        // Room the window buttons take at the row's left is not available to the items.
+        let inset = self.top.edgeInsets();
+        let avail = self.top.frame().size.width - inset.left - inset.right;
         // Back, forward and reload (always there), and the "More" button's slot.
         let fixed: f64 = self
             .top
@@ -492,6 +494,21 @@ impl Sidebar {
 
     pub(crate) fn top_row(&self) -> Retained<NSStackView> {
         self.top.clone()
+    }
+
+    /// Room kept at the top row's left for the window buttons (0 when they are not over it).
+    pub(crate) fn set_lights_inset(&self, inset: f64) {
+        if (self.top.edgeInsets().left - inset).abs() < 0.5 {
+            return;
+        }
+        self.top.setEdgeInsets(objc2_foundation::NSEdgeInsets {
+            top: 0.0,
+            left: inset,
+            bottom: 0.0,
+            right: 0.0,
+        });
+        // What fits beside the buttons changed.
+        self.refresh_overflow();
     }
 
     fn pin_width(&self, v: &NSView) {

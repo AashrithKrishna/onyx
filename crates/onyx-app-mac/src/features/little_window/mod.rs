@@ -8,6 +8,11 @@ mod focus;
 mod hotkey;
 pub(crate) mod global;
 mod panel;
+
+/// An open Little window by id (the self-test measures its views).
+pub(crate) fn window(id: uuid::Uuid) -> Option<std::rc::Rc<panel::Little>> {
+    panel::get(id)
+}
 mod promote;
 mod router;
 pub mod sync;
