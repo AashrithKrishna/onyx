@@ -20,6 +20,7 @@
 #      identity, and the next update would then reset users' permissions.
 #   7. removes the temp folder (it held the unprotected key) and confirms the identity is valid.
 set -euo pipefail
+# macOS's own LibreSSL: Homebrew's OpenSSL 3+ writes a .p12 the Keychain refuses ("MAC verification failed").
 
 NAME="Onyx Signing"
 KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
@@ -36,7 +37,7 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 chmod 700 "$TMP"
-PASS="$(openssl rand -hex 16)" # protects the temp .p12 only; never printed
+PASS="$(/usr/bin/openssl rand -hex 16)" # protects the temp .p12 only; never printed
 
 say "2/7 Making the certificate and key in a private temp folder (openssl)"
 cat > "$TMP/openssl.cnf" <<CNF
@@ -51,9 +52,9 @@ basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
 CNF
-openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$TMP/openssl.cnf" \
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$TMP/openssl.cnf" \
   -keyout "$TMP/key.pem" -out "$TMP/cert.pem" 2>/dev/null
-openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -name "$NAME" \
+/usr/bin/openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -name "$NAME" \
   -out "$TMP/id.p12" -passout "pass:$PASS"
 
 say "3/7 Importing into the login keychain (codesign may use the key)"
@@ -75,7 +76,7 @@ say "6/7 Exporting an offline backup to $BACKUP"
 read -rsp "Choose a passphrase for the backup file (you need it to restore): " BKPASS; echo
 [ -n "$BKPASS" ] || { echo "A passphrase is required for the backup." >&2; exit 1; }
 export BKPASS
-openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -name "$NAME" \
+/usr/bin/openssl pkcs12 -export -inkey "$TMP/key.pem" -in "$TMP/cert.pem" -name "$NAME" \
   -out "$BACKUP" -passout env:BKPASS
 unset BKPASS
 chmod 600 "$BACKUP"
