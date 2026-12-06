@@ -99,6 +99,17 @@ impl Controller {
         Ok(folder)
     }
 
+    /// "Open link in space": a new tab at the top of `space`'s Tabs, left unselected (the
+    /// space is not switched to). Returns the new tab.
+    pub fn open_in_space(&mut self, url: url::Url, space: Uuid) -> Result<Uuid, TreeError> {
+        self.tree.space(space).ok_or(TreeError::MissingSpace)?;
+        let id = Uuid::new_v4();
+        let parent = Parent::Tabs { space_id: space };
+        self.edit(|tree, now| tree.create_tab(id, url, "", parent, None, now))?;
+        self.device.opened_at.get_or_insert_default().insert(id, onyx_core::swift_codable::now());
+        Ok(id)
+    }
+
     /// Moves every tab and folder of `from`'s Tabs section into `to` (pinned tabs and
     /// favourites stay). Returns how many items moved.
     pub fn move_all_tabs_to_space(&mut self, from: Uuid, to: Uuid) -> Result<usize, TreeError> {
@@ -155,6 +166,19 @@ mod tests {
             }
             assert_eq!(seen.get(), expect, "{new_tab} {close_window}");
         }
+    }
+
+    #[test]
+    fn open_in_space_adds_a_tab_there_and_keeps_the_selection() {
+        let mut c = Controller::new_private(now());
+        let here = tab(&mut c, "here");
+        let other = c.new_space("B", "", "#112233", false).unwrap();
+        c.switch_space(c.tree().ordered_spaces()[0].id).unwrap();
+        let url = Url::parse("https://example.com/new").unwrap();
+        let t = c.open_in_space(url, other).unwrap();
+        assert_eq!(c.tree().space_id_of(t), Some(other));
+        assert_eq!(c.selected(), Some(here));
+        assert!(c.open_in_space(Url::parse("https://a.b/").unwrap(), Uuid::new_v4()).is_err());
     }
 
     #[test]

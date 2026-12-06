@@ -146,6 +146,10 @@ impl LinkRouter for TabRouter {
         handler(ClickAction::LittleWindow).is_some()
     }
 
+    fn space_choices(&self) -> Vec<(String, String)> {
+        find(self.window).map(|b| crate::features::spaces::link_spaces(&b.cx)).unwrap_or_default()
+    }
+
     fn offers_search_in_peek(&self) -> bool {
         find(self.window)
             .and_then(|b| peek_setting(&b.cx, |p, s| s.get(&p.context_search)))
@@ -166,6 +170,8 @@ fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
                 super::peek::open(cx, url, tab);
             }
         }
+        // Handled by `spaces` (registered through `register_context`).
+        ContextAction::OpenInSpace(..) => {}
         // Until step 12 registers a window for these, they open a tab, as before.
         ContextAction::OpenInNewWindow(url) | ContextAction::OpenInLittleWindow(url) => {
             if matches!(url.scheme(), "http" | "https") {

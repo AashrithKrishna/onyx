@@ -36,6 +36,8 @@ pub enum ContextAction {
     OpenInLittleWindow(Url),
     /// The engine's own "Open Link in New Window".
     OpenInNewWindow(Url),
+    /// "Open link in space": the link and the id of the space (as the router named it).
+    OpenInSpace(Url, String),
     /// Selected text, trimmed, at most 1,000 characters, never empty.
     SearchInPeek(String),
 }
@@ -48,6 +50,10 @@ pub trait LinkRouter {
     }
     fn offers_search_in_peek(&self) -> bool {
         false
+    }
+    /// The spaces "Open link in space" offers, as (id, name) in order; empty for none.
+    fn space_choices(&self) -> Vec<(String, String)> {
+        Vec::new()
     }
 }
 
@@ -75,6 +81,7 @@ mod tests {
         let r = Bare;
         assert!(!r.offers_little_window());
         assert!(!r.offers_search_in_peek());
+        assert!(r.space_choices().is_empty());
     }
 
     #[test]

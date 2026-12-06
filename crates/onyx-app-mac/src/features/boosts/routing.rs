@@ -105,7 +105,6 @@ pub fn switch_back(env: &dyn Env, live: &HashSet<Uuid>) -> bool {
 }
 
 /// "Open in space" submenu: the spaces in order, as (id, name), without the current one.
-#[allow(dead_code, reason = "the link menu's Open in space item is not built yet")]
 pub fn space_choices(spaces: &[(Uuid, String)], current: Uuid) -> Vec<(Uuid, String)> {
     spaces.iter().filter(|(id, _)| *id != current).cloned().collect()
 }

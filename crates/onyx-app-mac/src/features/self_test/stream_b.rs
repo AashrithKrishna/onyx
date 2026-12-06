@@ -199,6 +199,30 @@ fn space_steps() -> Vec<Step> {
                 format!("awake {awake}, asleep {asleep}"),
             )
         }),
+        step("space switch", "Open link in space: the router offers the other spaces", 100, || {
+            let cx = super::steps::cx();
+            let tab = ctl().borrow().selected().expect("selected");
+            let router = crate::features::split_view::link_router::router_for(&cx, tab);
+            let second = id("b_second").unwrap();
+            let choices = router.space_choices();
+            let ok = choices.iter().any(|(i, n)| *i == second.to_string() && n == "B scroll")
+                && choices.iter().all(|(i, _)| *i != space().to_string());
+            if ok {
+                router.context(onyx_engine::link::ContextAction::OpenInSpace(url("/qa-b-inspace"), second.to_string()));
+            }
+            expect(ok, format!("{} other space(s) offered", choices.len()), format!("{choices:?}"))
+        }),
+        step("space switch", "Open link in space: the tab lands there, nothing switches", 400, || {
+            let second = id("b_second").unwrap();
+            let c = ctl();
+            let c = c.borrow();
+            let landed = c
+                .tree()
+                .children(&Parent::Tabs { space_id: second })
+                .iter()
+                .any(|i| i.url().is_some_and(|u| u.path() == "/qa-b-inspace"));
+            expect(landed && c.current_space() != second, "tab in the other space, still here", format!("landed {landed}"))
+        }),
         step("space switch", "clean up", 100, || {
             if let Some(s) = id("b_second") {
                 let _ = ctl().borrow_mut().delete_space(s);
