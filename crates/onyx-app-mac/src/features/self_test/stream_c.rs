@@ -261,6 +261,31 @@ fn keys() -> Vec<Step> {
                 format!("url {url:?}; markdown {md:?}"),
             )
         }),
+        step("keys", "the address field's menu offers Paste and go, or Paste and search for words", 100, || {
+            use objc2::sel;
+            let pb = NSPasteboard::generalPasteboard();
+            let titles = |text: &str| {
+                pb.clearContents();
+                // SAFETY: an immutable extern static naming the plain-text type.
+                pb.setString_forType(&NSString::from_str(text), unsafe { objc2_app_kit::NSPasteboardTypeString });
+                let menu = objc2_app_kit::NSMenu::new(cx().mtm);
+                crate::features::command_bar::add_paste_and_go(&menu);
+                menu.itemArray().iter().next().map(|i| i.title().to_string())
+            };
+            let url = titles("https://example.com/a");
+            let words = titles("how do bees fly");
+            let wired: bool = {
+                let f = b();
+                let sel = sel!(textView:menu:forEvent:atIndex:);
+                // SAFETY: respondsToSelector: takes a selector and answers a BOOL.
+                unsafe { objc2::msg_send![&*f.field, respondsToSelector: sel] }
+            };
+            expect(
+                url.as_deref() == Some("Paste and go") && words.as_deref() == Some("Paste and search") && wired,
+                "go for an address, search for words, and the field serves the menu",
+                format!("{url:?} {words:?} wired {wired}"),
+            )
+        }),
         step("keys", "paste and go opens the clipboard address in this tab", 100, || {
             clear_hits();
             let pb = NSPasteboard::generalPasteboard();

@@ -107,6 +107,11 @@ fn current_link(b: &Browser) -> Option<(String, String)> {
     Some((title.unwrap_or_default(), url))
 }
 
+/// The clipboard as one line for the bar's field.
+pub fn clipboard_line() -> Option<String> {
+    clipboard_text().map(|t| t.lines().next().unwrap_or("").trim().to_owned())
+}
+
 fn clipboard_text() -> Option<String> {
     let pb = NSPasteboard::generalPasteboard();
     // SAFETY: an immutable extern static naming the plain-text type.
@@ -208,6 +213,29 @@ fn select_nth(b: &Browser, n: Option<usize>) -> bool {
 fn window_of(event: &NSEvent, cx: &AppContext) -> Option<Rc<Browser>> {
     let w = event.window(cx.mtm)?;
     windows().into_iter().find(|b| std::ptr::eq(&*b.window, &*w))
+}
+
+/// Whether the key press is `action` in the user's bindings.
+pub fn event_is(cx: &AppContext, event: &NSEvent, action: Action) -> bool {
+    let Some(base) = crate::features::settings_ui::shortcuts::base_chars(event) else {
+        return false;
+    };
+    let m = mods(event.modifierFlags());
+    crate::features::settings_ui::shortcuts::current(cx)
+        .iter()
+        .any(|(a, b)| *a == action && matches(b, event.keyCode(), &base, m))
+}
+
+/// "Paste and go" when the clipboard reads as an address, else "Paste and search"; `None` when
+/// there is nothing to paste.
+pub fn paste_title() -> Option<&'static str> {
+    use onyx_core::url_input::Navigation;
+    let text = clipboard_text()?;
+    Some(match crate::features::window::interpret_typed(&text) {
+        Navigation::Go(_) => "Paste and go",
+        Navigation::Search(_) => "Paste and search",
+        Navigation::Refused(_) => return None,
+    })
 }
 
 /// A key press that is one of this module's actions in the user's bindings: does it. `true`

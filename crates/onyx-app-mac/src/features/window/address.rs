@@ -131,6 +131,20 @@ define_class!(
             unsafe { msg_send![super(self), becomeFirstResponder] }
         }
 
+        /// The field editor asks its delegate (this field) for the right-click menu.
+        #[unsafe(method(textView:menu:forEvent:atIndex:))]
+        fn text_view_menu(
+            &self,
+            _text_view: &AnyObject,
+            menu: &objc2_app_kit::NSMenu,
+            _event: &objc2_app_kit::NSEvent,
+            _index: usize,
+        ) -> *mut objc2_app_kit::NSMenu {
+            crate::features::command_bar::add_paste_and_go(menu);
+            // The same menu the editor passed in, still owned by it.
+            menu as *const objc2_app_kit::NSMenu as *mut objc2_app_kit::NSMenu
+        }
+
         #[unsafe(method(textDidEndEditing:))]
         fn text_did_end_editing(&self, notification: &NSNotification) {
             // SAFETY: forwards to NSTextField's implementation, which sends the action on Return.

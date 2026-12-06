@@ -60,6 +60,38 @@ use card::{Card, CardTile};
 use glue::*;
 use panel::{Hint, Panel, Row};
 
+/// The address field's right-click "Paste and go" item sends this action.
+pub(crate) const PASTE_AND_GO: &str = "bar.paste_and_go";
+
+/// Adds "Paste and go" (or "Paste and search") to the address field's context menu.
+pub(crate) fn add_paste_and_go(menu: &objc2_app_kit::NSMenu) {
+    let (Some(title), Some(b)) = (keys::paste_title(), browser()) else {
+        return;
+    };
+    let item = menu_item(title, b.actions());
+    menu.insertItem_atIndex(&item, 0);
+    menu.insertItem_atIndex(&objc2_app_kit::NSMenuItem::separatorItem(b.cx.mtm), 1);
+}
+
+fn menu_item(title: &str, target: &crate::features::window::Actions) -> Retained<objc2_app_kit::NSMenuItem> {
+    use objc2::{MainThreadOnly, sel};
+    let mtm = target.mtm();
+    // SAFETY: `featureAction:` reads the represented object back as an NSString; the browser
+    // window's `Actions` outlives its menus.
+    unsafe {
+        let item = objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+            objc2_app_kit::NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            Some(sel!(featureAction:)),
+            &NSString::from_str(""),
+        );
+        item.setTarget(Some(target as &AnyObject));
+        let action = NSString::from_str(PASTE_AND_GO);
+        item.setRepresentedObject(Some(&action as &AnyObject));
+        item
+    }
+}
+
 pub struct CommandBar;
 
 pub static FEATURE: CommandBar = CommandBar;
@@ -1065,6 +1097,22 @@ fn bar_event(event: &NSEvent, b: &Browser) -> bool {
     }
     let m = mods(event.modifierFlags());
     let plain = m == onyx_core::shortcuts::Mods::default();
+    // Paste and go: the clipboard becomes the query and Return follows.
+    if keys::event_is(&b.cx, event, onyx_core::shortcuts::Action::PasteAndGo) {
+        let text = keys::clipboard_line();
+        let after = with_bar(|bar, b| {
+            let text = text?;
+            bar.panel.show(&b.window, &text, false);
+            bar.query(b, &text);
+            Some(bar.accept(b, false))
+        })
+        .flatten();
+        match after {
+            Some(a) => finish(b, a),
+            None => crate::features::options::beep(),
+        }
+        return true;
+    }
     let after = with_bar(|bar, b| match event.keyCode() {
         KEY_ESC => {
             bar.back(b);
@@ -1535,6 +1583,10 @@ impl Feature for CommandBar {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action == PASTE_AND_GO {
+            return crate::features::window::for_context(cx)
+                .is_some_and(|b| keys::perform(&b, onyx_core::shortcuts::Action::PasteAndGo));
+        }
         if action == "settings.changed:general.open_at_login" {
             let on = keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false);
             if let Some(why) = login::apply(on)
