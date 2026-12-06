@@ -16,6 +16,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(hover_expand());
     v.extend(link_bar());
     v.extend(media_cards());
+    v.extend(fairplay());
     v
 }
 
@@ -365,6 +366,7 @@ fn media_cards() -> Vec<Step> {
     }
     vec![
         step("stream-a", "media: set up two tabs", 100, || {
+            mt::hold(true);
             let a = open("/page-a", "Media one");
             super::set_id("media_a", a);
             pass("first")
@@ -448,6 +450,7 @@ fn media_cards() -> Vec<Step> {
             let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
             mt::feed(win(), None, a);
             mt::feed(win(), None, c);
+            mt::hold(false);
             let _ = ctl();
             expect(mt::tabs(win()).is_empty(), "no cards left", format!("{:?}", mt::tabs(win())))
         }),
@@ -510,6 +513,30 @@ fn media_cards() -> Vec<Step> {
             mt::act(win(), t, Action::Close);
             let gone = !mt::tabs(win()).contains(&t);
             expect(gone && mt::dismissed(win(), t), "card closed", "card still showing after Close")
+        }),
+    ]
+}
+
+fn fairplay() -> Vec<Step> {
+    use super::steps::{eval, got};
+    vec![
+        step("stream-a", "fairplay: a page asks for the FairPlay key system and the user agent", 100, || {
+            // The answer goes to the local server as a request, which is how a promise reports.
+            eval(
+                "ua",
+                "(()=>{navigator.requestMediaKeySystemAccess('com.apple.fps',[{initDataTypes:['sinf','skd'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"',robustness:''}],audioCapabilities:[{contentType:'audio/mp4;codecs=\"mp4a.40.2\"'}]}]).then(a=>fetch('/b?eme='+a.keySystem)).catch(e=>fetch('/b?emeerr='+e.name));return navigator.userAgent})()",
+            );
+            pass("asked")
+        }),
+        step("stream-a", "fairplay: the user agent says Safari, and FairPlay key access resolves", 1500, || {
+            let ua = got("ua");
+            let eme = super::hits_for("/b?eme=").first().map(|h| h.path.clone());
+            let err = super::hits_for("/b?emeerr=").first().map(|h| h.path.clone());
+            expect(
+                ua.contains("Version/") && ua.contains("Safari/") && eme.as_deref() == Some("/b?eme=com.apple.fps"),
+                format!("UA {ua}; key system {eme:?}"),
+                format!("UA {ua}; key system {eme:?}; error {err:?}"),
+            )
         }),
     ]
 }

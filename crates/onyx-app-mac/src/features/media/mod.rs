@@ -88,6 +88,8 @@ fn win_for(cx: &AppContext) -> Option<Rc<Win>> {
 thread_local! {
     /// The self-test's audio page is on localhost, not a media site: this makes the card follow it.
     static TEST_TAB: Cell<Option<Uuid>> = const { Cell::new(None) };
+    /// Self-test: while set, the timer's polls leave the cards as the test fed them.
+    static HOLD: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Self-test hook: the card follows `tab` as if it were on a media site, and asks it for its state.
@@ -128,6 +130,11 @@ pub fn test_press_mute() {
 /// Self-test hooks for the cards of window `window`.
 pub mod test {
     use super::*;
+
+    /// Stops the timer's polls from changing the cards (for steps that feed their own states).
+    pub fn hold(on: bool) {
+        HOLD.set(on);
+    }
 
     pub fn tabs(window: u64) -> Vec<Uuid> {
         win(window).map(|w| w.cards.tabs()).unwrap_or_default()
@@ -250,6 +257,9 @@ impl Win {
 
     /// Asks every candidate tab for its state, then redraws the cards.
     fn poll_once(self: &Rc<Self>) {
+        if HOLD.get() {
+            return self.refresh_card();
+        }
         let tabs = {
             let tracker = self.tracker.borrow();
             candidates(self.id, &tracker)
@@ -433,6 +443,24 @@ fn go_to_tab(window: u64, tab: Uuid) {
     }
 }
 
+/// The Safari version a Mac on `os_major` ships: year-numbered from macOS 26, three behind
+/// the macOS number before that (macOS 15 has Safari 18).
+pub(crate) fn safari_major(os_major: isize) -> isize {
+    if os_major >= 26 { os_major } else { os_major + 3 }
+}
+
+/// The user-agent suffix that makes a page see Safari: sites that stream protected video
+/// (FairPlay) look for the `Version/x Safari/y` token and refuse a browser without it.
+pub(crate) fn safari_token(os_major: isize) -> String {
+    format!("Version/{}.0 Safari/605.1.15", safari_major(os_major))
+}
+
+fn set_safari_token(config: &objc2_web_kit::WKWebViewConfiguration) {
+    let major = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersion().majorVersion;
+    // SAFETY: a configuration setter, before the web view exists.
+    unsafe { config.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_token(major)))) };
+}
+
 /// Sets `tab`'s PiP (`None` flips it) and keeps the hub's idea of it right.
 fn set_pip(window: u64, tab: Uuid, on: Option<bool>, screened: bool) {
     let Some(page) = find(window).and_then(|b| b.pages.borrow().get(tab)) else {
@@ -529,6 +557,14 @@ impl Feature for Media {
                 }),
             );
         });
+    }
+
+    fn configure_page(&self, _b: &crate::features::window::Browser, _tab: Uuid, config: &objc2_web_kit::WKWebViewConfiguration) {
+        set_safari_token(config);
+    }
+
+    fn configure_spare(&self, _b: &crate::features::window::Browser, config: &objc2_web_kit::WKWebViewConfiguration) {
+        set_safari_token(config);
     }
 
     fn sidebar_sections(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
@@ -654,6 +690,14 @@ fn menu() -> Vec<MenuItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn safari_token_follows_the_os_year() {
+        assert_eq!(safari_token(15), "Version/18.0 Safari/605.1.15");
+        assert_eq!(safari_token(26), "Version/26.0 Safari/605.1.15");
+        assert_eq!(safari_token(27), "Version/27.0 Safari/605.1.15");
+        assert_eq!(safari_major(14), 17);
+    }
 
     #[test]
     fn the_pip_menu_item_has_the_plan_shortcut() {

@@ -288,7 +288,7 @@ impl Card {
         self.duration.set(s.duration);
         self.seek_row.setHidden(s.duration <= 0.0);
         // Not while the knob is held: the user is choosing the position.
-        if objc2_app_kit::NSEvent::pressedMouseButtons() & 1 == 0 && s.duration > 0.0 {
+        if !self.seek.isHighlighted() && s.duration > 0.0 {
             self.seek.setDoubleValue((s.time / s.duration).clamp(0.0, 1.0));
         }
         self.time.setStringValue(&NSString::from_str(&time_text(s.time, s.duration)));
@@ -366,7 +366,7 @@ pub struct Snapshot {
 /// The sidebar section that holds the cards, one per media tab.
 pub struct Cards {
     pub view: Retained<NSStackView>,
-    cards: RefCell<Vec<Card>>,
+    cards: RefCell<Vec<Rc<Card>>>,
 }
 
 impl Cards {
@@ -409,7 +409,7 @@ impl Cards {
                     .widthAnchor()
                     .constraintEqualToAnchor(&self.view.widthAnchor())
                     .setActive(true);
-                cards.push(c);
+                cards.push(Rc::new(c));
             }
         }
         for s in &states {
@@ -420,8 +420,11 @@ impl Cards {
         self.view.setHidden(cards.is_empty());
     }
 
+    /// Runs `f` on `tab`'s card. The list is not borrowed meanwhile: a button pressed inside
+    /// `f` may redraw the cards.
     pub fn with_card<R>(&self, tab: Uuid, f: impl FnOnce(&Card) -> R) -> Option<R> {
-        self.cards.borrow().iter().find(|c| c.tab == tab).map(f)
+        let card = self.cards.borrow().iter().find(|c| c.tab == tab).cloned();
+        card.map(|c| f(&c))
     }
 
     /// The tabs that have a card, top to bottom.
