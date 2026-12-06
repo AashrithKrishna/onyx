@@ -433,12 +433,14 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
                 .arg(format!("ONYX_DATA_DIR={}", data.join("data-b").display()))
                 .args(["--launch", "--"])
                 .arg(&exe)
-                .args(["--frame-test", &log_b.to_string_lossy()]);
+                .args(["--frame-test", &log_b.to_string_lossy()])
+                .env("TMPDIR", data.join("tmp"));
                 run_with_timeout(rec, Duration::from_secs(300))?;
                 let out = Command::new("xcrun")
                     .args(["xctrace", "export", "--input"])
                     .arg(&trace)
                     .args(["--xpath", "/trace-toc/run/data/table[@schema=\"hitches\"]"])
+                    .env("TMPDIR", data.join("tmp"))
                     .output()?;
                 let hitches = parse_hitches(&String::from_utf8_lossy(&out.stdout));
                 let (v, ratio) = judge_hitches(&read_log(&log_b)?, &hitches);
@@ -524,17 +526,35 @@ pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Re
     }
     let failed =
         matches!(report.verdict, Verdict::Fail(_)) || matches!(verdict_b, Some(Verdict::Fail(_)));
-    let _ = std::fs::remove_dir_all(&data);
+    drop(data);
     if failed {
         std::process::exit(1);
     }
     Ok(())
 }
 
-fn tempfile_dir() -> Result<PathBuf> {
+/// The run's scratch folder, removed when dropped, so a failed or timed-out run leaves nothing.
+/// It also holds `tmp/`, which xctrace gets as its `TMPDIR`: Instruments writes `.ktrace` files
+/// of several GB there, and they go with this folder.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tempfile_dir() -> Result<Scratch> {
     let dir = std::env::temp_dir().join(format!("onyx-frames-{}", std::process::id()));
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    std::fs::create_dir_all(dir.join("tmp"))?;
+    Ok(Scratch(dir))
 }
 
 #[cfg(test)]
@@ -571,6 +591,16 @@ mod tests {
             handoffs: 0,
             handoff_ended: 0,
         }
+    }
+
+    #[test]
+    fn scratch_folder_goes_even_when_a_run_fails() {
+        let path = {
+            let s = tempfile_dir().unwrap();
+            std::fs::write(s.join("tmp/big.ktrace"), b"x").unwrap();
+            s.to_path_buf()
+        };
+        assert!(!path.exists());
     }
 
     const HZ120: f64 = 1.0 / 120.0;
