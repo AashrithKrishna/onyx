@@ -106,6 +106,7 @@ fn run_due() {
         Ok(c) => c.live_folders(),
         Err(_) => return,
     };
+    options_ui::prune_to(&cx, &folders.iter().map(|(id, _)| *id).collect());
     let intervals: Vec<(Uuid, Duration)> = folders
         .iter()
         .map(|(id, raw)| {

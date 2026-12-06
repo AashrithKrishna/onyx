@@ -36,6 +36,17 @@ pub fn options_for(cx: &AppContext, id: Uuid, kind: &LiveKind) -> StoredOptions 
     with_all(cx, |m| m.get(&id).cloned()).unwrap_or_else(|| StoredOptions::for_kind(kind))
 }
 
+/// Forgets the options of folders that are gone.
+pub fn prune_to(cx: &AppContext, folders: &std::collections::HashSet<Uuid>) {
+    with_all(cx, |m| {
+        if onyx_live::prune(m, folders)
+            && let Err(e) = onyx_live::save_all(&cx.data_dir, m)
+        {
+            eprintln!("onyx: couldn't save live folder options: {e}");
+        }
+    });
+}
+
 /// Saves `o` for folder `id`.
 pub fn set_options(cx: &AppContext, id: Uuid, o: StoredOptions) {
     with_all(cx, |m| {
