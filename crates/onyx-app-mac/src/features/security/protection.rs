@@ -44,6 +44,42 @@ pub struct Protection {
     started: Instant,
     /// The full lists (not just the bundled baseline) are active.
     full: Cell<bool>,
+    /// Whether a refresh is running, and whether another was asked for meanwhile.
+    refresh: RefreshGuard,
+}
+
+/// One refresh at a time: a second one started over the first would compile the same lists
+/// twice and race over the cache and `active.json`.
+#[derive(Default)]
+pub struct RefreshGuard {
+    running: Cell<bool>,
+    again: Cell<bool>,
+}
+
+impl RefreshGuard {
+    /// True when the caller may start a refresh. When one is running it is noted (`again`), so the
+    /// choice that asked is applied by one more refresh when this one ends.
+    pub fn try_start(&self) -> bool {
+        if self.running.replace(true) {
+            self.again.set(true);
+            return false;
+        }
+        true
+    }
+
+    /// The running refresh ended; true when another was asked for meanwhile.
+    pub fn finish(&self) -> bool {
+        self.running.set(false);
+        self.again.replace(false)
+    }
+
+    pub fn running(&self) -> bool {
+        self.running.get()
+    }
+
+    pub fn queued(&self) -> bool {
+        self.again.get()
+    }
 }
 
 thread_local! {
@@ -62,6 +98,7 @@ pub fn protection(mtm: MainThreadMarker, data_dir: &Path) -> Rc<Protection> {
         cosmetic: RefCell::new(Cosmetic::Idle),
         started: Instant::now(),
         full: Cell::new(false),
+        refresh: RefreshGuard::default(),
     });
     PROTECTION.with(|slot| *slot.borrow_mut() = Some(p.clone()));
     p.start();
@@ -91,9 +128,19 @@ pub fn lists_changed(mtm: MainThreadMarker, data_dir: &Path, disabled: &[String]
     p.update(false, false);
 }
 
-/// "Update now": fetches every list and makes them live.
-pub fn update_now(mtm: MainThreadMarker, data_dir: &Path) {
-    protection(mtm, data_dir).update(true, true);
+/// "Update now": fetches every list and makes them live. `false` (and nothing done) when a
+/// refresh is already running.
+pub fn update_now(mtm: MainThreadMarker, data_dir: &Path) -> bool {
+    let p = protection(mtm, data_dir);
+    if p.refresh.running() {
+        return false;
+    }
+    p.update(true, true)
+}
+
+/// Whether a refresh is running, and whether one more waits behind it.
+pub fn refresh_state() -> (bool, bool) {
+    current().map_or((false, false), |p| (p.refresh.running(), p.refresh.queued()))
 }
 
 /// Each downloadable list, whether it is on, and when it was last checked.
@@ -164,7 +211,13 @@ impl Protection {
     /// result when it changed or nothing is active yet.
     /// `force` fetches every list now ("Update now"); either way the result goes live when the
     /// set of lists differs from the active one (a list was switched on or off).
-    fn update(&self, online: bool, force: bool) {
+    ///
+    /// Returns whether it started: while one refresh runs another is not started over it (the
+    /// choice that asked is applied by one more refresh when the first ends).
+    fn update(&self, online: bool, force: bool) -> bool {
+        if !self.refresh.try_start() {
+            return false;
+        }
         let manager = self.manager();
         let dir = self.dir.clone();
         // Not `is_ready`: the baseline makes that true before the full lists exist.
@@ -203,16 +256,21 @@ impl Protection {
                     }
                 }
             }
-            if online {
-                on_main(move |p| p.finished_update(outcome));
-            }
+            on_main(move |p| p.finished_update(online, outcome));
         });
+        true
     }
 
     /// An online refresh ended: remember how it went and tell the Settings window.
-    fn finished_update(&self, outcome: Option<(usize, usize)>) {
-        LAST_UPDATE.with(|l| l.set(Some((unix_now(), outcome))));
+    fn finished_update(&self, online: bool, outcome: Option<(usize, usize)>) {
+        let again = self.refresh.finish();
+        if online {
+            LAST_UPDATE.with(|l| l.set(Some((unix_now(), outcome))));
+        }
         crate::features::privacy::adlists::refresh();
+        if again {
+            self.update(false, false);
+        }
     }
 
     fn activate(self: &Rc<Self>, r: Refresh) {
@@ -310,6 +368,19 @@ impl Protection {
 
 #[cfg(test)]
 mod tests {
+    use super::RefreshGuard;
+
+    #[test]
+    fn a_second_refresh_waits_for_the_first_and_runs_once_after() {
+        let g = RefreshGuard::default();
+        assert!(g.try_start());
+        assert!(!g.try_start() && !g.try_start(), "no overlap");
+        assert!(g.running() && g.queued());
+        assert!(g.finish(), "one more was asked for");
+        assert!(!g.running() && !g.queued());
+        assert!(g.try_start() && !g.finish(), "nothing queued when nobody asked");
+    }
+
     #[test]
     fn baseline_rules_are_block_rules_with_a_url_filter() {
         let rules: Vec<serde_json::Value> = serde_json::from_str(super::BASELINE_RULES).unwrap();

@@ -61,6 +61,7 @@ pub fn status_text(lists: &[ListStatus], last: Option<protection::LastUpdate>, u
 }
 
 thread_local! {
+    static BUTTON: RefCell<Option<Retained<NSButton>>> = const { RefCell::new(None) };
     static NOTE: RefCell<Option<Retained<NSTextField>>> = const { RefCell::new(None) };
     static UPDATING: Cell<bool> = const { Cell::new(false) };
 }
@@ -77,6 +78,11 @@ pub fn refresh() {
 }
 
 fn redraw() {
+    // Update now is off while a refresh runs (the guard in `protection` ignores a second one anyway).
+    let busy = UPDATING.get() || protection::refresh_state().0;
+    if let Some(b) = BUTTON.with(|b| b.borrow().clone()) {
+        b.setEnabled(!busy);
+    }
     if let (Some(text), Some(label)) = (current_text(), NOTE.with(|n| n.borrow().clone())) {
         label.setStringValue(&NSString::from_str(&text));
     }
@@ -103,9 +109,11 @@ define_class!(
 /// "Update now": fetches every list and makes them live.
 pub fn start_update() {
     let Some(cx) = crate::context::context() else { return };
+    if UPDATING.get() || !protection::update_now(cx.mtm, &cx.data_dir) {
+        return;
+    }
     UPDATING.set(true);
     redraw();
-    protection::update_now(cx.mtm, &cx.data_dir);
 }
 
 thread_local! {
@@ -125,6 +133,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     };
     button.setAccessibilityLabel(Some(&NSString::from_str("Update the filter lists now")));
     TARGET.with(|t| *t.borrow_mut() = Some(target));
+    BUTTON.with(|b| *b.borrow_mut() = Some(button.clone()));
     let text = current_text().unwrap_or_default();
     let row = sw::simple_row(mtm, "Keep the lists fresh", &text, &[&button]);
     // The note is the row's grey text: keep it to redraw.

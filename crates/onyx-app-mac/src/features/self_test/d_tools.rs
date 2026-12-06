@@ -433,6 +433,54 @@ fn ad_lists() -> Vec<Step> {
             crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
             expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
         }),
+        step("ad blocker lists", "a refresh in progress is never overlapped; Update now is ignored", 12000, || {
+            let c = cx();
+            let sec = crate::features::security::protection::list_status(c.mtm, &c.data_dir);
+            let _ = sec;
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            // Update now would fetch the lists from the network, so it is only asked while busy,
+            // where it must do nothing.
+            let started = crate::features::security::protection::update_now(c.mtm, &c.data_dir);
+            expect(
+                running && queued && !started,
+                "running with one more queued; Update now did not start a second",
+                format!("running {running}, queued {queued}, update now started {started}"),
+            )
+        }),
+        step("ad blocker lists", "the queued refresh started once the first ended", 12000, || {
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            expect(!queued, format!("queue drained (running {running})"), "the queued refresh never started")
+        }),
+        step("ad blocker lists", "then everything is idle", 40000, || {
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            expect(!running && !queued, "idle", format!("running {running}, queued {queued}"))
+        }),
+        step("ad blocker lists", "switching it back on clears the file's entry", 100, || {
+            crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
+            expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
+        }),
+        step("ad blocker lists", "a refresh in progress is never overlapped; Update now is ignored", 12000, || {
+            let c = cx();
+            let sec = crate::features::security::protection::list_status(c.mtm, &c.data_dir);
+            let _ = sec;
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            // Update now would fetch the lists from the network, so it is only asked while busy,
+            // where it must do nothing.
+            let started = crate::features::security::protection::update_now(c.mtm, &c.data_dir);
+            expect(
+                running && queued && !started,
+                "running with one more queued; Update now did not start a second",
+                format!("running {running}, queued {queued}, update now started {started}"),
+            )
+        }),
+        step("ad blocker lists", "the queued refresh runs after, then everything is idle", 14000, || {
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            expect(!running && !queued, "idle", format!("running {running}, queued {queued}"))
+        }),
     ]
 }
 
