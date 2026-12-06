@@ -8,6 +8,7 @@
 //! passwords: Bitwarden keeps its vault itself.
 
 mod install;
+pub(crate) mod manager;
 mod tabs;
 mod toolbar;
 
@@ -52,7 +53,10 @@ fn controllers(cx: &AppContext) -> Controllers {
         c.borrow_mut()
             .get_or_insert_with(|| {
                 let made = Controllers::new(cx.mtm, cx.data_dir.clone());
-                made.set_on_change(Rc::new(toolbar::refresh));
+                made.set_on_change(Rc::new(|| {
+                    toolbar::refresh();
+                    crate::features::settings_ui::window::refresh();
+                }));
                 port::set_ui(Rc::new(AppUi));
                 made
             })
@@ -60,7 +64,7 @@ fn controllers(cx: &AppContext) -> Controllers {
     })
 }
 
-fn existing() -> Option<Controllers> {
+pub(crate) fn existing() -> Option<Controllers> {
     CONTROLLERS.with(|c| c.borrow().clone())
 }
 
@@ -141,6 +145,12 @@ impl Feature for Extensions {
     fn install(&self, cx: &AppContext) {
         // Parse the installed packages early, so the first tab's page finds them loaded.
         controllers(cx);
+        if crate::features::settings_ui::is_main(cx) {
+            crate::features::settings_ui::contribute(
+                onyx_settings::Tab::Extensions,
+                Box::new(|cx| manager::body(cx.mtm)),
+            );
+        }
     }
 
     fn toolbar_items(&self, cx: &AppContext) -> Vec<(&'static str, Retained<NSView>)> {

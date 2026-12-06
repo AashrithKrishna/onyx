@@ -30,6 +30,7 @@ fn main() {
         name: "Probe".into(),
         source: Source::File,
         installed_at: 0,
+        hidden: false,
     };
     let pkg = Registry::package_dir(data.path(), &installed);
     std::fs::create_dir_all(&pkg).unwrap();

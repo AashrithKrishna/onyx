@@ -24,6 +24,9 @@ pub struct Installed {
     pub source: Source,
     /// Unix seconds.
     pub installed_at: u64,
+    /// Kept off the toolbar (it still runs).
+    #[serde(default)]
+    pub hidden: bool,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
@@ -73,9 +76,32 @@ impl Registry {
 
     pub fn upsert(&mut self, installed: Installed) {
         match self.extensions.iter_mut().find(|e| e.id == installed.id) {
-            Some(slot) => *slot = installed,
+            // An update keeps the user's toolbar choice.
+            Some(slot) => {
+                *slot = Installed {
+                    hidden: slot.hidden,
+                    ..installed
+                }
+            }
             None => self.extensions.push(installed),
         }
+    }
+
+    /// Shows or hides `id`'s toolbar button; false if it isn't installed.
+    pub fn set_hidden(&mut self, id: &str, hidden: bool) -> bool {
+        self.extensions
+            .iter_mut()
+            .find(|e| e.id == id)
+            .map(|e| e.hidden = hidden)
+            .is_some()
+    }
+
+    /// The installed package's `manifest.json`, for showing its permissions.
+    pub fn manifest(data_dir: &Path, installed: &Installed) -> Option<serde_json::Value> {
+        let bytes =
+            std::fs::read(Self::package_dir(data_dir, installed).join("manifest.json")).ok()?;
+        let text = String::from_utf8(bytes).ok()?;
+        serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
     }
 
     pub fn remove(&mut self, id: &str) -> Option<Installed> {
@@ -108,7 +134,23 @@ mod tests {
             name: "Bitwarden".into(),
             source,
             installed_at: 1_700_000_000,
+            hidden: false,
         }
+    }
+
+    #[test]
+    fn hidden_survives_an_update_and_old_files_load() {
+        let mut r = Registry::default();
+        r.upsert(bw(Source::Chrome));
+        assert!(r.set_hidden("nngceckbapebfimnlniiiahkandclblb", true));
+        assert!(!r.set_hidden("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", true));
+        let mut newer = bw(Source::Chrome);
+        newer.version = "2027.1.0".into();
+        r.upsert(newer);
+        assert!(r.get("nngceckbapebfimnlniiiahkandclblb").unwrap().hidden);
+        let old = r#"{"schemaVersion":1,"extensions":[{"id":"nngceckbapebfimnlniiiahkandclblb","version":"1","name":"B","source":"chrome","installedAt":1}]}"#;
+        let back: Registry = serde_json::from_str(old).unwrap();
+        assert!(!back.extensions[0].hidden);
     }
 
     #[test]

@@ -8,6 +8,7 @@ pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(engine_scene());
     v.extend(live_options());
+    v.extend(extensions_manager());
     v
 }
 
@@ -76,4 +77,76 @@ fn live_options() -> Vec<Step> {
         let _ = std::fs::remove_file(cx.data_dir.join("live-options.json"));
         expect(ok, "filters, drafts, excludes and interval applied", format!("queries {q:?}"))
     })]
+}
+
+fn texts(view: &objc2_app_kit::NSView, out: &mut Vec<String>) {
+    for v in view.subviews().iter() {
+        if let Some(t) = v.downcast_ref::<objc2_app_kit::NSTextField>() {
+            out.push(t.stringValue().to_string());
+        }
+        texts(&v, out);
+    }
+}
+
+const EXT_ID: &str = "abcdefghijklmnopabcdefghijklmnop";
+
+fn extensions_manager() -> Vec<Step> {
+    use crate::features::extensions::{existing, manager};
+    use onyx_extensions_mac::registry::{Installed, Registry, Source};
+    vec![
+        step("stream e", "extensions: install a local package", 800, || {
+            let cx = cx();
+            let installed = Installed {
+                id: EXT_ID.into(),
+                version: "1.0".into(),
+                name: "Probe extension".into(),
+                source: Source::File,
+                installed_at: 0,
+                hidden: false,
+            };
+            let pkg = Registry::package_dir(&cx.data_dir, &installed);
+            let _ = std::fs::create_dir_all(&pkg);
+            let manifest = r#"{"manifest_version":3,"name":"Probe extension","version":"1.0","permissions":["storage","tabs"],"background":{"service_worker":"bg.js"}}"#;
+            let _ = std::fs::write(pkg.join("manifest.json"), manifest);
+            let _ = std::fs::write(pkg.join("bg.js"), "");
+            let mut registry = Registry::load(&cx.data_dir);
+            registry.upsert(installed.clone());
+            let _ = registry.save(&cx.data_dir);
+            match existing() {
+                Some(c) => {
+                    c.install(&installed);
+                    pass("installed")
+                }
+                None => fail("no extension controllers"),
+            }
+        }),
+        step("stream e", "extensions: the manager lists it with its permissions", 0, || {
+            let mut t = Vec::new();
+            texts(&manager::body(cx().mtm), &mut t);
+            let all = t.join(" | ");
+            expect(
+                all.contains("Probe extension") && all.contains("Version 1.0") && all.contains("browsing history"),
+                "listed with version and permissions",
+                format!("page text: {all}"),
+            )
+        }),
+        step("stream e", "extensions: hiding keeps it installed and off the toolbar list", 0, || {
+            let Some(c) = existing() else { return fail("no controllers") };
+            let _ = c.set_hidden(EXT_ID, true);
+            let hidden = c.is_hidden(EXT_ID);
+            let saved = Registry::load(&cx().data_dir).get(EXT_ID).is_some_and(|i| i.hidden);
+            let _ = c.set_hidden(EXT_ID, false);
+            expect(hidden && saved, "hidden flag set and saved", format!("hidden {hidden} saved {saved}"))
+        }),
+        step("stream e", "extensions: remove deletes its files and registry entry", 0, || {
+            let Some(c) = existing() else { return fail("no controllers") };
+            let cx = cx();
+            let dir = onyx_extensions_mac::registry::extensions_dir(&cx.data_dir).join(EXT_ID);
+            let removed = c.uninstall(EXT_ID).is_ok();
+            let gone = !dir.exists()
+                && c.installed().iter().all(|i| i.id != EXT_ID)
+                && Registry::load(&cx.data_dir).get(EXT_ID).is_none();
+            expect(removed && gone, "removed", format!("removed {removed}, gone {gone}"))
+        }),
+    ]
 }

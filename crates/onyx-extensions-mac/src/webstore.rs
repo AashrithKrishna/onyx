@@ -204,6 +204,7 @@ fn stage(staging: &Path, zip: &[u8], id: &str, now: u64) -> Result<Installed, Ex
         name,
         source: Source::Chrome,
         installed_at: now,
+        hidden: false,
     })
 }
 

@@ -198,6 +198,50 @@ impl Controllers {
         list
     }
 
+    /// Every installed extension, by name (the registry's view, loaded or not).
+    pub fn installed(&self) -> Vec<Installed> {
+        let mut list = self.inner.registry.borrow().extensions.clone();
+        list.sort_by_key(|i| i.name.to_lowercase());
+        list
+    }
+
+    pub fn is_hidden(&self, id: &str) -> bool {
+        self.inner
+            .registry
+            .borrow()
+            .get(id)
+            .is_some_and(|i| i.hidden)
+    }
+
+    /// Shows or hides `id`'s toolbar button and saves the choice.
+    pub fn set_hidden(&self, id: &str, hidden: bool) -> std::io::Result<()> {
+        let mut registry = self.inner.registry.borrow_mut();
+        if registry.set_hidden(id, hidden) {
+            registry.save(&self.inner.data_dir)?;
+        }
+        drop(registry);
+        Controllers::changed(&self.inner);
+        Ok(())
+    }
+
+    /// The installed package's manifest.
+    pub fn manifest(&self, id: &str) -> Option<serde_json::Value> {
+        let registry = self.inner.registry.borrow();
+        Registry::manifest(&self.inner.data_dir, registry.get(id)?)
+    }
+
+    /// Extension `id`'s options page, once it has loaded.
+    pub fn options_url(&self, id: &str) -> Option<String> {
+        let extension = self.inner.extensions.borrow().get(id)?.clone();
+        let controller = self.inner.controllers.borrow().values().next()?.clone();
+        // SAFETY: lookup and getter on the main thread.
+        let context = unsafe { controller.extensionContextForExtension(&extension) }?;
+        // SAFETY: getter on the main thread.
+        unsafe { context.optionsPageURL() }?
+            .absoluteString()
+            .map(|s| s.to_string())
+    }
+
     /// Calls `f` whenever the set of loaded extensions changes.
     pub fn set_on_change(&self, f: Rc<dyn Fn()>) {
         *self.inner.on_change.borrow_mut() = Some(f);
