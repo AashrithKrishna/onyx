@@ -9,7 +9,7 @@ pub mod schedule;
 pub mod source;
 
 pub use fetch::{FetchError, Fetched, Fetcher, Request, Response, fetch};
-pub use options::{Credentials, LiveOptions};
+pub use options::{Credentials, LiveOptions, StoredOptions, load_all, save_all};
 pub use reconcile::{forget_dismissed, reconcile};
 pub use schedule::{FolderSchedule, LiveScheduler};
 pub use source::{LiveEntry, LiveError, LiveKind};

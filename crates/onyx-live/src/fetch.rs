@@ -76,13 +76,16 @@ pub fn fetch(
                     }
                 }
             }
+            all.truncate(options.max_items);
             Ok(plain(all))
         }
         LiveKind::GithubNotifications => {
             let token = creds.github.as_deref().ok_or(LiveError::NoToken)?;
             let url = Url::parse("https://api.github.com/notifications").expect("static url");
             let body = get_ok(fetcher, github_request(url, token), &[401, 403, 404])?.body;
-            Ok(plain(github::notifications(&body)?))
+            let mut all = github::notifications(&body)?;
+            all.truncate(options.max_items);
+            Ok(plain(all))
         }
         LiveKind::AsanaTasks => {
             let token = creds.asana.as_deref().ok_or(LiveError::NoToken)?;
@@ -102,7 +105,7 @@ pub fn fetch(
                 );
                 tasks.extend(asana::tasks(&get(&path)?)?);
             }
-            Ok(plain(asana::rank(tasks, LIMIT)))
+            Ok(plain(asana::rank(tasks, LIMIT.min(options.max_items))))
         }
         LiveKind::Feed(url) => {
             let headers = vec![(

@@ -1,6 +1,7 @@
 //! Live folders' choices and badges, free of AppKit so they can be tested.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use onyx_core::model::Date;
 use onyx_live::{FolderSchedule, LiveError, LiveKind, LiveScheduler};
@@ -80,11 +81,11 @@ pub struct Tracker {
 
 impl Tracker {
     /// Folders to fetch now; each is marked in flight, so a slow fetch is never doubled.
-    pub fn take_due(&mut self, folders: &[Uuid], now: Date) -> Vec<Uuid> {
+    pub fn take_due(&mut self, folders: &[(Uuid, Duration)], now: Date) -> Vec<Uuid> {
         let sched: Vec<_> = folders
             .iter()
-            .map(|id| {
-                let s = FolderSchedule { last_fetched: self.last.get(id).copied(), ..Default::default() };
+            .map(|(id, interval)| {
+                let s = FolderSchedule { last_fetched: self.last.get(id).copied(), interval: *interval };
                 (*id, s)
             })
             .collect();
@@ -183,22 +184,34 @@ mod tests {
     #[test]
     fn tracker_fetches_once_then_on_the_interval() {
         let (mut t, id) = (Tracker::default(), Uuid::new_v4());
-        assert_eq!(t.take_due(&[id], 1000.0), [id]);
-        assert!(t.take_due(&[id], 1001.0).is_empty(), "in flight");
+        let ten = [(id, Duration::from_secs(600))];
+        assert_eq!(t.take_due(&ten, 1000.0), [id]);
+        assert!(t.take_due(&ten, 1001.0).is_empty(), "in flight");
         t.finish(id, Ok(()), 1002.0);
-        assert!(t.take_due(&[id], 1100.0).is_empty());
-        assert_eq!(t.take_due(&[id], 1602.0), [id]);
+        assert!(t.take_due(&ten, 1100.0).is_empty());
+        assert_eq!(t.take_due(&ten, 1602.0), [id]);
+    }
+
+    #[test]
+    fn tracker_honours_a_folders_own_interval() {
+        let (mut t, id) = (Tracker::default(), Uuid::new_v4());
+        let five = [(id, Duration::from_secs(300))];
+        t.take_due(&five, 0.0);
+        t.finish(id, Ok(()), 0.0);
+        assert!(t.take_due(&five, 200.0).is_empty());
+        assert_eq!(t.take_due(&five, 301.0), [id]);
     }
 
     #[test]
     fn tracker_failure_shows_a_badge_until_a_good_fetch_and_waits_for_the_interval() {
         let (mut t, id) = (Tracker::default(), Uuid::new_v4());
-        t.take_due(&[id], 0.0);
+        let ten = [(id, Duration::from_secs(600))];
+        t.take_due(&ten, 0.0);
         t.finish(id, Err(LiveError::NoToken), 1.0);
         assert_eq!(t.error(id), Some(&LiveError::NoToken));
-        assert!(t.take_due(&[id], 30.0).is_empty());
+        assert!(t.take_due(&ten, 30.0).is_empty());
         t.request(id);
-        assert_eq!(t.take_due(&[id], 31.0), [id]);
+        assert_eq!(t.take_due(&ten, 31.0), [id]);
         t.finish(id, Ok(()), 32.0);
         assert_eq!(t.error(id), None);
     }

@@ -5,6 +5,7 @@
 //! Plan: `docs/superpowers/plans/2026-12-05-onyx-ai-live-app.md`.
 
 mod model;
+pub(crate) mod options_ui;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -21,7 +22,7 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_core::swift_codable::now;
-use onyx_live::{LiveKind, LiveOptions, fetch, forget_dismissed, reconcile};
+use onyx_live::{LiveKind, fetch, forget_dismissed, reconcile};
 use uuid::Uuid;
 
 use self::model::{FEED, SOURCES, Tracker, badge, credentials_for, feed_source, feed_title_to_apply, token_for};
@@ -69,6 +70,7 @@ impl Feature for Live {
         match (kind, c.tree().space_id_of(item)) {
             (Some(kind), _) => {
                 add_item(cx.mtm, menu, "Refresh now", sel!(refreshLive:), &item.to_string());
+                add_item(cx.mtm, menu, "Options…", sel!(liveOptions:), &item.to_string());
                 if token_for(&kind).is_some() {
                     add_item(cx.mtm, menu, "Update token…", sel!(updateToken:), &item.to_string());
                 }
@@ -104,8 +106,14 @@ fn run_due() {
         Ok(c) => c.live_folders(),
         Err(_) => return,
     };
-    let ids: Vec<Uuid> = folders.iter().map(|(id, _)| *id).collect();
-    let due = TRACKER.with(|t| t.borrow_mut().take_due(&ids, now()));
+    let intervals: Vec<(Uuid, Duration)> = folders
+        .iter()
+        .map(|(id, raw)| {
+            let every = LiveKind::parse(raw).map_or(Duration::from_secs(600), |k| options_ui::options_for(&cx, *id, &k).interval());
+            (*id, every)
+        })
+        .collect();
+    let due = TRACKER.with(|t| t.borrow_mut().take_due(&intervals, now()));
     for (id, raw) in folders.into_iter().filter(|(id, _)| due.contains(id)) {
         let Some(kind) = LiveKind::parse(&raw) else {
             // A source from a newer build: leave the folder as it is.
@@ -114,8 +122,9 @@ fn run_due() {
         };
         // Read here, not on the worker: the Keychain item belongs to the main app.
         let creds = credentials_for(&kind, keychain::get);
+        let options = options_ui::options_for(&cx, id, &kind).to_live();
         std::thread::spawn(move || {
-            let result = fetch(&kind, &LiveOptions::default(), &creds, &onyx_live::fetch::UreqFetcher::default(), now());
+            let result = fetch(&kind, &options, &creds, &onyx_live::fetch::UreqFetcher::default(), now());
             DispatchQueue::main().exec_async(move || apply(id, kind, result));
         });
     }
@@ -330,6 +339,18 @@ define_class!(
         fn refresh_live(&self, sender: Option<&NSMenuItem>) {
             if let Some(id) = represented(sender).and_then(|s| Uuid::parse_str(&s).ok()) {
                 refresh(id);
+            }
+        }
+
+        #[unsafe(method(liveOptions:))]
+        fn live_options(&self, sender: Option<&NSMenuItem>) {
+            let Some(id) = represented(sender).and_then(|s| Uuid::parse_str(&s).ok()) else { return };
+            let kind = crate::context::context().and_then(|cx| {
+                let c = cx.controller.try_borrow().ok()?;
+                LiveKind::parse(&c.tree().item(id)?.live.as_ref()?.0)
+            });
+            if let Some(kind) = kind {
+                options_ui::show(id, kind);
             }
         }
 
