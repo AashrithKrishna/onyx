@@ -24,6 +24,20 @@ use crate::features::pager::picture::PictureView;
 use crate::features::themes::background::{Paint, fit_rect};
 
 pub(crate) const GAP: f64 = 8.0;
+
+static GAP_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(GAP.to_bits());
+
+/// The gap around the page now (`layout.content_gap`; the divider between sidebar and page too).
+pub(crate) fn gap() -> f64 {
+    f64::from_bits(GAP_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+pub(crate) fn set_gap(v: f64) {
+    GAP_BITS.store(
+        v.clamp(0.0, 24.0).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
 pub(crate) const PAGE_RADIUS: f64 = onyx_core::theme::overrides::BASE_RADIUS;
 
 /// The sidebar container's frame before the layout sets its width.
@@ -487,7 +501,7 @@ define_class!(
     impl GapSplitView {
         #[unsafe(method(dividerThickness))]
         fn divider_thickness(&self) -> f64 {
-            GAP
+            gap()
         }
 
         /// No grip dot: the gap is the divider.

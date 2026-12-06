@@ -279,6 +279,13 @@ features! {
     self_test,
 }
 
+/// Self-test: hands `event` to every feature as if tab `tab`'s page had sent it.
+pub fn dispatch_page_event_for_test(cx: &AppContext, tab: Uuid, event: &PageEvent) {
+    for f in FEATURES {
+        f.on_page_event(cx, tab, event);
+    }
+}
+
 /// Whether a feature opened `url` itself (see [`Feature::on_new_tab_request`]).
 pub fn new_tab_request(cx: &AppContext, url: &url::Url) -> bool {
     FEATURES.iter().any(|f| f.on_new_tab_request(cx, url))

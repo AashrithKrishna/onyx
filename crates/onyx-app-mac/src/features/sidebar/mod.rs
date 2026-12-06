@@ -37,6 +37,8 @@ use crate::features::window::colored;
 use crate::features::window::look::color;
 use crate::features::window::theme_look::Tone;
 
+mod extras;
+
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
 /// Rows of the outline that are not tabs, in Nook's order: the divider with "Clear", the
@@ -188,6 +190,7 @@ impl Sidebar {
             .constraintGreaterThanOrEqualToConstant(96.0)
             .setActive(true);
 
+        source.make_scroll_button(&scroll);
         let spaces = NSStackView::new(mtm);
         spaces.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         spaces.setSpacing(2.0);
@@ -680,6 +683,7 @@ impl Sidebar {
         }
         ivars.reloading.set(false);
         drop(controller);
+        self.source.update_scroll_button();
         self.drop_frame_constraints();
     }
 
@@ -872,6 +876,9 @@ pub struct SourceIvars {
     /// over the tab list.
     clear_button: RefCell<Option<Retained<NSButton>>>,
     pointer_inside: Cell<bool>,
+    /// The floating "scroll to selected tab" button, and the observers that keep it current.
+    scroll_button: RefCell<Option<Retained<NSButton>>>,
+    observers: RefCell<Vec<crate::features::window::layout::DragObserver>>,
     /// One NSString per key, so items keep their identity across reloads.
     // shortcut: never shrinks (one short string per item ever shown); prune on reload if it matters.
     keys: RefCell<HashMap<String, Retained<NSString>>>,
@@ -930,7 +937,7 @@ define_class!(
         #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
         fn number_of_children(&self, _o: &NSOutlineView, item: Option<&AnyObject>) -> NSInteger {
             match item {
-                None => 5,
+                None => extras::top_rows(extras::shown("layout.show_new_tab_button")).len() as NSInteger,
                 Some(item) => self.children(&key_of(item)).len() as NSInteger,
             }
         }
@@ -943,7 +950,8 @@ define_class!(
             item: Option<&AnyObject>,
         ) -> Retained<AnyObject> {
             let key = match item {
-                None => [PINNED, CLEAR, TABS_LABEL, NEW_TAB, TABS][index as usize].to_string(),
+                None => extras::top_rows(extras::shown("layout.show_new_tab_button"))[index as usize]
+                    .to_string(),
                 Some(item) => self
                     .children(&key_of(item))
                     .get(index as usize)
@@ -1117,6 +1125,27 @@ define_class!(
             }
         }
 
+        /// The speaker mark on a row: mutes or unmutes that tab's page.
+        #[unsafe(method(muteTab:))]
+        fn mute_tab(&self, sender: Option<&AnyObject>) {
+            let id = sender
+                .and_then(|s| s.downcast_ref::<NSButton>())
+                .and_then(|b| b.identifier())
+                .and_then(|i| i.to_string().strip_prefix("mute:").map(str::to_owned))
+                .and_then(|s| Uuid::parse_str(&s).ok());
+            if let (Some(id), Some(b)) = (id, self.browser()) {
+                let page = b.pages.borrow().get(id);
+                crate::features::options::toggle_tab_mute(id, page.as_ref().map(|p| p.web_view()));
+                crate::features::layout::tab_status::poll();
+                reload_soon();
+            }
+        }
+
+        #[unsafe(method(scrollToSelected:))]
+        fn scroll_selected_action(&self, _sender: Option<&AnyObject>) {
+            self.scroll_to_selected();
+        }
+
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
             if let Some(b) = crate::features::window::browser() {
@@ -1141,6 +1170,8 @@ impl Source {
             hovered: Cell::new(-1),
             clear_button: RefCell::new(None),
             pointer_inside: Cell::new(false),
+            scroll_button: RefCell::default(),
+            observers: RefCell::default(),
             keys: RefCell::default(),
             reloading: Cell::new(false),
             renaming: Cell::new(None),
@@ -1362,6 +1393,8 @@ impl Source {
             .move_item(dragged, parent, after);
         if let Err(e) = &result {
             eprintln!("onyx: can't move that tab there: {e}");
+        } else {
+            crate::features::window::chrome::haptic();
         }
         result.is_ok()
     }
@@ -1375,7 +1408,8 @@ impl Source {
             NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, GROUP_HEIGHT)),
         );
         cell.setAccessibilityElement(false);
-        let clearable = !clearable_tabs(&self.ivars().controller.borrow()).is_empty();
+        let clearable = extras::shown("layout.show_clear_tabs_button")
+            && !clearable_tabs(&self.ivars().controller.borrow()).is_empty();
         let button_width = if clearable { 64.0 } else { 0.0 };
         let line = objc2_app_kit::NSBox::new(mtm);
         line.setBoxType(objc2_app_kit::NSBoxType::Separator);
@@ -1575,6 +1609,9 @@ impl Source {
         }
         cell.addSubview(&image);
         cell.addSubview(&text);
+        if !item.is_folder() {
+            crate::features::layout::tab_status::decorate(mtm, &cell, id, &image, self, y());
+        }
         // An awake tab other than the selected one gets a moon button, shown on hover.
         // The sidebar reloads before the page area updates `shown` on a selection change, so the
         // shown tab is not checked here (the selected-tab test covers it); the click re-checks.

@@ -222,9 +222,12 @@ mod tests {
     #[test]
     fn rows_for_tab_skip_unapplied_keys() {
         let r = reg();
-        let layout = visible_entries(&r, Tab::Layout);
-        assert!(layout.iter().all(|e| e.key != "layout.tabs_on_top"));
-        assert!(visible_entries(&r, Tab::Advanced).iter().any(|e| e.key == "layout.tabs_on_top"));
+        // Any key nothing honours yet: off its own tab, on Advanced (none left is fine).
+        for e in r.entries().iter().filter(|e| !e.info.applied) {
+            let own = visible_entries(&r, e.info.tab);
+            assert!(own.iter().all(|x| x.key != e.key));
+            assert!(visible_entries(&r, Tab::Advanced).iter().any(|x| x.key == e.key));
+        }
         assert_eq!(visible_entries(&r, Tab::Advanced).len(), r.entries().len());
         let fonts = visible_entries(&r, Tab::Fonts);
         assert!(fonts.iter().any(|e| e.key == "fonts.scale"));
@@ -253,8 +256,10 @@ mod tests {
         assert_eq!(hit.tab, "Privacy");
         assert!(search(&r, "  ").is_empty());
         // Unapplied keys are found on Advanced.
-        let mode = search(&r, "horizontal");
-        assert!(mode.iter().any(|h| h.key == "layout.tabs_on_top" && h.tab == "Advanced"));
+        for e in r.entries().iter().filter(|e| !e.info.applied) {
+            let found = search(&r, e.label);
+            assert!(found.iter().any(|h| h.key == e.key && h.tab == "Advanced"), "{}", e.key);
+        }
     }
 
     #[test]

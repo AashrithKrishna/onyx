@@ -410,6 +410,16 @@ fn script_event(text: &str) -> Option<PageEvent> {
                 serde_json::Value::Array(list).to_string(),
             ))
         }
+        "hover" => {
+            // The page is untrusted: a printable address of bounded length, or nothing.
+            let text = v.get("v").and_then(|x| x.as_str()).map(|s| {
+                s.chars()
+                    .filter(|c| !c.is_control())
+                    .take(2048)
+                    .collect::<String>()
+            });
+            Some(PageEvent::LinkHover(text.filter(|s| !s.is_empty())))
+        }
         _ => None,
     }
 }
@@ -434,6 +444,14 @@ mod tests {
             Some(PageEvent::FormDirty(true))
         );
         assert_eq!(script_event(r#"{"t":"dirty","v":"yes"}"#), None);
+        assert_eq!(
+            script_event(r#"{"t":"hover","v":"https://a.test/x"}"#),
+            Some(PageEvent::LinkHover(Some("https://a.test/x".into())))
+        );
+        assert_eq!(
+            script_event(r#"{"t":"hover","v":null}"#),
+            Some(PageEvent::LinkHover(None))
+        );
         assert_eq!(script_event("not json"), None);
         assert_eq!(script_event(r#"{"t":"other"}"#), None);
         let many = format!(
