@@ -533,6 +533,24 @@ fn move_to_space(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, id: Uuid) {
     }
 }
 
+/// Which of `ids` "Pin" (`pin`) or "Unpin" acts on: only the loose tabs to pin, only the
+/// pinned tabs to unpin, as the menu's counts say.
+pub(crate) fn pin_targets(tree: &onyx_core::tree::TabTree, ids: &[Uuid], pin: bool) -> Vec<Uuid> {
+    ids.iter()
+        .copied()
+        .filter(|&id| {
+            let section = tree.section_of(id);
+            let is_tab = tree.item(id).is_some_and(|i| !i.is_folder());
+            is_tab
+                && if pin {
+                    matches!(section, Some(Parent::Tabs { .. }))
+                } else {
+                    matches!(section, Some(Parent::Pinned { .. }))
+                }
+        })
+        .collect()
+}
+
 /// The menu for a picked set of rows: what applies to all of them.
 pub fn multi_menu(mtm: MainThreadMarker, ids: &[Uuid]) -> Retained<NSMenu> {
     let m = menu(mtm);
@@ -957,7 +975,8 @@ pub fn run(cmd: &str) {
         ("pin-many", _) | ("unpin-many", _) => {
             let space = ctl.borrow().current_space();
             let section = if verb == "pin-many" { Parent::Pinned { space_id: space } } else { Parent::Tabs { space_id: space } };
-            for id in ids_in(cmd) {
+            let targets = pin_targets(ctl.borrow().tree(), &ids_in(cmd), verb == "pin-many");
+            for id in targets {
                 report("move it", ctl.borrow_mut().move_item(id, section.clone(), None));
             }
         }
@@ -1684,6 +1703,22 @@ mod tests {
         want.sort();
         assert_eq!(got, want);
         assert!(tabs_to_unload(c.tree(), b, None).is_empty());
+    }
+
+    #[test]
+    fn pin_and_unpin_act_only_on_the_tabs_they_count() {
+        let mut c = Controller::new_private(now());
+        let a = c.current_space();
+        let tab = |c: &mut Controller, n: u8| {
+            c.new_tab(Url::parse(&format!("https://example.com/{n}")).unwrap(), "", SidebarSection::Tabs).unwrap();
+            c.selected().unwrap()
+        };
+        let (loose, pinned) = (tab(&mut c, 1), tab(&mut c, 2));
+        c.move_item(pinned, Parent::Pinned { space_id: a }, None).unwrap();
+        let folder = c.create_folder("F", Parent::Tabs { space_id: a }).unwrap();
+        let all = [loose, pinned, folder];
+        assert_eq!(super::pin_targets(c.tree(), &all, true), vec![loose]);
+        assert_eq!(super::pin_targets(c.tree(), &all, false), vec![pinned]);
     }
 
     #[test]

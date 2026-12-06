@@ -413,6 +413,37 @@ fn pick_steps() -> Vec<Step> {
             let back = ids.iter().all(|t| loose(*t));
             expect(pinned && back, "pinned all three, then unpinned them", format!("pinned {pinned}, back {back}"))
         }),
+        step("multi-select", "Pin and Unpin leave the tabs they do not count alone", 200, || {
+            let (a, b2, c) = (id("b_p1").unwrap(), id("b_p2").unwrap(), id("b_p3").unwrap());
+            let space = space();
+            let pinned_order = || -> Vec<Uuid> {
+                ctl().borrow().tree().children(&Parent::Pinned { space_id: space }).iter().map(|i| i.id).collect()
+            };
+            let loose_order = || -> Vec<Uuid> {
+                ctl().borrow().tree().children(&Parent::Tabs { space_id: space }).iter().map(|i| i.id).collect()
+            };
+            let join = |v: &[Uuid]| v.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
+            // `a` is pinned already. Pin on [b, a, c] puts b then c in front, and `a` stays put:
+            // [c, b, a] (acting on `a` too would make it [c, a, b]).
+            let _ = ctl().borrow_mut().move_item(a, Parent::Pinned { space_id: space }, None);
+            let before = pinned_order();
+            cmd(&format!("pin-many:{}", join(&[b2, a, c])));
+            let after = pinned_order();
+            let pin_ok = after == [vec![c, b2], before.clone()].concat();
+            // Unpin on [d, a] with `d` a loose tab: only `a` moves, to the list's front, and `d`
+            // keeps its place behind it (acting on `d` too would put it in front of `a`).
+            let d = tab("m-d");
+            let loose_before = loose_order();
+            cmd(&format!("unpin-many:{}", join(&[d, a])));
+            let unpin_ok = loose_order() == [vec![a], loose_before].concat();
+            let _ = ctl().borrow_mut().close(d);
+            let c_still_pinned = pinned_order().contains(&c);
+            expect(
+                pin_ok && c_still_pinned && unpin_ok,
+                "Pin moved only loose tabs, Unpin only pinned ones",
+                format!("pin {pin_ok} (before {before:?}, after {after:?}), c pinned {c_still_pinned}, unpin {unpin_ok}"),
+            )
+        }),
         step("multi-select", "move to a space takes all picked tabs", 300, || {
             let ids = picked();
             let first = space();
