@@ -443,12 +443,42 @@ fn pick_steps() -> Vec<Step> {
     ]
 }
 
+fn tear_steps() -> Vec<Step> {
+    vec![
+        step("tab tear-off", "tabs moved out of the window open together in a new one", 500, || {
+            let (a, c) = (tab("tear-a"), tab("tear-c"));
+            let n0 = crate::features::window::windows().len();
+            let src = b();
+            // What a drag ending over the desktop runs.
+            crate::features::spaces::bar::move_tabs_to_new_window(&src, &[a, c], Some(objc2_foundation::NSPoint::new(40.0, 600.0)));
+            let wins = crate::features::window::windows();
+            let Some(dst) = wins.iter().find(|w| !std::rc::Rc::ptr_eq(w, &src)) else {
+                return fail("no new window");
+            };
+            let in_new: Vec<String> = dst
+                .controller
+                .borrow()
+                .tree()
+                .items
+                .iter()
+                .filter(|i| i.deleted_at.is_none())
+                .filter_map(|i| i.url().map(|u| u.path().to_string()))
+                .collect();
+            let left = exists(a) || exists(c);
+            let ok = wins.len() == n0 + 1 && in_new.iter().any(|p| p == "/qa-b-tear-a") && in_new.iter().any(|p| p == "/qa-b-tear-c") && !left;
+            dst.window.close();
+            expect(ok, "one new window holds both tabs; they left the first", format!("windows {} -> {}, new has {in_new:?}, left behind {left}", n0, wins.len()))
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
     let mut v = folder_steps();
     v.extend(bulk_steps());
     v.extend(space_steps());
     v.extend(icon_steps());
     v.extend(pick_steps());
+    v.extend(tear_steps());
     v
 }
 

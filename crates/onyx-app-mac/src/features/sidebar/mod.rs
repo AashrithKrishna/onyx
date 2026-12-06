@@ -481,7 +481,8 @@ impl Sidebar {
                 set.addIndex(row as usize);
             }
         }
-        self.outline.selectRowIndexes_byExtendingSelection(&set, false);
+        self.outline
+            .selectRowIndexes_byExtendingSelection(&set, false);
     }
 
     /// Starts renaming tab or folder `id` in its row.
@@ -1019,6 +1020,23 @@ define_class!(
             }
         }
 
+        /// A drag from the tab list ended: let go over the desktop, the tabs get a window.
+        #[unsafe(method(outlineView:draggingSession:endedAtPoint:operation:))]
+        fn drag_ended(
+            &self,
+            o: &NSOutlineView,
+            _session: &AnyObject,
+            point: NSPoint,
+            operation: NSDragOperation,
+        ) {
+            let Some(b) = self.browser() else { return };
+            let ids = o
+                .downcast_ref::<Outline>()
+                .map(Outline::selected_ids)
+                .unwrap_or_default();
+            crate::features::spaces::tear::on_drag_end(&b, &ids, point, operation);
+        }
+
         #[unsafe(method(outlineView:acceptDrop:item:childIndex:))]
         fn accept_drop(
             &self,
@@ -1424,9 +1442,17 @@ impl Source {
         }
         // A dragged selection: the others follow the first, in order.
         let mut last = dragged;
-        for next in crate::features::spaces::bar::dragged_ids(info).into_iter().skip(1) {
+        for next in crate::features::spaces::bar::dragged_ids(info)
+            .into_iter()
+            .skip(1)
+        {
             if result.is_ok()
-                && self.ivars().controller.borrow_mut().move_item(next, parent.clone(), Some(last)).is_ok()
+                && self
+                    .ivars()
+                    .controller
+                    .borrow_mut()
+                    .move_item(next, parent.clone(), Some(last))
+                    .is_ok()
             {
                 last = next;
             }

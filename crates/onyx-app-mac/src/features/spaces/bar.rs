@@ -1127,7 +1127,7 @@ pub fn run(cmd: &str) {
             let ids = ctl.borrow().tabs_below(id);
             super::bulk::close_many(&b, ids);
         }
-        ("new-window", Some(id)) => move_to_new_window(&b, id),
+        ("new-window", _) => move_tabs_to_new_window(&b, &ids_in(cmd), None),
         ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
@@ -1169,34 +1169,53 @@ pub(super) fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
     }
 }
 
-/// "Move to new window": the tab, with its live page, leaves this window for a new one with its
-/// own tab list (an unsynced window). The tab is closed here, so it can be reopened.
-fn move_to_new_window(src: &Rc<Browser>, id: Uuid) {
-    // A private tab never leaves its window, whatever asked.
+/// "Move to new window": the tabs, with their live pages, leave this window for one new window
+/// with its own tab list (an unsynced window), whose top-left corner goes to `at` when given.
+/// The tabs are closed here, so they can be reopened. Only loose tabs go; a private window's
+/// never leave it.
+pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Option<NSPoint>) {
     if src.controller.borrow().is_private() {
         return;
     }
-    let (url, title) = {
+    let tabs: Vec<(Uuid, url::Url, String)> = {
         let c = src.controller.borrow();
-        let item = c.tree().item(id);
-        let open = c.device().open_pages.get(&id);
-        let url = open.map(|p| p.url.clone()).or_else(|| item.and_then(|i| i.url().cloned()));
-        let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
-        (url, title.unwrap_or_default())
+        ids.iter()
+            .filter(|&&id| {
+                c.tree().item(id).is_some_and(|i| !i.is_folder())
+                    && matches!(c.tree().section_of(id), Some(Parent::Tabs { .. }))
+            })
+            .filter_map(|&id| {
+                let item = c.tree().item(id);
+                let open = c.device().open_pages.get(&id);
+                let url = src
+                    .page_url(id)
+                    .or_else(|| open.map(|p| p.url.clone()))
+                    .or_else(|| item.and_then(|i| i.url().cloned()))?;
+                let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
+                Some((id, url, title.unwrap_or_default()))
+            })
+            .collect()
     };
-    let Some(url) = src.page_url(id).or(url) else { return };
+    if tabs.is_empty() {
+        return;
+    }
     let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
         return src.toast("Couldn't open a new window.");
     };
-    let page = src.release_page(id);
-    let tab = {
-        let mut c = dst.controller.borrow_mut();
-        c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
-    };
-    if let (Some(tab), Some(page)) = (tab, page) {
-        dst.adopt_moved_page(tab, page, url);
+    for (id, url, title) in tabs {
+        let page = src.release_page(id);
+        let tab = {
+            let mut c = dst.controller.borrow_mut();
+            c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
+        };
+        if let (Some(tab), Some(page)) = (tab, page) {
+            dst.adopt_moved_page(tab, page, url);
+        }
+        report("close the moved tab", src.controller.borrow_mut().close(id));
     }
-    report("close the moved tab", src.controller.borrow_mut().close(id));
+    if let Some(p) = at {
+        dst.window.setFrameTopLeftPoint(p);
+    }
     dst.window.makeKeyAndOrderFront(None);
 }
 
