@@ -459,7 +459,8 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     content.addSubview(&backing);
-    let top = 30.0; // under the title bar
+    // Under the title bar, as tall as this macOS makes it (the window buttons sit in it).
+    let top = (frame.size.height - panel.contentLayoutRect().size.height).max(30.0);
     let bar_frame = NSRect::new(
         NSPoint::new(0.0, frame.size.height - top - bar::HEIGHT),
         NSSize::new(frame.size.width, bar::HEIGHT),

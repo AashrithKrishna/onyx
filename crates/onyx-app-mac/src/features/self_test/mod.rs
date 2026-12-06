@@ -8,6 +8,7 @@
 mod d_tools;
 mod downloads_ui;
 mod hide;
+mod lights;
 mod hover;
 mod server;
 mod snap;

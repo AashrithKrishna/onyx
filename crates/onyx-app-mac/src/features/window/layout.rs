@@ -13,9 +13,15 @@ use super::{Browser, ChromeMode, look, set_chrome};
 
 /// Height of the top toolbar in `SidebarToolbar` mode (the 34 pt address pill and its margins).
 pub(crate) const TOOLBAR_HEIGHT: f64 = 46.0;
-/// Room the traffic lights need when nothing of the sidebar sits under them.
-const LIGHTS_WIDTH: f64 = 78.0;
+/// Height of the strip the traffic lights occupy over the page.
 const LIGHTS_HEIGHT: f64 = 30.0;
+/// Clear space kept between the zoom button's right edge and the first control beside it.
+const LIGHTS_GAP: f64 = 10.0;
+/// What the top row's items that never drop out need: back, forward, reload, "More" and the
+/// gaps between them (each button is 26 pt, the gap 2 pt).
+const NAV_MIN: f64 = 4.0 * 26.0 + 3.0 * 2.0;
+/// The sidebar's side margins around its rows (12 on the left, 4 on the right).
+const SIDE_MARGINS: f64 = 16.0;
 
 /// A notification-centre observer that is removed when dropped.
 pub(crate) struct DragObserver(
@@ -66,6 +72,17 @@ fn parent_of(v: &objc2_app_kit::NSView) -> Option<Retained<objc2_app_kit::NSView
     unsafe { v.superview() }
 }
 
+thread_local! {
+    /// The self-test's pretend extra spread of the buttons (see `self_test::lights`).
+    static TEST_SPREAD: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Makes the layout read the yellow and green buttons `by` points (and twice that) further right
+/// than they are, to check it against another Mac's button spacing. 0 turns it off.
+pub(crate) fn set_test_lights_spread(by: f64) {
+    TEST_SPREAD.with(|s| s.set(by));
+}
+
 impl Browser {
     /// Makes the window match `settings`: side, width, mode. Safe to call at any time and again
     /// with the same settings.
@@ -114,10 +131,18 @@ impl Browser {
         if self.sidebar_edge() == edge {
             return;
         }
+        // A sidebar that was hidden stays hidden on its new side.
+        let collapsed = self.side.isCollapsed();
         self.split.removeSplitViewItem(&self.side);
         match edge {
             Edge::Left => self.split.insertSplitViewItem_atIndex(&self.side, 0),
             Edge::Right => self.split.addSplitViewItem(&self.side),
+        }
+        // Re-inserting leaves the item's view shown (at its old place) though it is still marked
+        // hidden: open and shut it again so AppKit hides the view.
+        if collapsed {
+            self.side.setCollapsed(false);
+            self.side.setCollapsed(true);
         }
         self.split.splitView().layoutSubtreeIfNeeded();
     }
@@ -190,13 +215,135 @@ impl Browser {
             NSPoint::new(x, gap),
             NSSize::new(w.max(0.0), (b.size.height - gap - top).max(0.0)),
         ));
-        let lights = toolbar && lights_over_page;
+        // Wherever the traffic lights really are (not where one Mac put them): the toolbar's
+        // controls start after the zoom button when it sits over the toolbar, else 8 pt in.
+        let left = if toolbar {
+            self.lights_inset_in(&self.toolbar).max(8.0)
+        } else {
+            8.0
+        };
         self.toolbar.setEdgeInsets(objc2_foundation::NSEdgeInsets {
             top: 6.0,
-            left: if lights { LIGHTS_WIDTH } else { 8.0 },
+            left,
             bottom: 6.0,
             right: 8.0,
         });
+        self.update_lights_row();
+    }
+
+    /// The right edge of the three window buttons in `view`'s coordinates; `None` in full screen
+    /// (the buttons are in the menu bar's strip then) or when the window has none.
+    pub(crate) fn lights_edge_in(&self, view: &objc2_app_kit::NSView) -> Option<f64> {
+        use objc2_app_kit::{NSWindowButton, NSWindowStyleMask};
+        if self
+            .window
+            .styleMask()
+            .contains(NSWindowStyleMask::FullScreen)
+        {
+            return None;
+        }
+        let spread = TEST_SPREAD.with(std::cell::Cell::get);
+        [
+            (NSWindowButton::CloseButton, 0.0),
+            (NSWindowButton::MiniaturizeButton, 1.0),
+            (NSWindowButton::ZoomButton, 2.0),
+        ]
+        .into_iter()
+        .filter_map(|(kind, k)| self.window.standardWindowButton(kind).map(|b| (b, k)))
+        .filter(|(button, _)| !button.isHidden())
+        .map(|(button, k)| {
+            let r = button.convertRect_toView(button.bounds(), Some(view));
+            r.origin.x + r.size.width + spread * k
+        })
+        .reduce(f64::max)
+    }
+
+    /// How far in from `view`'s left edge its controls must start to clear the window buttons:
+    /// 0 when the buttons are not over it (they end before its left edge).
+    pub(crate) fn lights_inset_in(&self, view: &objc2_app_kit::NSView) -> f64 {
+        self.lights_edge_in(view)
+            .map_or(0.0, |edge| (edge + LIGHTS_GAP).max(0.0))
+    }
+
+    /// Keeps the sidebar's top row (back, forward, reload) clear of the window buttons when it
+    /// is in the sidebar, and the sidebar wide enough for both.
+    pub(crate) fn update_lights_row(&self) {
+        let row = self.sidebar.top_row();
+        let in_sidebar = parent_of(&self.toolbar).is_none();
+        let inset = if in_sidebar {
+            self.lights_inset_in(&row)
+        } else {
+            0.0
+        };
+        self.sidebar.set_lights_inset(inset);
+        // The sidebar may be narrower than that allows, if the user set or dragged it so.
+        let min = self.min_sidebar_width();
+        if !self.applying_width.get() && !self.side.isCollapsed() && self.sidebar_draggable() {
+            self.side.setMinimumThickness(min);
+            if self.sidebar_width() < min - 0.5 {
+                self.set_sidebar_width(min);
+            }
+        }
+    }
+
+    /// The narrowest the sidebar may be: [`SIDEBAR_MIN`], or wider when the window buttons and
+    /// the top row's items would not fit side by side.
+    pub(crate) fn min_sidebar_width(&self) -> f64 {
+        if parent_of(&self.toolbar).is_some() {
+            return SIDEBAR_MIN;
+        }
+        let row = self.sidebar.top_row();
+        let need = self.lights_inset_in(&row) + NAV_MIN + SIDE_MARGINS;
+        need.clamp(SIDEBAR_MIN, SIDEBAR_MAX)
+    }
+
+    /// Re-lays the window buttons' room out after something moved them: a resize, full screen
+    /// (in or out), another display or scaling.
+    pub(crate) fn watch_lights(&self) {
+        use objc2_app_kit::{
+            NSWindowDidChangeBackingPropertiesNotification, NSWindowDidChangeScreenNotification,
+            NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+            NSWindowDidResizeNotification,
+        };
+        let me = self.id;
+        let block = block2::RcBlock::new(
+            move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
+                let again = move || {
+                    if let Some(b) = super::find(me) {
+                        b.update_insets();
+                    }
+                };
+                again();
+                // The buttons settle a moment after a full-screen change or a screen change.
+                crate::later(300, again);
+            },
+        );
+        // SAFETY: immutable extern statics.
+        let names = unsafe {
+            [
+                NSWindowDidResizeNotification,
+                NSWindowDidEnterFullScreenNotification,
+                NSWindowDidExitFullScreenNotification,
+                NSWindowDidChangeScreenNotification,
+                NSWindowDidChangeBackingPropertiesNotification,
+            ]
+        };
+        for name in names {
+            // SAFETY: the block is retained by the centre until the `DragObserver` (dropped with
+            // this window) removes the observer.
+            let observer = unsafe {
+                objc2_foundation::NSNotificationCenter::defaultCenter()
+                    .addObserverForName_object_queue_usingBlock(
+                        Some(name),
+                        Some(&self.window),
+                        None,
+                        &block,
+                    )
+            };
+            self.top_row_observers
+                .borrow_mut()
+                .push(DragObserver::new(observer));
+        }
     }
 
     /// The sidebar's width in points right now.
@@ -207,7 +354,7 @@ impl Browser {
     /// Sets the sidebar to exactly `width` (clamped): pins the item's thickness for one layout,
     /// then frees it again so dragging still works.
     pub(crate) fn set_sidebar_width(&self, width: f64) {
-        let width = clamp_width(width).round();
+        let width = clamp_width(width).max(self.min_sidebar_width()).round();
         self.width_wanted.set(width);
         if !self.side.isCollapsed() {
             self.pin_width(width);
@@ -250,7 +397,7 @@ impl Browser {
         split.layoutSubtreeIfNeeded();
         // `layout.sidebar_draggable` off: the divider cannot move, so the width stays as set.
         if self.sidebar_draggable() {
-            self.side.setMinimumThickness(SIDEBAR_MIN);
+            self.side.setMinimumThickness(self.min_sidebar_width());
             self.side.setMaximumThickness(SIDEBAR_MAX);
         }
         self.applying_width.set(false);
@@ -326,6 +473,11 @@ impl Browser {
         // with the button down too), never the divider.
         let total = self.split.splitView().frame().size.width;
         self.note_collapse(objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0);
+        // The sidebar moved (shown, hidden, dragged): the page's and toolbar's room for the
+        // window buttons follows it.
+        if !self.applying_width.get() {
+            self.update_insets();
+        }
         let window_resized = (self.split_width.replace(total) - total).abs() >= 0.5;
         if window_resized || self.applying_width.get() || self.side.isCollapsed() {
             return;
