@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::msg::{Appearance, FontId, Lesson, PresetId, Scene, ThemeId};
+use crate::msg::{Appearance, EngineId, FontId, Lesson, PresetId, Scene, ThemeId};
 
 pub const FILE: &str = "onboarding.json";
 pub const FORMAT_VERSION: u32 = 1;
@@ -21,6 +21,7 @@ pub struct OnboardingState {
     pub theme: Option<ThemeId>,
     pub appearance: Option<Appearance>,
     pub font: Option<FontId>,
+    pub engine: Option<EngineId>,
     pub lessons: Vec<Lesson>,
     /// Source ids ticked on the import scene.
     pub ticked: Vec<String>,
@@ -40,6 +41,7 @@ impl Default for OnboardingState {
             theme: None,
             appearance: None,
             font: None,
+            engine: None,
             lessons: Vec::new(),
             ticked: Vec::new(),
             imported: Vec::new(),

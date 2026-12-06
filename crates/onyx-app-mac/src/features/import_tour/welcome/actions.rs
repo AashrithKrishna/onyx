@@ -12,6 +12,7 @@ pub fn update_state(st: &mut OnboardingState, msg: &Inbound) {
         Inbound::SetTheme(t) => st.theme = Some(*t),
         Inbound::SetAppearance(a) => st.appearance = Some(*a),
         Inbound::SetFont(f) => st.font = Some(*f),
+        Inbound::SetEngine(e) => st.engine = Some(*e),
         Inbound::StartImport(ids) => st.ticked.clone_from(ids),
         Inbound::MarkLesson(l) => st.mark_lesson(*l),
         Inbound::Goto(s) => st.scene = *s,

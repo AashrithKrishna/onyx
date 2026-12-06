@@ -39,12 +39,26 @@ id_enum!(
         Presets = "presets",
         Theme = "theme",
         Import = "import",
+        Engine = "engine",
         Spaces = "spaces",
         Search = "search",
         Sleep = "sleep",
         Peek = "peek",
         Extras = "extras",
         Done = "done",
+    }
+);
+
+id_enum!(
+    /// The default search engine choices; the ids are `bar.search_engine` values.
+    EngineId {
+        Google = "google",
+        DuckDuckGo = "duckDuckGo",
+        Bing = "bing",
+        Brave = "brave",
+        Kagi = "kagi",
+        Ecosia = "ecosia",
+        Startpage = "startpage",
     }
 );
 
@@ -132,6 +146,7 @@ pub enum Inbound {
     SetTheme(ThemeId),
     SetAppearance(Appearance),
     SetFont(FontId),
+    SetEngine(EngineId),
     DetectBrowsers,
     StartImport(Vec<String>),
     MarkLesson(Lesson),
@@ -179,6 +194,10 @@ pub fn parse(body: &str) -> Result<Inbound, ParseError> {
         "setFont" => (
             Inbound::SetFont(id(&m, "font", FontId::from_id)?),
             &["font"],
+        ),
+        "setEngine" => (
+            Inbound::SetEngine(id(&m, "engine", EngineId::from_id)?),
+            &["engine"],
         ),
         "detectBrowsers" => (Inbound::DetectBrowsers, &[]),
         "startImport" => (Inbound::StartImport(sources(&m)?), &["sources"]),
@@ -293,6 +312,7 @@ pub struct StateView {
     pub theme: Option<String>,
     pub appearance: Option<String>,
     pub font: Option<String>,
+    pub engine: Option<String>,
     pub lessons: Vec<String>,
     pub ticked: Vec<String>,
     pub imported: Vec<String>,
@@ -373,6 +393,10 @@ mod tests {
                 r#"{"type":"setFont","font":"avenir-next"}"#,
                 Inbound::SetFont(FontId::AvenirNext),
             ),
+            (
+                r#"{"type":"setEngine","engine":"duckDuckGo"}"#,
+                Inbound::SetEngine(EngineId::DuckDuckGo),
+            ),
             (r#"{"type":"detectBrowsers"}"#, Inbound::DetectBrowsers),
             (
                 r#"{"type":"startImport","sources":["chrome","safari"]}"#,
@@ -400,6 +424,12 @@ mod tests {
         for (body, want) in cases {
             assert_eq!(parse(body), Ok(want), "{body}");
         }
+    }
+
+    #[test]
+    fn engine_must_be_one_of_the_listed_ids() {
+        assert!(parse(r#"{"type":"setEngine","engine":"evil"}"#).is_err());
+        assert!(parse(r#"{"type":"setEngine","engine":"https://x"}"#).is_err());
     }
 
     #[test]
