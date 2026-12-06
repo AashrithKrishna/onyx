@@ -119,8 +119,13 @@ mod tests {
     #[test]
     fn add_dedups_by_page_and_refuses_non_web() {
         let mut b = Bookmarks::default();
-        let Added::New(id) = b.add(u("https://a.test/x"), " A ", 1) else { panic!() };
-        assert_eq!(b.add(u("https://A.test/x/#frag"), "again", 2), Added::Exists(id));
+        let Added::New(id) = b.add(u("https://a.test/x"), " A ", 1) else {
+            panic!()
+        };
+        assert_eq!(
+            b.add(u("https://A.test/x/#frag"), "again", 2),
+            Added::Exists(id)
+        );
         assert_eq!(b.add(u("file:///etc/hosts"), "", 3), Added::Refused);
         assert_eq!(b.add(u("javascript:alert(1)"), "", 3), Added::Refused);
         assert_eq!(b.items().len(), 1);
@@ -130,8 +135,12 @@ mod tests {
     #[test]
     fn newest_first_rename_remove_and_search() {
         let mut b = Bookmarks::default();
-        let Added::New(a) = b.add(u("https://a.test/"), "Alpha page", 1) else { panic!() };
-        let Added::New(c) = b.add(u("https://c.test/rust"), "", 2) else { panic!() };
+        let Added::New(a) = b.add(u("https://a.test/"), "Alpha page", 1) else {
+            panic!()
+        };
+        let Added::New(c) = b.add(u("https://c.test/rust"), "", 2) else {
+            panic!()
+        };
         assert_eq!(b.items()[0].id, c);
         assert_eq!(b.items()[0].display_title(), "c.test");
         assert!(b.rename(c, "Rust notes"));

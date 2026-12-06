@@ -225,7 +225,12 @@ impl TabTree {
     }
 
     /// Sets or clears (`None`) the item's own icon.
-    pub fn set_icon(&mut self, id: Uuid, icon: Option<&str>, now: Date) -> Result<Change, TreeError> {
+    pub fn set_icon(
+        &mut self,
+        id: Uuid,
+        icon: Option<&str>,
+        now: Date,
+    ) -> Result<Change, TreeError> {
         let mut target = self.item(id).cloned().ok_or(TreeError::MissingItem)?;
         target.custom_icon = icon.map(str::to_owned);
         if self.raw_item(id) == Some(&target) {

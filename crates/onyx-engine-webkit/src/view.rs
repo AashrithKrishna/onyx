@@ -78,6 +78,8 @@ impl WebKitPage {
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
+            // Without "Version/… Safari/…" sites such as Google treat Onyx as an old, unknown browser.
+            config.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_ua_suffix())));
             configure(&config);
             silence_config(&config);
             let content = config.userContentController();
@@ -402,5 +404,40 @@ pub(crate) fn silence_config(config: &WKWebViewConfiguration) {
 pub(crate) fn silence_view(view: &WKWebView) {
     if silent_run() {
         crate::private::set_audio_muted(view, true);
+    }
+}
+
+/// The Safari part of the user agent, matching the Safari this Mac has (WebKit is shared).
+pub fn safari_ua_suffix() -> String {
+    static SUFFIX: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SUFFIX
+        .get_or_init(|| {
+            let version =
+                std::fs::read_to_string("/Applications/Safari.app/Contents/version.plist")
+                    .ok()
+                    .and_then(|s| short_version(&s))
+                    .unwrap_or_else(|| "18.0".to_string());
+            format!("Version/{version} Safari/605.1.15")
+        })
+        .clone()
+}
+
+/// `CFBundleShortVersionString` from a plist's XML text.
+fn short_version(plist: &str) -> Option<String> {
+    let after = plist
+        .split("<key>CFBundleShortVersionString</key>")
+        .nth(1)?;
+    let start = after.find("<string>")? + "<string>".len();
+    let end = after[start..].find("</string>")? + start;
+    Some(after[start..end].trim().to_string()).filter(|v| !v.is_empty())
+}
+
+#[cfg(test)]
+mod ua_tests {
+    #[test]
+    fn reads_the_short_version() {
+        let p = "<dict><key>CFBundleShortVersionString</key>\n<string>27.3</string></dict>";
+        assert_eq!(super::short_version(p).as_deref(), Some("27.3"));
+        assert!(super::safari_ua_suffix().starts_with("Version/"));
     }
 }

@@ -244,7 +244,10 @@ mod tests {
         let folder = c.folder_with(&[t], "F").unwrap();
         for id in [t, folder] {
             c.set_item_icon(id, Some("star")).unwrap();
-            assert_eq!(c.tree().item(id).unwrap().custom_icon.as_deref(), Some("star"));
+            assert_eq!(
+                c.tree().item(id).unwrap().custom_icon.as_deref(),
+                Some("star")
+            );
             c.set_item_icon(id, None).unwrap();
             assert_eq!(c.tree().item(id).unwrap().custom_icon, None);
         }
@@ -257,7 +260,8 @@ mod tests {
         assert!(!serde_json::to_string(&item).unwrap().contains("customIcon"));
         let mut with = item;
         with.custom_icon = Some("image:AB".into());
-        let back: onyx_core::model::Item = serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+        let back: onyx_core::model::Item =
+            serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
         assert_eq!(back.custom_icon.as_deref(), Some("image:AB"));
     }
 
