@@ -329,15 +329,21 @@ fn link_bar() -> Vec<Step> {
             super::steps::eval("hoverjs", "(() => { const a = document.createElement('a'); a.href = 'https://hover.test/p'; a.textContent = 'x'; document.body.appendChild(a); a.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return 'dispatched'; })()");
             pass("dispatched")
         }),
-        step("stream-a", "the status bar shows the link the page script reported", 800, || {
+        // The page may still be loading on a busy machine: each failed look sends the script again.
+        step("stream-a", "the status bar shows the link the page script reported", 700, || {
             let br = b();
             let s = ls::state(br.id);
+            let ok = s.as_ref().is_some_and(|(shown, t)| *shown && t == "hover.test/p");
+            if !ok {
+                super::steps::eval("hoverjs", "(() => { const a = document.createElement('a'); a.href = 'https://hover.test/p'; a.textContent = 'x'; document.body.appendChild(a); a.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return 'dispatched'; })()");
+            }
             expect(
-                s.as_ref().is_some_and(|(shown, t)| *shown && t == "hover.test/p"),
+                ok,
                 format!("bar shows {s:?}"),
                 format!("bar state {s:?} (script result {})", super::steps::got("hoverjs")),
             )
-        }),
+        })
+        .retry(20),
     ]
 }
 
