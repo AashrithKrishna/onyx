@@ -2,6 +2,7 @@
 //! the top right of the page area.
 
 use std::cell::{Cell, RefCell};
+use onyx_core::fonts::{Text, Weight};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -263,7 +264,7 @@ impl FindUi {
         let field = NSSearchField::new(mtm);
         field.setPlaceholderString(Some(&NSString::from_str("Find in page")));
         field.setAccessibilityLabel(Some(&NSString::from_str(LABELS[0])));
-        field.setFont(Some(&cx.typography.font(13.0, false)));
+        field.setFont(Some(&cx.typography.font(Text::Body, Weight::Regular)));
         field.widthAnchor().constraintEqualToConstant(200.0).setActive(true);
         // SAFETY: `Target` implements the selectors and the delegate protocol, and `FindUi`
         // keeps it alive for as long as the field.
@@ -273,7 +274,7 @@ impl FindUi {
             field.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*target)));
         }
         let counter = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-        counter.setFont(Some(&cx.typography.font(12.0, false)));
+        counter.setFont(Some(&cx.typography.font(Text::Label, Weight::Regular)));
         counter.setTextColor(Some(&NSColor::secondaryLabelColor()));
         counter.widthAnchor().constraintEqualToConstant(96.0).setActive(true);
         counter.setAccessibilityLabel(Some(&NSString::from_str("Match count")));

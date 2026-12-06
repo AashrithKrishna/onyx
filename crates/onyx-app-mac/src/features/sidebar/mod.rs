@@ -1,6 +1,7 @@
 //! The sidebar: the top row (traffic lights' room, back, forward, reload), the address pill,
 //! favourites, the space's name, the Pinned and Tabs outline, "New tab", and the space buttons.
 
+use onyx_core::fonts::{Text, Weight};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -52,8 +53,6 @@ fn is_pseudo(key: &str) -> bool {
     matches!(key, CLEAR | TABS_LABEL | NEW_TAB)
 }
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
-const ROW_SIZE: f64 = 13.0;
-const LABEL_SIZE: f64 = 12.0;
 const GROUP_HEIGHT: f64 = 26.0;
 /// The row height now: the theme's override, with its density.
 fn row_height() -> f64 {
@@ -107,7 +106,7 @@ impl Sidebar {
         let source = Source::new(
             mtm,
             controller,
-            typography.font(LABEL_SIZE, false),
+            typography.font(Text::Label, Weight::Regular),
             favicons,
         );
         let top = NSStackView::new(mtm);
@@ -243,7 +242,7 @@ impl Sidebar {
             view,
             top,
             header,
-            name_font: typography.medium(14.0),
+            name_font: typography.font(Text::Body, Weight::Medium),
             spaces,
             favorites,
             outline,
@@ -1547,8 +1546,8 @@ impl Source {
         crate::context::Typography.set_role_font(
             &text,
             onyx_core::fonts::Role::TabTitle,
-            ROW_SIZE,
-            false,
+            Text::Body,
+            Weight::Regular,
         );
         text.setTextColor(Some(&color(Tone::Ink2)));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -1647,8 +1646,8 @@ impl Source {
         crate::context::Typography.set_role_font(
             &text,
             onyx_core::fonts::Role::TabTitle,
-            ROW_SIZE,
-            false,
+            Text::Body,
+            Weight::Regular,
         );
         text.setTextColor(Some(&color(Tone::Ink)));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);

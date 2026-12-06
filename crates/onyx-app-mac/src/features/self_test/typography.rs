@@ -5,6 +5,8 @@
 use objc2::rc::Retained;
 use objc2_app_kit::{NSAccessibility, NSApplication, NSControl, NSFont, NSTextView, NSView};
 
+use onyx_core::fonts::Weight;
+
 use super::steps::cx;
 use super::*;
 
@@ -96,16 +98,16 @@ pub fn steps() -> Vec<Step> {
         step("typography", "a family this Mac lacks falls back to the system font", 0, || {
             let system = family_of(&NSFont::systemFontOfSize(13.0));
             let missing = FontChoice::Family("Definitely Not A Font".into());
-            let plain = family_of(&crate::context::resolve_font(&missing, 13.0, false));
-            let bold = family_of(&crate::context::resolve_font(&missing, 13.0, true));
+            let plain = family_of(&crate::context::resolve_font(&missing, 13.0, Weight::Regular));
+            let bold = family_of(&crate::context::resolve_font(&missing, 13.0, Weight::Bold));
             expect(plain == system && bold == system, "system font", format!("plain {plain}, bold {bold}"))
         }),
         step("typography", "a bundled family resolves to itself, not a substitute", 0, || {
             // Registered at start-up only when a setting uses it, so register it here.
             let s = onyx_core::fonts::FontSettings { ui: FontChoice::Family("Literata".into()), ..Default::default() };
             crate::features::fonts::load::register_in_use(&s);
-            let f = family_of(&crate::context::resolve_font(&s.ui, 13.0, false));
-            let b = family_of(&crate::context::resolve_font(&s.ui, 13.0, true));
+            let f = family_of(&crate::context::resolve_font(&s.ui, 13.0, Weight::Regular));
+            let b = family_of(&crate::context::resolve_font(&s.ui, 13.0, Weight::Bold));
             expect(f == "Literata" && b == "Literata", "Literata", format!("regular {f}, bold {b}"))
         }),
 step("typography", "dump every control's font", 300, || {

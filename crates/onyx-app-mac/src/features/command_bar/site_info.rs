@@ -324,12 +324,11 @@ impl SiteInfoUi {
     }
 }
 
-fn label(mtm: MainThreadMarker, text: &str, size: f64, bold: bool, quiet: bool) -> Retained<NSTextField> {
+fn label(mtm: MainThreadMarker, text: &str, size: onyx_core::fonts::Text, bold: bool, quiet: bool) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(
+    l.setFont(Some(&crate::context::Typography.font(
         size,
-        // SAFETY: immutable extern constants.
-        unsafe { if bold { objc2_app_kit::NSFontWeightSemibold } else { objc2_app_kit::NSFontWeightRegular } },
+        if bold { onyx_core::fonts::Weight::Semibold } else { onyx_core::fonts::Weight::Regular },
     )));
     if quiet {
         l.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
@@ -350,11 +349,11 @@ fn show_popover(b: &Rc<Browser>, button: &NSButton) {
     stack.setAlignment(NSLayoutAttribute::Leading);
     stack.setSpacing(6.0);
     stack.setEdgeInsets(NSEdgeInsets { top: 14.0, left: 16.0, bottom: 14.0, right: 16.0 });
-    stack.addArrangedSubview(&label(mtm, status.title(), 14.0, true, false));
-    stack.addArrangedSubview(&label(mtm, status.detail(), 12.0, false, true));
+    stack.addArrangedSubview(&label(mtm, status.title(), onyx_core::fonts::Text::Body, true, false));
+    stack.addArrangedSubview(&label(mtm, status.detail(), onyx_core::fonts::Text::Label, false, true));
     for (k, v) in details(&url, status, cert.as_ref()) {
-        stack.addArrangedSubview(&label(mtm, &k, 11.0, true, true));
-        stack.addArrangedSubview(&label(mtm, &v, 12.0, false, false));
+        stack.addArrangedSubview(&label(mtm, &k, onyx_core::fonts::Text::Caption, true, true));
+        stack.addArrangedSubview(&label(mtm, &v, onyx_core::fonts::Text::Label, false, false));
     }
     let Some(ui) = UIS.with(|u| u.borrow().iter().find(|(w, _)| *w == b.id).map(|(_, ui)| ui.clone())) else {
         return;

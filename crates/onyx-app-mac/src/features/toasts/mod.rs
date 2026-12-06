@@ -1,6 +1,7 @@
 //! Toasts and banners over the page area: the javascript: notice, the save-failed banner and
 //! the short-lived toast.
 
+use onyx_core::fonts::{Text, Weight};
 use std::time::Duration;
 
 use dispatch2::{DispatchQueue, DispatchTime};
@@ -30,7 +31,7 @@ pub fn add_banners(mtm: MainThreadMarker, typography: &Typography, content: &NSV
         ns_string!("Can't open javascript: links from the address bar."),
         mtm,
     );
-    notice.setFont(Some(&typography.font(13.0, false)));
+    notice.setFont(Some(&typography.font(Text::Body, Weight::Regular)));
     notice.setDrawsBackground(true);
     notice.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
     notice.setFrame(NSRect::new(
@@ -47,7 +48,7 @@ pub fn add_banners(mtm: MainThreadMarker, typography: &Typography, content: &NSV
         ns_string!("Couldn't save your tabs. Changes are kept in memory until saving works again."),
         mtm,
     );
-    banner.setFont(Some(&typography.font(13.0, false)));
+    banner.setFont(Some(&typography.font(Text::Body, Weight::Regular)));
     banner.setDrawsBackground(true);
     banner.setBackgroundColor(Some(&NSColor::systemYellowColor()));
     banner.setTextColor(Some(&NSColor::blackColor()));
@@ -62,7 +63,7 @@ pub fn add_banners(mtm: MainThreadMarker, typography: &Typography, content: &NSV
     content.addSubview(&banner);
 
     let toast = NSTextField::labelWithString(ns_string!(""), mtm);
-    toast.setFont(Some(&typography.font(13.0, false)));
+    toast.setFont(Some(&typography.font(Text::Body, Weight::Regular)));
     toast.setDrawsBackground(true);
     toast.setBackgroundColor(Some(&NSColor::windowBackgroundColor()));
     toast.setFrame(NSRect::new(

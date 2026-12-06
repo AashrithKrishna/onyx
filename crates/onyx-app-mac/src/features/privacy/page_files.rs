@@ -9,7 +9,7 @@ use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSFont, NSPopUpButton, NSSavePanel, NSScrollView, NSTextView, NSWindow,
+    NSBackingStoreType, NSPopUpButton, NSSavePanel, NSScrollView, NSTextView, NSWindow,
     NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
@@ -183,7 +183,7 @@ fn show_window(mtm: MainThreadMarker, title: &str, text: &str) {
     view.setSelectable(true);
     view.setRichText(false);
     view.setUsesFindBar(true);
-    view.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(12.0, 0.0)));
+    view.setFont(Some(&crate::context::Typography.code(onyx_core::fonts::Text::Label)));
     view.setString(&NSString::from_str(&text));
     objc2_app_kit::NSAccessibility::setAccessibilityLabel(&*view, Some(&NSString::from_str("Page source")));
     scroll.setDocumentView(Some(&view));

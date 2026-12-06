@@ -1,5 +1,6 @@
 //! The hover card for sidebar rows: snapshot, title, host and the tab's live memory.
 
+use onyx_core::fonts::{Text, Weight};
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
@@ -77,14 +78,18 @@ impl Preview {
             .constraintEqualToConstant(IMAGE_HEIGHT)
             .setActive(true);
         image.setHidden(true);
-        let label = |size: f64, bold: bool| {
+        let label = |size: Text, weight: Weight| {
             let t = NSTextField::labelWithString(ns_string!(""), mtm);
-            t.setFont(Some(&typography.font(size, bold)));
+            t.setFont(Some(&typography.font(size, weight)));
             t.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             t.setPreferredMaxLayoutWidth(WIDTH);
             t
         };
-        let (title, host, memory) = (label(13.0, true), label(12.0, false), label(12.0, false));
+        let (title, host, memory) = (
+            label(Text::Body, Weight::Bold),
+            label(Text::Label, Weight::Regular),
+            label(Text::Label, Weight::Regular),
+        );
         let stack = NSStackView::new(mtm);
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         stack.setAlignment(NSLayoutAttribute::Leading);

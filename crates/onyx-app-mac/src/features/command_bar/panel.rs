@@ -3,6 +3,7 @@
 //! `super` decides what the rows are and what keys do.
 
 use std::cell::{Cell, RefCell};
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
@@ -264,10 +265,10 @@ struct Fonts {
 impl Fonts {
     fn new(typography: &Typography) -> Fonts {
         Fonts {
-            field: typography.font(19.0, false),
-            row: typography.font(14.0, false),
-            row_mark: typography.font(14.0, true),
-            small: typography.font(12.0, false),
+            field: typography.font(Text::Heading, Weight::Regular),
+            row: typography.font(Text::Body, Weight::Regular),
+            row_mark: typography.font(Text::Body, Weight::Bold),
+            small: typography.font(Text::Label, Weight::Regular),
         }
     }
 }

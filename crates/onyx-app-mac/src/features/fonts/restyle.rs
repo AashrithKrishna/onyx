@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSApplication, NSControl, NSFont, NSFontManager, NSFontTraitMask,
     NSUserInterfaceItemIdentification, NSView,
 };
-use onyx_core::fonts::{FontSettings, Role, clamp_scale};
+use onyx_core::fonts::{FontSettings, Role, Weight, clamp_scale};
 
 use crate::context::{ROLE_IDS, resolve_font};
 
@@ -35,18 +35,16 @@ pub fn restyled(
     old: &FontSettings,
     new: &FontSettings,
 ) -> Option<Retained<NSFont>> {
-    let old_family = family(&resolve_font(old.choice(role), 13.0, false));
+    let old_family = family(&resolve_font(old.choice(role), 13.0, Weight::Regular));
     if family(font) != old_family {
         return None;
     }
     let size = rescale(font.pointSize(), old.scale, new.scale);
     let fm = NSFontManager::sharedFontManager(mtm);
-    let traits = fm.traitsOfFont(font);
-    let mut out = resolve_font(new.choice(role), size, false);
-    for t in [NSFontTraitMask::BoldFontMask, NSFontTraitMask::ItalicFontMask] {
-        if traits.contains(t) {
-            out = fm.convertFont_toHaveTrait(&out, t);
-        }
+    let weight = Weight::from_manager(fm.weightOfFont(font));
+    let mut out = resolve_font(new.choice(role), size, weight);
+    if fm.traitsOfFont(font).contains(NSFontTraitMask::ItalicFontMask) {
+        out = fm.convertFont_toHaveTrait(&out, NSFontTraitMask::ItalicFontMask);
     }
     Some(out)
 }

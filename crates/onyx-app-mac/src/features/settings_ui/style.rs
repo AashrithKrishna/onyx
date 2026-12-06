@@ -457,7 +457,7 @@ pub fn style_table(table: &objc2_app_kit::NSTableView, scroll: &objc2_app_kit::N
         // given.
         unsafe {
             let cell: Retained<AnyObject> = msg_send![&*col, dataCell];
-            let font = objc2_app_kit::NSFont::systemFontOfSize(12.5);
+            let font = crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Regular);
             let () = msg_send![&*cell, setFont: &*font];
             let () = msg_send![&*cell, setTextColor: &*ink(0.92)];
             let () = msg_send![&*cell, setLineBreakMode: objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle];

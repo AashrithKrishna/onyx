@@ -248,7 +248,7 @@ pub(super) fn render_page(spec: PageSpec) -> Option<Retained<NSImage>> {
         text_in(
             &title,
             NSRect::new(NSPoint::new(mid_x - width / 2.0, mid_y - 28.0), NSSize::new(width, 22.0)),
-            &NSFont::systemFontOfSize(15.0),
+            &crate::context::Typography.font(onyx_core::fonts::Text::Title, onyx_core::fonts::Weight::Regular),
             &ink,
             true,
         );
@@ -323,7 +323,7 @@ pub(super) fn render_sidebar(spec: SidebarSpec) -> Option<Retained<NSImage>> {
         text_in(
             &name,
             NSRect::new(NSPoint::new(pad, y), NSSize::new(size.width - 2.0 * pad, 22.0)),
-            &NSFont::boldSystemFontOfSize(15.0),
+            &crate::context::Typography.font(onyx_core::fonts::Text::Title, onyx_core::fonts::Weight::Regular),
             &ink(&resolved, 0.9),
             false,
         );
@@ -347,7 +347,7 @@ pub(super) fn render_sidebar(spec: SidebarSpec) -> Option<Retained<NSImage>> {
             text_in(
                 title,
                 NSRect::new(NSPoint::new(pad + 28.0, y), NSSize::new(size.width - 2.0 * pad - 28.0, 18.0)),
-                &NSFont::systemFontOfSize(13.0),
+                &crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Regular),
                 &ink(&resolved, 0.7),
                 false,
             );

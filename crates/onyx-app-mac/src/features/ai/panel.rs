@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAutoresizingMaskOptions, NSButton, NSComboBox, NSControl, NSFont, NSLayoutAttribute,
+    NSAccessibility, NSAutoresizingMaskOptions, NSButton, NSComboBox, NSControl, NSLayoutAttribute,
     NSLayoutConstraintOrientation, NSLineBreakMode, NSPopUpButton, NSScrollView,
     NSSecureTextField, NSStackView, NSTextField, NSTextView, NSUserInterfaceLayoutOrientation,
     NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
@@ -84,9 +84,9 @@ fn show(b: &Browser, visible: bool) {
 
 // MARK: - Building
 
-fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+fn label(mtm: MainThreadMarker, text: &str, size: onyx_core::fonts::Text) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&NSFont::systemFontOfSize(size)));
+    l.setFont(Some(&crate::context::Typography.font(size, onyx_core::fonts::Weight::Regular)));
     l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     l.setContentCompressionResistancePriority_forOrientation(
         250.0,
@@ -168,14 +168,14 @@ fn build(b: &Browser) -> Panel {
     root.addSubview(&stack);
 
     // Header.
-    let title = label(mtm, "Assistant", 13.0);
-    title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+    let title = label(mtm, "Assistant", onyx_core::fonts::Text::Body);
+    title.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Regular)));
     let spacer = NSView::new(mtm);
     spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
     let gear = button(mtm, "Settings", &target, sel!(toggleSettings:));
     let close = button(mtm, "Close", &target, sel!(closePanel:));
     add_full(&stack, &row(mtm, &[&title, &spacer, &gear, &close]));
-    let destination = label(mtm, "", 11.0);
+    let destination = label(mtm, "", onyx_core::fonts::Text::Caption);
     destination.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
     add_full(&stack, &destination);
 
@@ -190,29 +190,29 @@ fn build(b: &Browser) -> Panel {
     }
     provider.setAccessibilityLabel(Some(&NSString::from_str("Provider")));
     set_action(&provider, &target, sel!(providerChanged:));
-    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "Provider", 12.0), &provider]));
+    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "Provider", onyx_core::fonts::Text::Label), &provider]));
     let model = NSComboBox::new(mtm);
     model.setCompletes(true);
     model.setAccessibilityLabel(Some(&NSString::from_str("Model")));
     model.widthAnchor().constraintEqualToConstant(150.0).setActive(true);
     set_action(&model, &target, sel!(settingsChanged:));
     let load = button(mtm, "Load models", &target, sel!(loadModels:));
-    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "Model", 12.0), &model, &load]));
+    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "Model", onyx_core::fonts::Text::Label), &model, &load]));
     let base_url = NSTextField::new(mtm);
     base_url.setPlaceholderString(Some(&NSString::from_str("Default")));
     base_url.setAccessibilityLabel(Some(&NSString::from_str("Base URL")));
     base_url.widthAnchor().constraintEqualToConstant(220.0).setActive(true);
     set_action(&base_url, &target, sel!(settingsChanged:));
-    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "Base URL", 12.0), &base_url]));
+    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "Base URL", onyx_core::fonts::Text::Label), &base_url]));
     let key = NSSecureTextField::new(mtm);
     key.setPlaceholderString(Some(&NSString::from_str("Paste an API key")));
     key.setAccessibilityLabel(Some(&NSString::from_str("API key")));
     key.widthAnchor().constraintEqualToConstant(220.0).setActive(true);
     let save_key = button(mtm, "Save key", &target, sel!(saveKey:));
     let remove_key = button(mtm, "Remove key", &target, sel!(removeKey:));
-    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "API key", 12.0), &key]));
+    settings.addArrangedSubview(&row(mtm, &[&label(mtm, "API key", onyx_core::fonts::Text::Label), &key]));
     settings.addArrangedSubview(&row(mtm, &[&save_key, &remove_key]));
-    let status = label(mtm, "", 11.0);
+    let status = label(mtm, "", onyx_core::fonts::Text::Caption);
     status.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
     settings.addArrangedSubview(&status);
     settings.setHidden(true);
@@ -226,7 +226,7 @@ fn build(b: &Browser) -> Panel {
         .expect("scrollableTextView holds a text view");
     transcript.setEditable(false);
     transcript.setRichText(false);
-    transcript.setFont(Some(&NSFont::systemFontOfSize(13.0)));
+    transcript.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Regular)));
     transcript.setDrawsBackground(false);
     scroll.setDrawsBackground(false);
     transcript.setAccessibilityLabel(Some(&NSString::from_str("Conversation")));

@@ -17,7 +17,7 @@ use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_
 use objc2_app_kit::{
     NSAccessibility, NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua,
     NSBackingStoreType, NSButton, NSColor, NSColorSpace, NSColorWell, NSColorWellStyle,
-    NSControlSize, NSFont, NSFontManager, NSLayoutAttribute, NSOpenPanel,
+    NSControlSize, NSFontManager, NSLayoutAttribute, NSOpenPanel,
     NSPopUpButton, NSSavePanel, NSScrollView, NSSegmentSwitchTracking, NSSegmentedControl,
     NSSlider, NSStackView, NSStackViewGravity, NSSwitch, NSTextAlignment, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowDelegate, NSWindowStyleMask,
@@ -571,21 +571,20 @@ fn ns_of(c: Rgb) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c.0 / 255.0, c.1 / 255.0, c.2 / 255.0, 1.0)
 }
 
-fn label(mtm: MainThreadMarker, text: &str, size: f64, alpha: f64, bold: bool) -> Retained<NSTextField> {
+fn label(mtm: MainThreadMarker, text: &str, size: onyx_core::fonts::Text, alpha: f64, bold: bool) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    let font = if bold {
-        NSFont::boldSystemFontOfSize(size)
-    } else {
-        NSFont::systemFontOfSize(size)
-    };
+    let font = crate::context::Typography.font(
+        size,
+        if bold { onyx_core::fonts::Weight::Bold } else { onyx_core::fonts::Weight::Regular },
+    );
     l.setFont(Some(&font));
     l.setTextColor(Some(&rgb8(INK, alpha)));
     l
 }
 
-fn wrapping(mtm: MainThreadMarker, text: &str, size: f64, alpha: f64, width: f64) -> Retained<NSTextField> {
+fn wrapping(mtm: MainThreadMarker, text: &str, size: onyx_core::fonts::Text, alpha: f64, width: f64) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&NSFont::systemFontOfSize(size)));
+    l.setFont(Some(&crate::context::Typography.font(size, onyx_core::fonts::Weight::Regular)));
     l.setTextColor(Some(&rgb8(INK, alpha)));
     l.setPreferredMaxLayoutWidth(width);
     l
@@ -686,7 +685,7 @@ fn auto_switch(mtm: MainThreadMarker, a11y: &str, tag: usize, target: &Target, a
 
 /// A titled glass card holding `rows`.
 fn card(mtm: MainThreadMarker, title: &str, rows: &[&NSView]) -> Retained<NSView> {
-    let head = label(mtm, title, 13.0, 1.0, true);
+    let head = label(mtm, title, onyx_core::fonts::Text::Body, 1.0, true);
     head.setAccessibilityLabel(Some(&NSString::from_str(title)));
     let mut views: Vec<&NSView> = vec![&head];
     views.extend_from_slice(rows);
@@ -700,7 +699,7 @@ fn card(mtm: MainThreadMarker, title: &str, rows: &[&NSView]) -> Retained<NSView
 
 /// A form line: `title` on the left, the controls on the right.
 fn line(mtm: MainThreadMarker, title: &str, controls: &[&NSView]) -> Retained<NSStackView> {
-    let l = label(mtm, title, 12.0, 0.85, false);
+    let l = label(mtm, title, onyx_core::fonts::Text::Label, 0.85, false);
     width(&l, 116.0);
     let right = hstack(mtm, controls, 8.0);
     hstack(mtm, &[&l, &right], 8.0)
@@ -791,7 +790,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
         }
         width(&well, 44.0);
         well.heightAnchor().constraintEqualToConstant(22.0).setActive(true);
-        let hint = label(mtm, "Auto", 11.0, 0.6, false);
+        let hint = label(mtm, "Auto", onyx_core::fonts::Text::Caption, 0.6, false);
         colour_lines.push(line(mtm, f.label, &[&auto, &hint, &well]));
         colour_rows.push(ColourRow { auto, well });
     }
@@ -806,7 +805,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
         let s = slider(mtm, f.min, f.max, f.label, t, sel!(numChanged:));
         s.setTag(i as NSInteger);
         s.setAccessibilityHelp(Some(&NSString::from_str(f.help)));
-        let value = label(mtm, "", 11.0, 0.7, false);
+        let value = label(mtm, "", onyx_core::fonts::Text::Caption, 0.7, false);
         width(&value, 44.0);
         number_lines.push(line(mtm, f.label, &[&auto, &s, &value]));
         number_rows.push(NumRow { auto, slider: s, value });
@@ -860,7 +859,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
     let font_note = wrapping(
         mtm,
         "Used for the sidebar and bar while Settings has no interface font of its own.",
-        11.0,
+        onyx_core::fonts::Text::Caption,
         0.6,
         FORM - 24.0,
     );
@@ -869,7 +868,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
     // Background image.
     let choose = text_button(mtm, "Choose image…", "Choose a background image", t, sel!(chooseImage:));
     let bg_remove = text_button(mtm, "Remove", "Remove the background image", t, sel!(removeImage:));
-    let bg_name = label(mtm, "None", 11.0, 0.7, false);
+    let bg_name = label(mtm, "None", onyx_core::fonts::Text::Caption, 0.7, false);
     bg_name.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
     width(&bg_name, 150.0);
     let fit_titles: Vec<&str> = FITS.iter().map(|f| f.1).collect();
@@ -879,7 +878,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
     let bg_note = wrapping(
         mtm,
         "PNG, JPEG or HEIC, at most 4096 pixels a side.",
-        11.0,
+        onyx_core::fonts::Text::Caption,
         0.6,
         FORM - 24.0,
     );
@@ -936,7 +935,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
     let night = time_field(1, "Night theme starts at, as hours and minutes");
     let times = hstack(
         mtm,
-        &[&label(mtm, "Day from", 12.0, 0.85, false), &day, &label(mtm, "Night from", 12.0, 0.85, false), &night],
+        &[&label(mtm, "Day from", onyx_core::fonts::Text::Label, 0.85, false), &day, &label(mtm, "Night from", onyx_core::fonts::Text::Label, 0.85, false), &night],
         8.0,
     );
     let slot_labels = [NSString::from_str("Light"), NSString::from_str("Dark")];
@@ -953,8 +952,8 @@ pub fn show(cx: &AppContext, space: Uuid) {
     editing_slot.setControlSize(NSControlSize::Small);
     editing_slot.setAccessibilityLabel(Some(&NSString::from_str("Which of the two themes you are editing")));
     let copy_other = text_button(mtm, "Copy to the other theme", "Copy this theme to the other schedule theme", t, sel!(copyToOther:));
-    let editing = hstack(mtm, &[&label(mtm, "Editing", 12.0, 0.85, false), &editing_slot, &copy_other], 8.0);
-    let sched_status = wrapping(mtm, "", 11.0, 0.7, FORM - 24.0);
+    let editing = hstack(mtm, &[&label(mtm, "Editing", onyx_core::fonts::Text::Label, 0.85, false), &editing_slot, &copy_other], 8.0);
+    let sched_status = wrapping(mtm, "", onyx_core::fonts::Text::Caption, 0.7, FORM - 24.0);
     let schedule_card = card(
         mtm,
         "Schedule",
@@ -966,7 +965,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
     let reveal = text_button(mtm, "Reveal theme file", "Reveal the theme file in Finder", t, sel!(revealFile:));
     let export = text_button(mtm, "Export…", "Export this theme as an onyxtheme file", t, sel!(exportTheme:));
     let import = text_button(mtm, "Import…", "Import an onyxtheme file", t, sel!(importTheme:));
-    let status = wrapping(mtm, "", 11.0, 0.7, FORM - 24.0);
+    let status = wrapping(mtm, "", onyx_core::fonts::Text::Caption, 0.7, FORM - 24.0);
     let dev_card = card(
         mtm,
         "Developer",
@@ -976,7 +975,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
             &wrapping(
                 mtm,
                 "Edit as text opens theme.json in your editor. Onyx applies each valid save at once; mistakes appear below the preview.",
-                11.0,
+                onyx_core::fonts::Text::Caption,
                 0.6,
                 FORM - 24.0,
             ),
@@ -1008,11 +1007,11 @@ pub fn show(cx: &AppContext, space: Uuid) {
     let preview = Preview::new(mtm);
     width(&preview.view, preview::SIZE.0);
     preview.view.heightAnchor().constraintEqualToConstant(preview::SIZE.1).setActive(true);
-    let warning = wrapping(mtm, "", 12.0, 1.0, preview::SIZE.0);
+    let warning = wrapping(mtm, "", onyx_core::fonts::Text::Label, 1.0, preview::SIZE.0);
     warning.setTextColor(Some(&rgb8(AMBER, 1.0)));
     warning.setHidden(true);
     warning.setAccessibilityLabel(Some(&NSString::from_str("Contrast warning")));
-    let errors = wrapping(mtm, "", 12.0, 1.0, preview::SIZE.0);
+    let errors = wrapping(mtm, "", onyx_core::fonts::Text::Label, 1.0, preview::SIZE.0);
     errors.setTextColor(Some(&rgb8(AMBER, 1.0)));
     errors.setHidden(true);
     errors.setAccessibilityLabel(Some(&NSString::from_str("Problems in the theme file")));

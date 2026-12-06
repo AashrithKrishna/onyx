@@ -10,14 +10,13 @@ use objc2_foundation::{
     NSAttributedString, NSDictionary, NSMutableAttributedString, NSNotification, NSString,
     ns_string,
 };
+use onyx_core::fonts::{Text, Weight};
 use onyx_core::url_input::{Navigation, RefusalReason, display};
 use onyx_engine::PageView;
 
 use super::look;
 use super::theme_look::Tone;
 use super::{Browser, browser, interpret_typed};
-
-pub(crate) const FIELD_SIZE: f64 = 13.0;
 
 impl Browser {
     /// Cmd-T: the next address entered opens in a new tab.
@@ -88,7 +87,11 @@ impl Browser {
 
     /// The registrable domain bold in full ink; the rest in the secondary ink.
     fn styled(&self, s: &str, bold: bool) -> Retained<NSAttributedString> {
-        let font = (self.cx.typography).font_for(onyx_core::fonts::Role::UrlBar, FIELD_SIZE, bold);
+        let font = (self.cx.typography).font_for(
+            onyx_core::fonts::Role::UrlBar,
+            Text::Body,
+            if bold { Weight::Bold } else { Weight::Regular },
+        );
         let ink = look::color(if bold { Tone::Ink } else { Tone::Ink2 });
         colored(s, &font, &ink)
     }

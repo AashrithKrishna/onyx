@@ -149,10 +149,10 @@ fn empty_view(mtm: objc2::MainThreadMarker) -> Retained<NSView> {
         col.addArrangedSubview(&v);
     }
     let title = NSTextField::labelWithString(&NSString::from_str("No downloads yet"), mtm);
-    title.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightSemibold })));
+    title.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Semibold)));
     let hint = NSTextField::labelWithString(&NSString::from_str("Files you download show up here."), mtm);
     hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
-    hint.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+    hint.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
     col.addArrangedSubview(&title);
     col.addArrangedSubview(&hint);
     col.setEdgeInsets(NSEdgeInsets { top: 24.0, left: 0.0, bottom: 24.0, right: 0.0 });
@@ -297,7 +297,7 @@ fn toggle_popover(window: u64, from: Option<Retained<NSView>>, upward: bool) {
 
     let title = NSTextField::labelWithString(&NSString::from_str("Downloads"), mtm);
     // SAFETY: an immutable extern static.
-    title.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightSemibold })));
+    title.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Semibold)));
     title.setAccessibilityLabel(Some(&NSString::from_str("Downloads")));
 
     let folder = crate::features::options::downloads_dir_now();

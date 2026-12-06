@@ -3,6 +3,7 @@
 //! it or goes to its section. Esc clears it.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -223,7 +224,7 @@ impl Search {
             self.list.addArrangedSubview(&style::label(
                 mtm,
                 "Nothing in the Library matches.",
-                &cx.typography.font(13.0, false),
+                &cx.typography.font(Text::Body, Weight::Regular),
                 &ink(0.75),
             ));
         }
@@ -231,20 +232,20 @@ impl Search {
             self.list.addArrangedSubview(&style::label(
                 mtm,
                 tab.title(),
-                &cx.typography.font(12.0, true),
+                &cx.typography.font(Text::Label, Weight::Bold),
                 &ink(0.6),
             ));
             for hit in hits {
                 let text = NSMutableAttributedString::new();
                 text.appendAttributedString(&crate::features::window::colored(
                     &hit.title,
-                    &cx.typography.font(13.0, true),
+                    &cx.typography.font(Text::Body, Weight::Bold),
                     &ink(1.0),
                 ));
                 if !hit.detail.is_empty() {
                     text.appendAttributedString(&crate::features::window::colored(
                         &format!("  {}", hit.detail),
-                        &cx.typography.font(11.0, false),
+                        &cx.typography.font(Text::Caption, Weight::Regular),
                         &ink(0.6),
                     ));
                 }

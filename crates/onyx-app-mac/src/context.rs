@@ -12,7 +12,9 @@ use objc2_app_kit::{
 };
 use objc2_foundation::NSString;
 use onyx_browser::Controller;
-use onyx_core::fonts::{FontChoice, FontSettings, Role, WebFontSettings, clamp_scale};
+use onyx_core::fonts::{
+    FontChoice, FontSettings, Role, Text, WebFontSettings, Weight, clamp_scale,
+};
 use onyx_settings::Registry as Settings;
 
 /// Interface fonts, from `ui.font` and the `fonts.*` settings. The settings live in one
@@ -103,62 +105,78 @@ impl Typography {
         FONTS.with(|f| std::mem::replace(&mut *f.borrow_mut(), new))
     }
 
-    /// The interface font.
-    pub fn font(&self, size: f64, bold: bool) -> Retained<NSFont> {
-        self.font_for(Role::Ui, size, bold)
+    /// The interface font for a scale entry.
+    pub fn font(&self, text: Text, weight: Weight) -> Retained<NSFont> {
+        self.font_for(Role::Ui, text, weight)
     }
 
-    /// The role's font at `size` times the scale; an unavailable family is the system font.
-    pub fn font_for(&self, role: Role, size: f64, bold: bool) -> Retained<NSFont> {
+    /// The role's font for a scale entry (times `fonts.scale`); an unavailable family is the
+    /// system font.
+    pub fn font_for(&self, role: Role, text: Text, weight: Weight) -> Retained<NSFont> {
         let s = self.settings();
-        resolve_font(s.choice(role), s.scaled(size), bold)
+        resolve_font(s.choice(role), s.scaled(text.points()), weight)
     }
 
     /// Sets `view`'s font for `role` and tags it so a restyle keeps the role.
-    pub fn set_role_font(&self, view: &NSControl, role: Role, size: f64, bold: bool) {
+    pub fn set_role_font(&self, view: &NSControl, role: Role, text: Text, weight: Weight) {
         if let Some((id, _)) = ROLE_IDS.iter().find(|(_, r)| *r == role) {
             view.setIdentifier(Some(&NSString::from_str(id)));
         }
-        view.setFont(Some(&self.font_for(role, size, bold)));
+        view.setFont(Some(&self.font_for(role, text, weight)));
     }
 
-    /// Medium weight (headings); a custom family falls back to its regular face.
-    pub fn medium(&self, size: f64) -> Retained<NSFont> {
+    /// A fixed-width font for code and file contents, at a scale entry's (scaled) size. It does
+    /// not follow the interface family: code stays monospaced.
+    pub fn code(&self, text: Text) -> Retained<NSFont> {
+        NSFont::monospacedSystemFontOfSize_weight(self.settings().scaled(text.points()), 0.0)
+    }
+
+    /// The interface font with digits of equal width (timers, counts that tick).
+    pub fn digits(&self, text: Text, weight: Weight) -> Retained<NSFont> {
         let s = self.settings();
-        if *s.choice(Role::Heading) == FontChoice::System {
-            // SAFETY: NSFontWeightMedium is an immutable extern static.
-            NSFont::systemFontOfSize_weight(s.scaled(size), unsafe {
-                objc2_app_kit::NSFontWeightMedium
-            })
-        } else {
-            self.font_for(Role::Heading, size, false)
+        NSFont::monospacedDigitSystemFontOfSize_weight(
+            s.scaled(text.points()),
+            system_weight(weight),
+        )
+    }
+}
+
+/// The `NSFontWeight` of a weight, for the system font.
+fn system_weight(w: Weight) -> f64 {
+    // SAFETY: immutable extern statics.
+    unsafe {
+        match w {
+            Weight::Regular => objc2_app_kit::NSFontWeightRegular,
+            Weight::Medium => objc2_app_kit::NSFontWeightMedium,
+            Weight::Semibold => objc2_app_kit::NSFontWeightSemibold,
+            Weight::Bold => objc2_app_kit::NSFontWeightBold,
         }
     }
 }
 
-/// `choice` at `size`; a family that is not installed or registered is the system font.
-pub fn resolve_font(choice: &FontChoice, size: f64, bold: bool) -> Retained<NSFont> {
-    let custom = choice.family().and_then(|f| family_font(f, size, bold));
-    match (custom, bold) {
-        (Some(f), _) => f,
-        (None, false) => NSFont::systemFontOfSize(size),
-        (None, true) => NSFont::boldSystemFontOfSize(size),
-    }
+/// `choice` at `size` in `weight`; a family that is not installed or registered is the system
+/// font. The one place a native font is made.
+pub fn resolve_font(choice: &FontChoice, size: f64, weight: Weight) -> Retained<NSFont> {
+    choice
+        .family()
+        .and_then(|f| family_font(f, size, weight))
+        .unwrap_or_else(|| NSFont::systemFontOfSize_weight(size, system_weight(weight)))
 }
 
 /// `family` at `size`, or `None` when this Mac has no such family (not installed, not
 /// registered yet). Core Text answers an unknown name with some other face (a serif one on
 /// some systems), so a font of another family is refused instead of being used.
-fn family_font(family: &str, size: f64, bold: bool) -> Option<Retained<NSFont>> {
+fn family_font(family: &str, size: f64, weight: Weight) -> Option<Retained<NSFont>> {
     let fm = NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"));
     let name = NSString::from_str(family);
+    let bold = weight == Weight::Bold;
     let traits = if bold {
         NSFontTraitMask::BoldFontMask
     } else {
         NSFontTraitMask::empty()
     };
     let font = fm
-        .fontWithFamily_traits_weight_size(&name, traits, if bold { 9 } else { 5 }, size)
+        .fontWithFamily_traits_weight_size(&name, traits, weight.manager_weight(), size)
         .or_else(|| {
             let f = NSFont::fontWithName_size(&name, size)?;
             Some(if bold {

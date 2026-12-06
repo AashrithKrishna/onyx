@@ -4,6 +4,7 @@
 //! own icon is never changed; the Dock tile plug-in reads the record written here.
 
 use std::cell::{Cell, RefCell};
+use onyx_core::fonts::Text;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -273,7 +274,7 @@ fn picker(cx: &AppContext) -> Retained<NSView> {
     BUTTONS.with(|b| *b.borrow_mut() = buttons);
     refresh_buttons(cx);
     use crate::features::settings_ui::window as sw;
-    let hint = sw::secondary(mtm, "The icon in the Dock and the app switcher.", 11.0);
+    let hint = sw::secondary(mtm, "The icon in the Dock and the app switcher.", Text::Caption);
     grid.addArrangedSubview(&hint);
     sw::titled_card(mtm, "Choose an app icon", &[sw::wide_row(mtm, &grid, 14.0, 14.0)])
 }

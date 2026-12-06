@@ -3,6 +3,7 @@
 //! cards of generated rows, then the tab's contributions.
 
 use std::cell::{Cell, RefCell};
+use onyx_core::fonts::{Text, Weight};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use objc2::{AllocAnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_
 use objc2_app_kit::{
     NSAccessibility, NSAccessibilityButtonRole, NSAppearance, NSAppearanceCustomization,
     NSBackingStoreType, NSBezelStyle, NSBezierPath, NSBox, NSBoxType, NSButton, NSColor, NSControl,
-    NSEvent, NSFont, NSLayoutAttribute, NSLayoutConstraintOrientation, NSMenuItem, NSPopUpButton, NSScrollView,
+    NSEvent, NSLayoutAttribute, NSLayoutConstraintOrientation, NSMenuItem, NSPopUpButton, NSScrollView,
     NSSearchField, NSSlider, NSStackView, NSStepper, NSTextAlignment, NSTextField,
     NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation, NSView, NSWindow,
     NSWindowDelegate, NSWindowStyleMask, NSWorkspace,
@@ -41,8 +42,8 @@ const GAP: f64 = 20.0;
 /// Under a new name: the redesign's window is a different size from the one saved as
 /// "OnyxSettings".
 const AUTOSAVE: &str = "OnyxSettingsWindow.v2";
-const LABEL: f64 = 13.0;
-pub(crate) const HELP: f64 = 11.0;
+const LABEL: Text = Text::Body;
+pub(crate) const HELP: Text = Text::Caption;
 const ROW_HEIGHT: f64 = 44.0;
 const PAD: f64 = 16.0;
 
@@ -300,16 +301,16 @@ pub(super) fn is_settings_window(w: &NSWindow) -> bool {
     ui().is_some_and(|ui| std::ptr::eq(&*ui.window, w))
 }
 
-pub(crate) fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+pub(crate) fn label(mtm: MainThreadMarker, text: &str, size: Text) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&Typography.font(size, false)));
+    l.setFont(Some(&Typography.font(size, Weight::Regular)));
     l.setTextColor(Some(&ink(0.95)));
     l
 }
 
-pub(crate) fn secondary(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+pub(crate) fn secondary(mtm: MainThreadMarker, text: &str, size: Text) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&Typography.font(size, false)));
+    l.setFont(Some(&Typography.font(size, Weight::Regular)));
     l.setTextColor(Some(&ink(0.62)));
     // The column decides the width; a long note wraps instead of widening its row.
     l.setContentCompressionResistancePriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
@@ -413,7 +414,7 @@ fn row_container(
 /// A row's title: wraps rather than truncating when the column is narrow.
 pub(crate) fn title_label(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let l = NSTextField::wrappingLabelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&Typography.font(LABEL, false)));
+    l.setFont(Some(&Typography.font(LABEL, Weight::Regular)));
     l.setTextColor(Some(&ink(0.95)));
     l.setContentCompressionResistancePriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
     l.setContentHuggingPriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
@@ -811,14 +812,14 @@ fn set_columns(ui: &Ui) -> bool {
 
 fn heading(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let h = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    Typography.set_role_font(&h, Role::Heading, 26.0, true);
+    Typography.set_role_font(&h, Role::Heading, Text::Display, Weight::Bold);
     h.setAccessibilityRoleDescription(Some(&NSString::from_str("heading")));
     h
 }
 
 pub(crate) fn section_header(mtm: MainThreadMarker, text: &str) -> Retained<NSTextField> {
     let h = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    h.setFont(Some(&Typography.font(12.0, true)));
+    h.setFont(Some(&Typography.font(Text::Label, Weight::Bold)));
     h.setTextColor(Some(&highlight()));
     h.setAccessibilityRoleDescription(Some(&NSString::from_str("heading")));
     h
@@ -1235,13 +1236,9 @@ fn field_view(f: Retained<NSTextField>) -> Retained<NSView> {
 fn text_field(mtm: MainThreadMarker, ui: &Ui, e: &Entry, text: &str, mono: bool, width: Option<f64>) -> Retained<NSTextField> {
     let f = NSTextField::textFieldWithString(&NSString::from_str(text), mtm);
     if mono {
-        f.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(
-            12.0,
-            // SAFETY: an immutable extern static.
-            unsafe { objc2_app_kit::NSFontWeightRegular },
-        )));
+        f.setFont(Some(&Typography.code(Text::Label)));
     } else {
-        f.setFont(Some(&Typography.font(LABEL, false)));
+        f.setFont(Some(&Typography.font(LABEL, Weight::Regular)));
     }
     if let Some(w) = width {
         f.widthAnchor().constraintEqualToConstant(w).setActive(true);
@@ -1351,7 +1348,7 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
                 false,
             );
             fill_popup(mtm, &p, &choices(key, items), v.as_str().unwrap_or(""));
-            p.setFont(Some(&Typography.font(LABEL, false)));
+            p.setFont(Some(&Typography.font(LABEL, Weight::Regular)));
             set_target(&p, &ui.target, key);
             p.setAccessibilityLabel(Some(&ax));
             Retained::into_super(Retained::into_super(Retained::into_super(p)))

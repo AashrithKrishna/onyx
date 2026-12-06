@@ -2,6 +2,7 @@
 //! refused. "Go back" is the default; proceed exists only when the host allows a bypass.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
@@ -68,14 +69,19 @@ impl Interstitial {
             // SAFETY: NSObject's designated initialiser.
             unsafe { msg_send![super(this), init] }
         };
-        let label = |size: f64, bold: bool| {
+        let label = |size: Text, weight: Weight| {
             let l = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
-            l.setFont(Some(&typography.font(size, bold)));
+            l.setFont(Some(&typography.font(size, weight)));
             l.setPreferredMaxLayoutWidth(480.0);
             l
         };
         let (title, detail, technical, reason) =
-            (label(22.0, true), label(13.0, false), label(11.0, false), label(13.0, false));
+            (
+            label(Text::Heading, Weight::Bold),
+            label(Text::Body, Weight::Regular),
+            label(Text::Caption, Weight::Regular),
+            label(Text::Body, Weight::Regular),
+        );
         technical.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let button = |title: &str, tag: isize| {
             // SAFETY: the target outlives its buttons (both live in `Interstitial`).

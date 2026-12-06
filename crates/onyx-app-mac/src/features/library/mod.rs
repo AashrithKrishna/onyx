@@ -25,6 +25,7 @@ mod target;
 mod text;
 
 use std::cell::{Cell, RefCell};
+use onyx_core::fonts::{Text, Weight};
 use std::rc::Rc;
 
 use block2::RcBlock;
@@ -424,7 +425,7 @@ impl Panel {
             };
             button.setBordered(false);
             button.setImagePosition(NSCellImagePosition::ImageAbove);
-            button.setFont(Some(&cx.typography.font(12.5, false)));
+            button.setFont(Some(&cx.typography.font(Text::Body, Weight::Regular)));
             button.setTag(i as isize);
             button.setSymbolConfiguration(Some(
                 &objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(
@@ -459,7 +460,7 @@ impl Panel {
             )
         };
         back.setBordered(false);
-        back.setFont(Some(&cx.typography.font(12.5, false)));
+        back.setFont(Some(&cx.typography.font(Text::Body, Weight::Regular)));
         back.setContentTintColor(Some(&ink(0.75)));
         back.setAccessibilityLabel(Some(&NSString::from_str("Back to browsing")));
         back.setToolTip(Some(&NSString::from_str("Back to browsing (Esc)")));

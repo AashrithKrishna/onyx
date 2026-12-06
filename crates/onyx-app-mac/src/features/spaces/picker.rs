@@ -9,7 +9,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSApplication, NSButton, NSColor, NSColorSpace, NSColorWell,
-    NSColorWellStyle, NSFont, NSLayoutAttribute, NSOpenPanel, NSPopover,
+    NSColorWellStyle, NSLayoutAttribute, NSOpenPanel, NSPopover,
     NSPopoverBehavior, NSScrollView, NSSearchField, NSSegmentSwitchTracking,
     NSSegmentedControl, NSStackView, NSStackViewGravity, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSViewController,
@@ -181,7 +181,7 @@ impl IconPicker {
         let target: &AnyObject = &this;
 
         let heading = NSTextField::labelWithString(&NSString::from_str(title), mtm);
-        heading.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+        heading.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Regular)));
         let labels = NSArray::from_retained_slice(&[
             NSString::from_str("Symbols"),
             NSString::from_str("Emoji"),

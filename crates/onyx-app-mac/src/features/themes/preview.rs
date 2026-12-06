@@ -3,6 +3,7 @@
 //! scrim, row height and radius, the command bar's tint and ink, and the toast's style.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -102,8 +103,8 @@ fn draw(size: NSSize, st: &State) {
     let dark = r.dark;
     let tone = |t: Tone| tone_with(l, t, dark);
     let ty = Typography;
-    let title_font = ty.font_for(Role::TabTitle, 12.0, false);
-    let small = ty.font_for(Role::Ui, 10.0, false);
+    let title_font = ty.font_for(Role::TabTitle, Text::Label, Weight::Regular);
+    let small = ty.font_for(Role::Ui, Text::Micro, Weight::Regular);
     let side_w = (w * SIDEBAR).round();
 
     // The sidebar's tint, then the scrim over it, as the window stacks them.
@@ -194,7 +195,7 @@ fn draw(size: NSSize, st: &State) {
         None if tint.light_text => srgb(([234.0 / 255.0, 242.0 / 255.0, 241.0 / 255.0], a)),
         None => srgb(([18.0 / 255.0, 22.0 / 255.0, 23.0 / 255.0], a)),
     };
-    let field_font = ty.font_for(Role::Ui, 13.0, false);
+    let field_font = ty.font_for(Role::Ui, Text::Body, Weight::Regular);
     text("Search or enter address", (bar.origin.x + 14.0, bar.origin.y + 12.0), &field_font, &bar_ink(0.6));
     let wash = if tint.light_text { 1.0 } else { 0.0 };
     let sel = match l.selected {

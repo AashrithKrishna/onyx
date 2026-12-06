@@ -2,6 +2,7 @@
 //! search over name and host, "Clear all", and the empty state.
 
 use onyx_downloads::list::Item;
+use onyx_core::fonts::{Text, Weight};
 
 /// Items whose name or host contains every word of `query` (case-insensitive).
 pub fn matches(item: &Item, query: &str) -> bool {
@@ -68,7 +69,7 @@ pub fn fill(
     let items = store_io::items_for(private);
     for (day, group) in group_by_day(&items, query, utc_offset) {
         let heading = NSTextField::labelWithString(&NSString::from_str(&day_title(day)), mtm);
-        heading.setFont(Some(&cx.typography.font(12.0, true)));
+        heading.setFont(Some(&cx.typography.font(Text::Label, Weight::Bold)));
         list.addArrangedSubview(&heading);
         for item in group {
             let ctx = store_io::row_ctx(item);

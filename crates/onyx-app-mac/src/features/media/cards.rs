@@ -129,12 +129,10 @@ impl Card {
         let target = FnTarget::new(mtm);
         let title = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         title.setAccessibilityLabel(Some(&NSString::from_str("Now playing")));
-        title.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe {
-            objc2_app_kit::NSFontWeightMedium
-        })));
+        title.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Medium)));
         title.setTextColor(Some(&color(Tone::Ink)));
         let sub = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-        sub.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+        sub.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
         sub.setTextColor(Some(&color(Tone::Ink3)));
         // Long titles truncate instead of widening the card.
         for t in [&title, &sub] {
@@ -182,9 +180,7 @@ impl Card {
             target.bind(&seek, move |c| act(tab, Action::Seek(c.doubleValue())));
         }
         let time = NSTextField::labelWithString(&NSString::from_str("0:00"), mtm);
-        time.setFont(Some(&objc2_app_kit::NSFont::monospacedDigitSystemFontOfSize_weight(10.0, unsafe {
-            objc2_app_kit::NSFontWeightRegular
-        })));
+        time.setFont(Some(&crate::context::Typography.digits(onyx_core::fonts::Text::Micro, onyx_core::fonts::Weight::Regular)));
         time.setTextColor(Some(&color(Tone::Ink3)));
         time.setAccessibilityLabel(Some(&NSString::from_str("Playback position")));
         let seek_row = NSStackView::new(mtm);

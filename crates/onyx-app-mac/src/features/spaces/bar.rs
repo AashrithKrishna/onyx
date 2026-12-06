@@ -1374,7 +1374,7 @@ fn build_step(b: &Browser, p: &mut Partial) -> Option<Built> {
                 mtm,
             );
             note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-            note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            note.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
             p.logins = Some(logins);
             p.note = Some(note);
         }
