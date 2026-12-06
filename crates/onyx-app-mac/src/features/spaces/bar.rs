@@ -661,6 +661,51 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     m
 }
 
+/// Right-click on the sidebar's empty space (Zen's sidebar menu).
+pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    let Some(b) = browser() else { return m };
+    let c = b.controller.borrow();
+    let space = c.current_space();
+    let compact = crate::context::context()
+        .and_then(|cx| cx.settings.borrow().value_json("compact.enabled").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    let sub = submenu(mtm, &m, "Compact mode");
+    item(mtm, &sub, if compact { "Turn off compact mode" } else { "Turn on compact mode" }, "palette:toggle-compact-mode");
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    item(mtm, &m, "New tab", "palette:new-tab");
+    if !c.is_private() {
+        item(mtm, &m, "New folder", "palette:new-folder");
+        // "New live folder" and "Edit theme…" come from their features, as in the space menu.
+        if let Some(cx) = crate::context::context() {
+            for f in crate::features::FEATURES {
+                f.space_menu(&cx, space, &m);
+            }
+        }
+        let sub = submenu(mtm, &m, "Set profile");
+        let mine = c.tree().store_of(space);
+        for p in c.tree().profiles() {
+            let i = item(mtm, &sub, &p.name, &format!("profile:{space}:{}", p.id));
+            i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
+            i.setState(if Some(p.id) == mine { 1 } else { 0 });
+        }
+        sub.addItem(&NSMenuItem::separatorItem(mtm));
+        item(mtm, &sub, "Manage profiles…", "profiles");
+    }
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    let has_tab = c.selected().is_some();
+    item(mtm, &m, "Reload selected tab", "palette:reload-tab").setEnabled(has_tab);
+    item(mtm, &m, "Bookmark selected tab…", "palette:add-bookmark").setEnabled(has_tab && !c.is_private());
+    item(mtm, &m, "Select all tabs", "select-all-tabs");
+    item(mtm, &m, "Reopen closed tab", "palette:reopen-closed-tab");
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    let right = crate::context::context()
+        .and_then(|cx| cx.settings.borrow().value_json("layout.sidebar_right").and_then(|v| v.as_bool()))
+        .unwrap_or(false);
+    item(mtm, &m, "Tabs on the right", "palette:toggle-tabs-on-right").setState(if right { 1 } else { 0 });
+    m
+}
+
 /// The space menu, for the self-test's check of its items.
 pub fn space_menu_for_test(mtm: MainThreadMarker, space: Uuid) -> Retained<NSMenu> {
     let b = browser().expect("window");
@@ -841,6 +886,18 @@ pub fn run(cmd: &str) {
             }
             _ => eprintln!("onyx: only web addresses can be favourites"),
         }
+        return;
+    }
+    if let Some(id) = cmd.strip_prefix("palette:") {
+        // Run after the menu closes, as if chosen in the command bar.
+        let id = id.to_owned();
+        DispatchQueue::main().exec_async(move || {
+            crate::features::command_bar::run_palette(&id);
+        });
+        return;
+    }
+    if cmd == "select-all-tabs" {
+        b.sidebar.select_all_rows();
         return;
     }
     let mtm = b.window.mtm();

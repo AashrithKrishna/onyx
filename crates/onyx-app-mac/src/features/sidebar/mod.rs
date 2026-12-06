@@ -432,6 +432,12 @@ impl Sidebar {
     }
 
     /// Test hook: the outline's rows, top to bottom, by key (a tab's id, or a heading's name).
+    /// Picks every row in the tab list (the sidebar menu's "Select all tabs").
+    pub(crate) fn select_all_rows(&self) {
+        // SAFETY: -[NSTableView selectAll:] with a nil sender, on the main thread.
+        unsafe { self.outline.selectAll(None) };
+    }
+
     pub(crate) fn outline_keys(&self) -> Vec<String> {
         (0..self.outline.numberOfRows())
             .filter_map(|r| self.outline.itemAtRow(r))
@@ -1957,7 +1963,11 @@ define_class!(
             if picked.len() > 1 && id.is_some_and(|id| picked.contains(&id)) {
                 Some(crate::features::spaces::bar::multi_menu(self.mtm(), &picked))
             } else {
-                id.map(|id| crate::features::spaces::bar::row_menu(self.mtm(), id))
+                // Empty space below the rows: Zen's sidebar menu.
+                Some(id.map_or_else(
+                    || crate::features::spaces::bar::blank_menu(self.mtm()),
+                    |id| crate::features::spaces::bar::row_menu(self.mtm(), id),
+                ))
             }
         }
     }

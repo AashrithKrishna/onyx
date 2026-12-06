@@ -1491,6 +1491,11 @@ pub(crate) fn test_login_log() -> Vec<bool> {
     login::test_log()
 }
 
+/// Runs palette command `id` as if chosen in the bar (menus use this too).
+pub(crate) fn run_palette(id: &str) -> bool {
+    test_run(id)
+}
+
 /// Self-test hook: runs palette command `id` as if chosen in the bar.
 pub(crate) fn test_run(id: &str) -> bool {
     let (Some(b), Some(c)) = (browser(), COMMANDS.get(id)) else {

@@ -510,6 +510,16 @@ pub fn steps() -> Vec<Step> {
     v.extend(icon_steps());
     v.extend(pick_steps());
     v.extend(tear_steps());
+    v.push(step("sidebar menu", "right-click on empty space offers Zen's sidebar menu", 100, || {
+        let t = titles(&crate::features::spaces::bar::blank_menu(b().window.mtm()));
+        let want = [
+            "Compact mode", "New tab", "New folder", "New live folder", "Set profile",
+            "Reload selected tab", "Bookmark selected tab…", "Select all tabs",
+            "Reopen closed tab", "Tabs on the right",
+        ];
+        let missing: Vec<_> = want.iter().filter(|w| !t.iter().any(|x| x == *w)).collect();
+        expect(missing.is_empty(), format!("{t:?}"), format!("missing {missing:?} in {t:?}"))
+    }));
     v
 }
 
