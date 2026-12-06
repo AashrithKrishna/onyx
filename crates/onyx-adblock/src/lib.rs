@@ -17,8 +17,9 @@ pub use compile::{
 };
 pub use cosmetic::CosmeticEngine;
 pub use manager::{
-    CompiledFiles, Fetch, FilterListManager, ListSource, Response, UpdateReport, UreqFetcher,
-    default_sources, removals_source, update_interval,
+    CompiledFiles, DISABLED_FILE, Fetch, FilterListManager, ListSource, ListStatus, Response,
+    UpdateReport, UreqFetcher, can_disable, default_sources, removals_source, set_disabled,
+    update_interval,
 };
 pub use oauth::{allowlist_covering, is_oauth_flow, is_oauth_popup};
 pub use params::{TrackingParamStripper, strip_tracking_params};

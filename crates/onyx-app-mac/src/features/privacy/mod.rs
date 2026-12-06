@@ -7,6 +7,7 @@
 //! Website data is cleared only when the user picks a menu item and confirms the alert; no
 //! code here lists, deletes or migrates data on its own.
 
+pub mod adlists;
 pub mod auth_sheet;
 pub mod blocked_page;
 pub mod cache_view;
@@ -21,6 +22,7 @@ pub mod nav_menu;
 pub mod page_files;
 pub mod protections;
 pub mod reader;
+pub mod region;
 pub mod share;
 pub mod tools;
 pub mod zoom_popup;
@@ -411,6 +413,7 @@ impl Feature for Privacy {
             use crate::features::settings_ui::contribute;
             contribute(Tab::Privacy, Box::new(|cx| cookie_view::body(cx.mtm, cookie_view::Mode::Cookies)));
             contribute(Tab::Privacy, Box::new(|cx| cache_view::view(cx.mtm)));
+            contribute(Tab::AdBlocker, Box::new(adlists::body));
         }
     }
 
@@ -510,6 +513,15 @@ impl Feature for Privacy {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action.starts_with("settings.changed:adblock.list.") {
+            crate::features::security::protection::lists_changed(
+                cx.mtm,
+                &cx.data_dir,
+                &onyx_security::keys::disabled_lists(&cx.settings.borrow()),
+            );
+            adlists::refresh();
+            return false;
+        }
         if action.starts_with("settings.changed:page.") {
             tools::apply_everywhere(cx);
             return false;
@@ -521,6 +533,12 @@ impl Feature for Privacy {
                 } else {
                     page_files::view_source(&b);
                 }
+            }
+            return true;
+        }
+        if action == region::REGION {
+            if let Some(b) = browser_for(cx) {
+                region::start(&b);
             }
             return true;
         }
@@ -746,7 +764,7 @@ mod tests {
         assert!(r.get(&k.https_first) && !r.get(&k.warn_http) && r.get(&k.fingerprint));
         assert!(!r.get(&k.remember_basic_auth) && r.get(&k.find_highlight_all));
         assert_eq!(r.get(&k.zoom_default), 1.0);
-        assert_eq!(r.entries().len(), 4 + 6);
+        assert_eq!(r.entries().len(), 4 + 3 + 6);
         for key in ["privacy.https_first", "privacy.warn_http", "privacy.remember_basic_auth", "find.highlight_all", "zoom.default"] {
             assert_eq!(r.info(key).tab, Tab::Privacy, "{key}");
         }

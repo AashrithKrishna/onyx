@@ -258,6 +258,7 @@ pub fn menu_items() -> Vec<MenuItem> {
     vec![
         item("Edit", "Use selection for find", "e", cmd, FIND_SELECTION),
         item("File", "Save page as…", "s", cmd, super::page_files::SAVE_PAGE),
+        item("File", "Capture region or element…", "", NSEventModifierFlags::empty(), super::region::REGION),
         item("View", "Show reader view", "r", cmd | NSEventModifierFlags::Option, super::reader::READER),
         item("View", "View page source", "u", cmd | NSEventModifierFlags::Option, super::page_files::VIEW_SOURCE),
     ]

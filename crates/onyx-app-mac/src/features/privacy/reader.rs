@@ -132,7 +132,7 @@ mod tests {
         assert!(html.contains("<p>Body {{URL}} text</p>"), "content is not templated");
         assert!(html.contains(r#"dir="ltr""#) && !html.contains("onload"));
         assert!(html.contains("Ann · example.com · 3 min read"));
-        assert!(html.contains("&quot;2&quot;"));
+        assert!(!html.contains("y=\"2\"") && html.contains("%222%22"));
         assert!(!html.contains("{{TITLE}}") && !html.contains("{{META}}"));
     }
 

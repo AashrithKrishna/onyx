@@ -19,8 +19,8 @@ use onyx_adblock::{
 };
 use onyx_engine_webkit::RuleLists;
 use onyx_security::blocking::{
-    ActiveRules, CHECK_EVERY_SECS, FIRST_CHECK_SECS, Offline, Refresh, chunk_ids, refresh,
-    refresh_in_helper,
+    ActiveRules, CHECK_EVERY_SECS, FIRST_CHECK_SECS, Offline, Refresh, chunk_ids, refresh_in_helper,
+    refresh_in_helper_now, refresh_with,
 };
 use url::Url;
 
@@ -66,6 +66,39 @@ pub fn protection(mtm: MainThreadMarker, data_dir: &Path) -> Rc<Protection> {
     PROTECTION.with(|slot| *slot.borrow_mut() = Some(p.clone()));
     p.start();
     p
+}
+
+/// Unix seconds and (lists changed, lists failed); `None` counts when nothing could run.
+pub type LastUpdate = (u64, Option<(usize, usize)>);
+
+thread_local! {
+    /// When the last online refresh ended and what it found: (lists changed, lists failed), or
+    /// `None` when the helper and the fallback both failed.
+    static LAST_UPDATE: Cell<Option<LastUpdate>> = const { Cell::new(None) };
+}
+
+/// The last online refresh of this run: Unix seconds and (changed, failed).
+pub fn last_update() -> Option<LastUpdate> {
+    LAST_UPDATE.with(Cell::get)
+}
+
+/// A list was switched on or off: saves the choice and makes the new set live.
+pub fn lists_changed(mtm: MainThreadMarker, data_dir: &Path, disabled: &[String]) {
+    let p = protection(mtm, data_dir);
+    if let Err(e) = onyx_adblock::set_disabled(&p.dir, disabled) {
+        return eprintln!("onyx: couldn't save the filter list choice: {e}");
+    }
+    p.update(false, false);
+}
+
+/// "Update now": fetches every list and makes them live.
+pub fn update_now(mtm: MainThreadMarker, data_dir: &Path) {
+    protection(mtm, data_dir).update(true, true);
+}
+
+/// Each downloadable list, whether it is on, and when it was last checked.
+pub fn list_status(mtm: MainThreadMarker, data_dir: &Path) -> Vec<onyx_adblock::ListStatus> {
+    protection(mtm, data_dir).manager().status()
 }
 
 fn current() -> Option<Rc<Protection>> {
@@ -120,7 +153,7 @@ impl Protection {
                             }
                         }),
                     );
-                    me.update(false);
+                    me.update(false, false);
                 }
             }),
         );
@@ -129,31 +162,37 @@ impl Protection {
 
     /// Refreshes the lists on a thread (`online`: fetch the due ones), then activates the
     /// result when it changed or nothing is active yet.
-    fn update(&self, online: bool) {
+    /// `force` fetches every list now ("Update now"); either way the result goes live when the
+    /// set of lists differs from the active one (a list was switched on or off).
+    fn update(&self, online: bool, force: bool) {
         let manager = self.manager();
         let dir = self.dir.clone();
         // Not `is_ready`: the baseline makes that true before the full lists exist.
         let ready = self.full.get();
         std::thread::spawn(move || {
             // The helper process takes the compile's memory with it; in-process is the fallback.
-            let result = refresh_in_helper(&dir, online).or_else(|e| {
+            let helper = if force { refresh_in_helper_now(&dir) } else { refresh_in_helper(&dir, online) };
+            let result = helper.or_else(|e| {
                 eprintln!("onyx: list helper failed ({e}); refreshing in process");
                 let fetch: Box<dyn Fetch> = if online {
                     Box::new(UreqFetcher::default())
                 } else {
                     Box::new(Offline)
                 };
-                refresh(&manager, &*fetch, unix_now(), &[])
+                refresh_with(&manager, &*fetch, unix_now(), &[], force)
                     .map_err(|e| std::io::Error::other(e.to_string()))
             });
+            // A different set of lists (one switched on or off) is not a "changed" list.
+            let other_set = |r: &Refresh| ActiveRules::load(&dir).is_none_or(|a| a.sha != r.sha);
+            let outcome = result.as_ref().ok().map(|r| (r.changed.len(), r.failed.len()));
             match result {
                 Ok(r) if online && !r.failed.is_empty() => {
                     eprintln!("onyx: filter lists not updated: {}", r.failed.join(", "));
-                    if !ready || !r.changed.is_empty() {
+                    if !ready || !r.changed.is_empty() || other_set(&r) {
                         on_main(move |p| p.activate(r));
                     }
                 }
-                Ok(r) if !ready || !r.changed.is_empty() => on_main(move |p| p.activate(r)),
+                Ok(r) if !ready || !r.changed.is_empty() || other_set(&r) => on_main(move |p| p.activate(r)),
                 Ok(_) => {}
                 // Keeps the previous rules; the next tick tries again. With none active, pages
                 // load unblocked meanwhile instead of waiting.
@@ -164,7 +203,16 @@ impl Protection {
                     }
                 }
             }
+            if online {
+                on_main(move |p| p.finished_update(outcome));
+            }
         });
+    }
+
+    /// An online refresh ended: remember how it went and tell the Settings window.
+    fn finished_update(&self, outcome: Option<(usize, usize)>) {
+        LAST_UPDATE.with(|l| l.set(Some((unix_now(), outcome))));
+        crate::features::privacy::adlists::refresh();
     }
 
     fn activate(self: &Rc<Self>, r: Refresh) {
@@ -202,7 +250,7 @@ impl Protection {
         let when = DispatchTime::try_from(Duration::from_secs(secs)).unwrap_or(DispatchTime::NOW);
         let _ = DispatchQueue::main().after(when, || {
             if let Some(p) = current() {
-                p.update(true);
+                p.update(true, false);
                 p.schedule_check(CHECK_EVERY_SECS);
             }
         });

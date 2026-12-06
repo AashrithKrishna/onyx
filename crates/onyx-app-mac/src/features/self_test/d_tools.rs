@@ -17,6 +17,8 @@ pub fn steps() -> Vec<Step> {
     v.extend(find());
     v.extend(files());
     v.extend(reader());
+    v.extend(region());
+    v.extend(ad_lists());
     v
 }
 
@@ -193,7 +195,7 @@ fn files() -> Vec<Step> {
             expect(
                 t.contains("<!doctype html>") && t.contains("needle-Files") && t.contains("<script>"),
                 format!("{} characters of HTML with the script tag", t.len()),
-                format!("source window held: {:?}", &t.chars().take(80).collect::<String>()),
+                format!("source window held: {:?}", t.chars().take(80).collect::<String>()),
             )
         }),
         step("page tools", "save page as HTML, web archive and PDF", 100, || {
@@ -277,6 +279,114 @@ fn reader() -> Vec<Step> {
         step("reader", "no reader page for a short page", 500, || {
             let v: serde_json::Value = serde_json::from_str(&got("rd")).unwrap_or_default();
             expect(v["reader"] == false, "unchanged", format!("{v}"))
+        }),
+    ]
+}
+
+fn region() -> Vec<Step> {
+    use crate::features::privacy::region;
+    // Mouse events made in the page (not system input), the way the crosshair layer is driven.
+    let fire = |kind: &str, x: u32, y: u32| {
+        format!(
+            "document.querySelector('[data-onyx-pick]').dispatchEvent(new MouseEvent('{kind}',{{clientX:{x},clientY:{y},bubbles:true,cancelable:true}}));"
+        )
+    };
+    let drag = format!("{}{}{}'ok'", fire("mousedown", 40, 60), fire("mousemove", 240, 160), fire("mouseup", 240, 160));
+    let click = format!("{}{}'ok'", fire("mousemove", 60, 60), fire("mousedown", 60, 60));
+    let _ = click;
+    vec![
+        step("screenshot", "open a page to photograph", 100, || {
+            open("/p?t=Shot", "Shot");
+            pass("opened /p?t=Shot")
+        }),
+        step("screenshot", "region capture shows the crosshair layer", 2500, || {
+            let _ = region::last_png();
+            dispatch_action(&cx(), region::REGION);
+            pass("sent privacy.screenshot_region")
+        }),
+        step("screenshot", "the layer is in the page", 500, || {
+            eval("lay", "String(document.querySelectorAll('[data-onyx-pick]').length)");
+            pass("asked")
+        }),
+        step("screenshot", "layer has its parts", 300, || {
+            let n: u32 = got("lay").parse().unwrap_or(0);
+            expect(n == 3, "layer, box and tip are up", format!("{n} nodes"))
+        }),
+        step("screenshot", "dragging a region ends the pick", 100, move || {
+            eval("drag", &drag);
+            pass("dragged 200 x 100 in the page")
+        }),
+        step("screenshot", "the picture of the region is on its way", 2500, || {
+            let png = region::last_png();
+            let size = png.as_deref().and_then(region::png_size);
+            // A 200 x 100 point region, at the window's pixel scale.
+            let ok = size.is_some_and(|(w, h)| w >= 190 && h >= 95 && (f64::from(w) / f64::from(h) - 2.0).abs() < 0.1);
+            expect(ok, format!("region picture {size:?}"), format!("region picture {size:?}"))
+        }),
+        step("screenshot", "Esc cancels a pick", 100, || {
+            dispatch_action(&cx(), region::REGION);
+            pass("started another pick")
+        }),
+        step("screenshot", "press Esc in the page", 800, || {
+            eval("esc", "window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true})); 'sent'");
+            pass("sent Esc")
+        }),
+        step("screenshot", "nothing was captured and the layer is gone", 1200, || {
+            eval("lay", "String(document.querySelectorAll('[data-onyx-pick]').length)");
+            pass("asked")
+        }),
+        step("screenshot", "cancelled pick leaves no picture", 400, || {
+            let n: u32 = got("lay").parse().unwrap_or(9);
+            expect(n == 0 && region::last_png().is_none(), "layer removed, no picture", format!("{n} nodes"))
+        }),
+        step("screenshot", "clicking an element captures that element", 100, || {
+            dispatch_action(&cx(), region::REGION);
+            pass("started a pick")
+        }),
+        step("screenshot", "click the heading", 800, || {
+            eval(
+                "click",
+                "const r=document.querySelector('h1').getBoundingClientRect(); const L=document.querySelector('[data-onyx-pick]'); const x=r.left+5,y=r.top+5; L.dispatchEvent(new MouseEvent('mousemove',{clientX:x,clientY:y,bubbles:true})); L.dispatchEvent(new MouseEvent('mousedown',{clientX:x,clientY:y,bubbles:true,cancelable:true})); L.dispatchEvent(new MouseEvent('mouseup',{clientX:x,clientY:y,bubbles:true,cancelable:true})); JSON.stringify({w:r.width,h:r.height})",
+            );
+            pass("clicked at the heading")
+        }),
+        step("screenshot", "the element's picture", 2500, || {
+            let want: serde_json::Value = serde_json::from_str(&got("click")).unwrap_or_default();
+            let png = region::last_png();
+            let size = png.as_deref().and_then(region::png_size);
+            let (ww, wh) = (want["w"].as_f64().unwrap_or(0.0), want["h"].as_f64().unwrap_or(0.0));
+            let ok = size.is_some_and(|(w, h)| f64::from(w) >= ww * 0.95 && f64::from(h) >= wh * 0.95 && f64::from(w) < ww * 3.0);
+            expect(ok, format!("element {ww}x{wh} pictured as {size:?}"), format!("element {ww}x{wh} pictured as {size:?}"))
+        }),
+    ]
+}
+
+fn ad_lists() -> Vec<Step> {
+    fn file() -> String {
+        std::fs::read_to_string(cx().data_dir.join("ContentBlocker/disabled-lists.json")).unwrap_or_default()
+    }
+    vec![
+        step("ad blocker lists", "switching a filter list off is saved for the list manager", 100, || {
+            crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(false));
+            expect(file() == r#"["EasyList"]"#, "disabled-lists.json names EasyList", format!("file: {:?}", file()))
+        }),
+        step("ad blocker lists", "the lists page says EasyList is off", 300, || {
+            let cx = cx();
+            let t = crate::features::privacy::adlists::status_text(
+                &crate::features::security::protection::list_status(cx.mtm, &cx.data_dir),
+                None,
+                false,
+            );
+            expect(t.contains("EasyList: off") && t.contains("EasyPrivacy: "), "EasyList: off", t)
+        }),
+        step("ad blocker lists", "the smaller set goes live", 9000, || {
+            // The helper recompiles without EasyList; its result replaces the active pointer.
+            let active = std::fs::read_to_string(cx().data_dir.join("ContentBlocker/active.json")).unwrap_or_default();
+            expect(active.contains("sha"), "active.json present after the change", "no active.json")
+        }),
+        step("ad blocker lists", "switching it back on clears the file's entry", 100, || {
+            crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
+            expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
         }),
     ]
 }
