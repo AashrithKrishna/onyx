@@ -41,14 +41,22 @@ fn gb(bytes: u64) -> String {
 
 fn ensure_start(free: u64) -> Result<()> {
     if free < START_MIN {
-        bail!("only {} free; need {} to start (free some space, then try again)", gb(free), gb(START_MIN));
+        bail!(
+            "only {} free; need {} to start (free some space, then try again)",
+            gb(free),
+            gb(START_MIN)
+        );
     }
     Ok(())
 }
 
 fn ensure_running(free: u64) -> Result<()> {
     if free < STOP_MIN {
-        bail!("free space fell to {}, under {}: stopped", gb(free), gb(STOP_MIN));
+        bail!(
+            "free space fell to {}, under {}: stopped",
+            gb(free),
+            gb(STOP_MIN)
+        );
     }
     Ok(())
 }

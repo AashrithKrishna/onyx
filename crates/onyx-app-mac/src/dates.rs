@@ -25,17 +25,30 @@ pub fn days_ago(days_ago: u32, locale_id: Option<&str>) -> String {
     formatter.setLocale(Some(&locale(locale_id)));
     let parts = NSDateComponents::new();
     parts.setDay(-(days_ago as isize));
-    formatter.localizedStringFromDateComponents(&parts).to_string()
+    formatter
+        .localizedStringFromDateComponents(&parts)
+        .to_string()
 }
 
 /// A calendar day as the locale writes day and month ("15 January", "January 15"), with the
 /// year when `with_year`. `day_start` is the day's local midnight in unix seconds and `utc_offset`
 /// that zone's offset, so the day is the one the user lived.
-pub fn day_and_month(day_start: i64, utc_offset: i32, with_year: bool, locale_id: Option<&str>) -> String {
+pub fn day_and_month(
+    day_start: i64,
+    utc_offset: i32,
+    with_year: bool,
+    locale_id: Option<&str>,
+) -> String {
     let formatter = NSDateFormatter::new();
     formatter.setLocale(Some(&locale(locale_id)));
-    formatter.setTimeZone(Some(&NSTimeZone::timeZoneForSecondsFromGMT(utc_offset as isize)));
-    formatter.setLocalizedDateFormatFromTemplate(&NSString::from_str(if with_year { "dMMMMy" } else { "dMMMM" }));
+    formatter.setTimeZone(Some(&NSTimeZone::timeZoneForSecondsFromGMT(
+        utc_offset as isize,
+    )));
+    formatter.setLocalizedDateFormatFromTemplate(&NSString::from_str(if with_year {
+        "dMMMMy"
+    } else {
+        "dMMMM"
+    }));
     // An hour past midnight: clear of any daylight-saving edge in the zone.
     let date = NSDate::dateWithTimeIntervalSince1970((day_start + 3600) as f64);
     formatter.stringFromDate(&date).to_string()
@@ -61,9 +74,15 @@ mod tests {
         let day = 1_799_712_000;
         assert_eq!(day_and_month(day, 0, false, Some("en_GB")), "12 January");
         assert_eq!(day_and_month(day, 0, false, Some("en_US")), "January 12");
-        assert_eq!(day_and_month(day, 0, true, Some("en_GB")), "12 January 2027");
+        assert_eq!(
+            day_and_month(day, 0, true, Some("en_GB")),
+            "12 January 2027"
+        );
         assert_eq!(day_and_month(day, 0, false, Some("de_DE")), "12. Januar");
         // The zone decides which day it is: 02:00 at +02:00 is still the 12th.
-        assert_eq!(day_and_month(day - 7200, 7200, false, Some("en_GB")), "12 January");
+        assert_eq!(
+            day_and_month(day - 7200, 7200, false, Some("en_GB")),
+            "12 January"
+        );
     }
 }
