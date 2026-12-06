@@ -38,6 +38,8 @@ pub fn handles(a: Action) -> bool {
                 | ResetPinned
                 | CloseAllUnpinned
                 | PasteAndGo
+                | AddBookmark
+                | ShowBookmarks
         )
 }
 
@@ -98,7 +100,7 @@ fn unpinned(b: &Browser) -> Vec<Uuid> {
     out
 }
 
-fn current_link(b: &Browser) -> Option<(String, String)> {
+pub fn current_link(b: &Browser) -> Option<(String, String)> {
     let url = b.current.borrow().as_ref().map(Url::to_string)?;
     let title = {
         let c = b.controller.borrow();
@@ -149,6 +151,14 @@ pub fn perform(b: &Browser, action: Action) -> bool {
         return select_nth(b, Some(n + 1));
     }
     match action {
+        AddBookmark => matches!(
+            crate::features::library::bookmarks::add_page(b),
+            onyx_core::bookmarks::Added::New(_)
+        ),
+        ShowBookmarks => {
+            crate::features::library::open(Some(onyx_core::library::LibraryTab::Bookmarks));
+            true
+        }
         GoToLastTab => select_nth(b, None),
         NextTab => b.controller.borrow_mut().step_tab(1).is_ok(),
         PreviousTab => b.controller.borrow_mut().step_tab(-1).is_ok(),

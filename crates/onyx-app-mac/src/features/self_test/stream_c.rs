@@ -9,6 +9,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(palette());
     v.extend(keys());
     v.extend(links());
+    v.extend(bookmarks());
     v
 }
 
@@ -403,6 +404,54 @@ fn links() -> Vec<Step> {
             crate::features::settings_ui::set(&c, "links.onyx_urls", serde_json::json!(false));
             let log = test_login_log();
             expect(log == vec![true, false], "register then unregister", format!("{log:?}"))
+        }),
+    ]
+}
+
+fn bookmark_count() -> usize {
+    crate::features::library::bookmarks::with(&cx(), |s| s.items().len())
+}
+
+fn bookmarks() -> Vec<Step> {
+    use super::ui;
+    vec![
+        step("bookmarks", "open a page to bookmark", 100, || {
+            open("/p?t=BookmarkMe", "BookmarkMe");
+            pass("opened")
+        }),
+        step("bookmarks", "Cmd+D bookmarks the page once, and saves the file", 2000, || {
+            let n = bookmark_count();
+            let first = press(2, "d", CMD);
+            let n1 = bookmark_count();
+            let again = press(2, "d", CMD);
+            let n2 = bookmark_count();
+            let saved = std::fs::read_to_string(cx().data_dir.join("bookmarks.json")).unwrap_or_default();
+            expect(
+                first && again && n1 == n + 1 && n2 == n1 && saved.contains("BookmarkMe"),
+                "one bookmark, the second Cmd+D added none, the file has it",
+                format!("count {n} {n1} {n2}; file has it: {}", saved.contains("BookmarkMe")),
+            )
+        }),
+        step("bookmarks", "the Bookmarks section lists it; Remove deletes it", 300, || {
+            crate::features::library::open(Some(onyx_core::library::LibraryTab::Bookmarks));
+            pass("asked")
+        }),
+        step("bookmarks", "Remove button removes the bookmark and its file entry", 400, || {
+            let Some(root) = b().window.contentView() else { return fail("no window") };
+            let texts = super::steps::texts(&root);
+            let listed = texts.iter().any(|t| t.contains("BookmarkMe"));
+            let Some(button) = ui::find(&root, "Remove BookmarkMe") else {
+                return fail(format!("no Remove button; texts {texts:?}"));
+            };
+            ui::press(&button);
+            let n = bookmark_count();
+            let saved = std::fs::read_to_string(cx().data_dir.join("bookmarks.json")).unwrap_or_default();
+            crate::features::library::close();
+            expect(
+                listed && n == 0 && !saved.contains("BookmarkMe"),
+                "listed, then removed from the list and the file",
+                format!("listed {listed}; count {n}"),
+            )
         }),
     ]
 }

@@ -1440,6 +1440,12 @@ fn handle_event(event: &NSEvent, b: &Browser) -> bool {
     false
 }
 
+/// The page window `b` shows, as (title, address).
+pub(crate) fn current_page(b: &Browser) -> Option<(String, Url)> {
+    let (t, u) = keys::current_link(b)?;
+    Some((t, Url::parse(&u).ok()?))
+}
+
 /// Self-test hook: the tabs "Go to tab N" counts.
 pub(crate) fn test_tab_order() -> Vec<Uuid> {
     browser().map(|b| keys::tab_order(&b)).unwrap_or_default()

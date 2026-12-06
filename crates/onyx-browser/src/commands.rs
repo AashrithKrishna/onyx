@@ -424,6 +424,20 @@ const COMMANDS: &[Command] = &[
         Tab,
     ),
     cmd(
+        "add-bookmark",
+        "Bookmark this page",
+        &["save page", "star"],
+        Some(Action::AddBookmark),
+        Tab,
+    ),
+    cmd(
+        "show-bookmarks",
+        "Show bookmarks",
+        &["saved pages", "bookmark manager"],
+        Some(Action::ShowBookmarks),
+        Nothing,
+    ),
+    cmd(
         "paste-and-go",
         "Paste and go",
         &["paste and search", "clipboard"],

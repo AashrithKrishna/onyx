@@ -1,6 +1,7 @@
 //! onyx-core
 pub mod app_icon;
 pub mod archive;
+pub mod bookmarks;
 pub mod changes;
 pub mod device;
 pub mod fonts;
