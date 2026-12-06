@@ -83,11 +83,16 @@ pub fn toggle(key: &str) -> Option<bool> {
 /// win, a registered key that is back at its default is dropped, and so is each of `cleared`.
 pub fn write_file(cx: &AppContext, cleared: &[&str]) {
     let path = onyx_store::settings_file(&cx.data_dir);
-    let saved = std::fs::read(&path)
+    let saved: serde_json::Value = std::fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let on_disk = saved.clone();
     let mut json = model::merged_for_save(saved, &cx.settings.borrow());
+    // A private window's allowed sites last for its session; whatever it saves, they do not reach the file.
+    if cx.controller.borrow().is_private() {
+        model::keep_saved(&mut json, &on_disk, &model::PRIVATE_SESSION_ONLY);
+    }
     if let Some(o) = json.as_object_mut() {
         for k in cleared {
             o.remove(*k);

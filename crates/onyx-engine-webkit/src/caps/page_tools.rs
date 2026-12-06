@@ -18,6 +18,10 @@ use objc2_web_kit::{WKContentWorld, WKSnapshotConfiguration};
 use crate::WebKitPage;
 use crate::gestures::OpenerSwipe;
 
+/// The isolated world the app's own page scripts run in: they see the page's DOM but none of
+/// its JavaScript, and the page cannot reach their variables or replace the functions they use.
+pub const TOOLS_WORLD: &str = "onyx-page-tools";
+
 impl WebKitPage {
     /// WebKit's two-finger swipe back and forward on the page.
     pub fn set_swipe_navigation(&self, on: bool) {
@@ -57,7 +61,7 @@ impl WebKitPage {
             .set_opener_swipe(Rc::new(OpenerSwipe { available, go }));
     }
 
-    /// Runs `body` as an async function in the page (it may `await` and `return`) and hands the
+    /// Runs `body` as an async function in the page, in an isolated world (it may `await` and `return`) and hands the
     /// result, as a JSON string, to `done`; `None` on a script error or `undefined`.
     pub fn run_async_script(&self, body: &str, done: Box<dyn FnOnce(Option<String>)>) {
         let wrapped = format!("return JSON.stringify(await (async () => {{ {body}\n}})());");
@@ -79,7 +83,10 @@ impl WebKitPage {
                     &NSString::from_str(&wrapped),
                     Some(&args),
                     None,
-                    &WKContentWorld::pageWorld(MainThreadMarker::from(self.web_view())),
+                    &WKContentWorld::worldWithName(
+                        &NSString::from_str(TOOLS_WORLD),
+                        MainThreadMarker::from(self.web_view()),
+                    ),
                     Some(&block),
                 )
         };

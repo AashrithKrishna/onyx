@@ -19,6 +19,8 @@ pub fn steps() -> Vec<Step> {
     v.extend(reader());
     v.extend(region());
     v.extend(ad_lists());
+    v.extend(isolation());
+    v.extend(private_choices());
     v
 }
 
@@ -198,6 +200,23 @@ fn files() -> Vec<Step> {
                 format!("source window held: {:?}", t.chars().take(80).collect::<String>()),
             )
         }),
+        step("page tools", "the save panel switches name and allowed type with the format", 100, || {
+            let panel = objc2_app_kit::NSSavePanel::savePanel(cx().mtm);
+            panel.setNameFieldStringValue(&objc2_foundation::NSString::from_str("Issues.webarchive"));
+            let mut seen = Vec::new();
+            for f in [Format::Html, Format::Pdf, Format::Archive] {
+                page_files::apply_format(&panel, f);
+                #[allow(deprecated)]
+                let types: Vec<String> = panel.allowedFileTypes().map(|a| a.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
+                seen.push((panel.nameFieldStringValue().to_string(), types));
+            }
+            let want = [("Issues.html", "html"), ("Issues.pdf", "pdf"), ("Issues.webarchive", "webarchive")];
+            expect(
+                seen.iter().zip(want).all(|((n, t), (wn, wt))| n == wn && t == &[wt.to_string()]),
+                "name and only-allowed extension follow the popup",
+                format!("{seen:?}"),
+            )
+        }),
         step("page tools", "save page as HTML, web archive and PDF", 100, || {
             let id = b().id;
             for (f, name) in [(Format::Html, "saved.html"), (Format::Archive, "saved.webarchive"), (Format::Pdf, "saved.pdf")] {
@@ -232,7 +251,7 @@ fn reader() -> Vec<Step> {
         step("reader", "the reader page holds the article and nothing else", 2500, || {
             eval(
                 "rd",
-                "JSON.stringify({reader: !!document.querySelector('meta[name=onyx-reader]'), title: document.title, text: document.body.innerText, ran: typeof window.__ranInReader, onclick: !!document.querySelector('[onclick]'), nav: !!document.querySelector('nav'), banner: document.body.innerText.includes('Subscribe now')})",
+                "JSON.stringify({reader: !!document.querySelector('meta[name=onyx-reader]'), title: document.title, text: document.body.innerText, links: [...document.querySelectorAll('a')].map(a => a.getAttribute('href')), imgs: [...document.querySelectorAll('img')].map(i => i.getAttribute('src')), ran: typeof window.__ranInReader, onclick: !!document.querySelector('[onclick]'), nav: !!document.querySelector('nav'), banner: document.body.innerText.includes('Subscribe now')})",
             );
             pass("asked the page")
         }),
@@ -251,6 +270,32 @@ fn reader() -> Vec<Step> {
                 "reader page with the article text, no nav, banner, script or handlers",
                 format!("{v}"),
             )
+        }),
+        step("reader", "links keep only http, https and mailto, made absolute", 100, || {
+            let v: serde_json::Value = serde_json::from_str(&got("rd")).unwrap_or_default();
+            let links: Vec<String> = v["links"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+            let imgs: Vec<String> = v["imgs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+            let bad = |s: &String| s.to_lowercase().contains("script") || s.starts_with("data:");
+            expect(
+                !links.iter().chain(&imgs).any(bad)
+                    && links.iter().any(|l| l.starts_with("http://127.0.0.1:") && l.ends_with("/p?t=Rel"))
+                    && links.iter().any(|l| l == "mailto:a@b.test"),
+                format!("kept {links:?} / {imgs:?}"),
+                format!("links {links:?} images {imgs:?}"),
+            )
+        }),
+        step("reader", "the reader's own script runs under its nonce", 100, || {
+            eval("rds", "document.getElementById('bigger').click(); getComputedStyle(document.documentElement).getPropertyValue('--fs').trim()");
+            pass("clicked A+")
+        }),
+        step("reader", "A+ made the text bigger and the CSP has no unsafe-inline", 500, || {
+            let size = got("rds");
+            eval("rdc", "document.querySelector('meta[http-equiv=Content-Security-Policy]').content");
+            expect(size == "22px", "the nonce'd script ran: 22px", format!("--fs is {size:?}"))
+        }),
+        step("reader", "the policy allows no inline script", 400, || {
+            let csp = got("rdc");
+            expect(csp.contains("nonce-") && !csp.contains("unsafe-inline"), "script and style by nonce only", csp)
         }),
         step("reader", "reader view again returns to the page", 100, || {
             dispatch_action(&cx(), "privacy.reader");
@@ -387,6 +432,115 @@ fn ad_lists() -> Vec<Step> {
         step("ad blocker lists", "switching it back on clears the file's entry", 100, || {
             crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
             expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
+        }),
+        step("ad blocker lists", "a refresh in progress is never overlapped; Update now is ignored", 12000, || {
+            let c = cx();
+            let sec = crate::features::security::protection::list_status(c.mtm, &c.data_dir);
+            let _ = sec;
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            // Update now would fetch the lists from the network, so it is only asked while busy,
+            // where it must do nothing.
+            let started = crate::features::security::protection::update_now(c.mtm, &c.data_dir);
+            expect(
+                running && queued && !started,
+                "running with one more queued; Update now did not start a second",
+                format!("running {running}, queued {queued}, update now started {started}"),
+            )
+        }),
+        step("ad blocker lists", "the queued refresh started once the first ended", 12000, || {
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            expect(!queued, format!("queue drained (running {running})"), "the queued refresh never started")
+        }),
+        step("ad blocker lists", "then everything is idle", 40000, || {
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            expect(!running && !queued, "idle", format!("running {running}, queued {queued}"))
+        }),
+        step("ad blocker lists", "switching it back on clears the file's entry", 100, || {
+            crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
+            expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
+        }),
+        step("ad blocker lists", "a refresh in progress is never overlapped; Update now is ignored", 12000, || {
+            let c = cx();
+            let sec = crate::features::security::protection::list_status(c.mtm, &c.data_dir);
+            let _ = sec;
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            // Update now would fetch the lists from the network, so it is only asked while busy,
+            // where it must do nothing.
+            let started = crate::features::security::protection::update_now(c.mtm, &c.data_dir);
+            expect(
+                running && queued && !started,
+                "running with one more queued; Update now did not start a second",
+                format!("running {running}, queued {queued}, update now started {started}"),
+            )
+        }),
+        step("ad blocker lists", "the queued refresh runs after, then everything is idle", 14000, || {
+            let (running, queued) = crate::features::security::protection::refresh_state();
+            expect(!running && !queued, "idle", format!("running {running}, queued {queued}"))
+        }),
+    ]
+}
+
+fn isolation() -> Vec<Step> {
+    vec![
+        step("page tools", "open a page that tampers with the browser's helpers", 100, || {
+            open("/p?t=Tamper", "Tamper");
+            pass("opened")
+        }),
+        step("page tools", "a page replaces getSelection, fetch and String", 3000, || {
+            eval(
+                "tamper",
+                "getSelection().selectAllChildren(document.querySelector('h1')); const real = String(getSelection()); window.getSelection = () => 'FORGED'; window.fetch = () => Promise.resolve({ ok: true, text: () => 'FORGED SOURCE' }); window.String = () => 'FORGED'; real",
+            );
+            pass("replaced")
+        }),
+        step("page tools", "the selection and the source still come from the real thing", 600, || {
+            let Some(p) = page() else { return fail("no page") };
+            p.selected_text(Box::new(|t| { with(|r| r.strs.insert("seltext", t)); }));
+            p.source_text(Box::new(|t| { with(|r| r.strs.insert("srctext", t.unwrap_or_default())); }));
+            pass("asked")
+        }),
+        step("page tools", "a page cannot forge them", 1500, || {
+            let (sel, src) = (got("seltext"), got("srctext"));
+            expect(
+                sel == "Tamper" && src.contains("needle-Tamper") && !src.contains("FORGED"),
+                "the heading and the real HTML came back",
+                format!("selection {sel:?}, source has forged text {}", src.contains("FORGED")),
+            )
+        }),
+    ]
+}
+
+fn private_choices() -> Vec<Step> {
+    fn saved() -> String {
+        std::fs::read_to_string(onyx_store::settings_file(&cx().data_dir)).unwrap_or_default()
+    }
+    vec![
+        step("page tools", "a private window's pop-up and ad blocker choices stay out of the settings file", 100, || {
+            let Some(w) = crate::features::window::open_window(crate::features::window::SyncKind::Private, None) else {
+                return fail("no private window");
+            };
+            crate::features::privacy::tools::set_site_popups(&w.cx, "private-choice.test", true);
+            crate::features::security::allow_site(&w.cx, "private-choice.test");
+            // Another setting saved from the private window writes the whole file.
+            crate::features::settings_ui::commit(&w.cx, &["compact.enabled"], &[]);
+            let in_window = w.cx.settings.borrow().value_json("page.popup_sites").map(|v| v.to_string()).unwrap_or_default();
+            let file = saved();
+            w.window.close();
+            expect(
+                in_window.contains("private-choice.test") && !file.contains("private-choice.test"),
+                "the private window has both choices; the file has neither",
+                format!("window {in_window}; file mentions it: {}", file.contains("private-choice.test")),
+            )
+        }),
+        step("page tools", "a normal window's choices are saved", 100, || {
+            crate::features::privacy::tools::set_site_popups(&cx(), "normal-choice.test", true);
+            let file = saved();
+            crate::features::privacy::tools::set_site_popups(&cx(), "normal-choice.test", false);
+            expect(file.contains("normal-choice.test"), "saved to the file", "a normal window's choice was not saved")
         }),
     ]
 }
