@@ -7,6 +7,7 @@
 
 pub mod probe;
 mod sparkle;
+mod whats_new;
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -88,6 +89,7 @@ impl Feature for Updates {
     }
 
     fn install(&self, cx: &AppContext) {
+        whats_new::note_existing_user(&cx.data_dir);
         UPDATER.with(|u| *u.borrow_mut() = Some(Updater::new(cx.mtm)));
     }
 
@@ -130,6 +132,7 @@ impl Feature for Updates {
         {
             return;
         }
+        whats_new::after_launch(cx);
         let auto = auto_setting(cx);
         let when = DispatchTime::try_from(START_DELAY).unwrap_or(DispatchTime::NOW);
         let _ = DispatchQueue::main().after(when, move || {

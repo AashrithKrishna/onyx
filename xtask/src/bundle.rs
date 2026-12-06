@@ -44,7 +44,9 @@ pub fn sparkle_plist_keys(
         ("SUFeedURL", PlistValue::Str(feed.to_string())),
         ("SUPublicEDKey", PlistValue::Str(key.to_string())),
         ("SUEnableAutomaticChecks", PlistValue::Bool(true)),
-        ("SUScheduledCheckInterval", PlistValue::Int(86400)),
+        // Every 6 hours; updates download in the background and install on the next quit.
+        ("SUScheduledCheckInterval", PlistValue::Int(21600)),
+        ("SUAutomaticallyUpdate", PlistValue::Bool(true)),
     ];
     if allow_local {
         keys.push((

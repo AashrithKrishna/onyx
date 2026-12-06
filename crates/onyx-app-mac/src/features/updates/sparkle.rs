@@ -75,6 +75,9 @@ impl Sparkle {
         let updater = self.updater();
         // SAFETY: `setAutomaticallyChecksForUpdates:` takes a BOOL and returns void.
         let () = unsafe { msg_send![&*updater, setAutomaticallyChecksForUpdates: Bool::new(on)] };
+        // Download and install in the background too (Sparkle installs on the next quit).
+        // SAFETY: `setAutomaticallyDownloadsUpdates:` takes a BOOL and returns void.
+        let () = unsafe { msg_send![&*updater, setAutomaticallyDownloadsUpdates: Bool::new(on)] };
     }
 
     fn updater(&self) -> Retained<AnyObject> {
