@@ -985,6 +985,7 @@ fn show_tab(tab: Tab, focus: Option<&str>) {
     let keep = ui.tab.get() == tab && focus.is_none() && ui.search.stringValue().is_empty();
     let y = scroll_y(&ui);
     build_tab(&ui, tab, focus);
+    crate::features::fonts::restyle::adopt_window(objc2::MainThreadMarker::new().expect("main thread"), &ui.window);
     ui.window.layoutIfNeeded();
     scroll_to(&ui, if keep { y } else { 0.0 });
     if let Some(key) = focus {

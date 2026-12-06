@@ -61,6 +61,13 @@ pub fn apply(cx: &AppContext) {
         return;
     }
     restyle::restyle_all(cx.mtm, &old, &new);
+    restyle::adopt_all(cx.mtm);
+    // Text drawn from attributed strings (the address, the sidebar's "Clear") is rebuilt.
+    for b in crate::features::window::windows() {
+        b.show_display();
+        b.sidebar.reload();
+    }
+    restyle::adopt_all(cx.mtm);
     if old.web != new.web {
         push_web_fonts(&new);
     }
@@ -85,6 +92,10 @@ impl Feature for Fonts {
             },
         );
         crate::features::settings_ui::contribute(onyx_settings::Tab::Fonts, Box::new(page::body));
+    }
+
+    fn on_launched(&self, cx: &AppContext, _opened_urls: bool) {
+        restyle::adopt_all(cx.mtm);
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {

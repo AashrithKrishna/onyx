@@ -698,6 +698,7 @@ impl Bar {
             left: false,
         });
         self.panel.render(&b.window, &rows, &hints);
+        crate::features::fonts::restyle::adopt_window(b.cx.mtm, self.panel.window());
     }
 
     fn len(&self) -> usize {

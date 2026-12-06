@@ -107,6 +107,9 @@ pub fn open(tab: Option<LibraryTab>) {
         }
         p.reload();
         p.settle(true, 0.0);
+        if let Some(mtm) = objc2::MainThreadMarker::new() {
+            crate::features::fonts::restyle::adopt_all(mtm);
+        }
     }
 }
 
