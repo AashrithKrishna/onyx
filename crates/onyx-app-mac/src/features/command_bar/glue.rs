@@ -7,7 +7,7 @@ use objc2_app_kit::NSEventModifierFlags;
 use onyx_browser::bar::ResultAction;
 use onyx_browser::recorder::PageRecorder;
 use onyx_core::library::LibraryTab;
-use onyx_core::shortcuts::{Mods, SpaceModifier};
+use onyx_core::shortcuts::{Action, Mods, SpaceModifier};
 use onyx_history::{GroupKind, Source, TopRow};
 use url::Url;
 use uuid::Uuid;
@@ -59,9 +59,15 @@ pub enum UiCommand {
     UnloadOtherSpaces,
     ToggleTabsOnRight,
     ManageExtensions,
+    /// A key action (`keys::perform`).
+    Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 27] = [
+const UI_COMMANDS: [(&str, UiCommand); 31] = [
+    ("copy-url-as-markdown", UiCommand::Key(Action::CopyUrlMarkdown)),
+    ("stop-loading", UiCommand::Key(Action::StopLoading)),
+    ("close-all-unpinned", UiCommand::Key(Action::CloseAllUnpinned)),
+    ("paste-and-go", UiCommand::Key(Action::PasteAndGo)),
     ("open-theme-picker", UiCommand::Action("themes.edit")),
     ("open-library", UiCommand::OpenLibrary(None)),
     ("open-history", UiCommand::OpenLibrary(Some(LibraryTab::History))),

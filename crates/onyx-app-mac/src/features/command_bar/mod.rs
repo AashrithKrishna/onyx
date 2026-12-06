@@ -7,6 +7,7 @@
 
 mod card;
 mod glue;
+mod keys;
 mod panel;
 
 use std::cell::{OnceCell, RefCell};
@@ -964,6 +965,11 @@ fn run_command(b: &Browser, id: &'static str) {
             let appearance = name.and_then(|n| NSAppearance::appearanceNamed(&NSString::from_str(n)));
             NSApplication::sharedApplication(b.cx.mtm).setAppearance(appearance.as_deref());
         }
+        Some(UiCommand::Key(action)) => {
+            if !keys::perform(b, action) {
+                crate::features::options::beep();
+            }
+        }
         Some(UiCommand::Action(action)) => {
             crate::features::dispatch_action(&b.cx, action);
         }
@@ -1121,7 +1127,39 @@ fn switcher_options(cx: &AppContext) -> (SwitcherOptions, bool) {
     .unwrap_or((SwitcherOptions::default(), true))
 }
 
-fn ctrl_tab(b: &Browser, backwards: bool) {
+/// The modifier whose release ends the switcher: the binding's own (Control for Ctrl+Tab).
+fn hold_of(b: &onyx_core::shortcuts::Binding) -> NSEventModifierFlags {
+    if b.ctrl {
+        NSEventModifierFlags::Control
+    } else if b.opt {
+        NSEventModifierFlags::Option
+    } else {
+        NSEventModifierFlags::Command
+    }
+}
+
+/// Whether the key press is the switcher's next or previous key, as the user bound them:
+/// `Some((backwards, held modifier))`.
+fn switcher_key(
+    cx: &AppContext,
+    event: &NSEvent,
+) -> Option<(bool, NSEventModifierFlags)> {
+    use onyx_core::shortcuts::{Action, matches};
+    let base = crate::features::settings_ui::shortcuts::base_chars(event)?;
+    let m = mods(event.modifierFlags());
+    crate::features::settings_ui::shortcuts::current(cx)
+        .into_iter()
+        .find_map(|(a, bind)| {
+            let back = match a {
+                Action::SwitcherNext => false,
+                Action::SwitcherPrevious => true,
+                _ => return None,
+            };
+            matches(&bind, event.keyCode(), &base, m).then(|| (back, hold_of(&bind)))
+        })
+}
+
+fn ctrl_tab(b: &Browser, backwards: bool, hold: NSEventModifierFlags) {
     let step = if backwards { -1 } else { 1 };
     let advanced = SWITCH.with(|s| {
         let mut s = s.borrow_mut();
@@ -1151,7 +1189,7 @@ fn ctrl_tab(b: &Browser, backwards: bool) {
     let Some(state) = SwitcherState::start(items, step) else {
         return;
     };
-    if !NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control) {
+    if !NSEvent::modifierFlags_class().contains(hold) {
         let _ = b.controller.borrow_mut().select(state.highlighted());
         return;
     }
@@ -1159,12 +1197,11 @@ fn ctrl_tab(b: &Browser, backwards: bool) {
         g.set(g.get() + 1);
         g.get()
     });
-    let block = RcBlock::new(|e: NonNull<NSEvent>| -> *mut NSEvent {
+    let block = RcBlock::new(move |e: NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: AppKit hands the monitor a valid event.
         let event = unsafe { e.as_ref() };
         match event.r#type() {
-            NSEventType::FlagsChanged
-                if !event.modifierFlags().contains(NSEventModifierFlags::Control) =>
+            NSEventType::FlagsChanged if !event.modifierFlags().contains(hold) =>
             {
                 DispatchQueue::main().exec_async(|| end_switch(true));
             }
@@ -1320,27 +1357,41 @@ fn handle_event(event: &NSEvent, b: &Browser) -> bool {
     if space_switch(event, b) {
         return true;
     }
+    if keys::on_key(&b.cx, event) {
+        return true;
+    }
     let m = mods(event.modifierFlags());
-    if event.keyCode() == KEY_TAB && m.ctrl && !m.cmd && !m.opt {
-        ctrl_tab(b, m.shift);
+    if let Some((back, hold)) = switcher_key(&b.cx, event) {
+        ctrl_tab(b, back, hold);
         return true;
     }
     if bar_open() && bar_event(event, b) {
         return true;
     }
-    let is_t = event
-        .charactersIgnoringModifiers()
-        .is_some_and(|c| c.to_string().eq_ignore_ascii_case("t"));
-    if is_t
-        && m == (onyx_core::shortcuts::Mods {
-            cmd: true,
-            ..Default::default()
-        })
-    {
+    // Cmd-T by default: the user's New tab binding, so a rebind moves the bar's key too.
+    let new_tab = crate::features::settings_ui::shortcuts::base_chars(event).is_some_and(|base| {
+        crate::features::settings_ui::shortcuts::current(&b.cx)
+            .iter()
+            .any(|(a, bind)| {
+                *a == onyx_core::shortcuts::Action::NewTab
+                    && onyx_core::shortcuts::matches(bind, event.keyCode(), &base, m)
+            })
+    });
+    if new_tab {
         open_bar();
         return true;
     }
     false
+}
+
+/// Self-test hook: the tabs "Go to tab N" counts.
+pub(crate) fn test_tab_order() -> Vec<Uuid> {
+    browser().map(|b| keys::tab_order(&b)).unwrap_or_default()
+}
+
+/// Self-test hook: does a key action on the front window.
+pub(crate) fn test_key(a: onyx_core::shortcuts::Action) -> bool {
+    browser().is_some_and(|b| keys::perform(&b, a))
 }
 
 /// Whether the bar offers command `id`.

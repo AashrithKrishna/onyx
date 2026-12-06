@@ -7,12 +7,21 @@ use super::*;
 pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(palette());
+    v.extend(keys());
     v
 }
 
 fn palette() -> Vec<Step> {
     vec![
-        step("command bar", "every registered command is offered", 0, || {
+        step("palette", "start: the welcome tour is out of the way", 300, || {
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(
+                    r#"{"type":"finish","skipped":true}"#,
+                );
+            }
+            pass("tour dismissed")
+        }),
+        step("palette", "every registered command is offered", 0, || {
             let hidden: Vec<_> = onyx_browser::commands::CommandRegistry::defaults()
                 .all()
                 .iter()
@@ -21,14 +30,17 @@ fn palette() -> Vec<Step> {
                 .collect();
             expect(hidden.is_empty(), "all 48 offered", format!("hidden: {hidden:?}"))
         }),
-        step("command bar", "Open Library and Open history open the Library", 200, || {
+        step("palette", "Open Library asks the Library to open", 300, || {
             crate::features::library::close();
             crate::features::command_bar::test_run("open-library");
+            pass("asked")
+        }),
+        step("palette", "Open Library opened the Library", 600, || {
             let a = crate::features::library::is_open();
             crate::features::library::close();
             expect(a, "Library opened from the palette", "Library did not open")
         }),
-        step("command bar", "Toggle Tabs on right flips the setting", 300, || {
+        step("palette", "Toggle Tabs on right flips the setting", 300, || {
             let key = "layout.sidebar_right";
             let before = cx().settings.borrow().value_json(key);
             crate::features::command_bar::test_run("toggle-tabs-on-right");
@@ -41,7 +53,7 @@ fn palette() -> Vec<Step> {
                 format!("before {before:?} after {after:?} back {back:?}"),
             )
         }),
-        step("command bar", "Sleep all tabs puts background tabs to sleep", 200, || {
+        step("palette", "Sleep all tabs puts background tabs to sleep", 200, || {
             let t = open("/p?t=SleepMe", "SleepMe");
             let _ = t;
             let other = open("/p?t=Shown", "Shown");
@@ -50,12 +62,233 @@ fn palette() -> Vec<Step> {
             let awake = b().pages.borrow().sleepable().len();
             expect(awake == 0, "no background page left awake", format!("{awake} still awake"))
         }),
-        step("command bar", "Reset Pinned Tab runs on a pinned tab", 100, || {
+        step("palette", "Reset Pinned Tab runs on a pinned tab", 100, || {
             let t = open("/p?t=Pin", "Pin");
             let space = ctl().borrow().current_space();
             let _ = ctl().borrow_mut().set_parent(t, onyx_core::model::Parent::Pinned { space_id: space });
             let ok = crate::features::command_bar::test_run("reset-pinned-tab");
             expect(ok, "ran", "command not found")
+        }),
+    ]
+}
+
+use objc2_app_kit::{NSEvent, NSEventModifierFlags as F, NSEventType, NSPasteboard};
+use objc2_foundation::NSString;
+use onyx_core::shortcuts::{Action, Binding};
+
+/// Sends a key press through every feature's `on_event`, as AppKit would. Never posted to the
+/// system. `code` is an ANSI key code (the layout decides what it types).
+fn press(code: u16, chars: &str, mods: F) -> bool {
+    let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        objc2_foundation::NSPoint::ZERO,
+        mods,
+        0.0,
+        b().window.windowNumber(),
+        None,
+        &NSString::from_str(chars),
+        &NSString::from_str(chars),
+        false,
+        code,
+    );
+    let Some(ev) = ev else { return false };
+    let c = cx();
+    crate::features::FEATURES.iter().any(|f| f.on_event(&c, &ev))
+}
+
+const CMD: F = F::Command;
+const K1: u16 = 18;
+const K2: u16 = 19;
+const K9: u16 = 25;
+const K_LBRACKET: u16 = 33;
+const K_RBRACKET: u16 = 30;
+
+fn selected() -> Option<uuid::Uuid> {
+    ctl().borrow().selected()
+}
+
+fn save_clipboard() {
+    let pb = NSPasteboard::generalPasteboard();
+    // SAFETY: an immutable extern static naming the plain-text type.
+    let s = pb.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString });
+    with(|r| r.strs.insert("clip", s.map(|s| s.to_string()).unwrap_or_default()));
+}
+
+fn restore_clipboard() {
+    let s = with(|r| r.strs.get("clip").cloned().unwrap_or_default());
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: an immutable extern static naming the plain-text type.
+    pb.setString_forType(&NSString::from_str(&s), unsafe { objc2_app_kit::NSPasteboardTypeString });
+}
+
+fn clipboard() -> String {
+    let pb = NSPasteboard::generalPasteboard();
+    // SAFETY: an immutable extern static naming the plain-text type.
+    pb.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString })
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn keys() -> Vec<Step> {
+    vec![
+        step("keys", "Cmd+1, Cmd+2, Cmd+9, next and previous tab", 200, || {
+            save_clipboard();
+            for n in 0..3 {
+                open(&format!("/p?t=Key{n}"), "Key");
+            }
+            let order = crate::features::command_bar::test_tab_order();
+            if order.len() < 3 {
+                return fail(format!("only {} tabs", order.len()));
+            }
+            let mut log = Vec::new();
+            let h1 = press(K1, "1", CMD);
+            log.push(selected() == Some(order[0]));
+            let h2 = press(K2, "2", CMD);
+            log.push(selected() == Some(order[1]));
+            let h9 = press(K9, "9", CMD);
+            log.push(selected() == order.last().copied());
+            let hp = press(K_LBRACKET, "[", CMD | F::Shift);
+            log.push(selected() == Some(order[order.len() - 2]));
+            let hn = press(K_RBRACKET, "]", CMD | F::Shift);
+            log.push(selected() == order.last().copied());
+            expect(
+                h1 && h2 && h9 && hp && hn && log.iter().all(|x| *x),
+                "Cmd+1, 2, 9 and Cmd+Shift+[ ] move the selection",
+                format!("handled {h1} {h2} {h9} {hp} {hn}; moved {log:?}"),
+            )
+        }),
+        step("keys", "a rebound key works and the old one is released", 100, || {
+            let order = crate::features::command_bar::test_tab_order();
+            let c = cx();
+            let new = Binding::cmd_opt('1');
+            let ok = crate::features::settings_ui::shortcuts::rebind(&c, Action::GoToTab1, new);
+            let _ = ctl().borrow_mut().select(*order.last().unwrap());
+            let old_swallowed = press(K1, "1", CMD);
+            let still_last = selected() == order.last().copied();
+            let handled = press(K1, "1", CMD | F::Option);
+            let moved = selected() == Some(order[0]);
+            crate::features::settings_ui::shortcuts::reset_all(&c);
+            let back = press(K1, "1", CMD) && selected() == Some(order[0]);
+            expect(
+                ok && !old_swallowed && still_last && handled && moved && back,
+                "Cmd+Opt+1 goes to tab 1, Cmd+1 does not, reset restores Cmd+1",
+                format!("rebind {ok}; old {old_swallowed}; handled {handled}; moved {moved}; back {back}"),
+            )
+        }),
+        step("keys", "keys that were fixed menu items rebind (find, zoom, print, devtools, PiP, assistant, home, boost)", 100, || {
+            use objc2_app_kit::NSApplication;
+            let c = cx();
+            let app = NSApplication::sharedApplication(c.mtm);
+            let Some(main) = app.mainMenu() else { return fail("no main menu") };
+            fn key_of(menu: &objc2_app_kit::NSMenu, title: &str) -> Option<(String, F)> {
+                for it in menu.itemArray().iter() {
+                    if let Some(sub) = it.submenu()
+                        && let Some(k) = key_of(&sub, title)
+                    {
+                        return Some(k);
+                    }
+                    if it.title().to_string() == title {
+                        return Some((it.keyEquivalent().to_string(), it.keyEquivalentModifierMask()));
+                    }
+                }
+                None
+            }
+            let cases = [
+                (Action::Find, "Find in page\u{2026}"),
+                (Action::ZoomIn, "Zoom in"),
+                (Action::Print, "Print\u{2026}"),
+                (Action::DeveloperTools, "Show developer tools"),
+                (Action::PictureInPicture, "Picture in picture"),
+                (Action::ToggleAssistant, "Show or hide assistant"),
+                (Action::Home, "Home"),
+                (Action::NewBoost, "New Boost for this site"),
+            ];
+            let mut bad = Vec::new();
+            for (a, title) in cases {
+                let new = Binding { key: 'j', ..Binding::cmd_opt('j') };
+                let new = if a == Action::Find { new } else { Binding { ctrl: true, ..new } };
+                if !crate::features::settings_ui::shortcuts::rebind(&c, a, new) {
+                    bad.push(format!("{a:?} refused"));
+                    continue;
+                }
+                match key_of(&main, title) {
+                    Some((k, m)) if k == "j" && m.contains(F::Option) => {}
+                    other => bad.push(format!("{a:?}: {other:?}")),
+                }
+                crate::features::settings_ui::shortcuts::reset_all(&c);
+            }
+            expect(bad.is_empty(), "all eight menu items took the new keys", format!("{bad:?}"))
+        }),
+        step("keys", "duplicate, pin and unpin, reset pinned, close all unpinned", 100, || {
+            let t = open("/p?t=Dup", "Dup");
+            let before = ctl().borrow().tree().items.iter().filter(|i| i.deleted_at.is_none()).count();
+            let dup = crate::features::command_bar::test_key(Action::DuplicateTab);
+            let after = ctl().borrow().tree().items.iter().filter(|i| i.deleted_at.is_none()).count();
+            let _ = ctl().borrow_mut().select(t);
+            let pin = crate::features::command_bar::test_key(Action::TogglePin);
+            let pinned = matches!(ctl().borrow().tree().section_of(t), Some(onyx_core::model::Parent::Pinned { .. }));
+            let reset = crate::features::command_bar::test_key(Action::ResetPinned);
+            let _ = ctl().borrow_mut().select(t);
+            let unpin = crate::features::command_bar::test_key(Action::TogglePin);
+            let unpinned = matches!(ctl().borrow().tree().section_of(t), Some(onyx_core::model::Parent::Tabs { .. }));
+            let _ = ctl().borrow_mut().select(t);
+            let _ = crate::features::command_bar::test_key(Action::TogglePin);
+            let closed = crate::features::command_bar::test_key(Action::CloseAllUnpinned);
+            let space = ctl().borrow().current_space();
+            let left = ctl().borrow().tree().children(&onyx_core::model::Parent::Tabs { space_id: space }).len();
+            let pinned_kept = ctl().borrow().tree().item(t).is_some_and(|i| i.deleted_at.is_none());
+            let _ = ctl().borrow_mut().set_parent(t, onyx_core::model::Parent::Tabs { space_id: space });
+            expect(
+                dup && after == before + 1 && pin && pinned && reset && unpin && unpinned && closed && left == 0 && pinned_kept,
+                "duplicate adds a tab, pin and unpin move it, close all unpinned keeps the pinned one",
+                format!("dup {dup} {before}->{after}; pin {pin}/{pinned}; reset {reset}; unpin {unpin}/{unpinned}; closed {closed}; left {left}; kept {pinned_kept}"),
+            )
+        }),
+        step("keys", "open a page to copy", 100, || {
+            open("/p?t=CopyMe", "Copy me");
+            pass("opened")
+        }),
+        step("keys", "copy URL and copy URL as Markdown", 2000, || {
+            let a = crate::features::command_bar::test_key(Action::CopyUrl);
+            let url = clipboard();
+            let b2 = crate::features::command_bar::test_key(Action::CopyUrlMarkdown);
+            let md = clipboard();
+            expect(
+                a && b2 && url.contains("/p?t=CopyMe") && md.starts_with('[') && md.contains("](") && md.contains("/p?t=CopyMe"),
+                format!("url {url}; markdown {md}"),
+                format!("url {url:?}; markdown {md:?}"),
+            )
+        }),
+        step("keys", "paste and go opens the clipboard address in this tab", 100, || {
+            clear_hits();
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let u = super::url("/p?t=PasteGo").to_string();
+            // SAFETY: an immutable extern static naming the plain-text type.
+            pb.setString_forType(&NSString::from_str(&u), unsafe { objc2_app_kit::NSPasteboardTypeString });
+            let ok = press(9, "v", CMD | F::Shift);
+            expect(ok, "Cmd+Shift+V handled", "key not handled")
+        }),
+        step("keys", "paste and go loaded the page; hard reload fetches again", 2500, || {
+            let n = hits_for("/p?t=PasteGo").len();
+            if n == 0 {
+                return fail("the clipboard address was not loaded");
+            }
+            crate::features::command_bar::test_key(Action::HardReload);
+            with(|r| r.strs.insert("hits", n.to_string()));
+            pass(format!("{n} hit(s) after paste and go"))
+        }),
+        step("keys", "hard reload hit the server again; stop loading is handled", 1200, || {
+            let before: usize = with(|r| r.strs.get("hits").and_then(|s| s.parse().ok()).unwrap_or(0));
+            let after = hits_for("/p?t=PasteGo").len();
+            let stop = crate::features::command_bar::test_key(Action::StopLoading);
+            restore_clipboard();
+            expect(
+                after > before && stop,
+                format!("hits {before} -> {after}; stop handled"),
+                format!("hits {before} -> {after}; stop {stop}"),
+            )
         }),
     ]
 }
