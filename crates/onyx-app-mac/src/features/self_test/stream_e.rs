@@ -9,6 +9,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(engine_scene());
     v.extend(live_options());
     v.extend(extensions_manager());
+    v.extend(bring_extensions());
     v
 }
 
@@ -149,4 +150,32 @@ fn extensions_manager() -> Vec<Step> {
             expect(removed && gone, "removed", format!("removed {removed}, gone {gone}"))
         }),
     ]
+}
+
+fn bring_extensions() -> Vec<Step> {
+    vec![step("stream e", "Bring your extensions: the fixture Chrome's extension is offered; nothing found offers nothing", 0, || {
+        use onyx_importers::{BrowserKind, Env};
+        use onyx_onboarding::{service, sources::Source};
+        let Some(home) = std::env::var_os("ONYX_IMPORT_HOME").map(std::path::PathBuf::from) else {
+            return fail("no fixture home");
+        };
+        let profile = home.join("Library/Application Support/Google/Chrome/Default");
+        let prefs = profile.join("Preferences");
+        let ublock = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        let _ = std::fs::write(
+            &prefs,
+            format!(r#"{{"extensions":{{"settings":{{"{ublock}":{{"from_webstore":true,"state":1}},"bogus":{{"from_webstore":false,"state":1}}}}}}}}"#),
+        );
+        let read = |h: &std::path::Path| {
+            service::read_selected(&Env::new(h, vec![]), h, &[Source::Browser(BrowserKind::Chrome)], 0, &|_| {})
+        };
+        let offered = onyx_onboarding::extensions::suggest(&read(&home));
+        let _ = std::fs::remove_file(&prefs);
+        let none = onyx_onboarding::extensions::suggest(&read(&home));
+        expect(
+            offered.len() == 1 && offered[0].id == ublock && offered[0].name == "uBlock Origin" && none.is_empty(),
+            "offered uBlock Origin once; with no Preferences nothing is offered",
+            format!("offered {offered:?}, without prefs {none:?}"),
+        )
+    })]
 }

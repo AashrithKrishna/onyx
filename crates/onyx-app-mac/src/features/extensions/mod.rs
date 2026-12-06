@@ -47,6 +47,11 @@ thread_local! {
     static PRIVATE: RefCell<HashSet<u64>> = RefCell::default();
 }
 
+/// Installs the Web Store extensions `ids` (id, name) after one confirmation; see `install`.
+pub(crate) fn install_many(ids: Vec<(String, String)>, done: Rc<dyn Fn(Vec<String>, usize)>) {
+    install::install_many(ids, done);
+}
+
 /// The app's controllers, made on first use from `data_dir`.
 fn controllers(cx: &AppContext) -> Controllers {
     CONTROLLERS.with(|c| {

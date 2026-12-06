@@ -10,6 +10,7 @@ use serde_json::{Map, Value};
 pub const MAX_BODY: usize = 4096;
 /// The most sources one `startImport` may name.
 const MAX_SOURCES: usize = 16;
+const MAX_EXTENSIONS: usize = 40;
 
 /// An enum with a fixed string id per variant, used on the wire and in the state file.
 macro_rules! id_enum {
@@ -39,6 +40,7 @@ id_enum!(
         Presets = "presets",
         Theme = "theme",
         Import = "import",
+        Extensions = "extensions",
         Engine = "engine",
         Spaces = "spaces",
         Search = "search",
@@ -147,6 +149,8 @@ pub enum Inbound {
     SetAppearance(Appearance),
     SetFont(FontId),
     SetEngine(EngineId),
+    /// Chrome Web Store ids the person ticked on the extensions step.
+    InstallExtensions(Vec<String>),
     DetectBrowsers,
     StartImport(Vec<String>),
     MarkLesson(Lesson),
@@ -154,7 +158,9 @@ pub enum Inbound {
     InstallBitwarden,
     OpenAiSetup,
     SetDefaultBrowser,
-    Finish { skipped: bool },
+    Finish {
+        skipped: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -199,6 +205,7 @@ pub fn parse(body: &str) -> Result<Inbound, ParseError> {
             Inbound::SetEngine(id(&m, "engine", EngineId::from_id)?),
             &["engine"],
         ),
+        "installExtensions" => (Inbound::InstallExtensions(extension_ids(&m)?), &["ids"]),
         "detectBrowsers" => (Inbound::DetectBrowsers, &[]),
         "startImport" => (Inbound::StartImport(sources(&m)?), &["sources"]),
         "markLesson" => (
@@ -254,6 +261,33 @@ fn sources(m: &Map<String, Value>) -> Result<Vec<String>, ParseError> {
                 .ok_or(bad)
         })
         .collect()
+}
+
+/// Store ids: valid Chrome Web Store ids only, at most [`MAX_EXTENSIONS`].
+fn extension_ids(m: &Map<String, Value>) -> Result<Vec<String>, ParseError> {
+    let bad = ParseError::BadField("ids");
+    let list = m.get("ids").and_then(Value::as_array).ok_or(bad)?;
+    if list.len() > MAX_EXTENSIONS {
+        return Err(bad);
+    }
+    list.iter()
+        .map(|v| {
+            v.as_str()
+                .filter(|s| crate::extensions::is_store_id(s))
+                .map(str::to_owned)
+                .ok_or(bad)
+        })
+        .collect()
+}
+
+/// One extension on the "Bring your extensions" step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ExtensionCard {
+    /// The Chrome Web Store id.
+    pub id: String,
+    pub name: String,
+    /// The browser it came from.
+    pub from: String,
 }
 
 /// One browser on the import scene.
@@ -331,6 +365,15 @@ pub enum Outbound {
     },
     ImportProgress(ProgressView),
     ImportDone(DoneView),
+    /// The extensions the imported browsers had that Onyx can install.
+    Extensions {
+        items: Vec<ExtensionCard>,
+    },
+    /// The result of `installExtensions`: the ids added, and how many failed or were declined.
+    ExtensionsDone {
+        installed: Vec<String>,
+        failed: usize,
+    },
     LessonDone {
         lesson: Lesson,
     },
@@ -397,6 +440,10 @@ mod tests {
                 r#"{"type":"setEngine","engine":"duckDuckGo"}"#,
                 Inbound::SetEngine(EngineId::DuckDuckGo),
             ),
+            (
+                r#"{"type":"installExtensions","ids":["cjpalhdlnbpafiamejdnhcphjbkeiagm"]}"#,
+                Inbound::InstallExtensions(vec!["cjpalhdlnbpafiamejdnhcphjbkeiagm".into()]),
+            ),
             (r#"{"type":"detectBrowsers"}"#, Inbound::DetectBrowsers),
             (
                 r#"{"type":"startImport","sources":["chrome","safari"]}"#,
@@ -430,6 +477,17 @@ mod tests {
     fn engine_must_be_one_of_the_listed_ids() {
         assert!(parse(r#"{"type":"setEngine","engine":"evil"}"#).is_err());
         assert!(parse(r#"{"type":"setEngine","engine":"https://x"}"#).is_err());
+    }
+
+    #[test]
+    fn install_extensions_takes_only_store_ids() {
+        assert!(parse(r#"{"type":"installExtensions","ids":["../../etc"]}"#).is_err());
+        assert!(parse(r#"{"type":"installExtensions","ids":[1]}"#).is_err());
+        assert!(parse(r#"{"type":"installExtensions"}"#).is_err());
+        assert_eq!(
+            parse(r#"{"type":"installExtensions","ids":[]}"#),
+            Ok(Inbound::InstallExtensions(vec![]))
+        );
     }
 
     #[test]

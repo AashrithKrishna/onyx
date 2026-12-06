@@ -60,7 +60,7 @@ pub struct CountRow {
 }
 
 impl CountRow {
-    fn empty(source: Source, state: RowState) -> Self {
+    pub(crate) fn empty(source: Source, state: RowState) -> Self {
         CountRow {
             source_id: source.id(),
             spaces: 0,
