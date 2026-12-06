@@ -559,6 +559,9 @@ impl Panel {
     /// Animates to open or shut; `velocity` (points a second) shortens the run after a flick.
     fn settle(&self, open: bool, velocity: f64) {
         let was_open = self.open.replace(open);
+        if open && let Some(b) = crate::features::window::browser() {
+            b.hover_end();
+        }
         let generation = self.generation.get() + 1;
         self.generation.set(generation);
         let w = self.width();

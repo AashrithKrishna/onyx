@@ -182,6 +182,7 @@ pub fn all() -> Vec<Step> {
     v.extend(x::windows());
     v.extend(x::library_bar());
     v.extend(x::extras());
+    v.extend(super::hover::steps());
     v.extend(x::library_reopen());
     v
 }

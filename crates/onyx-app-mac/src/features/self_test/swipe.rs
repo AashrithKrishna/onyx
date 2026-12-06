@@ -242,7 +242,7 @@ fn region(name: &'static str, find: fn() -> Option<Retained<NSView>>) -> Step {
     })
 }
 
-fn outline() -> Option<Retained<NSView>> {
+pub(super) fn outline() -> Option<Retained<NSView>> {
     fn walk(v: &NSView) -> Option<Retained<NSView>> {
         if v.downcast_ref::<objc2_app_kit::NSOutlineView>().is_some() {
             return Some(v.retain());

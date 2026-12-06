@@ -7,6 +7,7 @@
 
 mod downloads_ui;
 mod hide;
+mod hover;
 mod server;
 mod snap;
 mod steps;
