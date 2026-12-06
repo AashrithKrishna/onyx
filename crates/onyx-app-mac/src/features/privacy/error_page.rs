@@ -2,6 +2,7 @@
 //! committed URL and nothing the page supplied, so a page cannot fake it.
 
 use std::cell::{Cell, RefCell};
+use onyx_core::fonts::{Text, Weight};
 use std::collections::HashMap;
 
 use objc2::rc::Retained;
@@ -138,16 +139,16 @@ impl Notice {
         let target: Retained<Target> = unsafe { msg_send![super(target), init] };
         let obj: &AnyObject = &target;
 
-        let text = |size: f64, bold: bool| {
+        let text = |size: Text, weight: Weight| {
             let t = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
-            t.setFont(Some(&cx.typography.font(size, bold)));
+            t.setFont(Some(&cx.typography.font(size, weight)));
             t.setAlignment(NSTextAlignment::Center);
             t.setPreferredMaxLayoutWidth(420.0);
             t
         };
-        let title = text(20.0, true);
-        let detail = text(14.0, false);
-        let hint = text(13.0, false);
+        let title = text(Text::Heading, Weight::Bold);
+        let detail = text(Text::Body, Weight::Regular);
+        let hint = text(Text::Body, Weight::Regular);
         hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
         let icon = NSImageView::new(mtm);
         icon.setAccessibilityElement(false);

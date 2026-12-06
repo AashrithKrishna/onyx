@@ -3,6 +3,7 @@
 //! delete. The same widget serves the cache view with a different mode.
 
 use std::cell::RefCell;
+use onyx_core::fonts::Text;
 use std::rc::Rc;
 
 use objc2::Message;
@@ -390,7 +391,7 @@ pub fn body(mtm: MainThreadMarker, mode: Mode) -> Retained<NSView> {
     head.setSpacing(0.0);
     head.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 8.0, left: 12.0, bottom: 6.0, right: 0.0 });
     for (i, (title, width)) in [("Site", 0.0), (middle, 120.0), ("Size", 130.0)].into_iter().enumerate() {
-        let l = sw::secondary(mtm, title, 11.0);
+        let l = sw::secondary(mtm, title, Text::Caption);
         l.setAccessibilityElement(false);
         if i > 0 {
             l.setAlignment(objc2_app_kit::NSTextAlignment::Right);
@@ -399,9 +400,9 @@ pub fn body(mtm: MainThreadMarker, mode: Mode) -> Retained<NSView> {
         head.addArrangedSubview(&l);
     }
 
-    let detail = sw::secondary(mtm, "", 11.0);
+    let detail = sw::secondary(mtm, "", Text::Caption);
     detail.setAccessibilityLabel(Some(&NSString::from_str("Details for the selected site")));
-    let status = sw::secondary(mtm, "Loading…", 11.0);
+    let status = sw::secondary(mtm, "Loading…", Text::Caption);
     status.setAccessibilityLabel(Some(&NSString::from_str("Total")));
 
     let controls = sw::simple_row(mtm, "Find a site", "", &[&search, &sort]);

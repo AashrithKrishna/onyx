@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
-use objc2_app_kit::{NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSFont, NSTextView};
+use objc2_app_kit::{NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSTextView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_downloads::list::State;
 use onyx_downloads::tidy::{self, Candidate, Move};
@@ -71,7 +71,7 @@ pub fn run(cx: &AppContext) {
         NSRect::new(NSPoint::ZERO, NSSize::new(460.0, 220.0)),
     );
     text.setEditable(false);
-    text.setFont(Some(&NSFont::systemFontOfSize(12.0)));
+    text.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Label, onyx_core::fonts::Weight::Regular)));
     let body: Vec<String> = moves.iter().map(|m| line(&dir, m)).collect();
     text.setString(&NSString::from_str(&body.join("\n")));
     text.setAccessibilityLabel(Some(&NSString::from_str("Changes to make")));

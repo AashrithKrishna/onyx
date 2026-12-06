@@ -2,6 +2,7 @@
 //! preview line per role. The scale slider and size steppers are the page's generated rows.
 
 use objc2::rc::Retained;
+use onyx_core::fonts::{Text, Weight};
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
@@ -212,12 +213,12 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     let mut preview = Vec::new();
     for role in [Role::Ui, Role::TabTitle, Role::UrlBar, Role::Heading] {
         let p = NSTextField::wrappingLabelWithString(&NSString::from_str(PREVIEW), mtm);
-        Typography.set_role_font(&p, role, 13.0, false);
+        Typography.set_role_font(&p, role, Text::Body, Weight::Regular);
         p.setTextColor(Some(&ink(0.95)));
         p.setAccessibilityLabel(Some(&NSString::from_str(&format!("Preview, {}", role_name(role)))));
         preview.push(sw::wide_row(mtm, &p, 10.0, 10.0));
     }
-    let foot = sw::secondary(mtm, "Websites that set their own fonts keep them.", 11.0);
+    let foot = sw::secondary(mtm, "Websites that set their own fonts keep them.", Text::Caption);
     preview.push(sw::wide_row(mtm, &foot, 10.0, 10.0));
     let preview = sw::titled_card(mtm, "Preview", &preview);
 

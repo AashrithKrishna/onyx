@@ -3,6 +3,7 @@
 //! Typing the keyword and Tab, or "keyword text", in the command bar then searches it.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
@@ -96,7 +97,7 @@ fn save(cx: &AppContext, rows: Vec<Value>) -> bool {
 fn field(mtm: MainThreadMarker, text: &str, hint: &str, width: Option<f64>) -> Retained<NSTextField> {
     let f = NSTextField::textFieldWithString(&NSString::from_str(text), mtm);
     f.setPlaceholderString(Some(&NSString::from_str(hint)));
-    f.setFont(Some(&Typography.font(13.0, false)));
+    f.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
     f.setAccessibilityLabel(Some(&NSString::from_str(hint)));
     super::style::style_field(&f);
     if let Some(w) = width {
@@ -174,7 +175,7 @@ fn row_view(cx: &AppContext, i: usize, row: &Value, note_text: &'static str) -> 
     }
     first.addArrangedSubview(&remove);
 
-    let note = super::window::secondary(mtm, note_text, 11.0);
+    let note = super::window::secondary(mtm, note_text, Text::Caption);
     note.setHidden(note_text.is_empty());
     NOTES.with(|n| n.borrow_mut().push(note.clone()));
 

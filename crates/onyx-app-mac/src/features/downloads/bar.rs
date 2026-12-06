@@ -10,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSAccessibility, NSBezierPath, NSButton, NSColor, NSFont, NSLineCapStyle, NSProgressIndicator,
+    NSAccessibility, NSBezierPath, NSButton, NSColor, NSLineCapStyle, NSProgressIndicator,
     NSProgressIndicatorStyle, NSTextAlignment, NSTextField, NSView, NSWorkspace,
 };
 use objc2_foundation::{NSArray, NSNumber, NSPoint, NSRect, NSSize, NSString};
@@ -129,7 +129,7 @@ pub fn attach(mtm: MainThreadMarker, row: &NSView, button: &NSButton) {
     spinner.setIndeterminate(true);
     spinner.setHidden(true);
     let badge = NSTextField::labelWithString(&NSString::new(), mtm);
-    badge.setFont(Some(&NSFont::boldSystemFontOfSize(8.0)));
+    badge.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Micro, onyx_core::fonts::Weight::Regular)));
     badge.setAlignment(NSTextAlignment::Center);
     badge.setTextColor(Some(&NSColor::whiteColor()));
     badge.setDrawsBackground(true);

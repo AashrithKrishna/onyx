@@ -152,7 +152,7 @@ use std::path::Path;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSColor, NSFont, NSImage, NSImageView, NSLayoutAttribute,
+    NSAccessibility, NSButton, NSColor, NSImage, NSImageView, NSLayoutAttribute,
     NSLayoutConstraintOrientation, NSProgressIndicator, NSProgressIndicatorStyle, NSStackView,
     NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWorkspace,
 };
@@ -193,9 +193,9 @@ impl Action {
     }
 }
 
-fn label(mtm: MainThreadMarker, text: &str, size: f64, secondary: bool) -> Retained<NSTextField> {
+fn label(mtm: MainThreadMarker, text: &str, size: onyx_core::fonts::Text, secondary: bool) -> Retained<NSTextField> {
     let t = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    t.setFont(Some(&NSFont::systemFontOfSize(size)));
+    t.setFont(Some(&crate::context::Typography.font(size, onyx_core::fonts::Weight::Regular)));
     if secondary {
         t.setTextColor(Some(&NSColor::secondaryLabelColor()));
     }
@@ -276,9 +276,9 @@ pub fn row_view(
     col.setAlignment(NSLayoutAttribute::Leading);
     col.setSpacing(3.0);
     col.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
-    let name = label(mtm, &item.name, 12.5, false);
+    let name = label(mtm, &item.name, onyx_core::fonts::Text::Body, false);
     name.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
-    let state = label(mtm, &text, 11.0, true);
+    let state = label(mtm, &text, onyx_core::fonts::Text::Caption, true);
     col.addArrangedSubview(&name);
     col.addArrangedSubview(&state);
     let mut bar_out = None;

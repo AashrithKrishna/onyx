@@ -3,6 +3,7 @@
 //! to the menu item that carries the old one, so it works at once.
 
 use std::cell::{Cell, RefCell};
+use onyx_core::fonts::Text;
 use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
@@ -575,7 +576,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     }
     BUTTONS.with(|b| *b.borrow_mut() = buttons);
     refresh_buttons(cx);
-    let note = sw::secondary(mtm, "Click a shortcut, then press the new keys. Escape cancels and Delete removes it.", 11.0);
+    let note = sw::secondary(mtm, "Click a shortcut, then press the new keys. Escape cancels and Delete removes it.", Text::Caption);
     let stack = NSStackView::new(mtm);
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     stack.setAlignment(NSLayoutAttribute::Leading);

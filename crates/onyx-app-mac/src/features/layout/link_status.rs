@@ -2,6 +2,7 @@
 //! link under the pointer (`layout.link_status_bar`).
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 use std::collections::HashMap;
 
 use objc2::rc::Retained;
@@ -87,7 +88,7 @@ pub(crate) fn overlay(cx: &AppContext) -> Option<Retained<NSView>> {
     pill.setFillColor(&color(Tone::Glass));
     pill.setHidden(true);
     let label = NSTextField::labelWithString(&NSString::from_str(""), mtm);
-    label.setFont(Some(&cx.typography.font(11.0, false)));
+    label.setFont(Some(&cx.typography.font(Text::Caption, Weight::Regular)));
     label.setTextColor(Some(&color(Tone::Ink)));
     label.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
     pill.addSubview(&label);

@@ -125,7 +125,8 @@ pub fn bundle_with(release: bool, out: &Path, opts: &Opts) -> Result<PathBuf> {
     for entry in std::fs::read_dir(root.join("crates/onyx-app-mac/resources"))? {
         let path = entry?.path();
         let name = path.file_name().expect("an entry has a name");
-        if name == "Info.plist" || name.to_string_lossy().starts_with('.') {
+        // `fonts` is copied below as `Fonts`: one folder, whatever the volume's case rules.
+        if name == "Info.plist" || name == "fonts" || name.to_string_lossy().starts_with('.') {
             continue;
         }
         copy_tree(&path, &contents.join("Resources").join(name)).context("copying resources")?;

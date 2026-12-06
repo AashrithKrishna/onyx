@@ -1,6 +1,7 @@
 //! The sidebar: the top row (traffic lights' room, back, forward, reload), the address pill,
 //! favourites, the space's name, the Pinned and Tabs outline, "New tab", and the space buttons.
 
+use onyx_core::fonts::{Text, Weight};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -52,8 +53,6 @@ fn is_pseudo(key: &str) -> bool {
     matches!(key, CLEAR | TABS_LABEL | NEW_TAB)
 }
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
-const ROW_SIZE: f64 = 13.0;
-const LABEL_SIZE: f64 = 12.0;
 const GROUP_HEIGHT: f64 = 26.0;
 /// The row height now: the theme's override, with its density.
 fn row_height() -> f64 {
@@ -76,7 +75,6 @@ pub struct Sidebar {
     view: Retained<NSStackView>,
     top: Retained<NSStackView>,
     header: Retained<NSStackView>,
-    name_font: Retained<NSFont>,
     spaces: Retained<NSStackView>,
     favorites: Retained<NSStackView>,
     outline: Retained<Outline>,
@@ -99,17 +97,12 @@ impl Sidebar {
     pub fn new(
         mtm: MainThreadMarker,
         controller: Rc<RefCell<Controller>>,
-        typography: &Typography,
+        _typography: &Typography,
         favicons: Rc<Favicons>,
         nav: &[&NSView],
         pill: &NSView,
     ) -> Sidebar {
-        let source = Source::new(
-            mtm,
-            controller,
-            typography.font(LABEL_SIZE, false),
-            favicons,
-        );
+        let source = Source::new(mtm, controller, favicons);
         let top = NSStackView::new(mtm);
         top.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         top.setSpacing(2.0);
@@ -243,7 +236,6 @@ impl Sidebar {
             view,
             top,
             header,
-            name_font: typography.medium(14.0),
             spaces,
             favorites,
             outline,
@@ -665,13 +657,28 @@ impl Sidebar {
             favorites: &self.favorites,
             header: &self.header,
             bottom: &self.spaces,
-            name_font: &self.name_font,
-            small_font: &self.source.ivars().small,
+            name_font: sidebar_font(Weight::Medium),
+            small_font: sidebar_font(Weight::Regular),
         }
     }
 
     fn reload_with(&self, bottom: bool) {
         self.reload_parts(true, true, bottom);
+        self.adopt_fonts();
+    }
+
+    /// Controls the rebuild made without a font take the type scale (see `fonts::restyle`).
+    fn adopt_fonts(&self) {
+        let system = objc2_app_kit::NSFont::systemFontOfSize(13.0)
+            .familyName()
+            .map(|n| n.to_string())
+            .unwrap_or_default();
+        crate::features::fonts::restyle::adopt_view(
+            self.source.mtm(),
+            &self.view,
+            &crate::context::Typography.settings(),
+            &system,
+        );
     }
 
     fn reload_parts(&self, top: bool, outline: bool, bottom: bool) {
@@ -909,7 +916,6 @@ pub struct SourceIvars {
     favicons: Rc<Favicons>,
     outline: RefCell<Option<Retained<NSOutlineView>>>,
     /// Section labels.
-    small: Retained<NSFont>,
     /// The row under the mouse, -1 for none.
     hovered: Cell<NSInteger>,
     /// The divider's "Clear" button (when something can be cleared), shown while the pointer is
@@ -1220,14 +1226,12 @@ impl Source {
     fn new(
         mtm: MainThreadMarker,
         controller: Rc<RefCell<Controller>>,
-        small: Retained<NSFont>,
         favicons: Rc<Favicons>,
     ) -> Retained<Self> {
         let this = Self::alloc(mtm).set_ivars(SourceIvars {
             controller,
             favicons,
             outline: RefCell::default(),
-            small,
             hovered: Cell::new(-1),
             clear_button: RefCell::new(None),
             pointer_inside: Cell::new(false),
@@ -1513,7 +1517,11 @@ impl Source {
             b.setImage(Some(&symbol("arrow.down")));
             b.setImagePosition(NSCellImagePosition::ImageLeading);
             b.setContentTintColor(Some(&color(Tone::Ink3)));
-            b.setAttributedTitle(&colored(" Clear", &self.ivars().small, &color(Tone::Ink3)));
+            b.setAttributedTitle(&colored(
+                " Clear",
+                &sidebar_font(Weight::Regular),
+                &color(Tone::Ink3),
+            ));
             b.setIdentifier(Some(ns_string!("clear-tabs")));
             b.setAccessibilityLabel(Some(ns_string!("Clear tabs")));
             b.setToolTip(Some(ns_string!(
@@ -1564,8 +1572,8 @@ impl Source {
         crate::context::Typography.set_role_font(
             &text,
             onyx_core::fonts::Role::TabTitle,
-            ROW_SIZE,
-            false,
+            Text::Body,
+            Weight::Regular,
         );
         text.setTextColor(Some(&color(Tone::Ink2)));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -1623,7 +1631,7 @@ impl Source {
                 250.0,
                 objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
             );
-            label.setFont(Some(&self.ivars().small));
+            label.setFont(Some(&sidebar_font(Weight::Regular)));
             label.setTextColor(Some(&color(Tone::Ink3)));
             label.setFrame(NSRect::new(
                 NSPoint::new(5.0, 4.0),
@@ -1664,8 +1672,8 @@ impl Source {
         crate::context::Typography.set_role_font(
             &text,
             onyx_core::fonts::Role::TabTitle,
-            ROW_SIZE,
-            false,
+            Text::Body,
+            Weight::Regular,
         );
         text.setTextColor(Some(&color(Tone::Ink)));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
@@ -1731,7 +1739,7 @@ impl Source {
         });
         if let Some((badge, spoken)) = badge {
             let b = NSTextField::labelWithString(&NSString::from_str(&badge), mtm);
-            b.setFont(Some(&self.ivars().small));
+            b.setFont(Some(&sidebar_font(Weight::Regular)));
             b.setTextColor(Some(&color(Tone::Ink2)));
             b.setAlignment(objc2_app_kit::NSTextAlignment::Right);
             b.setFrame(NSRect::new(
@@ -2002,4 +2010,10 @@ impl PlainScroll {
         // SAFETY: NSScrollView's designated `init`, on a freshly allocated instance.
         unsafe { msg_send![mtm.alloc::<Self>(), init] }
     }
+}
+
+/// The font of the sidebar's own text (section labels, the hint, "Clear", the space name), read
+/// when it is drawn so it follows a font change: the tab rows' family and size.
+fn sidebar_font(weight: Weight) -> Retained<NSFont> {
+    crate::context::Typography.font_for(onyx_core::fonts::Role::TabTitle, Text::Body, weight)
 }

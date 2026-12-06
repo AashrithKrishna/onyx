@@ -390,7 +390,7 @@ mod tests {
     fn no_key_registered_twice() {
         // The step-1 keys and ours must not clash: registering both panics on a duplicate.
         let mut reg = Registry::default();
-        reg.register("ui.font", "Inter".to_string(), "Interface font", &[]);
+        reg.register("ui.font", "system".to_string(), "Interface font", &[]);
         register(&mut reg);
     }
 }

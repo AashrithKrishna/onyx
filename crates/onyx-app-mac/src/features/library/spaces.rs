@@ -3,6 +3,7 @@
 //! "Move to space" is the keyboard path.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -190,7 +191,7 @@ impl Spaces {
             cell.addSubview(&image);
         }
         let title = row_title(item, c.tree());
-        let font = cx.typography.font(13.0, false);
+        let font = cx.typography.font(Text::Body, Weight::Regular);
         let text = style::label(mtm, &title, &font, &ink(if selected { 1.0 } else { 0.85 }));
         text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         text.setFrame(NSRect::new(
@@ -290,7 +291,7 @@ fn column_view(
     };
     header.setBordered(false);
     header.setTag(look.index as isize);
-    header.setFont(Some(&cx.typography.font(14.0, true)));
+    header.setFont(Some(&cx.typography.font(Text::Body, Weight::Bold)));
     header.setContentTintColor(Some(&ink(1.0)));
     // The space's own icon, as the sidebar header draws it (a coloured dot when it has none).
     let dir = crate::features::spaces::icons::icons_dir(&crate::data_dir());

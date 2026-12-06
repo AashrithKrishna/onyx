@@ -12,6 +12,7 @@ pub(crate) mod look;
 pub(crate) mod sheet;
 pub(crate) mod theme_look;
 
+use onyx_core::fonts::{Text, Weight};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -40,8 +41,8 @@ use url::Url;
 use uuid::Uuid;
 
 pub use actions::Actions;
+use address::AddressField;
 pub(crate) use address::colored;
-use address::{AddressField, FIELD_SIZE};
 
 use crate::context::{AppContext, Typography, set_context};
 use crate::features::favicons::Favicons;
@@ -325,7 +326,12 @@ impl Browser {
         forward.setEnabled(false);
 
         let field = AddressField::new(mtm);
-        typography.set_role_font(&field, onyx_core::fonts::Role::UrlBar, FIELD_SIZE, false);
+        typography.set_role_font(
+            &field,
+            onyx_core::fonts::Role::UrlBar,
+            Text::Body,
+            Weight::Regular,
+        );
         field.setBordered(false);
         field.setDrawsBackground(false);
         field.setTextColor(Some(&look::color(Tone::Ink)));
@@ -333,7 +339,7 @@ impl Browser {
         field.setFocusRingType(NSFocusRingType::None);
         field.setPlaceholderAttributedString(Some(&address::colored(
             "Search or enter address",
-            &typography.font_for(onyx_core::fonts::Role::UrlBar, FIELD_SIZE, false),
+            &typography.font_for(onyx_core::fonts::Role::UrlBar, Text::Body, Weight::Regular),
             &look::color(Tone::Ink3),
         )));
         field.setAccessibilityLabel(Some(ns_string!("Address")));
@@ -386,9 +392,9 @@ impl Browser {
         content.addSubview(&cover);
 
         let heading = NSTextField::labelWithString(ns_string!("Can't open this page"), mtm);
-        heading.setFont(Some(&typography.font(20.0, true)));
+        heading.setFont(Some(&typography.font(Text::Heading, Weight::Bold)));
         let error_reason = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
-        error_reason.setFont(Some(&typography.font(13.0, false)));
+        error_reason.setFont(Some(&typography.font(Text::Body, Weight::Regular)));
         error_reason.setPreferredMaxLayoutWidth(480.0);
         // SAFETY: as for the toolbar buttons.
         let try_again = unsafe {
@@ -399,7 +405,7 @@ impl Browser {
                 mtm,
             )
         };
-        try_again.setFont(Some(&typography.font(13.0, false)));
+        try_again.setFont(Some(&typography.font(Text::Body, Weight::Regular)));
         let error = NSStackView::new(mtm);
         error.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         error.setAlignment(NSLayoutAttribute::CenterX);

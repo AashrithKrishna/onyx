@@ -11,7 +11,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSBackingStoreType, NSButton, NSColor, NSColorSpace, NSColorWell,
-    NSControlStateValueOff, NSControlStateValueOn, NSFont, NSLayoutAttribute, NSPanel,
+    NSControlStateValueOff, NSControlStateValueOn, NSLayoutAttribute, NSPanel,
     NSSegmentSwitchTracking, NSSegmentedControl, NSSlider, NSStackView, NSSwitch, NSTextField,
     NSTextView, NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowDelegate,
     NSWindowStyleMask,
@@ -167,9 +167,9 @@ pub fn open(cx: &AppContext, boost: Boost) {
 
 // MARK: - Building
 
-fn label(mtm: MainThreadMarker, text: &str, size: f64) -> Retained<NSTextField> {
+fn label(mtm: MainThreadMarker, text: &str, size: onyx_core::fonts::Text) -> Retained<NSTextField> {
     let t = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    t.setFont(Some(&NSFont::systemFontOfSize(size)));
+    t.setFont(Some(&crate::context::Typography.font(size, onyx_core::fonts::Weight::Regular)));
     t
 }
 
@@ -185,7 +185,7 @@ fn row(mtm: MainThreadMarker, text: &str, control: &NSView) -> Retained<NSStackV
     let r = NSStackView::new(mtm);
     r.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
     r.setSpacing(8.0);
-    let l = label(mtm, text, 12.0);
+    let l = label(mtm, text, onyx_core::fonts::Text::Label);
     l.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(92.0, 18.0)));
     l.widthAnchor().constraintEqualToConstant(92.0).setActive(true);
     r.addArrangedSubview(&l);
@@ -234,7 +234,7 @@ fn code_view(mtm: MainThreadMarker, name: &str, text: &str) -> (Retained<objc2_a
     view.setRichText(false);
     view.setAutomaticQuoteSubstitutionEnabled(false);
     view.setAutomaticDashSubstitutionEnabled(false);
-    view.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(11.0, 0.0)));
+    view.setFont(Some(&crate::context::Typography.code(onyx_core::fonts::Text::Caption)));
     view.setString(&NSString::from_str(text));
     view.setAccessibilityLabel(Some(&NSString::from_str(name)));
     scroll.heightAnchor().constraintEqualToConstant(120.0).setActive(true);
@@ -264,7 +264,7 @@ impl Editor {
         let enabled = switch(mtm, &t, "Boost on", boost.is_enabled, |v| act(Control::Enabled(v)));
         let header = NSStackView::new(mtm);
         header.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        header.addArrangedSubview(&label(mtm, &boost.host, 14.0));
+        header.addArrangedSubview(&label(mtm, &boost.host, onyx_core::fonts::Text::Body));
         header.addArrangedSubview(&enabled);
 
         // Colour tab.
@@ -298,7 +298,7 @@ impl Editor {
         ] {
             colour.addArrangedSubview(&v);
         }
-        let hint = label(mtm, &format!("Smart invert keeps each colour channel at {floor} or above."), 11.0);
+        let hint = label(mtm, &format!("Smart invert keeps each colour channel at {floor} or above."), onyx_core::fonts::Text::Caption);
         hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
         colour.addArrangedSubview(&hint);
         colour.addArrangedSubview(&shuffle);
@@ -356,9 +356,9 @@ impl Editor {
             with_editor(move |e| e.set_script(on));
         });
         let code = vstack(mtm, 8.0);
-        code.addArrangedSubview(&label(mtm, "CSS", 11.0));
+        code.addArrangedSubview(&label(mtm, "CSS", onyx_core::fonts::Text::Caption));
         code.addArrangedSubview(&css_scroll);
-        code.addArrangedSubview(&label(mtm, "Script", 11.0));
+        code.addArrangedSubview(&label(mtm, "Script", onyx_core::fonts::Text::Caption));
         code.addArrangedSubview(&script_scroll);
         code.addArrangedSubview(&script_on);
 
@@ -377,7 +377,7 @@ impl Editor {
         zaps.addArrangedSubview(&lists);
         zaps.addArrangedSubview(&row(mtm, "Dissolve", &dissolve));
         zaps.addArrangedSubview(&row(mtm, "Private", &anonymous));
-        let private_hint = label(mtm, "Turn this Boost off in private windows.", 11.0);
+        let private_hint = label(mtm, "Turn this Boost off in private windows.", onyx_core::fonts::Text::Caption);
         private_hint.setTextColor(Some(&NSColor::secondaryLabelColor()));
         zaps.addArrangedSubview(&private_hint);
 
@@ -707,12 +707,12 @@ impl Editor {
             if items.is_empty() {
                 continue;
             }
-            lists.addArrangedSubview(&label(mtm, title, 11.0));
+            lists.addArrangedSubview(&label(mtm, title, onyx_core::fonts::Text::Caption));
             for (i, sel) in items.iter().enumerate() {
                 let r = NSStackView::new(mtm);
                 r.setSpacing(6.0);
                 let shown: String = sel.chars().take(34).collect();
-                let l = label(mtm, &shown, 11.0);
+                let l = label(mtm, &shown, onyx_core::fonts::Text::Caption);
                 l.setToolTip(Some(&NSString::from_str(sel)));
                 r.addArrangedSubview(&l);
                 let name = format!("Remove {sel}");

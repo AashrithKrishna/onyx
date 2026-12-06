@@ -2,6 +2,7 @@
 //! search, "Clear all" and the empty state.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2::sel;
@@ -87,7 +88,7 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
         "arrow.down.circle",
         "No downloads yet",
         "Downloads show up here.",
-        (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+        (&cx.typography.font(Text::Title, Weight::Bold), &cx.typography.font(Text::Body, Weight::Regular)),
         Some(&folder),
     );
     empty.setHidden(true);

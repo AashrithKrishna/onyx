@@ -2,6 +2,7 @@
 //! and clear by range (asks first).
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -137,7 +138,7 @@ impl History {
         scroll.setAutohidesScrollers(true);
         scroll.setDocumentView(Some(&table));
 
-        let empty = style::label(mtm, "", &cx.typography.font(13.0, false), &ink(0.75));
+        let empty = style::label(mtm, "", &cx.typography.font(Text::Body, Weight::Regular), &ink(0.75));
         let view = NSView::new(mtm);
         for v in [&*bar as &NSView, &scroll, &empty] {
             view.addSubview(v);
@@ -284,7 +285,7 @@ impl History {
         let rows = self.rows.borrow();
         match rows.get(row)? {
             Row::Header(title) => {
-                let t = style::label(mtm, title, &cx.typography.font(12.0, true), &ink(0.6));
+                let t = style::label(mtm, title, &cx.typography.font(Text::Label, Weight::Bold), &ink(0.6));
                 t.setAccessibilityLabel(Some(&NSString::from_str(title)));
                 Some(Retained::into_super(Retained::into_super(t)))
             }
@@ -303,9 +304,9 @@ impl History {
                 }
                 let host = host_of(&p.url).unwrap_or_default();
                 let title = if p.title.is_empty() { &host } else { &p.title };
-                let t = style::label(mtm, title, &cx.typography.font(13.0, false), &ink(1.0));
+                let t = style::label(mtm, title, &cx.typography.font(Text::Body, Weight::Regular), &ink(1.0));
                 let detail = format!("{host} · {}", clock(p.last_visit, utc_offset()));
-                let d = style::label(mtm, &detail, &cx.typography.font(11.0, false), &ink(0.6));
+                let d = style::label(mtm, &detail, &cx.typography.font(Text::Caption, Weight::Regular), &ink(0.6));
                 for (view, y, h) in [(&t, 20.0, 17.0), (&d, 4.0, 14.0)] {
                     view.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
                     view.setFrame(NSRect::new(NSPoint::new(34.0, y), NSSize::new(460.0, h)));

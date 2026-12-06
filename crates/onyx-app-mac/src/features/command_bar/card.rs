@@ -2,6 +2,7 @@
 //! highlighted one outlined, sleeping ones dimmed. Drawn in the space's tint, never key.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, MainThreadOnly};
@@ -63,7 +64,7 @@ impl Card {
             tint,
             frames: RefCell::default(),
             light: std::cell::Cell::new(true),
-            title_font: typography.font(12.0, false),
+            title_font: typography.font(Text::Label, Weight::Regular),
         }
     }
 

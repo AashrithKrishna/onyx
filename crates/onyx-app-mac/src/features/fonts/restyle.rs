@@ -6,9 +6,9 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSApplication, NSControl, NSFont, NSFontManager, NSFontTraitMask,
-    NSUserInterfaceItemIdentification, NSView,
+    NSUserInterfaceItemIdentification, NSView, NSWindow,
 };
-use onyx_core::fonts::{FontSettings, Role, clamp_scale};
+use onyx_core::fonts::{FontSettings, Role, Text, Weight, clamp_scale};
 
 use crate::context::{ROLE_IDS, resolve_font};
 
@@ -35,18 +35,16 @@ pub fn restyled(
     old: &FontSettings,
     new: &FontSettings,
 ) -> Option<Retained<NSFont>> {
-    let old_family = family(&resolve_font(old.choice(role), 13.0, false));
+    let old_family = family(&resolve_font(old.choice(role), 13.0, Weight::Regular));
     if family(font) != old_family {
         return None;
     }
     let size = rescale(font.pointSize(), old.scale, new.scale);
     let fm = NSFontManager::sharedFontManager(mtm);
-    let traits = fm.traitsOfFont(font);
-    let mut out = resolve_font(new.choice(role), size, false);
-    for t in [NSFontTraitMask::BoldFontMask, NSFontTraitMask::ItalicFontMask] {
-        if traits.contains(t) {
-            out = fm.convertFont_toHaveTrait(&out, t);
-        }
+    let weight = Weight::from_manager(fm.weightOfFont(font));
+    let mut out = resolve_font(new.choice(role), size, weight);
+    if fm.traitsOfFont(font).contains(NSFontTraitMask::ItalicFontMask) {
+        out = fm.convertFont_toHaveTrait(&out, NSFontTraitMask::ItalicFontMask);
     }
     Some(out)
 }
@@ -64,6 +62,47 @@ pub fn restyle_view(mtm: MainThreadMarker, root: &NSView, old: &FontSettings, ne
     }
     for sub in root.subviews() {
         restyle_view(mtm, &sub, old, new);
+    }
+}
+
+/// Makes every text control under `root` follow the type scale. A label or button nobody styled
+/// is on the system font at the system's 13 points, so it takes its role's font (the chosen
+/// family, `fonts.scale` applied) at the nearest scale size. A control another feature gave its
+/// own family (a monospaced code field) is left alone.
+pub fn adopt_view(mtm: MainThreadMarker, root: &NSView, s: &FontSettings, system: &str) {
+    if let Some(control) = root.downcast_ref::<NSControl>()
+        && let Some(font) = control.font()
+        && family(&font) == system
+    {
+        let id = control.identifier().map(|i| i.to_string());
+        let role = role_from_identifier(id.as_deref());
+        let fm = NSFontManager::sharedFontManager(mtm);
+        let text = Text::nearest(font.pointSize() / f64::from(clamp_scale(s.scale)));
+        let weight = Weight::from_manager(fm.weightOfFont(&font));
+        let want = resolve_font(s.choice(role), s.scaled(text.points()), weight);
+        // The default is already right (system family at a scale size); don't churn.
+        if family(&want) != system || (want.pointSize() - font.pointSize()).abs() > 0.01 {
+            control.setFont(Some(&want));
+        }
+    }
+    for sub in root.subviews() {
+        adopt_view(mtm, &sub, s, system);
+    }
+}
+
+/// `adopt_view` for a window's whole view tree (title bar included).
+pub fn adopt_window(mtm: MainThreadMarker, w: &NSWindow) {
+    let Some(content) = w.contentView() else { return };
+    // SAFETY: a getter on the main thread; the frame view is retained by the window.
+    let root = unsafe { content.superview() }.unwrap_or(content);
+    let system = family(&NSFont::systemFontOfSize(13.0));
+    adopt_view(mtm, &root, &crate::context::Typography.settings(), &system);
+}
+
+/// `adopt_window` for every window the app has.
+pub fn adopt_all(mtm: MainThreadMarker) {
+    for w in NSApplication::sharedApplication(mtm).windows().iter() {
+        adopt_window(mtm, &w);
     }
 }
 
@@ -139,7 +178,7 @@ mod tests {
         let Some(_mtm) = MainThreadMarker::new() else {
             return;
         };
-        let f = resolve_font(&FontChoice::Family("No Such Font 123".into()), 13.0, false);
+        let f = resolve_font(&FontChoice::Family("No Such Font 123".into()), 13.0, Weight::Regular);
         assert_eq!(family(&f), family(&NSFont::systemFontOfSize(13.0)));
     }
 }

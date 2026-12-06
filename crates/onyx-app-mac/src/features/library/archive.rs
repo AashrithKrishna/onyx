@@ -1,6 +1,7 @@
 //! The Archive section (tabs closed from a Tabs section, restorable into their space).
 
 use objc2::rc::Retained;
+use onyx_core::fonts::{Text, Weight};
 use objc2::{MainThreadOnly, sel};
 use objc2_app_kit::{
     NSUserInterfaceItemIdentification,
@@ -54,7 +55,7 @@ impl ArchiveList {
             "archivebox",
             "Nothing archived",
             "Tabs you close show up here for 30 days.",
-            (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+            (&cx.typography.font(Text::Title, Weight::Bold), &cx.typography.font(Text::Body, Weight::Regular)),
             None,
         );
         view.addSubview(&empty);
@@ -117,8 +118,8 @@ impl ArchiveList {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-        let t = style::label(mtm, title, &cx.typography.font(13.0, false), &ink(1.0));
-        let d = style::label(mtm, &detail, &cx.typography.font(11.0, false), &ink(0.6));
+        let t = style::label(mtm, title, &cx.typography.font(Text::Body, Weight::Regular), &ink(1.0));
+        let d = style::label(mtm, &detail, &cx.typography.font(Text::Caption, Weight::Regular), &ink(0.6));
         for (view, y, h) in [(&t, 20.0, 17.0), (&d, 4.0, 14.0)] {
             view.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             view.setFrame(NSRect::new(NSPoint::new(34.0, y), NSSize::new(460.0, h)));

@@ -18,7 +18,7 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSAlertStyle,
-    NSBackingStoreType, NSButton, NSColor, NSControl, NSFont, NSImage, NSLayoutAttribute,
+    NSBackingStoreType, NSButton, NSColor, NSControl, NSImage, NSLayoutAttribute,
     NSStackView, NSTextField, NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation,
     NSView, NSWindow, NSWindowStyleMask,
 };
@@ -86,12 +86,12 @@ pub fn show(b: &Browser) {
     window.setTitle(ns_string!("Profiles"));
 
     let title = NSTextField::labelWithString(ns_string!("Profiles"), mtm);
-    title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
+    title.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Regular)));
     let note = NSTextField::wrappingLabelWithString(
         ns_string!("Spaces in one profile share logins and cookies. Deleting a profile moves its spaces to another profile."),
         mtm,
     );
-    note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+    note.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
     note.setTextColor(Some(&NSColor::secondaryLabelColor()));
     let rows = NSStackView::new(mtm);
     rows.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);

@@ -4,6 +4,7 @@
 //! the list and open the file.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -252,7 +253,7 @@ pub fn reload(cx: &AppContext) {
             "photo.on.rectangle",
             title,
             body,
-            (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+            (&cx.typography.font(Text::Title, Weight::Bold), &cx.typography.font(Text::Body, Weight::Regular)),
             None,
         );
         // Below the filter, so the pop-up still takes clicks.
@@ -308,8 +309,8 @@ fn card(cx: &AppContext, target: &MediaTarget, item: &MediaItem, index: usize) -
         holder.addSubview(&b);
     }
     for (text, font, alpha, y) in [
-        (title.as_str(), cx.typography.font(12.5, false), 1.0, 30.0),
-        (host.as_str(), cx.typography.font(11.0, false), 0.6, 12.0),
+        (title.as_str(), cx.typography.font(Text::Body, Weight::Regular), 1.0, 30.0),
+        (host.as_str(), cx.typography.font(Text::Caption, Weight::Regular), 0.6, 12.0),
     ] {
         let l = style::label(mtm, text, &font, &ink(alpha));
         l.setAlignment(NSTextAlignment::Center);

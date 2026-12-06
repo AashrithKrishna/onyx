@@ -2,6 +2,7 @@
 //! SponsorBlock's ten categories, each with its colour swatch and a three-way choice.
 
 use objc2::rc::Retained;
+use onyx_core::fonts::Text;
 use objc2_app_kit::{NSAccessibility, NSBox, NSBoxType, NSColor, NSPopUpButton, NSTitlePosition, NSView};
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_tweaks::sites::HomeSection;
@@ -120,7 +121,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
         });
         home.push(sw::simple_row(mtm, label, "", &[&t]));
     }
-    let mut blocks = vec![sw::wide_row(mtm, &sw::secondary(mtm, HASH_NOTE, 11.0), 10.0, 10.0)];
+    let mut blocks = vec![sw::wide_row(mtm, &sw::secondary(mtm, HASH_NOTE, Text::Caption), 10.0, 10.0)];
     for r in category_rows() {
         let pop = NSPopUpButton::new(mtm);
         for (_, title) in CHOICES {

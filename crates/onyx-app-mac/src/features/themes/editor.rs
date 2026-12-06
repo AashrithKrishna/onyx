@@ -334,7 +334,7 @@ fn edit(f: impl FnOnce(&SpaceTheme) -> SpaceTheme) {
 
 fn label(text: &str, mtm: MainThreadMarker) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
-    l.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+    l.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
     l.setTextColor(Some(&NSColor::secondaryLabelColor()));
     l
 }
@@ -617,7 +617,7 @@ pub fn show(cx: &AppContext, space: Uuid, anchor: Option<(&NSView, NSRect)>) {
         ),
         mtm,
     );
-    warning.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+    warning.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
     warning.setTextColor(Some(&NSColor::secondaryLabelColor()));
     warning.setPreferredMaxLayoutWidth(side);
     warning.setHidden(true);

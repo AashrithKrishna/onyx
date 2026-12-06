@@ -153,7 +153,7 @@ fn show(outline: Retained<NSOutlineView>, folder: Uuid) {
     field.setIdentifier(Some(&NSString::from_str(&folder.to_string())));
     field.setSendsSearchStringImmediately(true);
     field.setControlSize(objc2_app_kit::NSControlSize::Small);
-    field.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+    field.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
     // SAFETY: `SearchTarget` implements `search:` and lives for the whole app (thread-local).
     unsafe {
         field.setTarget(Some(&target(mtm)));

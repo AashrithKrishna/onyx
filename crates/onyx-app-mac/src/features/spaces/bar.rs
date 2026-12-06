@@ -46,8 +46,8 @@ pub struct Parts<'a> {
     pub favorites: &'a NSStackView,
     pub header: &'a NSStackView,
     pub bottom: &'a NSStackView,
-    pub name_font: &'a NSFont,
-    pub small_font: &'a NSFont,
+    pub name_font: Retained<NSFont>,
+    pub small_font: Retained<NSFont>,
 }
 
 fn icons_dir() -> PathBuf {
@@ -164,7 +164,7 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         let icon = objc2_app_kit::NSImageView::imageViewWithImage(&star, mtm);
         icon.setContentTintColor(Some(&color(Tone::Ink3)));
         let hint = NSTextField::labelWithString(ns_string!("Drop tabs here for favourites"), mtm);
-        hint.setFont(Some(parts.small_font));
+        hint.setFont(Some(&parts.small_font));
         hint.setTextColor(Some(&color(Tone::Ink3)));
         hint.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         hint.setContentCompressionResistancePriority_forOrientation(
@@ -213,7 +213,7 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
             set_menu(&b, &space_menu(mtm, c, space));
         }
         let name = NSTextField::labelWithString(&NSString::from_str(&record.name), mtm);
-        name.setFont(Some(parts.name_font));
+        name.setFont(Some(&parts.name_font));
         name.setTextColor(Some(&color(Tone::Ink)));
         name.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         name.setContentCompressionResistancePriority_forOrientation(
@@ -246,7 +246,7 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
                 250.0,
                 objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
             );
-            p.setAttributedTitle(&colored(&profile.name, parts.small_font, &color(Tone::Ink3)));
+            p.setAttributedTitle(&colored(&profile.name, &parts.small_font, &color(Tone::Ink3)));
             p.setIdentifier(Some(&NSString::from_str(&format!("profile-menu:{}", profile.id))));
             p.setAccessibilityLabel(Some(&NSString::from_str(&format!("Profile {}, options", profile.name))));
             set_menu(&p, &profile_menu(mtm, profile.id));
@@ -1374,7 +1374,7 @@ fn build_step(b: &Browser, p: &mut Partial) -> Option<Built> {
                 mtm,
             );
             note.setTextColor(Some(&NSColor::secondaryLabelColor()));
-            note.setFont(Some(&NSFont::systemFontOfSize(11.0)));
+            note.setFont(Some(&crate::context::Typography.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
             p.logins = Some(logins);
             p.note = Some(note);
         }

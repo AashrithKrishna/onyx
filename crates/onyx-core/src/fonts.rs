@@ -92,6 +92,93 @@ pub enum Role {
     Heading,
 }
 
+/// The interface type scale: the only sizes native UI text uses, in points before the user's
+/// `fonts.scale` is applied. Pick one by what the text is, never by a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Text {
+    /// Badges and counters.
+    Micro,
+    /// Secondary notes, details and hints.
+    Caption,
+    /// Small labels, section headers.
+    Label,
+    /// Rows, fields, buttons, address bar, body text.
+    Body,
+    /// Panel headings, command bar rows.
+    Title,
+    /// Page headings, the command bar field.
+    Heading,
+    /// Settings page titles.
+    Display,
+}
+
+impl Text {
+    pub const ALL: [Text; 7] = [
+        Text::Micro,
+        Text::Caption,
+        Text::Label,
+        Text::Body,
+        Text::Title,
+        Text::Heading,
+        Text::Display,
+    ];
+
+    pub const fn points(self) -> f64 {
+        match self {
+            Text::Micro => 10.0,
+            Text::Caption => 11.0,
+            Text::Label => 12.0,
+            Text::Body => 13.0,
+            Text::Title => 15.0,
+            Text::Heading => 20.0,
+            Text::Display => 26.0,
+        }
+    }
+
+    /// The scale entry whose size is nearest `points`.
+    pub fn nearest(points: f64) -> Text {
+        Text::ALL
+            .into_iter()
+            .min_by(|a, b| {
+                (a.points() - points)
+                    .abs()
+                    .total_cmp(&(b.points() - points).abs())
+            })
+            .unwrap_or(Text::Body)
+    }
+}
+
+/// The weights native UI text uses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weight {
+    Regular,
+    Medium,
+    Semibold,
+    Bold,
+}
+
+impl Weight {
+    /// `NSFontManager`'s 0 to 15 scale (5 regular, 9 bold).
+    pub const fn manager_weight(self) -> isize {
+        match self {
+            Weight::Regular => 5,
+            Weight::Medium => 6,
+            Weight::Semibold => 8,
+            Weight::Bold => 9,
+        }
+    }
+
+    /// The weight nearest an `NSFontManager` weight.
+    pub fn from_manager(w: isize) -> Weight {
+        match w {
+            ..=5 => Weight::Regular,
+            6..=7 => Weight::Medium,
+            8 => Weight::Semibold,
+            _ => Weight::Bold,
+        }
+    }
+}
+
 pub const SCALE_MIN: f32 = 0.8;
 pub const SCALE_MAX: f32 = 1.4;
 
@@ -307,6 +394,24 @@ mod tests {
         assert!(bundled("Nope").is_none());
         assert_eq!(FontChoice::parse("Nope").as_setting(), "Nope");
         assert!(bundled("inter").is_some());
+    }
+
+    #[test]
+    fn type_scale_is_ordered_and_nearest_snaps_to_an_entry() {
+        let sizes: Vec<f64> = Text::ALL.iter().map(|t| t.points()).collect();
+        assert!(sizes.windows(2).all(|w| w[0] < w[1]), "{sizes:?}");
+        assert_eq!(Text::nearest(12.5), Text::Label);
+        assert_eq!(Text::nearest(13.0), Text::Body);
+        assert_eq!(Text::nearest(19.0), Text::Heading);
+        for t in Text::ALL {
+            assert_eq!(Text::nearest(t.points()), t);
+        }
+        assert_eq!(
+            Weight::from_manager(Weight::Semibold.manager_weight()),
+            Weight::Semibold
+        );
+        assert_eq!(Weight::from_manager(4), Weight::Regular);
+        assert_eq!(Weight::from_manager(12), Weight::Bold);
     }
 
     #[test]

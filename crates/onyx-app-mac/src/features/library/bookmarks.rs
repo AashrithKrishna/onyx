@@ -3,6 +3,7 @@
 //! `onyx_core::bookmarks`.
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::rc::Retained;
 use objc2_app_kit::{
@@ -146,7 +147,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
         "bookmark",
         "No bookmarks yet",
         "Press Command-D on a page to keep it here.",
-        (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+        (&cx.typography.font(Text::Title, Weight::Bold), &cx.typography.font(Text::Body, Weight::Regular)),
         None,
     );
     empty.setHidden(true);
@@ -203,13 +204,13 @@ fn reload_body(cx: &AppContext, body: &Body) {
             text.addArrangedSubview(&style::label(
                 mtm,
                 bm.display_title(),
-                &cx.typography.font(13.0, true),
+                &cx.typography.font(Text::Body, Weight::Bold),
                 &ink(1.0),
             ));
             text.addArrangedSubview(&style::label(
                 mtm,
                 &detail(&bm.url, bm.added),
-                &cx.typography.font(11.0, false),
+                &cx.typography.font(Text::Caption, Weight::Regular),
                 &ink(0.6),
             ));
             text.setAlignment(NSLayoutAttribute::Leading);

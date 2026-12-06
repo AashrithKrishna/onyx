@@ -2,6 +2,7 @@
 //! (the file `features/boosts` routing reads on every new tab, so a change applies at once).
 
 use std::cell::RefCell;
+use onyx_core::fonts::{Text, Weight};
 
 use objc2::MainThreadOnly;
 use objc2::rc::Retained;
@@ -105,7 +106,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
         "arrow.triangle.branch",
         "No site rules yet",
         "Site rules open a site in the space you choose, wherever you click its links.",
-        (&cx.typography.font(15.0, true), &cx.typography.font(13.0, false)),
+        (&cx.typography.font(Text::Title, Weight::Bold), &cx.typography.font(Text::Body, Weight::Regular)),
         None,
     );
     empty.setHidden(true);
@@ -133,8 +134,8 @@ pub fn reload(cx: &AppContext) {
         for r in rows(&table, &name_of) {
             let line = style::hstack(mtm, 10.0);
             let text = style::vstack(mtm, 2.0);
-            text.addArrangedSubview(&style::label(mtm, &r.title, &cx.typography.font(13.0, true), &ink(1.0)));
-            text.addArrangedSubview(&style::label(mtm, &r.detail, &cx.typography.font(11.0, false), &ink(0.6)));
+            text.addArrangedSubview(&style::label(mtm, &r.title, &cx.typography.font(Text::Body, Weight::Bold), &ink(1.0)));
+            text.addArrangedSubview(&style::label(mtm, &r.detail, &cx.typography.font(Text::Caption, Weight::Regular), &ink(0.6)));
             text.setAlignment(NSLayoutAttribute::Leading);
             line.addArrangedSubview(&text);
             for (i, title) in ["Edit\u{2026}", "Delete"].into_iter().enumerate() {
