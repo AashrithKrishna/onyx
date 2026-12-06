@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Onyx</title>
+    <link>https://aashrithkrishna.github.io/onyx/appcast.xml</link>
+    <description>Onyx updates</description>
+    <language>en</language>
+    <item>
+      <title>Version 1.0.1</title>
+      <pubDate>Sun, 06 Dec 2026 14:49:43 +0000</pubDate>
+      <sparkle:version>1000001</sparkle:version>
+      <sparkle:shortVersionString>1.0.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/AashrithKrishna/onyx/releases/tag/v1.0.1</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/AashrithKrishna/onyx/releases/download/v1.0.1/Onyx-1.0.1.zip" sparkle:edSignature="lwI/S5NczMhErgkJ3jJCCGfL2ZwPG+PvDxuATdC3/HeXktFWchSDruRmZ+NFroADSgokpQ+Kdewy6qLMdQpnAA==" length="14582827" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
