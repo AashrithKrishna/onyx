@@ -2,10 +2,51 @@
 //! `Contents/Frameworks`, so nothing links against it at build time and a bundle without it
 //! (a dev build) simply has no updater. This is the only file that names Sparkle's classes.
 
+use block2::{Block, RcBlock};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Bool};
-use objc2::{MainThreadMarker, extern_class, msg_send};
+use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, extern_class, msg_send};
 use objc2_foundation::{NSBundle, NSObject, NSString};
+
+define_class!(
+    /// Sparkle's updater delegate: when a downloaded update is ready, Onyx asks the person
+    /// whether to restart now instead of waiting silently for the next quit.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxUpdaterDelegate"]
+    pub struct UpdaterDelegate;
+
+    unsafe impl NSObjectProtocol for UpdaterDelegate {}
+
+    impl UpdaterDelegate {
+        #[unsafe(method(updater:willInstallUpdateOnQuit:immediateInstallationBlock:))]
+        fn will_install_on_quit(
+            &self,
+            _updater: &AnyObject,
+            item: &AnyObject,
+            install_now: &Block<dyn Fn()>,
+        ) -> Bool {
+            // SAFETY: `displayVersionString` is an NSString property of SUAppcastItem.
+            let version: Option<Retained<NSString>> =
+                unsafe { msg_send![item, displayVersionString] };
+            let version = version.map(|v| v.to_string()).unwrap_or_default();
+            let install_now = install_now.copy();
+            super::ready_to_install(self.mtm(), &version, install_now);
+            Bool::YES
+        }
+    }
+);
+
+impl UpdaterDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSObject's designated initialiser.
+        let this = mtm.alloc::<Self>().set_ivars(());
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// The block Sparkle hands over to install and relaunch at once.
+pub type InstallNow = RcBlock<dyn Fn()>;
 
 extern_class!(
     /// `SPUStandardUpdaterController`: Sparkle's standard updater with its standard UI.
@@ -17,6 +58,8 @@ extern_class!(
 
 pub struct Sparkle {
     controller: Retained<SPUStandardUpdaterController>,
+    // Sparkle keeps a weak reference; this keeps the delegate alive.
+    _delegate: Retained<UpdaterDelegate>,
 }
 
 /// Info.plist keys a release bundle carries (the build adds them only with a real public key).
@@ -38,6 +81,7 @@ impl Sparkle {
         if !unsafe { bundle.load() } {
             return None;
         }
+        let delegate = UpdaterDelegate::new(mtm);
         let alloc = mtm.alloc::<SPUStandardUpdaterController>();
         // SAFETY: Sparkle is loaded, so the class exists. This is its documented designated
         // initializer: a BOOL and two nullable delegates, called on the main thread.
@@ -45,17 +89,24 @@ impl Sparkle {
             msg_send![
                 alloc,
                 initWithStartingUpdater: Bool::NO,
-                updaterDelegate: None::<&AnyObject>,
+                updaterDelegate: Some(&*delegate),
                 userDriverDelegate: None::<&AnyObject>
             ]
         };
-        Some(Sparkle { controller })
+        Some(Sparkle { controller, _delegate: delegate })
     }
 
     /// Starts the updater: from here Sparkle checks on its own schedule (daily).
     pub fn start(&self) {
         // SAFETY: `startUpdater` takes no arguments and returns void.
         let () = unsafe { msg_send![&*self.controller, startUpdater] };
+    }
+
+    /// A quiet check right now (at launch): a found update downloads in the background.
+    pub fn check_in_background(&self) {
+        let updater = self.updater();
+        // SAFETY: `checkForUpdatesInBackground` takes no arguments and returns void.
+        let () = unsafe { msg_send![&*updater, checkForUpdatesInBackground] };
     }
 
     /// "Check for updates...": Sparkle's own dialogs report the outcome.

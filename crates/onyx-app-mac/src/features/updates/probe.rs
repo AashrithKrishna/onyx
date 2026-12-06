@@ -23,9 +23,25 @@ pub fn parse(args: &[String]) -> Option<Result<Mode, String>> {
     })
 }
 
+/// `onyx --updater-check`: exits 0 if the bundled Sparkle.framework loads, 1 if not. The
+/// release build runs it, so a signature or entitlement change can't silently break updates.
+fn updater_check() -> ! {
+    use objc2_foundation::{NSBundle, NSString};
+    let ok = NSBundle::mainBundle()
+        .privateFrameworksPath()
+        .and_then(|f| NSBundle::bundleWithPath(&NSString::from_str(&format!("{f}/Sparkle.framework"))))
+        // SAFETY: loads the code-signed framework embedded in our own bundle.
+        .is_some_and(|b| unsafe { b.load() });
+    println!("{}", if ok { "updater loads" } else { "updater does NOT load" });
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
 /// Runs the probe and exits if the flag is present; returns `false` to carry on as normal.
 pub fn run_if_requested() -> bool {
     let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--updater-check") {
+        updater_check();
+    }
     let Some(mode) = parse(&args) else {
         return false;
     };

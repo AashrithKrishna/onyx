@@ -227,6 +227,10 @@ fn do_step(step: &Step, ctx: &mut Ctx, signed: &mut Option<(String, u64)>) -> Re
             let mut args = args.to_vec();
             args.push(s(&app));
             ctx.runner.run("codesign", &args, &root)?;
+            // The signed app must be able to load its own updater (library validation).
+            let exe = app.join("Contents/MacOS/onyx");
+            ctx.runner
+                .run(&s(&exe), &["--updater-check".to_string()], &root)?;
         }
         Step::Dmg { out } => {
             let folder = dist.join("dmg");

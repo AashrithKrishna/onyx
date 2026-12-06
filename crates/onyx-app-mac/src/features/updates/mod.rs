@@ -60,10 +60,35 @@ impl Updater {
         if let Some(s) = &self.sparkle {
             if !self.started.replace(true) {
                 s.start();
+                s.set_automatic(auto);
+                // Don't wait for the 6-hour schedule: look for an update as soon as Onyx opens.
+                if auto && s.can_check() {
+                    s.check_in_background();
+                }
+                return;
             }
             s.set_automatic(auto);
         }
     }
+}
+
+/// A downloaded update is ready: ask whether to restart into it now.
+pub(super) fn ready_to_install(mtm: MainThreadMarker, version: &str, install_now: sparkle::InstallNow) {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
+    use objc2_foundation::NSString;
+    let a = NSAlert::new(mtm);
+    let name = if version.is_empty() { "A new version of Onyx".to_string() } else { format!("Onyx {version}") };
+    a.setMessageText(&NSString::from_str(&format!("{name} is ready")));
+    a.setInformativeText(&NSString::from_str(
+        "Restart Onyx to finish updating. Your windows and tabs come back where they were. If you choose Later, it installs the next time you quit.",
+    ));
+    a.addButtonWithTitle(&NSString::from_str("Restart now"));
+    a.addButtonWithTitle(&NSString::from_str("Later"));
+    crate::features::window::sheet::alert(&a, mtm, move |response| {
+        if response == NSAlertFirstButtonReturn {
+            install_now.call(());
+        }
+    });
 }
 
 fn auto_setting(cx: &AppContext) -> bool {
