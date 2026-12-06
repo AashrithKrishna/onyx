@@ -7,12 +7,13 @@ use std::rc::Rc;
 
 use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::runtime::{NSObject, NSObjectProtocol};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSBackingStoreType, NSFont, NSPopUpButton, NSSavePanel, NSScrollView, NSTextView, NSWindow,
     NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 use onyx_engine::caps::PageCapture;
 use onyx_privacy::titles::tidy_title;
 
@@ -60,6 +61,43 @@ pub fn with_extension(name: &str, format: Format) -> String {
     format!("{base}.{ext}")
 }
 
+struct FormatIvars {
+    panel: RefCell<Option<Retained<NSSavePanel>>>,
+}
+
+define_class!(
+    /// Target of the save panel's format popup: the panel itself switches to the chosen
+    /// format's extension, so the overwrite question it asks is about the file that is written.
+    // SAFETY: NSObject has no subclassing requirements and this class has no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxSaveFormatTarget"]
+    #[ivars = FormatIvars]
+    struct FormatTarget;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for FormatTarget {}
+
+    impl FormatTarget {
+        #[unsafe(method(formatChanged:))]
+        fn format_changed(&self, sender: Option<&NSPopUpButton>) {
+            let (Some(popup), Some(panel)) = (sender, self.ivars().panel.borrow().clone()) else { return };
+            let idx = usize::try_from(popup.indexOfSelectedItem()).unwrap_or(0).min(FORMATS.len() - 1);
+            apply_format(&panel, FORMATS[idx].0);
+        }
+    }
+);
+
+/// Makes `panel` save `format`: its extension is the only one allowed, and the name shown has it.
+pub(crate) fn apply_format(panel: &NSSavePanel, format: Format) {
+    let ext = NSString::from_str(ext_of(format));
+    #[allow(deprecated, reason = "allowedFileTypes takes plain extensions; no UTType binding is linked")]
+    panel.setAllowedFileTypes(Some(&NSArray::from_retained_slice(&[ext])));
+    panel.setAllowsOtherFileTypes(false);
+    let name = with_extension(&panel.nameFieldStringValue().to_string(), format);
+    panel.setNameFieldStringValue(&NSString::from_str(&name));
+}
+
 pub fn save_page(b: &Rc<Browser>) {
     let Some(page) = b.shown_page() else { return };
     let url = b.current.borrow().clone();
@@ -86,10 +124,22 @@ pub fn save_page(b: &Rc<Browser>) {
         popup.addItemWithTitle(&NSString::from_str(title));
     }
     objc2_app_kit::NSAccessibility::setAccessibilityLabel(&*popup, Some(&NSString::from_str("Format")));
+    let target = FormatTarget::alloc(mtm).set_ivars(FormatIvars { panel: RefCell::new(Some(panel.clone())) });
+    // SAFETY: NSObject's designated initialiser.
+    let target: Retained<FormatTarget> = unsafe { msg_send![super(target), init] };
+    // SAFETY: `FormatTarget` implements `formatChanged:`; the completion handler below keeps it
+    // alive for as long as the panel.
+    unsafe {
+        popup.setTarget(Some(&target));
+        popup.setAction(Some(sel!(formatChanged:)));
+    }
+    apply_format(&panel, Format::Archive);
     panel.setAccessoryView(Some(&popup));
     let window = b.id;
     let shown = panel.clone();
     let handler = RcBlock::new(move |response: isize| {
+        // The target is only held here, to live as long as the panel.
+        let _ = &target;
         let (1, Some(url)) = (response, shown.URL()) else { return };
         let Some(path) = url.path().map(|p| PathBuf::from(p.to_string())) else { return };
         let idx = usize::try_from(popup.indexOfSelectedItem()).unwrap_or(0).min(FORMATS.len() - 1);

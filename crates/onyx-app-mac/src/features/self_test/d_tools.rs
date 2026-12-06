@@ -199,6 +199,23 @@ fn files() -> Vec<Step> {
                 format!("source window held: {:?}", t.chars().take(80).collect::<String>()),
             )
         }),
+        step("page tools", "the save panel switches name and allowed type with the format", 100, || {
+            let panel = objc2_app_kit::NSSavePanel::savePanel(cx().mtm);
+            panel.setNameFieldStringValue(&objc2_foundation::NSString::from_str("Issues.webarchive"));
+            let mut seen = Vec::new();
+            for f in [Format::Html, Format::Pdf, Format::Archive] {
+                page_files::apply_format(&panel, f);
+                #[allow(deprecated)]
+                let types: Vec<String> = panel.allowedFileTypes().map(|a| a.iter().map(|s| s.to_string()).collect()).unwrap_or_default();
+                seen.push((panel.nameFieldStringValue().to_string(), types));
+            }
+            let want = [("Issues.html", "html"), ("Issues.pdf", "pdf"), ("Issues.webarchive", "webarchive")];
+            expect(
+                seen.iter().zip(want).all(|((n, t), (wn, wt))| n == wn && t == &[wt.to_string()]),
+                "name and only-allowed extension follow the popup",
+                format!("{seen:?}"),
+            )
+        }),
         step("page tools", "save page as HTML, web archive and PDF", 100, || {
             let id = b().id;
             for (f, name) in [(Format::Html, "saved.html"), (Format::Archive, "saved.webarchive"), (Format::Pdf, "saved.pdf")] {
