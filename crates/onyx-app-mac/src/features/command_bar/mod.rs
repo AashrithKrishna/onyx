@@ -964,6 +964,40 @@ fn run_command(b: &Browser, id: &'static str) {
             let appearance = name.and_then(|n| NSAppearance::appearanceNamed(&NSString::from_str(n)));
             NSApplication::sharedApplication(b.cx.mtm).setAppearance(appearance.as_deref());
         }
+        Some(UiCommand::Action(action)) => {
+            crate::features::dispatch_action(&b.cx, action);
+        }
+        Some(UiCommand::OpenLibrary(tab)) => {
+            // After the bar has closed, so the Library takes the keyboard.
+            DispatchQueue::main().exec_async(move || crate::features::library::open(tab));
+        }
+        Some(UiCommand::ResetPinned) => {
+            let selected = b.controller.borrow().selected();
+            if let Some(id) = selected {
+                let outcomes = b.controller.borrow_mut().reset_pinned(id);
+                b.perform_close_outcomes(outcomes);
+            }
+        }
+        Some(UiCommand::SleepAll) => b.sleep_others(),
+        Some(UiCommand::UnloadOtherSpaces) => {
+            let ids = {
+                let c = b.controller.borrow();
+                let here = c.current_space();
+                let live = b.pages.borrow().sleepable();
+                live.into_iter()
+                    .filter(|&t| c.tree().space_id_of(t).is_some_and(|s| s != here))
+                    .collect::<Vec<_>>()
+            };
+            b.sleep(ids);
+        }
+        Some(UiCommand::ToggleTabsOnRight) => {
+            if crate::features::settings_ui::toggle("layout.sidebar_right").is_none() {
+                crate::features::options::beep();
+            }
+        }
+        Some(UiCommand::ManageExtensions) => {
+            crate::features::settings_ui::window::open_on(onyx_settings::Tab::Extensions);
+        }
         // Handled while the bar is still open.
         Some(UiCommand::MemoryHungry) => {}
         // Commands other features own (split view, compact mode, the tour).
@@ -1307,6 +1341,20 @@ fn handle_event(event: &NSEvent, b: &Browser) -> bool {
         return true;
     }
     false
+}
+
+/// Whether the bar offers command `id`.
+pub(crate) fn offered(id: &str) -> bool {
+    SUPPORTED.contains(id)
+}
+
+/// Self-test hook: runs palette command `id` as if chosen in the bar.
+pub(crate) fn test_run(id: &str) -> bool {
+    let (Some(b), Some(c)) = (browser(), COMMANDS.get(id)) else {
+        return false;
+    };
+    run_command(&b, c.id);
+    true
 }
 
 /// Self-test hook: opens the bar with `text` typed and queried.
