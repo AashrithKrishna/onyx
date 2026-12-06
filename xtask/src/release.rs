@@ -470,7 +470,7 @@ fn test_feed(root: &Path, url: &str, as_version: Option<Version>) -> Result<()> 
     Ok(())
 }
 
-/// `cargo xtask release [--publish] [--test-feed <url> [--as-version x.y.z]]`.
+/// `cargo xtask release [--publish] [--no-gate <reason>] [--test-feed <url> [--as-version x.y.z]]`.
 pub fn cli(args: &[String]) -> Result<()> {
     let publish = args.iter().any(|a| a == "--publish");
     let value = |flag: &str| {
@@ -492,7 +492,16 @@ pub fn cli(args: &[String]) -> Result<()> {
     let v = version::workspace_version(&root)?;
     let remote = git(&root, &["remote", "get-url", "origin"])?;
     let (owner, repo, feed) = appcast::pages_url(&remote)?;
-    let pre = gather(&root, &v, publish)?;
+    let mut pre = gather(&root, &v, publish)?;
+    // The owner's rule: the gate runs when a release touches swiping, the sidebar, page
+    // loading, rendering or memory. Other releases skip it, and say why.
+    if let Some(reason) = value("--no-gate") {
+        if reason.trim().is_empty() || reason.starts_with("--") {
+            bail!("--no-gate needs a reason, e.g. --no-gate \"only the updater changed\"");
+        }
+        println!("release gate skipped: {reason}");
+        pre.gate = Ok(());
+    }
     let found = problems(&pre, true);
     if publish {
         if !found.is_empty() {

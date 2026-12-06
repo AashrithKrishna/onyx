@@ -68,7 +68,7 @@ Repo: https://github.com/AashrithKrishna/onyx. Releases: GitHub Releases. Update
 
 1. Bump `[workspace.package].version` in `Cargo.toml`, commit, and tag `v<version>` at HEAD.
 2. `cargo xtask release` (dry run: builds, signs with the "Onyx Signing" identity, packs the dmg and zip, signs the update with the Sparkle EdDSA key, writes the appcast).
-3. `cargo xtask gate --allow-60hz` on a quiet Mac. It records the frame test and bench per commit in `dist/gates/<commit>.json`, and `--publish` refuses without a passing record for HEAD. Never edit a gate record by hand.
+3. When the release touches swiping, the sidebar, page loading, rendering or memory (or after a big multi-branch merge): `cargo xtask gate --allow-60hz` on a quiet Mac (~7 min: the swipe frame test plus one bench run against the saved baseline, failing on 20% worse). Other releases skip it with `--no-gate "<reason>"` on the publish command (the owner's rule). It records the frame test and bench per commit in `dist/gates/<commit>.json`, and `--publish` refuses without a passing record for HEAD. Never edit a gate record by hand.
 4. Push main and the tag, then `cargo xtask release --publish` (creates the GitHub release and pushes `gh-pages`). The working tree must be clean.
 5. Fill in the release notes summary (`gh release edit`).
 
