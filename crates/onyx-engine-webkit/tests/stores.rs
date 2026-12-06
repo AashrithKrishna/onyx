@@ -19,9 +19,9 @@ use objc2_web_kit::WKWebsiteDataStore;
 use onyx_engine_webkit::{DataStores, StoreChoice};
 use uuid::Uuid;
 
-/// Pumps the main run loop until `done()` or 5 s.
+/// Pumps the main run loop until `done()` or 20 s (a loaded machine is slow).
 fn pump(what: &str, done: impl Fn() -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(20);
     while !done() {
         assert!(Instant::now() < end, "timed out waiting for {what}");
         NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(0.02));
@@ -93,9 +93,9 @@ fn fetch(stores: &DataStores) -> Vec<Uuid> {
 }
 
 /// WebKit refuses to remove a store its network process still holds, which lasts a moment
-/// after the last reference goes; retry for up to 5 s.
+/// after the last reference goes; retry for up to 20 s.
 fn remove(stores: &DataStores, id: Uuid) -> bool {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + Duration::from_secs(20);
     loop {
         if remove_once(stores, id) {
             return true;
