@@ -356,6 +356,23 @@ impl FindUi {
         unsafe { self.field.selectText(None) };
     }
 
+    /// Opens the bar with `text` already searched for.
+    pub fn open_with(&self, tab: Uuid, text: &str) {
+        self.open(tab);
+        self.field.setStringValue(&NSString::from_str(text));
+        // The field's editor selects its text on focus; typing on goes after it.
+        if let Some(editor) = self.field.currentEditor() {
+            let end = text.encode_utf16().count();
+            editor.setSelectedRange(objc2_foundation::NSRange::new(end, 0));
+        }
+        self.query_changed();
+    }
+
+    /// What the field holds.
+    pub fn query(&self) -> String {
+        self.field.stringValue().to_string()
+    }
+
     /// Hides the bar and drops the page's highlight.
     pub fn close(&self, page: Option<&dyn PageFind>) {
         if self.session.borrow_mut().close()

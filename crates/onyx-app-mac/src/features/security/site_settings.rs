@@ -20,6 +20,7 @@ pub struct SiteState {
     pub microphone: Policy,
     pub autoplay: Autoplay,
     pub ad_blocking: bool,
+    pub popups: bool,
 }
 
 impl Default for SiteState {
@@ -29,6 +30,7 @@ impl Default for SiteState {
             microphone: Policy::Ask,
             autoplay: Autoplay::AllowAll,
             ad_blocking: true,
+            popups: false,
         }
     }
 }
@@ -98,6 +100,12 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, apply: Box<dyn
         NSControlStateValueOff
     });
 
+    let popups_title = NSString::from_str("Allow pop-ups on this site");
+    // SAFETY: a plain checkbox with no target; its state is read when the sheet closes.
+    let popups = unsafe { NSButton::checkboxWithTitle_target_action(&popups_title, None, None, mtm) };
+    popups.setAccessibilityLabel(Some(&popups_title));
+    popups.setState(if current.popups { NSControlStateValueOn } else { NSControlStateValueOff });
+
     let stack = NSStackView::new(mtm);
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     stack.setAlignment(NSLayoutAttribute::Leading);
@@ -106,7 +114,8 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, apply: Box<dyn
     stack.addArrangedSubview(&row(window, "Microphone", &mic));
     stack.addArrangedSubview(&row(window, "Auto-play", &autoplay));
     stack.addArrangedSubview(&blocker);
-    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(330.0, 130.0)));
+    stack.addArrangedSubview(&popups);
+    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(330.0, 156.0)));
 
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&format!("Settings for {host}")));
@@ -120,6 +129,7 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, apply: Box<dyn
                 microphone: at(&POLICIES, mic.indexOfSelectedItem()),
                 autoplay: at(&AUTOPLAYS, autoplay.indexOfSelectedItem()),
                 ad_blocking: blocker.state() == NSControlStateValueOn,
+                popups: popups.state() == NSControlStateValueOn,
             });
         } else if response == NSAlertSecondButtonReturn {
             apply(SiteState::default());

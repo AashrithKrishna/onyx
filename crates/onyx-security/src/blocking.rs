@@ -74,7 +74,18 @@ pub fn refresh(
     now: u64,
     allowlist: &[String],
 ) -> Result<Refresh, onyx_adblock::Error> {
-    let report = manager.update(fetch, now, false)?;
+    refresh_with(manager, fetch, now, allowlist, false)
+}
+
+/// `refresh`, fetching every list now (`force`) instead of only the ones that are due.
+pub fn refresh_with(
+    manager: &FilterListManager,
+    fetch: &dyn Fetch,
+    now: u64,
+    allowlist: &[String],
+    force: bool,
+) -> Result<Refresh, onyx_adblock::Error> {
+    let report = manager.update(fetch, now, force)?;
     let lists = manager.load();
     let compiled = manager.compiled_files(&lists, allowlist)?;
     manager.cosmetic(&lists)?;
@@ -86,7 +97,8 @@ pub fn refresh(
     })
 }
 
-/// First argument of the hidden helper mode: `onyx --onyx-refresh-lists <dir> online|offline`.
+/// First argument of the hidden helper mode:
+/// `onyx --onyx-refresh-lists <dir> online|offline|online-now` (`online-now` fetches every list).
 pub const HELPER_FLAG: &str = "--onyx-refresh-lists";
 
 fn unix_now() -> u64 {
@@ -100,10 +112,19 @@ fn unix_now() -> u64 {
 /// kept by the allocator after they are freed, go away with the process. The chunk JSON
 /// comes back as files; stdout carries only the small `Refresh`.
 pub fn refresh_in_helper(dir: &Path, online: bool) -> io::Result<Refresh> {
+    helper(dir, if online { "online" } else { "offline" })
+}
+
+/// `refresh_in_helper` fetching every list now ("Update now").
+pub fn refresh_in_helper_now(dir: &Path) -> io::Result<Refresh> {
+    helper(dir, "online-now")
+}
+
+fn helper(dir: &Path, mode: &str) -> io::Result<Refresh> {
     let out = std::process::Command::new(std::env::current_exe()?)
         .arg(HELPER_FLAG)
         .arg(dir)
-        .arg(if online { "online" } else { "offline" })
+        .arg(mode)
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::inherit())
         .output()?;
@@ -127,12 +148,12 @@ pub fn run_helper_if_requested() -> bool {
         std::process::exit(2);
     };
     let manager = FilterListManager::new(PathBuf::from(&dir), onyx_adblock::default_sources());
-    let fetch: Box<dyn Fetch> = if mode == "online" {
+    let fetch: Box<dyn Fetch> = if mode == "online" || mode == "online-now" {
         Box::new(onyx_adblock::UreqFetcher::default())
     } else {
         Box::new(Offline)
     };
-    match refresh(&manager, &*fetch, unix_now(), &[]) {
+    match refresh_with(&manager, &*fetch, unix_now(), &[], mode == "online-now") {
         Ok(r) => {
             let _ = io::Write::write_all(
                 &mut io::stdout(),

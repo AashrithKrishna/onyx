@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="{{LANG}}" dir="{{DIR}}" class="theme-auto font-serif">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; media-src *; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="onyx-reader" content="{{URL}}">
+<title>{{TITLE}}</title>
+<style>
+:root { --fs: 20px; --bg: #fbfbfa; --fg: #1d1d1f; --muted: #6e6e73; --link: #0b63ce; --rule: #d8d8d4; }
+.theme-sepia { --bg: #f4ecd8; --fg: #3b3226; --muted: #7d6e58; --link: #8a4b08; --rule: #d9cdb0; }
+.theme-light { --bg: #fbfbfa; --fg: #1d1d1f; }
+.theme-dark { --bg: #1c1c1e; --fg: #e5e5e7; --muted: #98989d; --link: #6cb2ff; --rule: #3a3a3c; }
+@media (prefers-color-scheme: dark) { .theme-auto { --bg: #1c1c1e; --fg: #e5e5e7; --muted: #98989d; --link: #6cb2ff; --rule: #3a3a3c; } }
+html { background: var(--bg); color: var(--fg); }
+body { margin: 0; font: var(--fs)/1.65 Charter, "Iowan Old Style", Georgia, serif; }
+.font-sans body { font-family: -apple-system, "SF Pro Text", system-ui, sans-serif; }
+#bar { position: sticky; top: 0; display: flex; gap: 6px; justify-content: flex-end; padding: 10px 16px; background: var(--bg); border-bottom: 1px solid var(--rule); font: 13px -apple-system, system-ui, sans-serif; }
+#bar button, #bar a { appearance: none; border: 1px solid var(--rule); background: transparent; color: var(--fg); border-radius: 6px; padding: 4px 10px; font: inherit; cursor: pointer; text-decoration: none; }
+#bar button:hover, #bar a:hover { border-color: var(--muted); }
+main { max-width: 38em; margin: 0 auto; padding: 32px 24px 96px; }
+h1.title { font-size: 1.7em; line-height: 1.2; margin: 0 0 .3em; }
+.meta { color: var(--muted); font: 14px -apple-system, system-ui, sans-serif; margin-bottom: 2em; }
+main img, main video, main svg { max-width: 100%; height: auto; }
+main a { color: var(--link); }
+main pre { overflow: auto; padding: 12px; border: 1px solid var(--rule); border-radius: 6px; font-size: .8em; }
+main blockquote { margin-left: 0; padding-left: 1em; border-left: 3px solid var(--rule); color: var(--muted); }
+main figure { margin: 1.5em 0; }
+main figcaption { color: var(--muted); font-size: .8em; }
+</style>
+</head>
+<body>
+<div id="bar" role="toolbar" aria-label="Reader view">
+  <button id="smaller" aria-label="Smaller text">A&minus;</button>
+  <button id="bigger" aria-label="Larger text">A+</button>
+  <button id="font" aria-label="Change typeface">Aa</button>
+  <button id="theme" aria-label="Change theme">Theme</button>
+  <a id="exit" href="{{URL}}" aria-label="Leave reader view">Exit reader</a>
+</div>
+<main>
+<h1 class="title">{{TITLE}}</h1>
+<div class="meta">{{META}}</div>
+<article id="content">{{CONTENT}}</article>
+</main>
+<script>
+(() => {
+  const root = document.documentElement;
+  let size = 20;
+  const themes = ["theme-auto", "theme-light", "theme-sepia", "theme-dark"];
+  const set = () => root.style.setProperty("--fs", size + "px");
+  document.getElementById("smaller").onclick = () => { size = Math.max(14, size - 2); set(); };
+  document.getElementById("bigger").onclick = () => { size = Math.min(36, size + 2); set(); };
+  document.getElementById("font").onclick = () => root.classList.toggle("font-sans");
+  document.getElementById("theme").onclick = () => {
+    const i = themes.findIndex((t) => root.classList.contains(t));
+    root.classList.remove(...themes);
+    root.classList.add(themes[(i + 1) % themes.length]);
+  };
+})();
+</script>
+</body>
+</html>

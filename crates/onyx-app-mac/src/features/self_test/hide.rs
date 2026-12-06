@@ -347,6 +347,17 @@ fn check() {
             h: f.size.height,
         };
         if intersects_any(r, &screens) {
+            // AppKit puts a window it never showed (a restored or new one, a print panel) at its
+            // own default spot. If the window server does not show it, nothing is on screen: put
+            // it back. A window it does show there is the failure this guard exists for.
+            if !w
+                .occlusionState()
+                .contains(objc2_app_kit::NSWindowOcclusionState::Visible)
+            {
+                // SAFETY: reparking a live window with the original frame setter.
+                unsafe { repark(objc2::rc::Retained::as_ptr(&w) as *mut AnyObject) };
+                continue;
+            }
             eprintln!(
                 "self-test: window {:?} ({}) intersects a screen at {:?}; aborting",
                 w.title().to_string(),

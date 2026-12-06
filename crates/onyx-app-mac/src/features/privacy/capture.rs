@@ -80,7 +80,7 @@ thread_local! {
     static MEMORY: RefCell<Memory> = RefCell::default();
 }
 
-fn home_sub(name: &str) -> PathBuf {
+pub(super) fn home_sub(name: &str) -> PathBuf {
     std::env::home_dir().map_or_else(|| PathBuf::from("/"), |h| h.join(name))
 }
 
@@ -100,6 +100,16 @@ pub fn now_stamp() -> Stamp {
             second: tm.tm_sec as u8,
         }
     }
+}
+
+/// The folder a save panel opens in: the last one used, else `default` under the home folder.
+pub(super) fn dir_for(private: bool, default: &str) -> PathBuf {
+    MEMORY.with(|m| m.borrow().dir_for(private, &home_sub(default)))
+}
+
+/// Remembers the folder of a file just saved (not for a private window).
+pub(super) fn remember(private: bool, file: &Path) {
+    MEMORY.with(|m| m.borrow_mut().remember(private, file));
 }
 
 /// A file name for a PDF of the page: its tidy title, or the host.
@@ -181,7 +191,7 @@ fn choose(window: u64, png: Vec<u8>, name: String, private: bool) {
     alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
 }
 
-fn copy_png(bytes: &[u8]) {
+pub(super) fn copy_png(bytes: &[u8]) {
     let pb = NSPasteboard::generalPasteboard();
     pb.clearContents();
     // SAFETY: NSPasteboardTypePNG is an immutable extern static.

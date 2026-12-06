@@ -190,6 +190,31 @@ pub fn update_interval(header: &str) -> u64 {
     FALLBACK
 }
 
+/// The file in the manager's directory that names the lists the person switched off.
+pub const DISABLED_FILE: &str = "disabled-lists.json";
+
+/// Lists that are always on: the site fixes that keep pages working.
+pub fn can_disable(name: &str) -> bool {
+    default_sources().iter().any(|s| s.name == name)
+}
+
+/// Saves which lists are off (names from `default_sources`; others are ignored).
+pub fn set_disabled(dir: &Path, names: &[String]) -> Result<(), Error> {
+    let keep: Vec<&String> = names.iter().filter(|n| can_disable(n)).collect();
+    fs::create_dir_all(dir)?;
+    write_atomic(&dir.join(DISABLED_FILE), &serde_json::to_vec(&keep)?)
+}
+
+/// One list as the Settings window shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListStatus {
+    pub name: String,
+    pub enabled: bool,
+    /// Unix seconds of the last successful check; `None` when only the bundled copy has ever
+    /// been used.
+    pub checked: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UpdateReport {
     /// Names of lists whose file changed.
@@ -225,14 +250,36 @@ impl FilterListManager {
             .join(format!("{}{suffix}", source.filename))
     }
 
+    /// The lists switched off, by name.
+    fn disabled(&self) -> Vec<String> {
+        fs::read(self.dir.join(DISABLED_FILE))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    /// Each list, whether it is on, and when it was last checked.
+    pub fn status(&self) -> Vec<ListStatus> {
+        let off = self.disabled();
+        self.sources
+            .iter()
+            .map(|s| ListStatus {
+                name: s.name.clone(),
+                enabled: !off.contains(&s.name),
+                checked: read_trimmed(&self.file(s, ".checked")).and_then(|t| t.parse().ok()),
+            })
+            .collect()
+    }
+
     /// Fetches every list (and the removals file) that is due, or all of them with `force`.
     /// `now` is Unix seconds. A failed or invalid download keeps the previous copy.
     pub fn update(&self, fetch: &dyn Fetch, now: u64, force: bool) -> Result<UpdateReport, Error> {
         fs::create_dir_all(self.lists_dir())?;
         let mut report = UpdateReport::default();
         let removals = removals_source();
+        let off = self.disabled();
         for source in self.sources.iter().chain([&removals]) {
-            if !force && !self.is_due(source, now) {
+            if off.contains(&source.name) || (!force && !self.is_due(source, now)) {
                 continue;
             }
             match self.update_one(fetch, source, now) {
@@ -324,9 +371,11 @@ impl FilterListManager {
     /// bundled-only lists, preprocessed and with the removals applied.
     pub fn load(&self) -> Vec<FilterList> {
         let removals = removal_lines(&self.current_text(&removals_source()).unwrap_or_default());
+        let off = self.disabled();
         let mut lists: Vec<FilterList> = self
             .sources
             .iter()
+            .filter(|s| !off.contains(&s.name))
             .filter_map(|s| {
                 self.current_text(s).map(|text| FilterList {
                     name: s.name.clone(),
@@ -336,7 +385,8 @@ impl FilterListManager {
             })
             .collect();
         for (name, file, text, trusted) in BUNDLED {
-            if !self.sources.iter().any(|s| s.filename == file) {
+            if !self.sources.iter().any(|s| s.filename == file) && !off.contains(&name.to_string())
+            {
                 lists.push(FilterList {
                     name: name.into(),
                     text: apply_removals(&preprocess(text), &removals),
@@ -892,5 +942,52 @@ mod tests {
         let seen = c.seen.borrow();
         let last = seen.iter().rfind(|s| s.0 == source().url).unwrap();
         assert_eq!((last.1.as_deref(), last.2.as_deref()), (None, None));
+    }
+
+    #[test]
+    fn a_list_switched_off_is_not_fetched_loaded_or_called_enabled() {
+        let m = manager("off");
+        let c = canned(ok(list_body("ads")));
+        m.update(&c, 1000, false).unwrap();
+        assert!(m.load().iter().any(|l| l.name == "Test"));
+        assert_eq!(
+            m.status(),
+            [ListStatus {
+                name: "Test".into(),
+                enabled: true,
+                checked: Some(1000)
+            }]
+        );
+        fs::write(m.dir.join(DISABLED_FILE), br#"["Test"]"#).unwrap();
+        assert!(!m.load().iter().any(|l| l.name == "Test"));
+        assert!(!m.status()[0].enabled);
+        let before = c.seen.borrow().len();
+        m.update(&c, 5_000_000, true).unwrap();
+        assert!(
+            c.seen.borrow()[before..]
+                .iter()
+                .all(|s| s.0 != source().url),
+            "no fetch of a disabled list"
+        );
+    }
+
+    #[test]
+    fn only_the_downloadable_lists_can_be_switched_off() {
+        assert!(can_disable("EasyList") && can_disable("EasyPrivacy"));
+        assert!(!can_disable("Nook filters"), "the site fixes stay on");
+        let dir = temp_dir("setoff");
+        set_disabled(
+            &dir,
+            &["EasyList".into(), "Nook filters".into(), "junk".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(DISABLED_FILE)).unwrap(),
+            r#"["EasyList"]"#
+        );
+        let m = FilterListManager::new(&dir, default_sources());
+        assert!(!m.load().iter().any(|l| l.name == "EasyList"));
+        assert!(m.load().iter().any(|l| l.name == "EasyPrivacy"));
+        assert!(m.load().iter().any(|l| l.name == "Nook filters"));
     }
 }

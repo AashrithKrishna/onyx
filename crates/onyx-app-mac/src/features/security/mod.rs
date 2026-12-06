@@ -253,6 +253,7 @@ fn open_site_settings(cx: &AppContext) {
             microphone: perms.policy(&host, SitePermission::Microphone),
             autoplay: perms.autoplay(&host),
             ad_blocking: !allowlist.contains(&host),
+            popups: crate::features::privacy::tools::site_allows_popups(&b.cx, &host),
         }
     };
     let id = b.id;
@@ -292,6 +293,7 @@ fn open_site_settings(cx: &AppContext) {
             if persist {
                 crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
             }
+            crate::features::privacy::tools::set_site_popups(cx, &host, s.popups);
             shield.set_nav(nav_settings(&cx.settings.borrow()));
             if let Some(page) = b.shown_page() {
                 page.reload();

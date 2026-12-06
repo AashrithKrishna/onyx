@@ -12,3 +12,6 @@ Bundled in `crates/onyx-app-mac/resources/fonts/<family>/`, each with its `OFL.t
 - Literata: The Literata Project Authors
 - Source Serif 4: Adobe
 - JetBrains Mono: The JetBrains Mono Project Authors
+
+## Readability (Apache License 2.0)
+`crates/onyx-app-mac/src/features/privacy/reader/Readability.js` is Mozilla's Readability library (Copyright (c) 2010 Arc90 Inc), unmodified, from https://github.com/mozilla/readability. It powers reader view. The licence text is `crates/onyx-app-mac/src/features/privacy/reader/LICENSE-Readability.md`.

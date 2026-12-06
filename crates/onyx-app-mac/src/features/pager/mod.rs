@@ -137,6 +137,12 @@ pub(super) fn owned_by(cx: &AppContext) -> bool {
     OWNER.with(Cell::get) == std::ptr::from_ref(cx) as usize
 }
 
+/// Whether a point (window coordinates) is over the sidebar the space swipe belongs to. The
+/// pager claims no horizontal gesture that starts anywhere else, so pages get theirs first.
+pub fn over_sidebar(point: objc2_foundation::NSPoint) -> bool {
+    pager().is_some_and(|p| p.contains(point))
+}
+
 /// Whether fingers are on the pager now.
 pub fn is_dragging() -> bool {
     pager().is_some_and(|p| p.gesture.borrow().is_dragging())
