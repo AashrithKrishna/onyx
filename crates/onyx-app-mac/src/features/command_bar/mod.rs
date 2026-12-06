@@ -8,6 +8,8 @@
 mod card;
 mod glue;
 mod keys;
+mod login;
+pub(crate) mod url_command;
 mod panel;
 
 use std::cell::{OnceCell, RefCell};
@@ -115,6 +117,12 @@ thread_local! {
 
 fn keys<T>(f: impl FnOnce(&BarKeys) -> T) -> Option<T> {
     KEYS.with(|k| k.get().map(f))
+}
+
+/// Reads the bar's settings keys with the settings of the app context.
+fn keys_get<T>(f: impl FnOnce(&BarKeys, &Settings) -> T) -> Option<T> {
+    let cx = app_cx()?;
+    keys(|k| f(k, &cx.settings.borrow()))
 }
 
 fn app_cx() -> Option<&'static AppContext> {
@@ -1399,6 +1407,19 @@ pub(crate) fn offered(id: &str) -> bool {
     SUPPORTED.contains(id)
 }
 
+/// Self-test hook: opens an `onyx://` link in the front window.
+pub(crate) fn test_onyx_url(link: &str) -> url_command::Outcome {
+    match browser() {
+        Some(b) => url_command::handle(&b, link),
+        None => url_command::Outcome::Refused("no window".into()),
+    }
+}
+
+/// Self-test hook: what the login-item setting asked the system for.
+pub(crate) fn test_login_log() -> Vec<bool> {
+    login::test_log()
+}
+
 /// Self-test hook: runs palette command `id` as if chosen in the bar.
 pub(crate) fn test_run(id: &str) -> bool {
     let (Some(b), Some(c)) = (browser(), COMMANDS.get(id)) else {
@@ -1511,6 +1532,25 @@ impl Feature for CommandBar {
 
     fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
         browser().is_some_and(|b| handle_event(event, &b))
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action == "settings.changed:general.open_at_login" {
+            let on = keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false);
+            if let Some(why) = login::apply(on)
+                && let Some(b) = crate::features::window::for_context(cx)
+            {
+                b.toast(&format!("Couldn't change the login item: {why}"));
+            }
+        }
+        false
+    }
+
+    fn on_launched(&self, cx: &AppContext, _opened_urls: bool) {
+        // The setting is on but the system lost the item (a moved app, a reset): put it back.
+        if keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false) {
+            let _ = login::apply(true);
+        }
     }
 
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {

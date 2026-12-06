@@ -8,6 +8,7 @@ pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(palette());
     v.extend(keys());
+    v.extend(links());
     v
 }
 
@@ -289,6 +290,94 @@ fn keys() -> Vec<Step> {
                 format!("hits {before} -> {after}; stop handled"),
                 format!("hits {before} -> {after}; stop {stop}"),
             )
+        }),
+    ]
+}
+
+fn live_tabs() -> usize {
+    ctl().borrow().tree().items.iter().filter(|i| i.deleted_at.is_none() && !i.is_folder()).count()
+}
+
+fn links() -> Vec<Step> {
+    use crate::features::command_bar::{test_login_log, test_onyx_url};
+    use crate::features::command_bar::url_command::Outcome;
+    vec![
+        step("links", "onyx:// links do nothing until the setting is on", 100, || {
+            let n = live_tabs();
+            let link = format!("onyx://open?url={}", super::url("/p?t=OnyxOff"));
+            let out = test_onyx_url(&link);
+            expect(
+                out == Outcome::Off && live_tabs() == n,
+                "refused with a toast, no tab opened",
+                format!("{out:?}; tabs {n} -> {}", live_tabs()),
+            )
+        }),
+        step("links", "onyx://open opens a page; reuse selects it again", 200, || {
+            clear_hits();
+            crate::features::settings_ui::set(&cx(), "links.onyx_urls", serde_json::json!(true));
+            let n = live_tabs();
+            let link = format!("onyx://open?url={}", super::url("/p?t=OnyxOpen"));
+            let a = test_onyx_url(&link);
+            let n1 = live_tabs();
+            let a2 = test_onyx_url(&format!("{link}&reuse=1"));
+            let n2 = live_tabs();
+            let a3 = test_onyx_url(&link);
+            let n3 = live_tabs();
+            expect(
+                a == Outcome::Done && a2 == Outcome::Done && a3 == Outcome::Done && n1 == n + 1 && n2 == n1 && n3 == n1 + 1,
+                "one tab, reuse added none, a plain open added another",
+                format!("{a:?} {a2:?} {a3:?}; tabs {n} {n1} {n2} {n3}"),
+            )
+        }),
+        step("links", "the opened page loaded", 1500, || {
+            let hits = hits_for("/p?t=OnyxOpen").len();
+            expect(hits >= 1, format!("{hits} request(s)"), "the server saw no request")
+        }),
+        step("links", "onyx://space switches by name and refuses an unknown space", 200, || {
+            let first = crate::features::self_test::steps::id1();
+            if ctl().borrow().tree().ordered_spaces().len() < 2 {
+                let _ = ctl().borrow_mut().new_space("Zed Space", "circle", "#123456", false);
+            }
+            let second = {
+                let c = ctl();
+                let c = c.borrow();
+                c.tree().ordered_spaces().get(1).map(|s| (s.id, s.name.clone()))
+            };
+            let Some((second_id, name)) = second else { return fail("no second space") };
+            let _ = ctl().borrow_mut().switch_space(first);
+            let enc = name.replace(' ', "%20");
+            let ok = test_onyx_url(&format!("onyx://space?name={enc}"));
+            let now = ctl().borrow().current_space();
+            let bad = test_onyx_url("onyx://space?name=No%20such%20space");
+            let _ = ctl().borrow_mut().switch_space(first);
+            expect(
+                ok == Outcome::Done && now == second_id && matches!(bad, Outcome::Refused(_)),
+                "switched to the named space; the unknown one was refused",
+                format!("{ok:?}; in second: {}; {bad:?}", now == second_id),
+            )
+        }),
+        step("links", "onyx://search opens a results tab; javascript: is refused", 200, || {
+            let n = live_tabs();
+            let s = test_onyx_url("onyx://search?q=onyx%20browser");
+            let n1 = live_tabs();
+            let sel = selected();
+            if let Some(id) = sel {
+                let _ = ctl().borrow_mut().close(id);
+            }
+            let bad = test_onyx_url("onyx://open?url=javascript%3Aalert(1)");
+            expect(
+                s == Outcome::Done && n1 == n + 1 && matches!(bad, Outcome::Refused(_)),
+                "a search tab opened; the script link was refused",
+                format!("{s:?} tabs {n}->{n1}; {bad:?}"),
+            )
+        }),
+        step("links", "Open at login asks the system to add and remove the login item", 200, || {
+            let c = cx();
+            crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(true));
+            crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(false));
+            crate::features::settings_ui::set(&c, "links.onyx_urls", serde_json::json!(false));
+            let log = test_login_log();
+            expect(log == vec![true, false], "register then unregister", format!("{log:?}"))
         }),
     ]
 }

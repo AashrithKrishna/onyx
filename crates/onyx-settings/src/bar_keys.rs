@@ -16,6 +16,10 @@ pub struct BarKeys {
     pub tab_sleeping: Key<bool>,
     pub tab_card: Key<bool>,
     pub tab_card_size: Key<u32>,
+    /// Lets `onyx://` links (open, search, space) act; off until the user says so.
+    pub onyx_urls: Key<bool>,
+    /// Starts Onyx when the user logs in.
+    pub open_at_login: Key<bool>,
 }
 
 pub fn register(r: &mut Registry) -> BarKeys {
@@ -86,6 +90,18 @@ pub fn register(r: &mut Registry) -> BarKeys {
             "Ctrl+Tab card size (tabs shown)",
             &["ctrl tab", "tab switcher"],
         ),
+        onyx_urls: r.register(
+            "links.onyx_urls",
+            false,
+            "Allow onyx:// links",
+            &["raycast", "alfred", "url scheme", "automation", "open", "search"],
+        ),
+        open_at_login: r.register(
+            "general.open_at_login",
+            false,
+            "Open Onyx at login",
+            &["startup", "launch", "login item", "boot"],
+        ),
     }
 }
 
@@ -108,6 +124,8 @@ mod tests {
         assert!(r.get(&k.tab_sleeping));
         assert!(r.get(&k.tab_card));
         assert_eq!(r.get(&k.tab_card_size), 8);
+        assert!(!r.get(&k.onyx_urls));
+        assert!(!r.get(&k.open_at_login));
     }
 
     #[test]
