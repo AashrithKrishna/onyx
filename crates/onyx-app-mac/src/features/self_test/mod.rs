@@ -18,6 +18,7 @@ mod stream_c;
 mod stream_e;
 mod stream_b;
 mod swipe;
+mod typography;
 mod theme_editor;
 mod ui;
 

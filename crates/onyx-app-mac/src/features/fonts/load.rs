@@ -36,7 +36,10 @@ static INSTALLED: OnceLock<Vec<String>> = OnceLock::new();
 
 /// `Contents/Resources/Fonts`, or the source tree's `resources/fonts` in a dev build.
 pub fn fonts_dir() -> PathBuf {
-    crate::features::settings_ui::resource("Fonts", "fonts")
+    let upper = crate::features::settings_ui::resource("Fonts", "fonts");
+    // A bundle made before the folder was named `Fonts` (or a case-sensitive volume) has `fonts`.
+    let lower = crate::features::settings_ui::resource("fonts", "fonts");
+    if upper.is_dir() || !lower.is_dir() { upper } else { lower }
 }
 
 /// Calls `register` once per file of each family in use not yet in `done`.

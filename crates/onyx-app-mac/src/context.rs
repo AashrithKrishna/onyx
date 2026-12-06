@@ -88,6 +88,8 @@ impl Typography {
         );
         settings.load_json(json);
         let s = font_settings(settings);
+        // Before any view is made, so the first labels already get the chosen family.
+        crate::features::fonts::load::register_in_use(&s);
         FONTS.with(|f| *f.borrow_mut() = s);
         Self
     }
@@ -136,18 +138,39 @@ impl Typography {
 
 /// `choice` at `size`; a family that is not installed or registered is the system font.
 pub fn resolve_font(choice: &FontChoice, size: f64, bold: bool) -> Retained<NSFont> {
-    let custom = choice
-        .family()
-        .and_then(|f| NSFont::fontWithName_size(&NSString::from_str(f), size));
+    let custom = choice.family().and_then(|f| family_font(f, size, bold));
     match (custom, bold) {
-        (Some(f), false) => f,
-        (Some(f), true) => {
-            NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"))
-                .convertFont_toHaveTrait(&f, NSFontTraitMask::BoldFontMask)
-        }
+        (Some(f), _) => f,
         (None, false) => NSFont::systemFontOfSize(size),
         (None, true) => NSFont::boldSystemFontOfSize(size),
     }
+}
+
+/// `family` at `size`, or `None` when this Mac has no such family (not installed, not
+/// registered yet). Core Text answers an unknown name with some other face (a serif one on
+/// some systems), so a font of another family is refused instead of being used.
+fn family_font(family: &str, size: f64, bold: bool) -> Option<Retained<NSFont>> {
+    let fm = NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"));
+    let name = NSString::from_str(family);
+    let traits = if bold {
+        NSFontTraitMask::BoldFontMask
+    } else {
+        NSFontTraitMask::empty()
+    };
+    let font = fm
+        .fontWithFamily_traits_weight_size(&name, traits, if bold { 9 } else { 5 }, size)
+        .or_else(|| {
+            let f = NSFont::fontWithName_size(&name, size)?;
+            Some(if bold {
+                fm.convertFont_toHaveTrait(&f, NSFontTraitMask::BoldFontMask)
+            } else {
+                f
+            })
+        })?;
+    let same = |n: Option<Retained<NSString>>| {
+        n.is_some_and(|n| n.to_string().eq_ignore_ascii_case(family))
+    };
+    (same(font.familyName()) || same(Some(font.fontName()))).then_some(font)
 }
 
 /// Handed to every [`crate::features::Feature`] hook. Lives as long as the browser window.
