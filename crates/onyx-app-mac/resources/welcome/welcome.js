@@ -360,6 +360,8 @@ $$("#fonts button").forEach((b) => b.addEventListener("click", () => {
   send({ type: "setFont", font: b.dataset.font });
 }));
 
+$$("#engines button").forEach((b) => b.addEventListener("click", () => { pick(b.parentElement, b); send({ type: "setEngine", engine: b.dataset.engine }); }));
+
 /* Theme swatches. */
 const sw = $("#swatches");
 THEMES.forEach((t, k) => {
@@ -531,6 +533,7 @@ function restore(s) {
   press(".preset", "preset", s.preset);
   press("#appearance button", "appearance", s.appearance);
   press("#fonts button", "font", s.font);
+  press("#engines button", "engine", s.engine);
   if (s.font) document.body.style.fontFamily = FONTS[s.font];
   const t = THEMES.find((x) => x[0] === s.theme);
   if (t) { applyTheme(t); press("#swatches button", "theme", s.theme); }

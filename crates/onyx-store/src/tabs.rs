@@ -57,6 +57,9 @@ struct Shared {
     writes: AtomicUsize,
     read_only: AtomicBool,
     last_error: Mutex<Option<String>>,
+    /// How many backups to keep, and the hours between them.
+    backup_keep: AtomicUsize,
+    backup_hours: AtomicUsize,
     /// Ids last written to `structure.json`, to bridge items that leave the synced scope.
     written_synced: Mutex<Option<HashSet<Uuid>>>,
 }
@@ -117,6 +120,8 @@ impl TabStore {
             writes: AtomicUsize::new(0),
             read_only: AtomicBool::new(false),
             last_error: Mutex::new(None),
+            backup_keep: AtomicUsize::new(backups::BACKUP_DAYS),
+            backup_hours: AtomicUsize::new(24),
             written_synced: Mutex::new(None),
         });
         let worker = Arc::clone(&shared);
@@ -128,6 +133,14 @@ impl TabStore {
             shared,
             thread: Mutex::new(thread),
         }
+    }
+
+    /// Keeps the newest `keep` backups, one at most every `hours` hours.
+    pub fn set_backup_policy(&self, keep: usize, hours: u32) {
+        self.shared.backup_keep.store(keep.max(1), Ordering::SeqCst);
+        self.shared
+            .backup_hours
+            .store(hours.max(1) as usize, Ordering::SeqCst);
     }
 
     /// Number of completed writes (a test hook).
@@ -339,7 +352,9 @@ impl Shared {
             return Err(std::io::Error::other("read-only store"));
         }
         fs::create_dir_all(&self.dir)?;
-        if let Err(e) = backups::make(&self.dir, &backups::day_stamp(now())) {
+        let keep = self.backup_keep.load(Ordering::SeqCst);
+        let hours = self.backup_hours.load(Ordering::SeqCst) as u32;
+        if let Err(e) = backups::make_every(&self.dir, now(), keep, hours) {
             eprintln!("onyx-store: backup failed: {e}");
         }
         let (synced, local) = split_by_scope(&tree.items);

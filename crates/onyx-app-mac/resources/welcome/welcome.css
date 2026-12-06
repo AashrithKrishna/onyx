@@ -99,6 +99,8 @@ h2{font-size:clamp(32px,4vw,54px);margin-bottom:12px}
 .sw[aria-pressed=true]{border-color:var(--ink);transform:scale(1.14);box-shadow:0 6px 16px rgba(0,0,0,.4)}
 .seg{display:flex;background:var(--glass);border-radius:999px;padding:4px;margin-bottom:24px}
 .seg button{flex:1;border:0;background:none;border-radius:999px;padding:9px 0;font-size:13.5px;color:var(--ink2);transition:all .3s}
+.seg.engines{flex-wrap:wrap;justify-content:center;max-width:620px;margin:0 auto}
+.seg.engines button{flex:0 1 auto;padding:9px 18px}
 .seg button[aria-pressed=true]{background:var(--glass2);color:var(--ink)}
 /* import */
 .browsers{display:flex;flex-wrap:wrap;justify-content:center;max-width:900px;gap:18px;margin:8px 0 26px;perspective:1000px;min-height:172px}

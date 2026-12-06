@@ -12,7 +12,7 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
 use onyx_engine_webkit::local_page::LocalPage;
-use onyx_onboarding::msg::{Inbound, Scene, parse};
+use onyx_onboarding::msg::{EngineId, Inbound, Scene, parse};
 
 thread_local! {
     static GOT: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
@@ -173,10 +173,17 @@ fn main() {
                 onyxNative.receive({type:'importDone',counts:{spaces:1,tabs:4,bookmarks:7,history:20},failed:0,needsAccess:[]});
                 document.querySelector('#back').click();
                 document.querySelector('#next').click();
+                document.querySelector('[data-engine=duckDuckGo]').click();
+                document.querySelector('#next').click();
                 document.querySelector('#next').click();
                 T('next=' + document.querySelector('#next').textContent);");
         }),
         Box::new(|| {
+            check(
+                "engine_scene_posts_the_chosen_engine",
+                inbound().contains(&Inbound::Goto(Scene::Engine))
+                    && inbound().contains(&Inbound::SetEngine(EngineId::DuckDuckGo)),
+            );
             check(
                 "back_never_posts_start_import",
                 count(|m| matches!(m, Inbound::StartImport(_))) == 2,

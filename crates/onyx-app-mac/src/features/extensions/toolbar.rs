@@ -135,7 +135,11 @@ fn fill(mtm: MainThreadMarker, stack: &NSStackView) {
         stack.removeView(&view);
     }
     let target = target(mtm);
-    for (id, extension) in existing().map(|c| c.extensions()).unwrap_or_default() {
+    let controllers = existing();
+    for (id, extension) in controllers.as_ref().map(|c| c.extensions()).unwrap_or_default() {
+        if controllers.as_ref().is_some_and(|c| c.is_hidden(&id)) {
+            continue;
+        }
         // SAFETY: getters on the main thread.
         let (name, image) = unsafe {
             let size = NSSize::new(16.0, 16.0);

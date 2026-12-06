@@ -159,6 +159,17 @@ impl Welcome {
                     crate::features::settings_ui::commit(&self.cx, &["ui.font"], &[]);
                 }
             }
+            Inbound::SetEngine(e) => {
+                let ok = self
+                    .cx
+                    .settings
+                    .borrow_mut()
+                    .set_json("bar.search_engine", e.id().into())
+                    .is_ok();
+                if ok {
+                    crate::features::settings_ui::commit(&self.cx, &["bar.search_engine"], &[]);
+                }
+            }
             Inbound::DetectBrowsers => post(&Outbound::Browsers {
                 browsers: import::flow(&self.cx).cards(),
             }),
@@ -200,6 +211,7 @@ impl Welcome {
             theme: st.theme.map(|t| t.id().into()),
             appearance: st.appearance.map(|a| a.id().into()),
             font: st.font.map(|f| f.id().into()),
+            engine: st.engine.map(|e| e.id().into()),
             lessons: st.lessons.iter().map(|l| l.id().into()).collect(),
             ticked: st.ticked.clone(),
             imported: st.imported.clone(),

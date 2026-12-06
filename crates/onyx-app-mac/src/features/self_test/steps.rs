@@ -186,6 +186,7 @@ pub fn all() -> Vec<Step> {
     v.extend(x::library_reopen());
     v.extend(super::stream_c::steps());
     v.extend(super::stream_b::steps());
+    v.extend(super::stream_e::steps());
     v.extend(super::stream_a::steps());
     v.extend(super::d_tools::steps());
     // Last, so it covers every check before it.

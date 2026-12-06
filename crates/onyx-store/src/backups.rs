@@ -61,16 +61,47 @@ pub fn day_stamp(date: Date) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// `yyyy-mm-dd` (an older backup) or `yyyy-mm-dd-hhmm` (UTC).
 fn is_day_name(name: &str) -> bool {
     let b = name.as_bytes();
-    b.len() == 10
+    (b.len() == 10 || (b.len() == 15 && b[10] == b'-'))
         && b.iter().enumerate().all(|(i, c)| {
-            if i == 4 || i == 7 {
+            if i == 4 || i == 7 || i == 10 {
                 *c == b'-'
             } else {
                 c.is_ascii_digit()
             }
         })
+}
+
+/// `yyyy-mm-dd-hhmm` (UTC) for an Apple-epoch date.
+pub fn time_stamp(date: Date) -> String {
+    let secs = to_unix(date).floor() as i64;
+    let m = secs.rem_euclid(86_400) / 60;
+    format!("{}-{:02}{:02}", day_stamp(date), m / 60, m % 60)
+}
+
+/// When the backup folder `name` was made (Unix seconds); an older day-named one counts as
+/// the start of its day.
+fn stamp_unix(name: &str) -> Option<i64> {
+    if !is_day_name(name) {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| name.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    // Howard Hinnant's days_from_civil.
+    let y = y - i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let tod = if name.len() == 15 {
+        n(11..13)? * 3600 + n(13..15)? * 60
+    } else {
+        0
+    };
+    Some(days * 86_400 + tod)
 }
 
 /// Backup folders to try on recovery: dated ones newest first, then any other (such as
@@ -122,11 +153,27 @@ pub fn make(dir: &Path, day: &str) -> io::Result<()> {
     if !backups_dir(dir).join(day).exists() && dir.join(FILES[0]).exists() {
         copy_into(dir, day)?;
     }
-    prune(dir);
+    prune(dir, BACKUP_DAYS);
     Ok(())
 }
 
-fn prune(dir: &Path) {
+/// Backs up the current files unless the newest backup is younger than `hours`, then keeps the
+/// newest `keep` backups (at least one).
+pub fn make_every(dir: &Path, now: Date, keep: usize, hours: u32) -> io::Result<()> {
+    let now_unix = to_unix(now) as i64;
+    let newest = folders(dir)
+        .iter()
+        .filter_map(|p| p.file_name()?.to_str().and_then(stamp_unix))
+        .max();
+    let due = newest.is_none_or(|t| now_unix - t >= i64::from(hours.max(1)) * 3600);
+    if due && dir.join(FILES[0]).exists() {
+        copy_into(dir, &time_stamp(now))?;
+    }
+    prune(dir, keep.max(1));
+    Ok(())
+}
+
+fn prune(dir: &Path, keep: usize) {
     let dated: Vec<PathBuf> = folders(dir)
         .into_iter()
         .filter(|p| {
@@ -135,7 +182,7 @@ fn prune(dir: &Path) {
                 .is_some_and(is_day_name)
         })
         .collect();
-    for old in dated.into_iter().skip(BACKUP_DAYS) {
+    for old in dated.into_iter().skip(keep) {
         let _ = fs::remove_dir_all(old);
     }
     let now = std::time::SystemTime::now()
@@ -181,6 +228,30 @@ mod tests {
                 "2026-11-04",
                 "pre-migrate-v0"
             ]
+        );
+    }
+
+    #[test]
+    fn backups_follow_the_count_and_the_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("structure.json"), b"{}").unwrap();
+        // Apple-epoch seconds; one hour apart.
+        let t0 = 817_204_415.0;
+        for h in [0.0, 1.0, 1.5, 2.0, 3.0, 4.0] {
+            make_every(dir.path(), t0 + h * 3600.0, 3, 1).unwrap();
+        }
+        let n = names(dir.path());
+        // 1.5 h is inside the interval after the 1 h backup; the oldest are pruned to 3.
+        assert_eq!(n.len(), 3, "{n:?}");
+        assert_eq!(n.last().unwrap(), &time_stamp(t0 + 4.0 * 3600.0));
+        // A long interval makes no new backup.
+        make_every(dir.path(), t0 + 5.0 * 3600.0, 3, 24).unwrap();
+        assert_eq!(names(dir.path()), n);
+        // An older day-named backup counts as the start of its day.
+        assert_eq!(stamp_unix("2026-11-24"), Some(1_795_478_400));
+        assert_eq!(
+            stamp_unix("2026-11-24-0913"),
+            Some(1_795_478_400 + 9 * 3600 + 13 * 60)
         );
     }
 

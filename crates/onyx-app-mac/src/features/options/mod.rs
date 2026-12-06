@@ -21,6 +21,15 @@ use crate::features::window::{browser, find, for_context, windows};
 use crate::features::{Feature, MenuItem};
 use model::{NewTabPage, Startup};
 
+/// `session.max_backups` and `session.backup_hours` to this window's tab store.
+fn apply_backup_policy(cx: &AppContext) {
+    let n = |k: &str, d: u64| cx.settings.borrow().value_json(k).and_then(|v| v.as_u64()).unwrap_or(d);
+    let (keep, hours) = (n("session.max_backups", 7), n("session.backup_hours", 24));
+    if let Ok(c) = cx.controller.try_borrow() {
+        c.set_backup_policy(keep as usize, hours as u32);
+    }
+}
+
 pub struct Options;
 
 pub static FEATURE: Options = Options;
@@ -255,6 +264,7 @@ fn mtm_activate(mtm: objc2::MainThreadMarker) {
 impl Feature for Options {
     fn install(&self, cx: &AppContext) {
         hide_if_headless(&cx.window);
+        apply_backup_policy(cx);
         #[cfg(debug_assertions)]
         if crate::features::settings_ui::is_main(cx) {
             debug::install(cx);
@@ -302,6 +312,9 @@ impl Feature for Options {
         if action == HOME {
             go_home(cx);
             return true;
+        }
+        if matches!(action, "settings.changed:session.max_backups" | "settings.changed:session.backup_hours") {
+            apply_backup_policy(cx);
         }
         if action == "settings.changed:tabs.close_button" {
             for b in windows() {

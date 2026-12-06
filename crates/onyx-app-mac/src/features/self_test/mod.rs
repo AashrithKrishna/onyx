@@ -15,6 +15,7 @@ mod steps;
 mod steps2;
 mod stream_a;
 mod stream_c;
+mod stream_e;
 mod stream_b;
 mod swipe;
 mod theme_editor;
