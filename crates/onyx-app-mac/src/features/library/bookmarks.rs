@@ -133,7 +133,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
-    scroll.setDocumentView(Some(&list));
+    style::list_in_scroll(mtm, &scroll, &list);
     let view = NSView::new(mtm);
     let column = style::vstack(mtm, 12.0);
     column.addArrangedSubview(&bar);

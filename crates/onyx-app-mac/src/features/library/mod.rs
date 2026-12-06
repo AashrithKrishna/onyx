@@ -16,6 +16,7 @@ pub(crate) mod bookmarks;
 mod boosts;
 mod downloads;
 mod history;
+mod search;
 mod media;
 mod site_rules;
 mod spaces;
@@ -59,6 +60,8 @@ pub static FEATURE: Library = Library;
 
 const TOGGLE: &str = "library.toggle";
 const RAIL_WIDTH: f64 = 96.0;
+/// Where the Library-wide search field sits, and (plus its height) where the sections start.
+const SEARCH_TOP: f64 = 14.0;
 const DURATION: f64 = 0.25;
 
 thread_local! {
@@ -110,6 +113,23 @@ pub fn close() {
     if let Some(p) = panel() {
         p.settle(false, 0.0);
     }
+}
+
+/// Self-test hook: types `query` into the Library-wide search and answers with what it found
+/// (section, title), and whether the results (not the section) are what shows.
+pub fn test_search(query: &str) -> Option<(Vec<(LibraryTab, String)>, bool)> {
+    let p = panel()?;
+    p.search.field.setStringValue(&NSString::from_str(query));
+    p.search.refresh();
+    let hits = search::last_hits().into_iter().map(|h| (h.tab, h.title)).collect();
+    let showing = !p.search.results.isHidden()
+        && p.bodies.iter().all(|(_, v)| v.isHidden());
+    Some((hits, showing))
+}
+
+/// Self-test hook: whether the Library-wide search has text, and the section shown.
+pub fn test_search_state() -> Option<(bool, LibraryTab)> {
+    panel().map(|p| (p.search.is_active(), p.tab.get()))
 }
 
 /// Picks the Media section's type filter (the self-test's way to an empty state).
@@ -346,6 +366,7 @@ struct Panel {
     spaces: Spaces,
     history: History,
     archive: ArchiveList,
+    search: search::Search,
     tab: Cell<LibraryTab>,
     open: Cell<bool>,
     dragging: Cell<bool>,
@@ -489,6 +510,13 @@ impl Panel {
         let spaces = Spaces::new(mtm, &target);
         let history = History::new(cx, &target);
         let archive = ArchiveList::new(cx, &target);
+        let search = search::Search::new(cx);
+        body.addSubview(&search.field);
+        body.addSubview(&search.results);
+        search.field.setTranslatesAutoresizingMaskIntoConstraints(false);
+        search.field.leadingAnchor().constraintEqualToAnchor_constant(&body.leadingAnchor(), 24.0).setActive(true);
+        search.field.trailingAnchor().constraintEqualToAnchor_constant(&body.trailingAnchor(), -24.0).setActive(true);
+        search.field.topAnchor().constraintEqualToAnchor_constant(&body.topAnchor(), SEARCH_TOP).setActive(true);
         let mut bodies = Vec::new();
         for tab in LibraryTab::ALL {
             let view = match tab {
@@ -502,9 +530,10 @@ impl Panel {
                 LibraryTab::Bookmarks => bookmarks::body(cx),
             };
             body.addSubview(&view);
-            style::pin(&view, &body, 0.0);
+            style::pin_under(&view, &body, SEARCH_TOP + 36.0);
             bodies.push((tab, view));
         }
+        style::pin_under(&search.results, &body, SEARCH_TOP + 36.0);
 
         // Above the browser's split view, hidden until opened.
         let host = cx.window.contentView().expect("the window has a content view");
@@ -524,6 +553,7 @@ impl Panel {
             spaces,
             history,
             archive,
+            search,
             tab: Cell::new(LibraryTab::Spaces),
             open: Cell::new(false),
             dragging: Cell::new(false),
@@ -698,6 +728,10 @@ impl Panel {
         for (t, view) in &self.bodies {
             view.setHidden(*t != tab);
         }
+        // Going to a section ends a Library-wide search.
+        if self.search.is_active() {
+            self.search.clear();
+        }
     }
 
     fn reload(&self) {
@@ -832,7 +866,11 @@ impl Panel {
             .filter(|t| kind_of(t) != Kind::Other);
         match code {
             53 if mods.is_empty() => {
-                close();
+                if self.search.is_active() {
+                    self.search.clear();
+                } else {
+                    close();
+                }
                 true
             }
             36 | 76 => {

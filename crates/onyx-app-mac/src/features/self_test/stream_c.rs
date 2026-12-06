@@ -10,6 +10,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
+    v.extend(library_search());
     v
 }
 
@@ -452,6 +453,67 @@ fn bookmarks() -> Vec<Step> {
                 "listed, then removed from the list and the file",
                 format!("listed {listed}; count {n}"),
             )
+        }),
+    ]
+}
+
+fn library_search() -> Vec<Step> {
+    use onyx_core::library::LibraryTab as T;
+    vec![
+        step("library search", "the welcome tour is out of the way", 300, || {
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(r#"{"type":"finish","skipped":true}"#);
+            }
+            pass("tour dismissed")
+        }),
+        step("library search", "set up a bookmark and a tab to find", 100, || {
+            let c = cx();
+            crate::features::library::bookmarks::with(&c, |s| {
+                s.add(url::Url::parse("https://example.test/zebra-notes").unwrap(), "Zebra bookmark", 1);
+            });
+            open("/p?t=ZebraTab", "Zebra tab");
+            pass("ready")
+        }),
+        step("library search", "open the Library", 100, || {
+            crate::features::library::open(Some(T::History));
+            pass("asked")
+        }),
+        step("library search", "type a search for the picture", 100, || {
+            crate::features::library::test_search("zebra");
+            pass("typed")
+        }),
+        step("library search", "picture of the results", 800, || {
+            shot("library-search-results");
+            pass("taken")
+        }),
+        step("library search", "one field finds across sections; clearing brings the section back", 500, || {
+            let Some((hits, showing)) = crate::features::library::test_search("zebra") else {
+                return fail("no Library");
+            };
+            let has = |t: T| hits.iter().any(|(x, title)| *x == t && title.to_lowercase().contains("zebra"));
+            let (bookmarks, spaces) = (has(T::Bookmarks), has(T::Spaces));
+            shot("library-search");
+            let none = crate::features::library::test_search("qqqqnothing").map(|(h, _)| h.len());
+            // Escape (through the real key path) clears the text before it closes the Library.
+            crate::features::library::test_search("zebra");
+            let handled = press(53, "\u{1b}", F::empty());
+            let state = crate::features::library::test_search_state();
+            let still_open = crate::features::library::is_open();
+            crate::features::library::close();
+            expect(
+                bookmarks && spaces && showing && none == Some(0) && handled
+                    && state.is_some_and(|(active, _)| !active) && still_open,
+                "bookmark and tab found; nothing found for nonsense; Esc cleared the search and kept the Library open",
+                format!("hits {hits:?}; bookmark {bookmarks} tab {spaces} showing {showing} none {none:?} esc {handled} state {state:?} open {still_open}"),
+            )
+        }),
+        step("library search", "cleanup: the test bookmark is removed", 100, || {
+            let c = cx();
+            crate::features::library::bookmarks::with(&c, |s| {
+                let ids: Vec<_> = s.items().iter().map(|b| b.id).collect();
+                for id in ids { s.remove(id); }
+            });
+            pass("removed")
         }),
     ]
 }

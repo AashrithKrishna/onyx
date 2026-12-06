@@ -202,6 +202,20 @@ impl History {
         db.as_mut().map(f)
     }
 
+    /// The pages matching `search`, most recent first, for the Library-wide search.
+    pub fn search_rows(&self, cx: &AppContext, search: &str, limit: usize) -> Vec<HistoryRow> {
+        let q = HistoryQuery {
+            search: search.to_owned(),
+            when: When::All,
+            sort: HistorySort::LastVisited,
+            limit,
+            offset: 0,
+        };
+        let (now, off) = (now(), utc_offset());
+        self.with_db(cx, |db| db.query(&q, now, off).unwrap_or_default())
+            .unwrap_or_default()
+    }
+
     pub fn reload(&self, cx: &AppContext) {
         let sort = SORT[self.sort.indexOfSelectedItem().clamp(0, 3) as usize].1;
         let q = HistoryQuery {
