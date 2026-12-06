@@ -154,6 +154,59 @@ fn purge() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// PIDs of the Onyx copies this bench started, so they can be quit when the bench ends for any
+/// reason: `open` parents them to launchd, so nothing else would.
+static STARTED: [std::sync::atomic::AtomicI32; 8] =
+    [const { std::sync::atomic::AtomicI32::new(0) }; 8];
+
+fn track(pid: i32) {
+    use std::sync::atomic::Ordering::SeqCst;
+    for slot in &STARTED {
+        if slot.compare_exchange(0, pid, SeqCst, SeqCst).is_ok() {
+            return;
+        }
+    }
+}
+
+fn untrack(pid: i32) {
+    use std::sync::atomic::Ordering::SeqCst;
+    for slot in &STARTED {
+        let _ = slot.compare_exchange(pid, 0, SeqCst, SeqCst);
+    }
+}
+
+/// SIGTERM to every tracked copy (it saves, then quits). Only atomics and `kill`, so it is safe
+/// in a signal handler.
+extern "C" fn quit_started() {
+    for slot in &STARTED {
+        let pid = slot.swap(0, std::sync::atomic::Ordering::SeqCst);
+        if pid > 0 {
+            // SAFETY: plain kill(2) on a PID this bench started.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    }
+}
+
+extern "C" fn on_signal(sig: libc::c_int) {
+    quit_started();
+    // SAFETY: `_exit` is async-signal-safe; 128 + signal is the shell's convention.
+    unsafe { libc::_exit(128 + sig) };
+}
+
+/// Quit the tracked copies when the bench exits or is told to (SIGTERM, SIGINT, SIGHUP).
+fn guard_started_apps() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: registering plain `extern "C"` functions; the handler uses only async-signal-safe calls.
+        unsafe {
+            libc::atexit(quit_started);
+            for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+                libc::signal(sig, on_signal as *const () as libc::sighandler_t);
+            }
+        }
+    });
+}
+
 /// Onyx runs are sandboxed: the bench starts its own instance with `ONYX_DATA_DIR` set to a
 /// scratch folder (never the user's data dir; `HOME` is left alone), tracks that PID, and
 /// stops only it.
@@ -180,6 +233,7 @@ impl Sandbox {
         if overlaps(&data, &real) {
             bail!("refusing to bench Onyx against your real data: point ONYX_DATA_DIR elsewhere");
         }
+        guard_started_apps();
         std::fs::create_dir_all(&data)?;
         let resolved = std::fs::canonicalize(&data)?;
         let real = std::fs::canonicalize(&real).unwrap_or(real);
@@ -243,6 +297,7 @@ impl Sandbox {
         }
         for _ in 0..600 {
             if let Some(pid) = self.pids().into_iter().find(|p| !before.contains(p)) {
+                track(pid);
                 return Ok(pid);
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -267,6 +322,7 @@ impl Sandbox {
 
     /// SIGTERM quits Onyx like Cmd-Q (it saves first).
     fn stop(&self, pid: i32) -> Result<()> {
+        untrack(pid);
         // SAFETY: plain kill(2) on a PID this bench started.
         unsafe { libc::kill(pid, libc::SIGTERM) };
         // Quitting with 30 live pages takes a few seconds of WebKit teardown.
@@ -542,6 +598,17 @@ mod tests {
             name: "app".into(),
             footprint: total,
         }]
+    }
+
+    #[test]
+    fn started_apps_are_quit_on_exit_signals() {
+        // A stand-in "Onyx": a sleeping child. quit_started must SIGTERM it.
+        let mut child = Command::new("sleep").arg("30").spawn().unwrap();
+        track(child.id() as i32);
+        quit_started();
+        let status = child.wait().unwrap();
+        assert!(!status.success(), "the child was terminated: {status}");
+        untrack(child.id() as i32);
     }
 
     #[test]
