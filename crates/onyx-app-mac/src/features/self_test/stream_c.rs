@@ -11,6 +11,8 @@ pub fn steps() -> Vec<Step> {
     v.extend(links());
     v.extend(bookmarks());
     v.extend(library_search());
+    v.extend(site_info());
+    v.extend(global_keys());
     v
 }
 
@@ -514,6 +516,58 @@ fn library_search() -> Vec<Step> {
                 for id in ids { s.remove(id); }
             });
             pass("removed")
+        }),
+    ]
+}
+
+fn site_info() -> Vec<Step> {
+    use super::ui;
+    vec![
+        step("site info", "open a local page", 100, || {
+            open("/p?t=SiteInfo", "Site info");
+            pass("opened")
+        }),
+        step("site info", "the padlock is in the window and says the page is on this Mac", 2000, || {
+            let Some(root) = b().window.contentView() else { return fail("no window") };
+            let Some((label, button)) = ui::controls(&root).into_iter().find(|(l, _)| l.contains("Site information")) else {
+                return fail("no padlock button in the window");
+            };
+            expect(
+                label.contains("on your Mac") && button.isEnabled(),
+                format!("padlock: {label}"),
+                format!("padlock label {label:?}, enabled {}", button.isEnabled()),
+            )
+        }),
+    ]
+}
+
+fn global_keys() -> Vec<Step> {
+    use crate::features::little_window::global;
+    use crate::features::settings_ui::shortcuts::{rebind, reset_all, NONE};
+    vec![
+        step("global shortcuts", "off by default: nothing registered; on: both; unbound one drops; off again: none", 100, || {
+            let c = cx();
+            let off = global::test_ids();
+            crate::features::settings_ui::set(&c, "shortcuts.global_enabled", serde_json::json!(true));
+            let on = global::test_ids();
+            rebind(&c, Action::GlobalNewTab, NONE);
+            crate::features::little_window::global::apply(&c);
+            let one = global::test_ids();
+            reset_all(&c);
+            let both = global::test_ids();
+            crate::features::settings_ui::set(&c, "shortcuts.global_enabled", serde_json::json!(false));
+            let none = global::test_ids();
+            expect(
+                off.is_empty() && on == vec![2, 3] && one == vec![2] && both == vec![2, 3] && none.is_empty(),
+                "registered ids follow the setting and the bindings",
+                format!("off {off:?} on {on:?} one {one:?} both {both:?} none {none:?}"),
+            )
+        }),
+        step("global shortcuts", "the New tab from any app key opens the command bar", 100, || {
+            global::fire(&cx(), 3);
+            let open = crate::features::command_bar::bar_is_open();
+            crate::features::command_bar::focus_toolbar_field();
+            expect(open, "the bar opened", "the bar did not open")
         }),
     ]
 }

@@ -9,6 +9,7 @@ mod card;
 mod glue;
 mod keys;
 mod login;
+pub(crate) mod site_info;
 pub(crate) mod url_command;
 mod panel;
 
@@ -1611,7 +1612,19 @@ impl Feature for CommandBar {
         }
     }
 
+    fn toolbar_items(&self, cx: &AppContext) -> Vec<(&'static str, Retained<objc2_app_kit::NSView>)> {
+        site_info::toolbar_item(cx)
+            .map(|v| vec![("onyx.siteinfo", v)])
+            .unwrap_or_default()
+    }
+
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
+        if matches!(
+            event,
+            PageEvent::UrlChanged(_) | PageEvent::LoadFinished | PageEvent::FirstPaint
+        ) {
+            site_info::refresh_soon(cx);
+        }
         match event {
             PageEvent::LoadStarted => on_load_started(tab),
             PageEvent::LoadFinished => {
@@ -1624,7 +1637,10 @@ impl Feature for CommandBar {
         }
     }
 
-    fn on_controller_event(&self, _cx: &AppContext, event: &Event) {
+    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+        if matches!(event, Event::SelectionChanged(_)) {
+            site_info::refresh_soon(cx);
+        }
         let Some(b) = browser() else { return };
         match event {
             Event::TreeChanged => switch_tree_changed(&b.controller.borrow()),

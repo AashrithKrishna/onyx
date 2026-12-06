@@ -106,6 +106,8 @@ pub fn label(a: Action) -> &'static str {
         Home => "Go to the home page",
         NewBoost => "New Boost for this site",
         OpenSettings => "Settings",
+        GlobalShowOnyx => "Bring Onyx to the front, from any app",
+        GlobalNewTab => "New tab from any app",
     }
 }
 
@@ -401,6 +403,7 @@ pub fn reset_all(cx: &AppContext) {
 /// After a change: menus, file and buttons.
 fn saved(cx: &AppContext) {
     apply(cx);
+    crate::features::little_window::global::apply(cx);
     with_reg(cx, |reg| save(&cx.data_dir, reg));
     refresh_buttons(cx);
 }

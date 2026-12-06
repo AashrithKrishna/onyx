@@ -142,7 +142,7 @@ pub static REQUIRED: &[Required] = &[
     r("Website default font size", "fonts.web.default_size", UNOWNED, "10", true),
     r("Website fixed width font size", "fonts.web.fixed_size", UNOWNED, "10", true),
     // Shortcuts
-    r("Global shortcuts", "shortcuts.global_enabled", UNOWNED, "10", false),
+    r("Global shortcuts", "shortcuts.global_enabled", UNOWNED, "10", true),
     // Privacy and ad blocker (step 7)
     r("Ad blocker", "adblock.enabled", SECURITY, "7", true),
     r("Ad blocker allowlist", "adblock.allowlist", SECURITY, "7", true),
