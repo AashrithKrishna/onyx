@@ -315,6 +315,25 @@ fn start(out: PathBuf) {
 }
 
 impl Feature for SelfTest {
+    /// The run's own checks never post key events, so any real one is somebody else's typing
+    /// that reached this hidden app. It must not land in a field under test: log it and drop it.
+    fn on_event(&self, _cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        use objc2_app_kit::NSEventType;
+        if !instant() || !matches!(event.r#type(), NSEventType::KeyDown | NSEventType::KeyUp) {
+            return false;
+        }
+        // A synthesised event (the checks' own, via `on_event`) has timestamp 0.
+        if event.timestamp() > 0.0 {
+            eprintln!(
+                "self-test: dropped a real key event {:?} (code {})",
+                event.characters().map(|c| c.to_string()),
+                event.keyCode()
+            );
+            return true;
+        }
+        false
+    }
+
     fn configure_page(
         &self,
         _b: &crate::features::window::Browser,

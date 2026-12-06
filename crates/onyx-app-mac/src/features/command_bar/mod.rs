@@ -1457,6 +1457,21 @@ pub(crate) fn test_key(a: onyx_core::shortcuts::Action) -> bool {
     browser().is_some_and(|b| keys::perform(&b, a))
 }
 
+/// Self-test hook: the text in the bar's field now.
+pub(crate) fn test_bar_text() -> Option<String> {
+    with_bar(|bar, _| bar.panel.text())
+}
+
+/// Self-test hook: the field's and its editor's contents.
+pub(crate) fn test_bar_debug() -> String {
+    with_bar(|bar, _| bar.panel.debug_state()).unwrap_or_default()
+}
+
+/// Self-test hook: closes the bar.
+pub(crate) fn test_close() {
+    with_bar(|bar, b| bar.close(b));
+}
+
 /// Whether the bar offers command `id`.
 pub(crate) fn offered(id: &str) -> bool {
     SUPPORTED.contains(id)

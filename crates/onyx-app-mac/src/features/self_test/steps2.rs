@@ -2083,10 +2083,19 @@ pub fn extras() -> Vec<Step> {
                 pass(format!("{} keys listed", keys.len()))
             },
         ),
+        // Its own page, so the page-text row does not depend on what earlier checks visited.
+        step("command bar", "open a page whose text the bar can find", 100, || {
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(r#"{"type":"finish","skipped":true}"#);
+            }
+            open("/p?t=BarText", "Bar text");
+            pass("opened /p?t=BarText")
+        }),
         step(
             "command bar",
             "bar opens with typed text and shows results",
-            100,
+            // The page loads, then its text is indexed after a short settle (PAGE_TEXT_DELAY).
+            4500,
             || {
                 crate::features::command_bar::test_open_with("zebra");
                 pass("opened with 'zebra'")
@@ -2107,7 +2116,7 @@ pub fn extras() -> Vec<Step> {
                 let t = p.contentView().map(|v| texts(&v)).unwrap_or_default();
                 expect(
                     t.iter().any(|x| {
-                        x.contains("zebracrossing") || x.contains("One") || x.contains("Two")
+                        x.contains("zebracrossingBarText") || x.contains("Bar text")
                     }),
                     format!("bar rows: {t:?}"),
                     format!("page-text match for 'zebra' not shown; bar texts {t:?}"),

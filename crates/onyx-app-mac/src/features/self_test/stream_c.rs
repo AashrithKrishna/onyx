@@ -7,6 +7,7 @@ use super::*;
 pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(palette());
+    v.extend(bar_text());
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
@@ -572,4 +573,74 @@ fn global_keys() -> Vec<Step> {
             expect(open, "the bar opened", "the bar did not open")
         }),
     ]
+}
+
+fn bar_text() -> Vec<Step> {
+    use crate::features::command_bar::{test_bar_text, test_close, test_open_with};
+    vec![
+        step("bar text", "text put in the bar is exactly what shows, however often it is reopened", 100, || {
+            let mut bad = Vec::new();
+            for (i, (old, new)) in [
+                ("youtube ", "zebra"),
+                ("a long line of text typed before", "yt"),
+                ("x", "a longer new query"),
+                ("", "SA"),
+                ("needs to do", "zebra"),
+            ]
+            .into_iter()
+            .cycle()
+            .take(15)
+            .enumerate()
+            {
+                test_open_with(old);
+                test_close();
+                test_open_with(new);
+                let got = test_bar_text().unwrap_or_default();
+                if got != new {
+                    bad.push(format!("#{i}: put {new:?}, field has {got:?} (after {old:?})"));
+                }
+                test_close();
+            }
+            expect(bad.is_empty(), "15 reopen cycles, text exact each time", format!("{bad:?}"))
+        }),
+    ]
+    .into_iter()
+    .chain(bar_text_over_time())
+    .collect()
+}
+
+/// The same, but with run-loop turns between the steps, so a suggestion or page-text answer for
+/// the old text can land in between (the way a person types, closes and reopens).
+fn bar_text_over_time() -> Vec<Step> {
+    use crate::features::command_bar::{test_bar_text, test_close, test_open_with};
+    let pairs = [
+        ("youtube ", "zebra"),
+        ("needs to do", "yt"),
+        ("a long line of text typed before", "SA"),
+        ("x", "a longer new query"),
+        ("zebra", "ab"),
+        ("how do bees fly", "z"),
+    ];
+    let mut v = Vec::new();
+    for (i, (old, new)) in pairs.into_iter().enumerate() {
+        v.push(step("bar text", "type into the bar", 150, move || {
+            test_open_with(old);
+            pass(format!("typed {old:?}"))
+        }));
+        v.push(step("bar text", "close it while answers are still arriving", 900, || {
+            test_close();
+            pass("closed")
+        }));
+        v.push(step("bar text", "reopen with new text", 40, move || {
+            test_open_with(new);
+            pass(format!("typed {new:?}"))
+        }));
+        v.push(step("bar text", "the field has exactly the new text", 700, move || {
+            let got = test_bar_text().unwrap_or_default();
+            let state = crate::features::command_bar::test_bar_debug();
+            test_close();
+            expect(got == new, format!("#{i}: {got:?}"), format!("#{i}: put {new:?}, field has {got:?} (after {old:?}); {state}"))
+        }));
+    }
+    v
 }
