@@ -65,6 +65,11 @@ pub fn apply(cx: &AppContext) {
     // Text drawn from attributed strings (the address, the sidebar's "Clear") is rebuilt.
     for b in crate::features::window::windows() {
         b.show_display();
+        b.field.setPlaceholderAttributedString(Some(&crate::features::window::colored(
+            "Search or enter address",
+            &Typography.font_for(onyx_core::fonts::Role::UrlBar, onyx_core::fonts::Text::Body, onyx_core::fonts::Weight::Regular),
+            &crate::features::window::look::color(crate::features::window::theme_look::Tone::Ink3),
+        )));
         b.sidebar.reload();
     }
     restyle::adopt_all(cx.mtm);

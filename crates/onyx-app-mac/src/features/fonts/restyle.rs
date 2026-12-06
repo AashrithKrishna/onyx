@@ -178,7 +178,7 @@ mod tests {
         let Some(_mtm) = MainThreadMarker::new() else {
             return;
         };
-        let f = resolve_font(&FontChoice::Family("No Such Font 123".into()), 13.0, false);
+        let f = resolve_font(&FontChoice::Family("No Such Font 123".into()), 13.0, Weight::Regular);
         assert_eq!(family(&f), family(&NSFont::systemFontOfSize(13.0)));
     }
 }
