@@ -65,6 +65,7 @@ pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(look());
     v.extend(sizes());
+    v.extend(no_browsers());
     v
 }
 
@@ -144,6 +145,68 @@ fn sizes() -> Vec<Step> {
             shot("macs-09-3000x1900");
             resize(1280.0, 800.0);
             pass("picture taken")
+        }),
+    ]
+}
+
+/// The text of the first element matching `css` in the welcome tour's page.
+fn tour_text(css: &str) -> Option<String> {
+    use objc2_app_kit::NSView;
+    fn find(v: &NSView, out: &mut Vec<objc2::rc::Retained<objc2_web_kit::WKWebView>>) {
+        if let Some(w) = v.downcast_ref::<objc2_web_kit::WKWebView>() {
+            out.push(objc2::Message::retain(w));
+        }
+        for s in v.subviews().iter() {
+            find(&s, out);
+        }
+    }
+    let mut views = Vec::new();
+    let root = b().window.contentView()?;
+    find(&root, &mut views);
+    for w in views {
+        let js = format!("(document.querySelector('{css}')||{{}}).textContent||''");
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
+        let s2 = slot.clone();
+        let block = block2::RcBlock::new(move |r: *mut objc2::runtime::AnyObject, _e: *mut objc2_foundation::NSError| {
+            // SAFETY: WebKit passes the script's result object or nil.
+            *s2.borrow_mut() = unsafe { r.as_ref() }.and_then(|o| o.downcast_ref::<objc2_foundation::NSString>()).map(|s| s.to_string());
+        });
+        // SAFETY: the block lives until WebKit calls it on the main thread.
+        unsafe { w.evaluateJavaScript_completionHandler(&objc2_foundation::NSString::from_str(&js), Some(&block)) };
+        // The answer arrives on a later turn of the run loop: spin it briefly.
+        for _ in 0..50 {
+            if slot.borrow().is_some() {
+                break;
+            }
+            objc2_foundation::NSRunLoop::currentRunLoop().runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.02));
+        }
+        if let Some(t) = slot.borrow().clone().filter(|t| !t.is_empty()) {
+            return Some(t);
+        }
+    }
+    None
+}
+
+fn no_browsers() -> Vec<Step> {
+    use crate::features::import_tour::welcome;
+    vec![
+        step("macs", "the tour again, on a Mac with no other browser", 100, || {
+            welcome::show(cx(), true);
+            pass("tour shown")
+        }),
+        step("macs", "an empty browser list changes the import scene's text", 2500, || {
+            welcome::post(&onyx_onboarding::msg::Outbound::Browsers { browsers: vec![] });
+            pass("sent an empty list")
+        }),
+        step("macs", "the import scene does not claim it found browsers", 800, || {
+            let lede = tour_text("#scene-import .lede").unwrap_or_default();
+            let button = tour_text("#importBtn").unwrap_or_default();
+            welcome::dismiss();
+            expect(
+                !lede.contains("We found") && lede.contains("no other browser") && button == "Nothing to import",
+                format!("{lede:?} / {button:?}"),
+                format!("lede {lede:?}, button {button:?}"),
+            )
         }),
     ]
 }
