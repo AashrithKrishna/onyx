@@ -46,15 +46,19 @@ pub(crate) struct Tab {
     pub page: Cell<usize>,
     pub scale: Cell<Option<f64>>,
     pub two_page: Cell<bool>,
+    /// The address the tab was at when the PDF took over, for Back.
+    pub prev: RefCell<Option<Url>>,
     pub viewer: RefCell<Option<Rc<Viewer>>>,
 }
 
 thread_local! {
     static TABS: RefCell<HashMap<Uuid, Rc<Tab>>> = RefCell::default();
-    /// Tabs whose new web page must not hand PDFs over until it has loaded once (Back to a page
-    /// restored from a history that could name the PDF, which would otherwise return at once).
+    /// Tabs coming back from a PDF with Back: a PDF response before their page has loaded is the
+    /// restored history's last entry, and means one more step back.
     static SUPPRESS: RefCell<HashSet<Uuid>> = RefCell::default();
     /// The PDF a tab came back from with Back, for Forward.
+    /// Tabs whose page, started at a known address after leaving a PDF, has not loaded yet.
+    static RETURNED: RefCell<HashSet<Uuid>> = RefCell::default();
     static FORWARD: RefCell<HashMap<Uuid, Url>> = RefCell::default();
     static LEFT: RefCell<HashMap<Uuid, Url>> = RefCell::default();
 }
@@ -121,6 +125,7 @@ fn begin(window: u64, id: Uuid, url: Url) {
                 page: Cell::new(0),
                 scale: Cell::new(None),
                 two_page: Cell::new(false),
+                prev: RefCell::new(None),
                 viewer: RefCell::new(None),
             }),
         )
@@ -130,6 +135,15 @@ fn begin(window: u64, id: Uuid, url: Url) {
         // The page's history is saved, then the page (and its web content process) goes.
         let page = b.pages.borrow_mut().drop_closed(id);
         if let Some(p) = page {
+            if let Some(t) = tab(id) {
+                // The page's address already names the PDF (the navigation was cancelled, not
+                // undone); the history's current entry is still where it came from.
+                // SAFETY: property getters on the main thread.
+                let item = unsafe { p.web_view().backForwardList().currentItem() }
+                    .and_then(|i| unsafe { i.URL() }.absoluteString())
+                    .and_then(|s| Url::parse(&s.to_string()).ok());
+                *t.prev.borrow_mut() = item.filter(|u| *u != t.url);
+            }
             p.ns_view().removeFromSuperview();
         }
         if b.controller.borrow().selected() == Some(id) {
@@ -146,7 +160,8 @@ fn begin(window: u64, id: Uuid, url: Url) {
 pub fn back(b: &Browser) -> bool {
     let Some((id, t)) = shown(b) else { return false };
     LEFT.with(|l| l.borrow_mut().insert(id, t.url.clone()));
-    leave(b, id, None);
+    let prev = t.prev.borrow().clone();
+    leave(b, id, prev);
     true
 }
 
@@ -174,22 +189,25 @@ pub fn forward(b: &Browser) -> bool {
 /// Ends PDF mode for `id` and puts a web page back: the saved history, or `target` when given.
 fn leave(b: &Browser, id: Uuid, target: Option<Url>) {
     drop_tab(&b.cx, id);
-    SUPPRESS.with(|s| s.borrow_mut().insert(id));
     b.pages.borrow().finish_writes();
-    let had_state = b.pages.borrow().cache().state(id).is_some();
-    b.refresh_content();
-    use onyx_engine::PageView;
-    if let Some(page) = b.shown_page() {
-        match (&target, had_state) {
-            (Some(u), _) => page.load(u),
-            (None, false) => {
-                if let Ok(blank) = Url::parse("about:blank") {
-                    page.load(&blank);
-                }
+    match target {
+        // A known address: the tab's page starts there (the saved history is not used).
+        Some(u) => {
+            let _ = b.controller.borrow_mut().set_page(id, u, "");
+            b.pages.borrow().cache().remove(id);
+            RETURNED.with(|r| r.borrow_mut().insert(id));
+        }
+        None => {
+            // Only the saved history can say where it was; with none, a blank page.
+            SUPPRESS.with(|s| s.borrow_mut().insert(id));
+            if b.pages.borrow().cache().state(id).is_none()
+                && let Ok(blank) = Url::parse("about:blank")
+            {
+                let _ = b.controller.borrow_mut().set_page(id, blank, "");
             }
-            (None, true) => {}
         }
     }
+    b.refresh_content();
 }
 
 /// Forgets a PDF tab: its viewer, its cache file.
@@ -220,31 +238,45 @@ impl Feature for Pdf {
         });
     }
 
-    fn page_created(&self, _cx: &AppContext, tab: Uuid, page: &WebKitPage) {
-        if !SUPPRESS.with(|s| s.borrow().contains(&tab)) {
-            page.set_pdf_handoff(true);
-        }
+    fn page_created(&self, _cx: &AppContext, _tab: Uuid, page: &WebKitPage) {
+        page.set_pdf_handoff(true);
     }
 
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
         match event {
             PageEvent::OpenPdf { url } => {
+                // Back restored a history whose last entry is this PDF: one step further back is
+                // the page it came from.
+                if SUPPRESS.with(|s| s.borrow().contains(&tab)) {
+                    use onyx_engine::PageView;
+                    let window = crate::features::window::windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx)).map(|b| b.id);
+                    // After the borrow of the pages is released: going back reports events.
+                    if let Some(window) = window {
+                        crate::later(0, move || {
+                            let page = window_find(window).and_then(|b| b.pages.borrow().get(tab));
+                            let Some(p) = page else { return };
+                            // SAFETY: property getter on the main thread.
+                            if unsafe { p.web_view().canGoBack() } {
+                                p.go_back();
+                            } else if let Ok(blank) = Url::parse("about:blank") {
+                                p.load(&blank);
+                            }
+                        });
+                    }
+                    return;
+                }
                 if let Some(b) = crate::features::window::windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx)) {
                     begin(b.id, tab, url.clone());
                 }
             }
             PageEvent::LoadFinished => {
-                // The page that replaced a PDF has loaded: it hands PDFs over again, and Forward
-                // may return to the one it came from.
-                if SUPPRESS.with(|s| s.borrow_mut().remove(&tab)) {
-                    if let Some(b) = crate::features::window::windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx))
-                        && let Some(p) = b.pages.borrow().get(tab)
-                    {
-                        p.set_pdf_handoff(true);
-                    }
-                    if let Some(u) = LEFT.with(|l| l.borrow_mut().remove(&tab)) {
-                        FORWARD.with(|f| f.borrow_mut().insert(tab, u));
-                    }
+                // The page that replaced a PDF has loaded: Forward may return to the one it came
+                // from.
+                let back = SUPPRESS.with(|s| s.borrow_mut().remove(&tab));
+                if (RETURNED.with(|r| r.borrow_mut().remove(&tab)) || back)
+                    && let Some(u) = LEFT.with(|l| l.borrow_mut().remove(&tab))
+                {
+                    FORWARD.with(|f| f.borrow_mut().insert(tab, u));
                 }
             }
             PageEvent::UrlChanged(_) if !SUPPRESS.with(|s| s.borrow().contains(&tab)) => {
@@ -340,6 +372,7 @@ fn begin_local(b: &Browser, id: Uuid, url: Url) -> Rc<Tab> {
         page: Cell::new(0),
         scale: Cell::new(None),
         two_page: Cell::new(false),
+        prev: RefCell::new(None),
         viewer: RefCell::new(None),
     });
     TABS.with(|m| m.borrow_mut().insert(id, t.clone()));

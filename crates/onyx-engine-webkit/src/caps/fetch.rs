@@ -61,31 +61,30 @@ fn deliver(id: u64, result: Result<Vec<u8>, String>) {
 /// Downloads `url` into memory. The cookies are those `store` holds for it. `ephemeral` uses a
 /// session with no cache and no credentials kept (a private window). `done` runs on the main
 /// thread with the bytes, or why it failed (also for a status other than 200 to 299).
-pub fn fetch_document(
-    store: &WKWebsiteDataStore,
-    url: &url::Url,
-    ephemeral: bool,
-    done: Done,
-) {
+pub fn fetch_document(store: &WKWebsiteDataStore, url: &url::Url, ephemeral: bool, done: Done) {
     let id = NEXT.with(|n| n.replace(n.get() + 1));
     PENDING.with(|p| p.borrow_mut().insert(id, done));
     let url = url.clone();
     let list = RefCell::new(Some(()));
-    let block = RcBlock::new(move |cookies: NonNull<objc2_foundation::NSArray<NSHTTPCookie>>| {
-        if list.borrow_mut().take().is_none() {
-            return;
-        }
-        // SAFETY: WebKit passes a valid array for the duration of the call.
-        let cookies: Vec<Retained<NSHTTPCookie>> = unsafe { cookies.as_ref() }.iter().collect();
-        start(id, &url, ephemeral, &cookies);
-    });
+    let block = RcBlock::new(
+        move |cookies: NonNull<objc2_foundation::NSArray<NSHTTPCookie>>| {
+            if list.borrow_mut().take().is_none() {
+                return;
+            }
+            // SAFETY: WebKit passes a valid array for the duration of the call.
+            let cookies: Vec<Retained<NSHTTPCookie>> = unsafe { cookies.as_ref() }.iter().collect();
+            start(id, &url, ephemeral, &cookies);
+        },
+    );
     // SAFETY: main thread; the block is retained by WebKit until it runs.
     unsafe { store.httpCookieStore().getAllCookies(&block) };
 }
 
 fn start(id: u64, url: &url::Url, ephemeral: bool, cookies: &[Retained<NSHTTPCookie>]) {
-    let (Some(host), Some(ns)) = (url.host_str(), NSURL::URLWithString(&NSString::from_str(url.as_str())))
-    else {
+    let (Some(host), Some(ns)) = (
+        url.host_str(),
+        NSURL::URLWithString(&NSString::from_str(url.as_str())),
+    ) else {
         return deliver(id, Err("This address can't be opened.".into()));
     };
     let header: Vec<String> = cookies
@@ -146,7 +145,11 @@ fn start(id: u64, url: &url::Url, ephemeral: bool, cookies: &[Retained<NSHTTPCoo
         },
     );
     // SAFETY: the block is retained by the session until the task ends; the task is started once.
-    unsafe { session.dataTaskWithRequest_completionHandler(&request, &finished).resume() };
+    unsafe {
+        session
+            .dataTaskWithRequest_completionHandler(&request, &finished)
+            .resume()
+    };
 }
 
 #[cfg(test)]
@@ -157,15 +160,42 @@ mod tests {
     fn the_request_says_it_is_the_pages_browser() {
         let ua = super::document_user_agent();
         assert!(ua.starts_with("Mozilla/5.0 (Macintosh;") && ua.contains("AppleWebKit/605.1.15"));
-        assert!(ua.contains(" Version/") && ua.ends_with("Safari/605.1.15"), "{ua}");
+        assert!(
+            ua.contains(" Version/") && ua.ends_with("Safari/605.1.15"),
+            "{ua}"
+        );
     }
 
     #[test]
     fn a_cookie_goes_with_its_domain_path_and_scheme() {
-        assert!(m(".example.com", "/", false, "www.example.com", "/a.pdf", true));
-        assert!(m("example.com", "/docs", false, "example.com", "/docs/a.pdf", false));
-        assert!(!m("example.com", "/docs", false, "example.com", "/other/a.pdf", true));
+        assert!(m(
+            ".example.com",
+            "/",
+            false,
+            "www.example.com",
+            "/a.pdf",
+            true
+        ));
+        assert!(m(
+            "example.com",
+            "/docs",
+            false,
+            "example.com",
+            "/docs/a.pdf",
+            false
+        ));
+        assert!(!m(
+            "example.com",
+            "/docs",
+            false,
+            "example.com",
+            "/other/a.pdf",
+            true
+        ));
         assert!(!m("example.com", "/", false, "badexample.com", "/", true));
-        assert!(!m("example.com", "/", true, "example.com", "/", false), "secure cookies stay on https");
+        assert!(
+            !m("example.com", "/", true, "example.com", "/", false),
+            "secure cookies stay on https"
+        );
     }
 }

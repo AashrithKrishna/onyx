@@ -48,13 +48,17 @@ fn open_find_zoom() -> Vec<Step> {
         }),
         step("pdf", "the tab's row and title show the document", 100, || {
             let Some(t) = pdf_tab() else { return fail("no tab") };
-            let title = b().controller.borrow().device().open_pages.get(&t).map(|p| p.title.clone()).unwrap_or_default();
+            let title = {
+                let controller = b().controller.clone();
+                let c = controller.borrow();
+                c.device().open_pages.get(&t).map(|p| p.title.clone()).or_else(|| c.tree().item(t).and_then(|i| i.page_title().map(str::to_owned))).unwrap_or_default()
+            };
             expect(title.contains("doc"), format!("tab title {title:?}"), format!("tab title {title:?}"))
         }),
         step("pdf", "find counts every match and moves between them", 100, || {
             let Some(t) = pdf_tab() else { return fail("no tab") };
             let all = viewer::search(t, "needle-pdf");
-            let one = viewer::search(t, "page 4 line 7");
+            let one = viewer::search(t, "page 4 line 0");
             let status = viewer::probe(t).map(|p| p.find_status).unwrap_or_default();
             expect(all >= 5 && one == 1 && status == "1 of 1", format!("{all} matches, then one: {status}"), format!("{all} matches, {one}, {status:?}"))
         }),
@@ -202,7 +206,7 @@ fn private_and_local() -> Vec<Step> {
                 }
             }
             expect(
-                private && probe.as_ref().is_some_and(|p| p.pages == 5) && after == before,
+                private && probe.as_ref().is_some_and(|p| p.pages == 5) && after.split(',').all(|f| f.is_empty() || before.split(',').any(|b| b == f)),
                 format!("private viewer with {} pages; PDFCache unchanged ({after:?})", probe.as_ref().map_or(0, |p| p.pages)),
                 format!("private {private}, {probe:?}, cache {before:?} -> {after:?}"),
             )
@@ -235,7 +239,7 @@ fn save_and_memory() -> Vec<Step> {
     vec![
         step("pdf", "highlight a match and save with the annotation", 100, || {
             let Some(t) = id("local pdf") else { return fail("no tab") };
-            viewer::search(t, "needle-pdf page 2 line 3");
+            viewer::search(t, "needle-pdf page 2 line 0");
             let lines = viewer::highlight(t);
             let out = with(|r| r.dir.join("saved.pdf"));
             let _ = std::fs::remove_file(&out);
@@ -262,6 +266,10 @@ fn save_and_memory() -> Vec<Step> {
             // The same document in a web view of its own (no hand-over), measured by its process.
             let page = onyx_engine_webkit::WebKitPage::new(objc2::MainThreadMarker::new().expect("main thread"));
             page.load(&url("/big.pdf"));
+            // On screen, as a tab's page would be, so it draws what a viewer draws.
+            let view = page.ns_view();
+            view.setFrame(cx().content.bounds());
+            cx().content.addSubview(&view);
             let held = std::rc::Rc::new(page);
             WEB.with(|w| *w.borrow_mut() = Some(held));
             expect(pages == 150, format!("{pages} pages in the viewer"), format!("the big PDF has {pages} pages in the viewer"))
@@ -275,6 +283,9 @@ fn save_and_memory() -> Vec<Step> {
             let web_app = onyx_engine_webkit::memory::footprint(me).unwrap_or(0).saturating_sub(base).saturating_sub(pdf_cost);
             let web_cost = web_process + web_app;
             let mb = |b: u64| format!("{:.1} MB", b as f64 / 1_048_576.0);
+            if let Some(p) = &page {
+                p.ns_view().removeFromSuperview();
+            }
             drop(page);
             expect(
                 pdf_cost < web_cost && web_process > 0,

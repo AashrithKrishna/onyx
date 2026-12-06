@@ -70,8 +70,16 @@ pub fn file_name(url: &Url) -> String {
     if name.to_ascii_lowercase().ends_with(".pdf") { name } else { format!("{name}.pdf") }
 }
 
+/// The tab's id as two halves (an ivar cannot be 16-byte aligned).
 struct TargetIvars {
-    id: std::cell::Cell<u128>,
+    hi: Cell<u64>,
+    lo: Cell<u64>,
+}
+
+impl TargetIvars {
+    fn id(&self) -> Uuid {
+        Uuid::from_u64_pair(self.hi.get(), self.lo.get())
+    }
 }
 
 define_class!(
@@ -90,7 +98,7 @@ define_class!(
         #[unsafe(method(pdfAct:))]
         fn pdf_act(&self, sender: Option<&NSButton>) {
             let tag = sender.map_or(0, |s| s.tag());
-            let id = Uuid::from_u128(self.ivars().id.get());
+            let id = self.ivars().id();
             if let Some(act) = Act::from_tag(tag) {
                 act_on(id, act);
             }
@@ -98,7 +106,7 @@ define_class!(
 
         #[unsafe(method(pdfFind:))]
         fn pdf_find(&self, _sender: Option<&AnyObject>) {
-            act_on(Uuid::from_u128(self.ivars().id.get()), Act::Find);
+            act_on(self.ivars().id(), Act::Find);
         }
     }
 );
@@ -111,7 +119,7 @@ pub struct Viewer {
     page_label: Retained<NSTextField>,
     status: Retained<NSTextField>,
     find_field: Retained<NSSearchField>,
-    target: Retained<Target>,
+    _target: Retained<Target>,
     observer: RefCell<Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
     matches: RefCell<Vec<Obj>>,
     match_at: Cell<usize>,
@@ -187,7 +195,7 @@ fn build(cx: &AppContext, id: Uuid, t: &Rc<Tab>) -> Rc<Viewer> {
     let container = NSView::initWithFrame(NSView::alloc(mtm), frame);
     container.setAutoresizingMask(fill);
 
-    let target = Target::alloc(mtm).set_ivars(TargetIvars { id: Cell::new(id.as_u128()) });
+    let target = Target::alloc(mtm).set_ivars(TargetIvars { hi: Cell::new(id.as_u64_pair().0), lo: Cell::new(id.as_u64_pair().1) });
     // SAFETY: NSObject's designated initialiser.
     let target: Retained<Target> = unsafe { msg_send![super(target), init] };
 
@@ -275,7 +283,7 @@ fn build(cx: &AppContext, id: Uuid, t: &Rc<Tab>) -> Rc<Viewer> {
         page_label,
         status,
         find_field,
-        target,
+        _target: target,
         observer: RefCell::default(),
         matches: RefCell::default(),
         match_at: Cell::new(0),
@@ -358,8 +366,7 @@ pub fn search(id: Uuid, query: &str) -> usize {
     let (Some(v), Some(b)) = (t.viewer.borrow().clone(), browser_of(&t)) else { return 0 };
     v.find_field.setStringValue(&NSString::from_str(query));
     find(&v, &b, false);
-    let n = v.matches.borrow().len();
-    n
+    v.matches.borrow().len()
 }
 
 /// Highlights the current selection; how many lines.

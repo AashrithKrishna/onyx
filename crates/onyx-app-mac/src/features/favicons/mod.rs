@@ -239,7 +239,11 @@ pub fn monogram(url: &Url, side: f64) -> Retained<NSImage> {
         .bytes()
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
     // Hues 0.05 to 0.75: orange through green, teal and blue to violet; the pinks are skipped.
-    let hue = if is_pdf { 0.0 } else { 0.05 + f64::from(hash % 100) / 100.0 * 0.70 };
+    let hue = if is_pdf {
+        0.0
+    } else {
+        0.05 + f64::from(hash % 100) / 100.0 * 0.70
+    };
     let handler = RcBlock::new(move |bounds: NSRect| -> Bool {
         let tile = if no_host { 0.0 } else { 0.55 };
         NSColor::colorWithHue_saturation_brightness_alpha(
@@ -252,7 +256,10 @@ pub fn monogram(url: &Url, side: f64) -> Retained<NSImage> {
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, side * 0.26, side * 0.26)
             .fill();
         // SAFETY: an immutable extern static.
-        let font = NSFont::systemFontOfSize_weight(side * if is_pdf { 0.36 } else { 0.58 }, unsafe { NSFontWeightSemibold });
+        let font =
+            NSFont::systemFontOfSize_weight(side * if is_pdf { 0.36 } else { 0.58 }, unsafe {
+                NSFontWeightSemibold
+            });
         let white = NSColor::whiteColor();
         // SAFETY: attribute-name statics are immutable; the values are an NSFont and an NSColor.
         let attrs = unsafe {
