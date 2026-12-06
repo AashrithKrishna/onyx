@@ -36,6 +36,26 @@ pub static FEATURE: Translate = Translate;
 
 const ACTION: &str = "translate-page";
 
+/// The Mac's first preferred language as its English name ("Japanese"), "English" when that
+/// cannot be told: the language pages are translated into until the person picks another.
+pub fn system_language_name() -> String {
+    use objc2_foundation::NSLocale;
+    let preferred = NSLocale::preferredLanguages();
+    let first = preferred.iter().next().map(|l| l.to_string());
+    first.and_then(|id| language_name_of(&id)).unwrap_or_else(|| "English".to_owned())
+}
+
+/// The English name of the language in a locale or language identifier ("pt-BR" is "Portuguese").
+pub fn language_name_of(id: &str) -> Option<String> {
+    use objc2_foundation::{NSLocale, NSLocaleLanguageCode, NSString};
+    let code = id.split(['-', '_']).next().filter(|c| !c.is_empty())?;
+    let english = NSLocale::localeWithLocaleIdentifier(&NSString::from_str("en"));
+    // SAFETY: a plain lookup on a locale, with an immutable extern key.
+    let name = unsafe { english.displayNameForKey_value(NSLocaleLanguageCode, &NSString::from_str(code)) }?;
+    let name = name.to_string();
+    (!name.is_empty() && name != code).then_some(name)
+}
+
 static LANGUAGE: std::sync::OnceLock<Key<String>> = std::sync::OnceLock::new();
 
 thread_local! {
@@ -48,7 +68,7 @@ impl Feature for Translate {
     fn register_settings(&self, settings: &mut Settings) {
         let _ = LANGUAGE.set(settings.register(
             "translate.target_language",
-            "English".to_string(),
+            system_language_name(),
             "Translate pages into",
             &["translate", "language", "translation"],
         ));
@@ -211,4 +231,16 @@ fn send(
         let js = model::done_js(failed);
         DispatchQueue::main().exec_async(move || apply(window, tab, run, js));
     });
+}
+
+#[cfg(test)]
+mod language_tests {
+    #[test]
+    fn a_language_id_gives_its_english_name() {
+        assert_eq!(super::language_name_of("ja-JP").as_deref(), Some("Japanese"));
+        assert_eq!(super::language_name_of("pt_BR").as_deref(), Some("Portuguese"));
+        assert_eq!(super::language_name_of("en").as_deref(), Some("English"));
+        assert_eq!(super::language_name_of(""), None);
+        assert!(!super::system_language_name().is_empty());
+    }
 }

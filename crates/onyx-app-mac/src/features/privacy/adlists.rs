@@ -16,17 +16,18 @@ use crate::features::security::protection;
 
 const TITLE: &str = "Filter list updates";
 
-/// "6 Dec, 14:03" in local time.
+/// "6 Dec, 14:03" in the Mac's own language and clock style (12 or 24 hour), local time.
 pub fn when(secs: u64) -> String {
-    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    let t = secs as libc::time_t;
-    // SAFETY: `localtime_r` writes only into the local it is given.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&t, &mut tm);
-        tm
-    };
-    format!("{} {}, {:02}:{:02}", tm.tm_mday, MONTHS[tm.tm_mon.clamp(0, 11) as usize], tm.tm_hour, tm.tm_min)
+    use objc2_foundation::{NSDate, NSDateFormatter, NSLocale};
+    let formatter = NSDateFormatter::new();
+    let template = objc2_foundation::NSString::from_str("d MMM jm");
+    // The template becomes the order and punctuation the region uses ("Dec 6, 2:03 PM", "6. Dez., 14:03").
+    let pattern = NSDateFormatter::dateFormatFromTemplate_options_locale(&template, 0, Some(&NSLocale::currentLocale()));
+    if let Some(p) = pattern {
+        formatter.setDateFormat(Some(&p));
+    }
+    let date = NSDate::dateWithTimeIntervalSince1970(secs as f64);
+    formatter.stringFromDate(&date).to_string()
 }
 
 /// What the page says under the title: one line per list, then how the last update went.
@@ -174,9 +175,9 @@ mod tests {
     }
 
     #[test]
-    fn the_time_reads_as_day_month_and_clock() {
+    fn the_time_has_a_month_name_and_a_clock() {
         let w = when(1_796_000_000);
-        let (date, clock) = w.split_once(", ").unwrap();
-        assert!(date.split(' ').count() == 2 && clock.len() == 5 && clock.as_bytes()[2] == b':', "{w}");
+        assert!(w.chars().any(|c| c.is_ascii_digit()) && w.contains(':'), "{w}");
+        assert_ne!(when(1_796_000_000), when(1_796_000_000 + 3 * 86_400));
     }
 }

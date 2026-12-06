@@ -48,6 +48,29 @@ fn luminance(c: Rgb) -> f64 {
     0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b)
 }
 
+/// The colour a bare dot is drawn in: the space's own, moved toward white or black only as far as
+/// it takes to show on both a dark and a light sidebar. The default space's accent is a dark teal
+/// on the default teal sidebar, where the dot was nearly invisible.
+pub fn dot_colour(c: Rgb) -> Rgb {
+    const DARKEST: f64 = 0.22;
+    const LIGHTEST: f64 = 0.55;
+    let mix = |to: u8, t: f64| {
+        let m = |v: u8| (f64::from(v) + (f64::from(to) - f64::from(v)) * t).round() as u8;
+        Rgb { r: m(c.r), g: m(c.g), b: m(c.b) }
+    };
+    for step in 0..=20 {
+        let t = f64::from(step) * 0.05;
+        let (lighter, darker) = (mix(255, t), mix(0, t));
+        if luminance(lighter) >= DARKEST && luminance(c) < DARKEST {
+            return lighter;
+        }
+        if luminance(darker) <= LIGHTEST && luminance(c) > LIGHTEST {
+            return darker;
+        }
+    }
+    c
+}
+
 /// True when a black glyph reads better than a white one on `c` (higher WCAG contrast).
 pub fn black_on(c: Rgb) -> bool {
     let l = luminance(c);
@@ -156,6 +179,7 @@ fn draw(icon: &Icon, size: f64, icons_dir: &Path, tile: bool) -> Retained<NSImag
     let dir = icons_dir.to_path_buf();
     let handler = RcBlock::new(move |bounds: NSRect| -> Bool {
         let fill = ns(colour);
+        let dot_fill = ns(dot_colour(colour));
         let ink = if black_on(colour) {
             NSColor::blackColor()
         } else {
@@ -184,7 +208,7 @@ fn draw(icon: &Icon, size: f64, icons_dir: &Path, tile: bool) -> Retained<NSImag
                     NSPoint::new((size - d) / 2.0, (size - d) / 2.0),
                     NSSize::new(d, d),
                 );
-                if tile { &ink } else { &fill }.setFill();
+                if tile { &ink } else { &dot_fill }.setFill();
                 NSBezierPath::bezierPathWithOvalInRect(dot).fill();
             }
             Glyph::Symbol(name) => {
@@ -306,6 +330,19 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), b"x").unwrap();
         let unused = unused_pictures(dir.path(), &HashSet::from([a]));
         assert_eq!(unused, vec![picture_path(dir.path(), b)]);
+    }
+
+    #[test]
+    fn a_dark_dot_is_lightened_to_show_and_keeps_its_hue() {
+        let accent = Rgb::from_hex(onyx_core::changes::ONYX_ACCENT).unwrap();
+        let dot = dot_colour(accent);
+        assert!(luminance(dot) >= 0.22, "{dot:?}");
+        assert!(dot.g > dot.r && dot.g >= dot.b, "still teal: {dot:?}");
+        // A colour that already shows is left alone; a near-white one is darkened.
+        let mid = Rgb::from_hex("#3B82F6").unwrap();
+        assert_eq!(dot_colour(mid), mid);
+        assert!(luminance(dot_colour(Rgb::from_hex("#FFFFFF").unwrap())) <= 0.55);
+        assert!(luminance(dot_colour(Rgb::from_hex("#000000").unwrap())) >= 0.22);
     }
 
     #[test]

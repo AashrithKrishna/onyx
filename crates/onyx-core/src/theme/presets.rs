@@ -36,6 +36,9 @@ impl Preset {
                 custom: false,
             }],
             harmony: Harmony::Floating,
+            // Clean unless the person asks for texture (the default theme's rule, for every preset).
+            texture: 0.0,
+            texture_kind: super::Texture::None,
             ..SpaceTheme::default()
         }
     }
@@ -200,6 +203,19 @@ mod tests {
         }
         assert!(!is_excluded_hue(Rgb(52.0, 232.0, 149.0)));
         assert!(!is_excluded_hue(Rgb(128.0, 128.0, 128.0)));
+    }
+
+    #[test]
+    fn no_built_in_preset_adds_grain_or_texture() {
+        for p in PRESETS {
+            let t = p.theme();
+            assert_eq!(
+                (t.texture, t.texture_kind),
+                (0.0, super::super::Texture::None),
+                "{:?}",
+                p.rgb
+            );
+        }
     }
 
     #[test]

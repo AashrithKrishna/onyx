@@ -221,20 +221,31 @@ pub fn monogram(url: &Url, side: f64) -> Retained<NSImage> {
         .to_owned();
     // An address of numbers has no letter worth showing: a hash sign stands for "this machine
     // or network".
-    let letter = if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
+    let letter = if host.is_empty() {
+        // A blank or new tab has no site: a plain tile, not a question mark that looks like a broken icon.
+        String::new()
+    } else if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') {
         "#".to_owned()
     } else {
         host.chars()
             .find(|c| c.is_alphanumeric())
             .map_or("?".to_owned(), |c| c.to_uppercase().to_string())
     };
+    let no_host = host.is_empty();
     let hash = host
         .bytes()
         .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(b)));
     // Hues 0.05 to 0.75: orange through green, teal and blue to violet; the pinks are skipped.
     let hue = 0.05 + f64::from(hash % 100) / 100.0 * 0.70;
     let handler = RcBlock::new(move |bounds: NSRect| -> Bool {
-        NSColor::colorWithHue_saturation_brightness_alpha(hue, 0.55, 0.62, 1.0).setFill();
+        let tile = if no_host { 0.0 } else { 0.55 };
+        NSColor::colorWithHue_saturation_brightness_alpha(
+            hue,
+            tile,
+            if no_host { 0.45 } else { 0.62 },
+            1.0,
+        )
+        .setFill();
         NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(bounds, side * 0.26, side * 0.26)
             .fill();
         // SAFETY: an immutable extern static.

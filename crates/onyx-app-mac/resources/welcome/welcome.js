@@ -549,7 +549,11 @@ window.onyxNative = {
         detected = true;
         const box = $("#browsers"); box.innerHTML = "";
         m.browsers.forEach((b, k) => box.appendChild(card(b, k)));
-        if (!m.browsers.length) $("#importBtn").textContent = "Nothing to import";
+        if (!m.browsers.length) {
+          $("#importBtn").textContent = "Nothing to import";
+          // A Mac with no other browser: the scene must not say it found some.
+          $("#scene-import .lede").textContent = "There's no other browser on this Mac to bring over. You can import later from the File menu.";
+        }
         syncImportButton();
         break;
       }
