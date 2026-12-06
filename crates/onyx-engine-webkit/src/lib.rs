@@ -26,5 +26,5 @@ mod view;
 pub use blocking::RuleLists;
 pub use caps::download_progress::{cancel_download, set_download_observer};
 pub use caps::scripts::{ScriptWorld, TweakScripts, UserScriptSpec};
-pub use stores::{DataStores, StoreChoice};
+pub use stores::{DataStores, StoreChoice, delete_new_stores_at_exit};
 pub use view::{InactivePolicy, Media, WebKitPage};

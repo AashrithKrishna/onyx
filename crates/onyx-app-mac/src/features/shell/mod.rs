@@ -161,6 +161,9 @@ impl AppDelegate {
                 std::process::exit(code);
             }
             Some(Mode::Primary(listener)) => {
+                if crate::data_dir_overridden() {
+                    onyx_engine_webkit::delete_new_stores_at_exit();
+                }
                 let data = crate::data_dir();
                 let (settings, sleep_keys, saved) = load_settings(&data);
                 let tabs_dir = data.join("Tabs");

@@ -20,6 +20,69 @@ pub enum StoreChoice {
     Private(u64),
 }
 
+/// Test and bench runs use the app's bundle id, so WebKit keeps their profile stores in the
+/// real app's `~/Library/WebKit/<bundle id>/WebsiteDataStore/`. With cleanup on, a store that
+/// did not exist on disk when this process first asked for it is deleted when the process
+/// exits; a store that was already there (the real app's) is never touched.
+static CREATED: std::sync::Mutex<Vec<Uuid>> = std::sync::Mutex::new(Vec::new());
+static CLEANUP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The folders of every app's website data store named `id`.
+fn store_dirs(root: &std::path::Path, id: Uuid) -> Vec<std::path::PathBuf> {
+    let name = id.to_string();
+    let Ok(apps) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    apps.filter_map(Result::ok)
+        .map(|app| app.path().join("WebsiteDataStore").join(&name))
+        .filter(|p| p.exists())
+        .collect()
+}
+
+fn webkit_root() -> Option<std::path::PathBuf> {
+    Some(std::env::home_dir()?.join("Library/WebKit"))
+}
+
+extern "C" fn delete_created_stores() {
+    let (Some(root), Ok(ids)) = (webkit_root(), CREATED.lock()) else {
+        return;
+    };
+    let dirs: Vec<std::path::PathBuf> = ids.iter().flat_map(|id| store_dirs(&root, *id)).collect();
+    if dirs.is_empty() {
+        return;
+    }
+    // WebKit's processes may still be writing as this one exits, so a detached shell deletes
+    // the folders a moment later.
+    let _ = std::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg("sleep 3; rm -rf -- \"$@\"")
+        .arg("sh")
+        .args(&dirs)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+/// Turns on the exit cleanup described at [`CREATED`]. For a sandboxed run (`ONYX_DATA_DIR`
+/// set), never the user's own app.
+pub fn delete_new_stores_at_exit() {
+    if !CLEANUP.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        // SAFETY: registers a plain `extern "C"` function with no captured state.
+        unsafe { libc::atexit(delete_created_stores) };
+    }
+}
+
+fn note_created(id: Uuid) {
+    if !CLEANUP.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let existed = webkit_root().is_none_or(|r| !store_dirs(&r, id).is_empty());
+    if !existed && let Ok(mut c) = CREATED.lock() {
+        c.push(id);
+    }
+}
+
 pub struct DataStores {
     mtm: MainThreadMarker,
     profiles: RefCell<HashMap<Uuid, Retained<WKWebsiteDataStore>>>,
@@ -70,8 +133,9 @@ impl DataStores {
                 .profiles
                 .borrow_mut()
                 .entry(id)
-                .or_insert_with(|| unsafe {
-                    WKWebsiteDataStore::dataStoreForIdentifier(&ns_uuid(id), self.mtm)
+                .or_insert_with(|| {
+                    note_created(id);
+                    unsafe { WKWebsiteDataStore::dataStoreForIdentifier(&ns_uuid(id), self.mtm) }
                 })
                 .clone(),
             StoreChoice::Private(window) => self
@@ -130,5 +194,25 @@ impl DataStores {
                 self.mtm,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_dirs_finds_only_the_named_store() {
+        let root = std::env::temp_dir().join(format!("onyx-stores-{}", Uuid::new_v4()));
+        let id = Uuid::new_v4();
+        let mine = root.join("some.app/WebsiteDataStore").join(id.to_string());
+        let other = root
+            .join("some.app/WebsiteDataStore")
+            .join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&mine).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        assert_eq!(store_dirs(&root, id), vec![mine]);
+        assert!(store_dirs(&root, Uuid::new_v4()).is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
