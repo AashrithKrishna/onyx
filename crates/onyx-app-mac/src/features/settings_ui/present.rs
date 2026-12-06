@@ -362,6 +362,7 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         ("privacy.https_first", "Secure connections"),
         ("privacy.warn_http", "Secure connections"),
         ("privacy.remember_basic_auth", "Sign-in"),
+        ("privacy.remember_reading", "What you read"),
         ("privacy.", "Tracking protection"),
         ("find.", "Finding in a page"),
         ("zoom.", "Pages"),

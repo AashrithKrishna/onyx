@@ -529,10 +529,21 @@ mod tests {
             script_event(r#"{"t":"read","u":"file:///etc/passwd","v":[{"text":"x"}]}"#),
             None
         );
-        assert_eq!(script_event(r#"{"t":"read","u":"https://a.test/","v":[]}"#), None);
+        assert_eq!(
+            script_event(r#"{"t":"read","u":"https://a.test/","v":[]}"#),
+            None
+        );
         let flood = format!(
             r#"{{"t":"read","u":"https://a.test/","v":[{}]}}"#,
-            vec![format!(r#"{{"text":"{}","h":"{}","ms":99999999999}}"#, "w".repeat(5000), "h".repeat(500)); 100].join(",")
+            vec![
+                format!(
+                    r#"{{"text":"{}","h":"{}","ms":99999999999}}"#,
+                    "w".repeat(5000),
+                    "h".repeat(500)
+                );
+                100
+            ]
+            .join(",")
         );
         let Some(PageEvent::ReadPassages { passages, .. }) = script_event(&flood) else {
             panic!()

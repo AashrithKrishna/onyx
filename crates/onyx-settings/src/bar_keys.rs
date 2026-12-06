@@ -1,5 +1,5 @@
 //! Settings keys for the command bar, Option+digit space switching and Ctrl+Tab.
-use crate::{Key, Registry};
+use crate::{Info, Key, Registry, Tab, Widget};
 
 pub struct BarKeys {
     pub search_engine: Key<String>,
@@ -20,6 +20,8 @@ pub struct BarKeys {
     pub onyx_urls: Key<bool>,
     /// Starts Onyx when the user logs in.
     pub open_at_login: Key<bool>,
+    /// Keeps the passages the user reads (and each page's text) so the bar can find them.
+    pub remember_reading: Key<bool>,
 }
 
 pub fn register(r: &mut Registry) -> BarKeys {
@@ -109,6 +111,31 @@ pub fn register(r: &mut Registry) -> BarKeys {
             "Open Onyx at login",
             &["startup", "launch", "login item", "boot"],
         ),
+        remember_reading: {
+            let k = r.register(
+                "privacy.remember_reading",
+                true,
+                "Remember what you read",
+                &[
+                    "find anything",
+                    "reading",
+                    "page text",
+                    "words on page",
+                    "memory",
+                    "search history",
+                ],
+            );
+            r.describe(
+                "privacy.remember_reading",
+                Info {
+                    tab: Tab::Privacy,
+                    widget: Widget::Switch,
+                    help: "Keeps the paragraphs you read on this Mac so the search bar can find them. Never in private windows.",
+                    applied: true,
+                },
+            );
+            k
+        },
     }
 }
 
@@ -122,6 +149,7 @@ mod tests {
         let k = register(&mut r);
         assert_eq!(r.get(&k.search_engine), "google");
         assert!(r.get(&k.search_suggestions));
+        assert!(r.get(&k.remember_reading));
         assert_eq!(r.get(&k.wait_to_clear_secs), 45);
         assert_eq!(r.get(&k.space_modifier), "option");
         assert_eq!(r.get(&k.tab_order), "mru");

@@ -164,7 +164,9 @@ mod tests {
     #[test]
     fn read_tracker_guards_are_in_the_script() {
         // Never from a password page, never from forms or navigation, batches of 40, text of 2000.
-        assert!(SOURCE.contains(r#"if (document.querySelector("input[type=password i]")) { reading.clear(); return; }"#));
+        assert!(SOURCE.contains(
+            r#"if (document.querySelector("input[type=password i]")) { reading.clear(); return; }"#
+        ));
         assert!(SOURCE.contains("nav,header,footer,aside,form,"));
         assert!(SOURCE.contains("v.length >= 40"));
         assert!(SOURCE.contains("slice(0, 2000)"));

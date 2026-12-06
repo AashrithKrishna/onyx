@@ -571,9 +571,20 @@ impl<'a> BarSession<'a> {
                     })
                     .map_or(BarOutcome::Nothing, |h| BarOutcome::ToggleSetting(h.key))
             }
-            Source::History | Source::PageText => c
+            Source::History => c
                 .url
                 .as_deref()
+                .map_or(BarOutcome::Nothing, |u| self.go(u, target)),
+            // Words on a page: open it scrolled to the passage that matched.
+            Source::PageText => c
+                .url
+                .as_deref()
+                .map(|u| {
+                    self.text
+                        .iter()
+                        .find(|m| m.url == u)
+                        .map_or(u, |m| m.open_url.as_str())
+                })
                 .map_or(BarOutcome::Nothing, |u| self.go(u, target)),
             Source::Suggestion => {
                 let e = self.ctx.engines;
@@ -1108,12 +1119,35 @@ mod tests {
                 url: "https://p.test/".into(),
                 title: "P".into(),
                 snippet: "s".into(),
+                open_url: "https://p.test/#:~:text=s".into(),
             }]
         };
         assert_eq!(s.apply_text_matches(old, m()), None);
         let v = s.apply_text_matches(new, m()).unwrap();
         assert_eq!(ids(&v, GroupKind::PageText), vec!["text:https://p.test/"]);
         assert_eq!(s.subtitle_for("text:https://p.test/"), Some("s"));
+    }
+
+    #[test]
+    fn words_on_page_row_opens_scrolled_to_the_passage() {
+        let env = Env::new();
+        let mut s = env.session(BarMode::NewTab, false);
+        let token = s.set_query("fluorine bond").token;
+        let jump = "https://p.test/a#:~:text=the%20carbon%20fluorine%20bond";
+        let v = s
+            .apply_text_matches(
+                token,
+                vec![PageMatch {
+                    url: "https://p.test/a".into(),
+                    title: "Paper".into(),
+                    snippet: "the carbon fluorine bond".into(),
+                    open_url: jump.into(),
+                }],
+            )
+            .unwrap();
+        let g = group_of(&v, GroupKind::PageText);
+        let (url, _) = open_url(s.accept(&ResultRef::Group(g, 0), "fluorine bond", false));
+        assert_eq!(url.as_str(), jump);
     }
 
     #[test]

@@ -215,6 +215,42 @@ fn on_load_started(tab: Uuid) {
     TIMERS.with(|t| t.borrow_mut().cancel(tab));
 }
 
+/// Privacy > Remember what you read: page text and read passages are kept only while it is on.
+fn remembering() -> bool {
+    keys_get(|k, s| s.get(&k.remember_reading)).unwrap_or(true)
+}
+
+/// Passages the user read on `tab`'s page. The page is untrusted, so the address it reports
+/// must be on the tab's own origin (a page can change its path without a load, never its
+/// origin). A private window or the setting turned off records nothing.
+fn on_read(b: &Browser, tab: Uuid, url: &Url, passages: &[onyx_engine::ReadPassage]) {
+    if history().is_none() {
+        return;
+    }
+    let private = is_private(b) || !remembering();
+    let Some((Some(current), title)) = b.pages.borrow().page_info(tab) else {
+        return;
+    };
+    if current.origin() != url.origin() {
+        return;
+    }
+    // The tab's title belongs to its current address; an older address gets its host instead.
+    let title = if current == *url { title } else { String::new() };
+    let passages: Vec<onyx_history::Passage> = passages
+        .iter()
+        .map(|p| onyx_history::Passage {
+            text: p.text.clone(),
+            heading: p.heading.clone(),
+            dwell_ms: p.ms,
+        })
+        .collect();
+    HISTORY.with(|h| {
+        if let Some((_, recorder)) = h.get() {
+            recorder.on_read_passages(url, &title, passages, unix_now(), private);
+        }
+    });
+}
+
 /// Records the selected tab's visit, then indexes its text once the page has settled.
 fn on_load_finished(b: &Browser, tab: Uuid) {
     if b.controller.borrow().selected() != Some(tab) || history().is_none() {
@@ -224,6 +260,8 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
         return;
     };
     let private = is_private(b);
+    // The visit is history; the page's words are kept only while Remember what you read is on.
+    let text_private = private || !remembering();
     let timer = HISTORY.with(|h| {
         let (_, recorder) = h.get()?;
         TIMERS.with(|t| {
@@ -243,7 +281,7 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
             let Some(text) = text else { return };
             HISTORY.with(|h| {
                 if let Some((_, recorder)) = h.get() {
-                    recorder.on_page_text(&url, &title, text, unix_now(), private);
+                    recorder.on_page_text(&url, &title, text, unix_now(), text_private);
                 }
             });
         }));
@@ -440,6 +478,8 @@ impl Bar {
             return;
         }
         if let Some(h) = history() {
+            // "Yesterday" and "last week" are the user's local days (re-read: they may travel).
+            h.set_utc_offset(objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32);
             h.search_text(
                 typed.to_owned(),
                 token,
@@ -1652,6 +1692,11 @@ impl Feature for CommandBar {
                 // The window that owns the page, not whichever window is key.
                 if let Some(b) = crate::features::window::for_context(cx) {
                     on_load_finished(&b, tab);
+                }
+            }
+            PageEvent::ReadPassages { url, passages } => {
+                if let Some(b) = crate::features::window::for_context(cx) {
+                    on_read(&b, tab, url, passages);
                 }
             }
             _ => {}
