@@ -10,6 +10,7 @@ fn set(key: &str, v: serde_json::Value) {
 pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(chrome());
+    v.extend(sidebar_toggles());
     v
 }
 
@@ -79,6 +80,61 @@ fn chrome() -> Vec<Step> {
                 plain == 1.0 && (greyed < 1.0 || !visible),
                 format!("alpha {was} now, {plain} with the setting off, {greyed} on (visible={visible})"),
                 format!("alpha {plain} off / {greyed} on while the window is not in front"),
+            )
+        }),
+    ]
+}
+
+fn sidebar_toggles() -> Vec<Step> {
+    use super::steps::{ctl, open};
+    vec![
+        step("stream-a", "set up: enough tabs so the list scrolls", 100, || {
+            for n in 0..45 {
+                open("/page-a", &format!("Scroll tab {n}"));
+            }
+            // Select the first of them, far above the bottom of the list.
+            let first = ctl().borrow().tree().children(&onyx_core::model::Parent::Tabs {
+                space_id: ctl().borrow().current_space(),
+            }).first().map(|i| i.id);
+            if let Some(id) = first {
+                let _ = ctl().borrow_mut().select(id);
+            }
+            pass("opened 45 tabs")
+        }),
+        step("stream-a", "New tab row follows its switch", 400, || {
+            set("layout.show_new_tab_button", false.into());
+            let off = b().sidebar.outline_keys().iter().any(|k| k == "new-tab");
+            set("layout.show_new_tab_button", true.into());
+            let on = b().sidebar.outline_keys().iter().any(|k| k == "new-tab");
+            expect(!off && on, "row hidden with the switch off, back with it on", format!("off shows={off} on shows={on}"))
+        }),
+        step("stream-a", "Clear button follows its switch", 100, || {
+            set("layout.show_clear_tabs_button", true.into());
+            let on = b().sidebar.clear_button_present();
+            set("layout.show_clear_tabs_button", false.into());
+            let off = b().sidebar.clear_button_present();
+            set("layout.show_clear_tabs_button", true.into());
+            expect(on && !off, "Clear present with the switch on, gone off", format!("on={on} off={off}"))
+        }),
+        step("stream-a", "scroll button shows when the selected tab is out of view, and brings it back", 300, || {
+            let br = b();
+            // Scroll the list to its end: the first tab's row leaves the view.
+            if let Some(outline) = br.sidebar.outline_view() {
+                let n = outline.numberOfRows();
+                outline.scrollRowToVisible(n - 1);
+            }
+            br.sidebar.refresh_scroll_button();
+            let wanted = br.sidebar.scroll_button_is_wanted();
+            let hidden = br.sidebar.scroll_button_hidden();
+            set("layout.show_scroll_to_selected_button", false.into());
+            let off = br.sidebar.scroll_button_is_wanted();
+            set("layout.show_scroll_to_selected_button", true.into());
+            br.sidebar.press_scroll_button();
+            let after = br.sidebar.scroll_button_is_wanted();
+            expect(
+                wanted && hidden == Some(false) && !off && !after,
+                "shows when off screen, hides with its switch off, press scrolls the tab into view",
+                format!("wanted={wanted} hidden={hidden:?} wanted_when_off={off} wanted_after_press={after}"),
             )
         }),
     ]

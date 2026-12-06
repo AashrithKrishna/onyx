@@ -291,7 +291,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["new tab", "button"],
         None,
         "",
-        false,
+        true,
     );
     add(
         r,
@@ -301,7 +301,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["clear", "close tabs"],
         None,
         "",
-        false,
+        true,
     );
     add(
         r,
@@ -311,7 +311,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["scroll", "selected"],
         None,
         "",
-        false,
+        true,
     );
     add(
         r,

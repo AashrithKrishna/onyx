@@ -28,6 +28,16 @@ impl Feature for Layout {
                 b.apply_layout(&cx.settings.borrow());
             }
         }
+        if matches!(
+            key,
+            "layout.show_new_tab_button"
+                | "layout.show_clear_tabs_button"
+                | "layout.show_scroll_to_selected_button"
+        ) {
+            for b in windows() {
+                b.sidebar.reload();
+            }
+        }
         false
     }
 }
