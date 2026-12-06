@@ -10,7 +10,7 @@ use block2::DynBlock;
 use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{
     NSArray, NSError, NSString, NSURL, NSURLAuthenticationChallenge, NSURLCredential,
     NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey,
@@ -50,6 +50,10 @@ pub(crate) struct Ivars {
     last_error: RefCell<Option<(String, i64)>>,
     /// When the web content process last died.
     crashed_at: Cell<Option<std::time::Instant>>,
+    /// Swipe back to the opener tab, for a page with no history of its own.
+    opener_swipe: RefCell<Option<Rc<crate::gestures::OpenerSwipe>>>,
+    /// Navigation gestures begun so far (the snapshot clean-up waits for the newest).
+    gesture_count: Cell<u64>,
 }
 
 /// A second crash within this long of the first is not retried.
@@ -291,6 +295,7 @@ define_class!(
 
 impl NavigationDelegate {
     pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        crate::private::install_gesture_callbacks(Self::class());
         let this = Self::alloc(mtm).set_ivars(Ivars::default());
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
@@ -334,6 +339,18 @@ impl NavigationDelegate {
 
     pub(crate) fn last_error(&self) -> Option<(String, i64)> {
         self.ivars().last_error.borrow().clone()
+    }
+
+    pub(crate) fn set_opener_swipe(&self, s: Rc<crate::gestures::OpenerSwipe>) {
+        *self.ivars().opener_swipe.borrow_mut() = Some(s);
+    }
+
+    pub(crate) fn opener_swipe(&self) -> Option<Rc<crate::gestures::OpenerSwipe>> {
+        self.ivars().opener_swipe.borrow().clone()
+    }
+
+    pub(crate) fn gesture_count(&self) -> &Cell<u64> {
+        &self.ivars().gesture_count
     }
 
     pub(crate) fn take_cert_failed(&self) -> Option<url::Url> {

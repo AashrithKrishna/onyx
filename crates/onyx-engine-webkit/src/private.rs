@@ -1,12 +1,14 @@
 //! The only place private WebKit selectors are called. Each call is guarded
 //! by `respondsToSelector:` and is a no-op (or `None`) when the selector is missing.
 
+use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
 
 use block2::DynBlock;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
+use objc2::runtime::{AnyClass, AnyObject, Bool, NSObject, NSObjectProtocol, Sel};
 use objc2::{msg_send, sel};
+use objc2_app_kit::NSEvent;
 use objc2_foundation::{NSArray, NSSet, NSString};
 use objc2_web_kit::{
     WKPreferences, WKWebView, WKWebpagePreferences, WKWebsiteDataRecord, WKWebsiteDataStore,
@@ -280,6 +282,116 @@ pub fn fetch_records_with_sizes(
         msg_send![store, _fetchDataRecordsOfTypes: types, withOptions: 1usize, completionHandler: handler]
     };
     true
+}
+
+/// Sets spell checking while typing for the whole app. WebKit has a toggle (the Edit menu's)
+/// but no setter or getter, and its state at launch is not the saved one; this testing selector
+/// is the only way to set it outright. `false` when this macOS lacks it.
+pub fn set_continuous_spell_checking(view: &WKWebView, on: bool) -> bool {
+    if !view.respondsToSelector(sel!(_setContinuousSpellCheckingEnabledForTesting:)) {
+        return false;
+    }
+    // SAFETY: guarded by respondsToSelector; the setter takes one BOOL and returns void.
+    let () = unsafe { msg_send![view, _setContinuousSpellCheckingEnabledForTesting: on] };
+    true
+}
+
+// ---- Navigation gestures --------------------------------------------------------------
+
+type WheelImp = extern "C-unwind" fn(&NSObject, Sel, &WKWebView, &NSEvent);
+type GestureBeginImp = extern "C-unwind" fn(&NSObject, Sel, &WKWebView);
+type GestureEndImp = extern "C-unwind" fn(&NSObject, Sel, &WKWebView, Option<&AnyObject>);
+
+unsafe extern "C" {
+    fn class_addMethod(
+        cls: *const AnyClass,
+        name: Sel,
+        imp: *const c_void,
+        types: *const c_char,
+    ) -> Bool;
+}
+
+extern "C-unwind" fn did_not_handle_wheel(
+    this: &NSObject,
+    _: Sel,
+    view: &WKWebView,
+    event: &NSEvent,
+) {
+    if let Some(d) = this.downcast_ref::<crate::delegate::NavigationDelegate>() {
+        crate::gestures::unhandled_wheel(d, view, event);
+    }
+}
+
+extern "C-unwind" fn did_begin_gesture(this: &NSObject, _: Sel, _view: &WKWebView) {
+    if let Some(d) = this.downcast_ref::<crate::delegate::NavigationDelegate>() {
+        crate::gestures::began(d);
+    }
+}
+
+extern "C-unwind" fn did_end_gesture(
+    this: &NSObject,
+    _: Sel,
+    view: &WKWebView,
+    item: Option<&AnyObject>,
+) {
+    if let (Some(d), Some(_)) = (
+        this.downcast_ref::<crate::delegate::NavigationDelegate>(),
+        item,
+    ) {
+        crate::gestures::ended(d, view);
+    }
+}
+
+/// Teaches the navigation delegate class the three private `WKUIDelegatePrivate` callbacks the
+/// swipe gestures need: wheel events the page did not use (swipe back to the opener tab), and
+/// the start and end of WebKit's own back/forward swipe. WebKit calls each only if the
+/// delegate responds to it, so a macOS without them simply never calls ours. Once per process.
+pub(crate) fn install_gesture_callbacks(class: &AnyClass) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let wheel: WheelImp = did_not_handle_wheel;
+        let begin: GestureBeginImp = did_begin_gesture;
+        let end: GestureEndImp = did_end_gesture;
+        // SAFETY: adds methods to our own class before any instance exists; each IMP's
+        // signature matches its type encoding (object, selector, then the arguments).
+        unsafe {
+            class_addMethod(
+                class,
+                sel!(_webView:didNotHandleWheelEvent:),
+                wheel as *const c_void,
+                c"v@:@@".as_ptr(),
+            );
+            class_addMethod(
+                class,
+                sel!(_webViewDidBeginNavigationGesture:),
+                begin as *const c_void,
+                c"v@:@".as_ptr(),
+            );
+            class_addMethod(
+                class,
+                sel!(_webViewDidEndNavigationGesture:withNavigationToBackForwardListItem:),
+                end as *const c_void,
+                c"v@:@@".as_ptr(),
+            );
+        }
+    });
+}
+
+/// Whether WebKit still covers the page with its swipe snapshot.
+pub fn showing_gesture_snapshot(view: &WKWebView) -> bool {
+    if !view.respondsToSelector(sel!(_isShowingNavigationGestureSnapshot)) {
+        return false;
+    }
+    // SAFETY: guarded by respondsToSelector; takes no arguments and returns BOOL.
+    unsafe { msg_send![view, _isShowingNavigationGestureSnapshot] }
+}
+
+/// Removes WebKit's swipe snapshot (a testing selector, but the only way to do it).
+pub fn reset_gesture_state(view: &WKWebView) {
+    if view.respondsToSelector(sel!(_resetNavigationGestureStateForTesting)) {
+        // SAFETY: guarded by respondsToSelector; takes no arguments and returns void.
+        let () = unsafe { msg_send![view, _resetNavigationGestureStateForTesting] };
+    }
 }
 
 #[cfg(test)]

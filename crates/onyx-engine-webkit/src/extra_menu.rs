@@ -23,6 +23,9 @@ const SEARCH_WEB: &str = "WKMenuItemIdentifierSearchWeb";
 /// Past the link items' tags (1 to 5).
 const TAG_LOOKUP: isize = 6;
 const TAG_TRANSLATE: isize = 7;
+const TAG_SOURCE: isize = 8;
+const TAG_SAVE: isize = 9;
+const TAG_READER: isize = 10;
 
 /// What the person chose.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +33,9 @@ pub enum MenuChoice {
     /// Selected text, trimmed, at most 1,000 characters, never empty.
     LookUp(String),
     TranslatePage,
+    ViewPageSource,
+    SavePageAs,
+    ReaderView,
 }
 
 type Handler = Rc<dyn Fn(MenuChoice, &WKWebView)>;
@@ -84,7 +90,10 @@ pub(crate) fn add_items(view: &OnyxWebView, menu: &NSMenu) {
         menu.insertItem_atIndex(&item(view, "Look it up", TAG_LOOKUP), at + 1);
     }
     menu.addItem(&NSMenuItem::separatorItem(MainThreadMarker::from(view)));
+    menu.addItem(&item(view, "Reader view", TAG_READER));
     menu.addItem(&item(view, "Translate page", TAG_TRANSLATE));
+    menu.addItem(&item(view, "Save page as…", TAG_SAVE));
+    menu.addItem(&item(view, "View page source", TAG_SOURCE));
 }
 
 /// True when `tag` was one of ours (and so is handled).
@@ -95,6 +104,9 @@ pub(crate) fn handle(view: &OnyxWebView, tag: isize) -> bool {
     }
     match tag {
         TAG_TRANSLATE => announce(handlers, &MenuChoice::TranslatePage, view),
+        TAG_SOURCE => announce(handlers, &MenuChoice::ViewPageSource, view),
+        TAG_SAVE => announce(handlers, &MenuChoice::SavePageAs, view),
+        TAG_READER => announce(handlers, &MenuChoice::ReaderView, view),
         TAG_LOOKUP => {
             let me = view.retain();
             let block = RcBlock::new(move |result: *mut AnyObject, _err: *mut NSError| {
@@ -125,9 +137,16 @@ mod tests {
 
     #[test]
     fn tags_do_not_collide_with_the_link_items() {
-        for t in [TAG_LOOKUP, TAG_TRANSLATE] {
+        for t in [TAG_LOOKUP, TAG_TRANSLATE, TAG_SOURCE, TAG_SAVE, TAG_READER] {
             assert!(t > 5, "tags 1 to 5 belong to menu.rs");
         }
         assert_ne!(TAG_LOOKUP, TAG_TRANSLATE);
+        assert_eq!(
+            [TAG_SOURCE, TAG_SAVE, TAG_READER, TAG_TRANSLATE]
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            4
+        );
     }
 }

@@ -18,8 +18,11 @@ pub mod find_bar;
 pub mod keychain;
 pub mod menu;
 pub mod nav_menu;
+pub mod page_files;
 pub mod protections;
+pub mod reader;
 pub mod share;
+pub mod tools;
 pub mod zoom_popup;
 
 use std::cell::RefCell;
@@ -193,6 +196,9 @@ fn zoom_action(cx: &AppContext, change: Change) {
     let (Some(page), Some(ui)) = (shown_page(cx), ui_for(cx)) else { return };
     let Some(host) = page.current_url().and_then(|u| u.host_str().map(str::to_owned)) else { return };
     let private = is_private(cx);
+    if change == Change::Reset {
+        tools::reset_pinch(&page);
+    }
     let done = with_zoom(|z| (zoom_popup::change_zoom(z, &*page, &host, change, private), z.default_level()));
     if let Some((level, default)) = done {
         ui.zoom.refresh(level, default);
@@ -378,9 +384,11 @@ fn fallback_sheet(window_id: u64, tab: Uuid, url: &Url) {
 impl Feature for Privacy {
     fn register_settings(&self, settings: &mut Settings) {
         let _ = KEYS.set(register(settings));
+        tools::register(settings);
     }
 
     fn install(&self, cx: &AppContext) {
+        tools::install_menu_handler();
         refresh_options(cx);
         ZOOM.with(|z| {
             let mut z = z.borrow_mut();
@@ -463,6 +471,7 @@ impl Feature for Privacy {
             modifiers: cmd,
             action,
         }));
+        items.extend(tools::menu_items());
         items.extend(menu::menu_spec().into_iter().map(|s| MenuItem {
             menu: menu::MENU,
             title: s.title.to_owned(),
@@ -501,6 +510,30 @@ impl Feature for Privacy {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action.starts_with("settings.changed:page.") {
+            tools::apply_everywhere(cx);
+            return false;
+        }
+        if action == page_files::SAVE_PAGE || action == page_files::VIEW_SOURCE {
+            if let Some(b) = browser_for(cx) {
+                if action == page_files::SAVE_PAGE {
+                    page_files::save_page(&b);
+                } else {
+                    page_files::view_source(&b);
+                }
+            }
+            return true;
+        }
+        if action == reader::READER {
+            if let Some(b) = browser_for(cx) {
+                reader::toggle(&b);
+            }
+            return true;
+        }
+        if action == tools::FIND_SELECTION {
+            tools::find_selection(cx);
+            return true;
+        }
         if action == "settings.changed:zoom.default" {
             let d = cx.settings.borrow().get(&keys().zoom_default);
             with_zoom(|z| z.set_default(d));
@@ -612,6 +645,7 @@ impl Feature for Privacy {
         };
         page.set_host(Rc::new(host));
         page.set_fingerprint_protection(cx.settings.borrow().get(&keys().fingerprint));
+        tools::page_created(cx, tab, page);
         let private = is_private(cx);
         page.set_auth_host(Rc::new(auth_sheet::SheetAuth {
             window: window_id,
@@ -641,6 +675,10 @@ impl Feature for Privacy {
                 }
             }),
         }));
+    }
+
+    fn on_tab_closed(&self, _cx: &AppContext, tab: Uuid) {
+        tools::on_tab_closed(tab);
     }
 
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
@@ -673,6 +711,7 @@ impl Feature for Privacy {
                 }
                 if let Some(page) = page_of(cx, tab) {
                     apply_zoom(cx, tab, &page);
+                    tools::on_url(cx, &page, url);
                 }
                 if let Some(ui) = ui_for(cx)
                     && ui.find.session.borrow_mut().on_navigation(tab)

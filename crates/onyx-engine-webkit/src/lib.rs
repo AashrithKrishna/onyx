@@ -8,6 +8,7 @@ mod delegate;
 mod download;
 pub mod extra_menu;
 pub mod fonts;
+mod gestures;
 pub mod image;
 pub mod inspector;
 mod link_router;

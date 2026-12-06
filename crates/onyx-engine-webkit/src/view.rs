@@ -150,6 +150,18 @@ impl WebKitPage {
         &self.view
     }
 
+    /// Whether scripts may open windows with no click (`false`: WebKit refuses those itself
+    /// and never asks the host). Links and `window.open` inside a click always work.
+    pub fn set_automatic_popups(&self, on: bool) {
+        // SAFETY: property setter on the page's own preferences, on the main thread.
+        unsafe { self.prefs.setJavaScriptCanOpenWindowsAutomatically(on) };
+    }
+
+    pub fn automatic_popups(&self) -> bool {
+        // SAFETY: property getter on the page's own preferences, on the main thread.
+        unsafe { self.prefs.javaScriptCanOpenWindowsAutomatically() }
+    }
+
     pub fn set_inactive_policy(&self, policy: InactivePolicy) {
         let p = match policy {
             InactivePolicy::Suspend => WKInactiveSchedulingPolicy::Suspend,

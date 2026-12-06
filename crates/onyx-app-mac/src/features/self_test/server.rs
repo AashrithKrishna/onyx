@@ -120,6 +120,15 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
                  for(const k in u){const s=document.createElement('script');s.src=u[k];s.onload=()=>{o[k]='loaded';d()};s.onerror=()=>{o[k]='blocked';d()};document.body.appendChild(s)}</script>",
             ),
         ),
+        "/article" => {
+            let para = "Reading mode strips the menus, the banners and the sidebars from a page so that the words are all that is left, which is the point of the feature and the reason people ask for it. ";
+            let body = format!(
+                "<nav><a href=/>Home</a> <a href=/p>Other</a></nav><div class=banner>Subscribe now! Buy things!</div>\
+                 <article><h1>The long read</h1><p class=byline>By Ada Writer</p><p>{para}{para}</p><p>{para}{para}</p><p>{para}{para}</p>\
+                 <script>window.__ranInReader = 1</script><p onclick=\"alert(1)\">{para}{para}</p></article><footer>Copyright junk</footer>"
+            );
+            (html, String::new(), page("The long read", &body))
+        }
         "/okscript.js" => ("text/javascript", String::new(), "/* ok */".into()),
         "/dl" => (
             "application/octet-stream",

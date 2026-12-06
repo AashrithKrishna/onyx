@@ -9,6 +9,7 @@ pub mod download_progress;
 pub mod find;
 pub mod history;
 pub mod media;
+pub mod page_tools;
 pub mod pip;
 pub mod scripts;
 pub mod zoom;
