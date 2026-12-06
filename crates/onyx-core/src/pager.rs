@@ -1266,7 +1266,10 @@ mod tests {
 
     #[test]
     fn tuning_changes_the_settle_and_the_finger_ratio_and_clamps() {
-        assert_eq!((spring_response(), finger_scale()), (SPRING_RESPONSE, FINGER_SCALE));
+        assert_eq!(
+            (spring_response(), finger_scale()),
+            (SPRING_RESPONSE, FINGER_SCALE)
+        );
         set_tuning(0.4, 1.0);
         assert_eq!((spring_response(), finger_scale()), (0.4, 1.0));
         // A slower spring takes longer to come to rest than the default one.

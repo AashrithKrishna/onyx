@@ -73,10 +73,9 @@ impl RoutingRule {
         let stored = match kind {
             MatchKind::Domain => return Self::new(pattern, None, target_space_id),
             MatchKind::Exact => normal_address(&Url::parse(pattern).ok()?)?,
-            MatchKind::Regex => {
-                (pattern.len() <= MAX_PATTERN && regex::Regex::new(pattern).is_ok())
-                    .then(|| pattern.to_string())?
-            }
+            MatchKind::Regex => (pattern.len() <= MAX_PATTERN
+                && regex::Regex::new(pattern).is_ok())
+            .then(|| pattern.to_string())?,
         };
         Some(RoutingRule {
             id: Uuid::new_v4(),
@@ -98,7 +97,9 @@ impl RoutingRule {
                     && path.starts_with(self.path_prefix.as_deref().unwrap_or(""))
             }
             MatchKind::Exact => normal_address(url).is_some_and(|a| a == self.domain),
-            MatchKind::Regex => regex::Regex::new(&self.domain).is_ok_and(|re| re.is_match(url.as_str())),
+            MatchKind::Regex => {
+                regex::Regex::new(&self.domain).is_ok_and(|re| re.is_match(url.as_str()))
+            }
         }
     }
 
@@ -158,7 +159,8 @@ impl RoutingTable {
     /// Drops rules whose space is gone. True when anything changed.
     pub fn drop_dead_targets(&mut self, live: &HashSet<Uuid>) -> bool {
         let before = self.rules.len();
-        self.rules.retain(|r| r.target_space_id == MOST_RECENT || live.contains(&r.target_space_id));
+        self.rules
+            .retain(|r| r.target_space_id == MOST_RECENT || live.contains(&r.target_space_id));
         self.rules.len() != before
     }
 }
@@ -231,7 +233,8 @@ mod tests {
     #[test]
     fn regex_matches_the_whole_address_and_bad_ones_are_refused() {
         let s = Uuid::new_v4();
-        let r = RoutingRule::with_kind(MatchKind::Regex, r"^https://github\.com/(acme|corp)/", s).unwrap();
+        let r = RoutingRule::with_kind(MatchKind::Regex, r"^https://github\.com/(acme|corp)/", s)
+            .unwrap();
         let t = table(vec![r]);
         assert_eq!(t.route(&u("https://github.com/acme/repo")), Some(s));
         assert_eq!(t.route(&u("https://github.com/other/repo")), None);
@@ -247,8 +250,14 @@ mod tests {
             RoutingRule::with_kind(MatchKind::Regex, "example", g).unwrap(),
             RoutingRule::with_kind(MatchKind::Exact, "https://example.com/x", e).unwrap(),
         ];
-        assert_eq!(table(rules.clone()).route(&u("https://example.com/x")), Some(e));
-        assert_eq!(table(rules.clone()).route(&u("https://example.com/y")), Some(g));
+        assert_eq!(
+            table(rules.clone()).route(&u("https://example.com/x")),
+            Some(e)
+        );
+        assert_eq!(
+            table(rules.clone()).route(&u("https://example.com/y")),
+            Some(g)
+        );
         rules.remove(1);
         assert_eq!(table(rules).route(&u("https://example.com/y")), Some(d));
     }

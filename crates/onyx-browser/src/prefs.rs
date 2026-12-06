@@ -232,7 +232,12 @@ pub fn register(reg: &mut Registry) -> PrefKeys {
             key
         },
         open_links_in_background: {
-            let key = reg.register("tabs.open_links_in_background", d.open_links_in_background, "Open links in the background", &["link", "background", "new tab", "switch"]);
+            let key = reg.register(
+                "tabs.open_links_in_background",
+                d.open_links_in_background,
+                "Open links in the background",
+                &["link", "background", "new tab", "switch"],
+            );
             reg.describe(
                 "tabs.open_links_in_background",
                 Info { tab: onyx_settings::tab_for("tabs.open_links_in_background"), widget: Widget::Switch, help: "A link a page opens in a new tab appears in the sidebar without taking you away from the page you are on.", applied: true },
@@ -240,7 +245,12 @@ pub fn register(reg: &mut Registry) -> PrefKeys {
             key
         },
         warn_close_many: {
-            let key = reg.register("tabs.warn_close_many", d.warn_close_many, "Ask before closing several tabs", &["close", "confirm", "warn", "others", "below"]);
+            let key = reg.register(
+                "tabs.warn_close_many",
+                d.warn_close_many,
+                "Ask before closing several tabs",
+                &["close", "confirm", "warn", "others", "below"],
+            );
             reg.describe(
                 "tabs.warn_close_many",
                 Info { tab: onyx_settings::tab_for("tabs.warn_close_many"), widget: Widget::Switch, help: "Asks first when one command (Clear, Close other tabs, Close tabs above or below, a selection) would close 5 or more tabs.", applied: true },
@@ -248,15 +258,30 @@ pub fn register(reg: &mut Registry) -> PrefKeys {
             key
         },
         closure_toast: {
-            let key = reg.register("tabs.closure_toast", d.closure_toast, "Show a note after closing tabs", &["close", "undo", "toast"]);
+            let key = reg.register(
+                "tabs.closure_toast",
+                d.closure_toast,
+                "Show a note after closing tabs",
+                &["close", "undo", "toast"],
+            );
             reg.describe(
                 "tabs.closure_toast",
-                Info { tab: onyx_settings::tab_for("tabs.closure_toast"), widget: Widget::Switch, help: "Says how to bring closed tabs back.", applied: true },
+                Info {
+                    tab: onyx_settings::tab_for("tabs.closure_toast"),
+                    widget: Widget::Switch,
+                    help: "Says how to bring closed tabs back.",
+                    applied: true,
+                },
             );
             key
         },
         close_window_when_empty: {
-            let key = reg.register("spaces.close_window_when_empty", d.close_window_when_empty, "Close the window when its last tab closes", &["empty", "window", "last tab"]);
+            let key = reg.register(
+                "spaces.close_window_when_empty",
+                d.close_window_when_empty,
+                "Close the window when its last tab closes",
+                &["empty", "window", "last tab"],
+            );
             reg.describe(
                 "spaces.close_window_when_empty",
                 Info { tab: onyx_settings::tab_for("spaces.close_window_when_empty"), widget: Widget::Switch, help: "Instead of showing a new tab. Wins over opening a new tab when both are on.", applied: true },

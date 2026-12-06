@@ -206,7 +206,8 @@ impl OnyxWebView {
             let spaces = router.space_choices();
             if !spaces.is_empty() {
                 let mtm = MainThreadMarker::from(self);
-                let sub = NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Open link in space"));
+                let sub =
+                    NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Open link in space"));
                 for (n, (_, name)) in spaces.iter().enumerate() {
                     sub.addItem(&self.item(name, SPACE_TAG + n as isize));
                 }
@@ -268,7 +269,11 @@ pub(crate) fn take_pending(web_view: &WKWebView, action: &WKNavigationAction) ->
     // SAFETY: property getters on a live navigation action, on the main thread.
     if let Some(url) = unsafe { action.request().URL() }.and_then(|u| to_url(&u)) {
         let act = match kind {
-            Pending::Space => match router.space_choices().into_iter().nth(view.ivars().space.get()) {
+            Pending::Space => match router
+                .space_choices()
+                .into_iter()
+                .nth(view.ivars().space.get())
+            {
                 Some((id, _)) => ContextAction::OpenInSpace(url, id),
                 None => kind.action(url),
             },

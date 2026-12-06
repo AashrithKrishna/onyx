@@ -10,8 +10,15 @@ use super::Controller;
 
 /// `[title](url)`; brackets in the title are escaped, an empty title falls back to the URL.
 pub fn markdown_link(title: &str, url: &str) -> String {
-    let title = if title.trim().is_empty() { url } else { title.trim() };
-    let title = title.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]");
+    let title = if title.trim().is_empty() {
+        url
+    } else {
+        title.trim()
+    };
+    let title = title
+        .replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]");
     format!("[{title}]({url})")
 }
 
@@ -54,7 +61,12 @@ impl Controller {
             };
             (!i.is_folder(), title.to_lowercase())
         };
-        let mut kids: Vec<_> = self.tree.children(&parent).into_iter().map(|i| (key(i), i.id)).collect();
+        let mut kids: Vec<_> = self
+            .tree
+            .children(&parent)
+            .into_iter()
+            .map(|i| (key(i), i.id))
+            .collect();
         kids.sort();
         self.edit(|tree, now| {
             let mut change = Change::default();
@@ -89,9 +101,14 @@ impl Controller {
     /// "New folder with these tabs": a folder where the first item sits (in the current space's
     /// Tabs section when that was a favourite), holding all of `ids`.
     pub fn folder_with(&mut self, ids: &[Uuid], title: &str) -> Result<Uuid, TreeError> {
-        let first = ids.first().and_then(|i| self.tree.item(*i)).ok_or(TreeError::MissingItem)?;
+        let first = ids
+            .first()
+            .and_then(|i| self.tree.item(*i))
+            .ok_or(TreeError::MissingItem)?;
         let parent = match &first.parent {
-            Parent::Favorites { .. } => Parent::Tabs { space_id: self.current_space() },
+            Parent::Favorites { .. } => Parent::Tabs {
+                space_id: self.current_space(),
+            },
             p => p.clone(),
         };
         let folder = self.create_folder(title, parent)?;
@@ -102,7 +119,8 @@ impl Controller {
     /// The space used before this one, if it still exists and is not this one ("most recent
     /// space" in a routing rule).
     pub fn recent_space(&self) -> Option<Uuid> {
-        self.last_space.filter(|&s| s != self.current_space() && self.tree.space(s).is_some())
+        self.last_space
+            .filter(|&s| s != self.current_space() && self.tree.space(s).is_some())
     }
 
     /// "Open link in space": a new tab at the top of `space`'s Tabs, left unselected (the
@@ -112,7 +130,10 @@ impl Controller {
         let id = Uuid::new_v4();
         let parent = Parent::Tabs { space_id: space };
         self.edit(|tree, now| tree.create_tab(id, url, "", parent, None, now))?;
-        self.device.opened_at.get_or_insert_default().insert(id, onyx_core::swift_codable::now());
+        self.device
+            .opened_at
+            .get_or_insert_default()
+            .insert(id, onyx_core::swift_codable::now());
         Ok(id)
     }
 
@@ -122,7 +143,12 @@ impl Controller {
         if from == to {
             return Ok(0);
         }
-        let ids: Vec<Uuid> = self.tree.children(&Parent::Tabs { space_id: from }).iter().map(|i| i.id).collect();
+        let ids: Vec<Uuid> = self
+            .tree
+            .children(&Parent::Tabs { space_id: from })
+            .iter()
+            .map(|i| i.id)
+            .collect();
         for &id in &ids {
             self.move_to_space(id, to)?;
         }
@@ -145,14 +171,24 @@ mod tests {
 
     #[test]
     fn markdown_escapes_brackets_and_falls_back_to_url() {
-        assert_eq!(markdown_link("A [b]", "https://x.io/"), "[A \\[b\\]](https://x.io/)");
-        assert_eq!(markdown_link("  ", "https://x.io/"), "[https://x.io/](https://x.io/)");
+        assert_eq!(
+            markdown_link("A [b]", "https://x.io/"),
+            "[A \\[b\\]](https://x.io/)"
+        );
+        assert_eq!(
+            markdown_link("  ", "https://x.io/"),
+            "[https://x.io/](https://x.io/)"
+        );
     }
 
     #[test]
     fn last_tab_closing_is_reported_for_either_setting() {
         use std::{cell::Cell, rc::Rc};
-        for (new_tab, close_window, expect) in [(false, false, false), (true, false, true), (false, true, true)] {
+        for (new_tab, close_window, expect) in [
+            (false, false, false),
+            (true, false, true),
+            (false, true, true),
+        ] {
             let mut c = Controller::new_private(now());
             let mut p = c.prefs().clone();
             (p.new_tab_when_last_closed, p.close_window_when_empty) = (new_tab, close_window);
@@ -166,7 +202,12 @@ mod tests {
             }));
             tab(&mut c, "only");
             let space = c.current_space();
-            let ids: Vec<Uuid> = c.tree().children(&Parent::Tabs { space_id: space }).iter().map(|i| i.id).collect();
+            let ids: Vec<Uuid> = c
+                .tree()
+                .children(&Parent::Tabs { space_id: space })
+                .iter()
+                .map(|i| i.id)
+                .collect();
             for id in ids {
                 c.close(id).unwrap();
             }
@@ -184,7 +225,10 @@ mod tests {
         let t = c.open_in_space(url, other).unwrap();
         assert_eq!(c.tree().space_id_of(t), Some(other));
         assert_eq!(c.selected(), Some(here));
-        assert!(c.open_in_space(Url::parse("https://a.b/").unwrap(), Uuid::new_v4()).is_err());
+        assert!(
+            c.open_in_space(Url::parse("https://a.b/").unwrap(), Uuid::new_v4())
+                .is_err()
+        );
     }
 
     #[test]
@@ -211,7 +255,11 @@ mod tests {
         let other = c.new_space("B", "", "#112233", false).unwrap();
         let moved = c.move_all_tabs_to_space(space, other).unwrap();
         assert!(moved >= 1);
-        assert!(c.tree().children(&Parent::Tabs { space_id: space }).is_empty());
+        assert!(
+            c.tree()
+                .children(&Parent::Tabs { space_id: space })
+                .is_empty()
+        );
         assert_eq!(c.tabs_in_folder(folder).len(), 3);
     }
 }
