@@ -3,8 +3,10 @@
 //!
 //! The security feature still decides where a file goes, warns before a dangerous type and
 //! quarantines it; this feature only watches (through the engine's download observer) and shows:
-//! a toolbar indicator, a popover, a flight animation, Quick Look, and the Library's section.
+//! the sidebar's downloads button with its progress ring, the popover list, an optional toolbar
+//! indicator, a popover, a flight animation, Quick Look, and the Library's section.
 
+pub mod bar;
 pub mod flight;
 pub mod indicator;
 pub mod library_body;
@@ -20,11 +22,11 @@ use std::sync::OnceLock;
 
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSPasteboard, NSPasteboardTypeString, NSPopover,
-    NSPopoverBehavior, NSScrollView, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation,
-    NSView, NSViewController, NSWorkspace,
+    NSAccessibility, NSButton, NSLayoutAttribute, NSLayoutConstraint, NSPasteboard,
+    NSPasteboardTypeString, NSPopover, NSPopoverBehavior, NSScrollView, NSStackView, NSTextField,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSRect, NSRectEdge, NSString, NSURL};
+use objc2_foundation::{NSArray, NSEdgeInsets, NSRectEdge, NSString, NSURL};
 use onyx_settings::{Info, Key, Registry as Settings, Tab, Widget};
 use uuid::Uuid;
 
@@ -33,7 +35,7 @@ use crate::features::boosts::fn_target::FnTarget;
 use crate::features::window::{browser, find, for_context};
 use crate::features::Feature;
 use indicator::Indicator;
-use popover::{Action, RowCtx};
+use popover::{Action, RowViews};
 
 pub struct Downloads;
 
@@ -48,18 +50,27 @@ struct Keys {
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
 
-/// The popover's anchor, from `downloads.popup_position`.
+/// Where the downloads list lives, from `downloads.popup_position`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Anchor {
-    /// Below the indicator in the toolbar.
+pub enum Position {
+    /// The sidebar's bottom-bar button, with its progress ring (the default).
+    BottomBar,
+    /// An indicator in the top toolbar row, which folds into "More" when the sidebar is narrow.
     Toolbar,
-    /// Beside the sidebar, near its bottom bar.
-    Sidebar,
 }
 
-pub fn popover_anchor(setting: &str) -> Anchor {
-    if setting == "sidebar" { Anchor::Sidebar } else { Anchor::Toolbar }
+/// "top_toolbar" is the toolbar; anything else (including the old "toolbar" and "sidebar", which
+/// were never visible at normal widths) is the bottom bar.
+pub fn position_of(setting: &str) -> Position {
+    if setting == "top_toolbar" { Position::Toolbar } else { Position::BottomBar }
 }
+
+pub fn position(cx: &AppContext) -> Position {
+    KEYS.get().map_or(Position::BottomBar, |k| position_of(&cx.settings.borrow().get(&k.popup)))
+}
+
+const POPOVER_WIDTH: f64 = 440.0;
+const LIST_MAX: f64 = 320.0;
 
 thread_local! {
     static INDICATORS: RefCell<Vec<Rc<Indicator>>> = const { RefCell::new(Vec::new()) };
@@ -67,13 +78,26 @@ thread_local! {
     static OBSERVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// One line of the list: a download (or the empty message), kept between redraws.
+struct Row {
+    id: Uuid,
+    key: String,
+    view: Retained<NSView>,
+    live: Option<RowViews>,
+}
+
 /// The popover that is showing, and what fills it.
 struct Open {
     popover: Retained<NSPopover>,
+    window: u64,
     list: Retained<NSStackView>,
-    /// Serves the rows, which are rebuilt on every change.
+    column: Retained<NSStackView>,
+    /// The list's height, which follows its rows up to [`LIST_MAX`].
+    height: Retained<NSLayoutConstraint>,
+    rows: Vec<Row>,
+    /// Serves the rows' buttons (bound once per row built).
     target: Retained<FnTarget>,
-    /// Serves the "Clear finished" button, built once.
+    /// Serves the footer, built once.
     _button_target: Retained<FnTarget>,
 }
 
@@ -81,69 +105,172 @@ fn setting_bool(cx: &AppContext, f: impl Fn(&Keys) -> &Key<bool>) -> bool {
     KEYS.get().is_none_or(|k| cx.settings.borrow().get(f(k)))
 }
 
+fn is_private(window: u64) -> bool {
+    find(window).is_some_and(|b| b.controller.try_borrow().is_ok_and(|c| c.is_private()))
+}
+
 // MARK: - Redrawing
 
-/// Redraws every view of the list: the indicators, the popover, the Library section.
+/// Redraws every view of the list: the buttons, the indicators, the popover, the Library
+/// section. Only what changed moves.
 pub fn refresh() {
-    let model = store_io::with(|m| indicator::model(&m.list, m.unseen.len()));
-    if let Some(model) = model {
-        INDICATORS.with(|i| {
-            i.borrow_mut().retain(|ind| find(ind.window).is_some());
-            for ind in i.borrow().iter() {
-                ind.apply(&model);
-            }
-        });
-    }
+    INDICATORS.with(|i| {
+        i.borrow_mut().retain(|ind| find(ind.window).is_some());
+        for ind in i.borrow().iter() {
+            let Some(b) = find(ind.window) else { continue };
+            let items = store_io::items_for(is_private(ind.window));
+            let unseen = store_io::with(|m| items.iter().filter(|x| m.unseen.contains(&x.id)).count())
+                .unwrap_or(0);
+            let mut model = indicator::model(&items, unseen);
+            model.visible &= position(&b.cx) == Position::Toolbar;
+            ind.apply(&model);
+        }
+    });
+    bar::apply_all();
     fill_popover();
     crate::features::library::reload_downloads();
 }
 
+fn empty_view(mtm: objc2::MainThreadMarker) -> Retained<NSView> {
+    let col = NSStackView::new(mtm);
+    col.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    col.setAlignment(NSLayoutAttribute::CenterX);
+    col.setSpacing(6.0);
+    if let Some(i) = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str("arrow.down.circle"),
+        None,
+    ) {
+        let v = objc2_app_kit::NSImageView::imageViewWithImage(&i, mtm);
+        v.setContentTintColor(Some(&objc2_app_kit::NSColor::tertiaryLabelColor()));
+        v.setAccessibilityElement(false);
+        for a in [v.widthAnchor(), v.heightAnchor()] {
+            a.constraintEqualToConstant(36.0).setActive(true);
+        }
+        col.addArrangedSubview(&v);
+    }
+    let title = NSTextField::labelWithString(&NSString::from_str("No downloads yet"), mtm);
+    title.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightSemibold })));
+    let hint = NSTextField::labelWithString(&NSString::from_str("Files you download show up here."), mtm);
+    hint.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
+    hint.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize(11.0)));
+    col.addArrangedSubview(&title);
+    col.addArrangedSubview(&hint);
+    col.setEdgeInsets(NSEdgeInsets { top: 24.0, left: 0.0, bottom: 24.0, right: 0.0 });
+    Retained::into_super(col)
+}
+
 fn fill_popover() {
     POPOVER.with(|p| {
-        let p = p.borrow();
-        let (Some(open), Some(cx)) = (p.as_ref(), crate::context::context()) else {
+        let mut p = p.borrow_mut();
+        let (Some(open), Some(cx)) = (p.as_mut(), crate::context::context()) else {
             return;
         };
         let mtm = cx.mtm;
-        for v in open.list.arrangedSubviews().iter() {
-            open.list.removeArrangedSubview(&v);
-            v.removeFromSuperview();
-        }
-        open.target.reset();
-        let items = store_io::items();
+        let items = store_io::items_for(is_private(open.window));
+        let mut old = std::mem::take(&mut open.rows);
+        let mut next: Vec<Row> = Vec::new();
         if items.is_empty() {
-            let t = NSTextField::labelWithString(&NSString::from_str("Downloads show up here."), mtm);
-            open.list.addArrangedSubview(&t);
-            return;
+            let kept = old.iter().position(|r| r.live.is_none()).map(|i| old.swap_remove(i));
+            next.push(kept.unwrap_or_else(|| Row {
+                id: Uuid::nil(),
+                key: String::new(),
+                view: empty_view(mtm),
+                live: None,
+            }));
         }
-        let (needs, trashed) =
-            store_io::with(|m| (m.needs_check.clone(), m.trashed.clone())).unwrap_or_default();
         for item in &items {
-            let ctx = RowCtx {
-                exists: item.path.as_deref().is_some_and(Path::exists),
-                trashed: trashed.contains(&item.id),
-                needs_check: needs.contains(&item.id),
-                eta: store_io::with(|m| m.list.eta(item.id, store_io::now())).flatten(),
-            };
-            open.list
-                .addArrangedSubview(&popover::row_view(mtm, &open.target, item, &ctx, perform));
+            let ctx = store_io::row_ctx(item);
+            let key = popover::row_key(item, &ctx);
+            if let Some(i) = old.iter().position(|r| r.id == item.id && r.key == key) {
+                // The same row: only its numbers move.
+                let row = old.swap_remove(i);
+                if let Some(live) = &row.live {
+                    live.update(item, &ctx);
+                }
+                next.push(row);
+            } else {
+                let live = popover::row_view(mtm, &open.target, item, &ctx, perform);
+                next.push(Row { id: item.id, key, view: live.view.clone(), live: Some(live) });
+            }
+        }
+        // Rearrange only when the set or order of rows changed.
+        let current: Vec<*const NSView> =
+            open.list.arrangedSubviews().iter().map(|v| std::ptr::from_ref(&*v)).collect();
+        let wanted: Vec<*const NSView> = next.iter().map(|r| std::ptr::from_ref(&*r.view)).collect();
+        if current != wanted {
+            for v in open.list.arrangedSubviews().iter() {
+                open.list.removeArrangedSubview(&v);
+                v.removeFromSuperview();
+            }
+            for r in &next {
+                open.list.addArrangedSubview(&r.view);
+            }
+        }
+        open.rows = next;
+        let h = open.list.fittingSize().height.clamp(60.0, LIST_MAX);
+        if (open.height.constant() - h).abs() > 0.5 {
+            open.height.setConstant(h);
+            open.column.layoutSubtreeIfNeeded();
+            let size = open.column.fittingSize();
+            open.column.setFrameSize(size);
+            open.popover.setContentSize(size);
         }
     });
 }
 
 // MARK: - The popover
 
-fn toggle_popover(window: u64) {
-    if POPOVER.with(|p| p.borrow_mut().take()).is_some_and(|o| {
+fn footer_button(
+    mtm: objc2::MainThreadMarker,
+    target: &FnTarget,
+    title: &str,
+    label: &str,
+    f: impl Fn() + 'static,
+) -> Retained<NSButton> {
+    // SAFETY: a plain push button; the target is bound below.
+    let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), None, None, mtm) };
+    b.setControlSize(objc2_app_kit::NSControlSize::Small);
+    b.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    target.bind(&b, move |_| f());
+    b
+}
+
+fn close_popover() {
+    if let Some(o) = POPOVER.with(|p| p.borrow_mut().take()) {
         o.popover.close();
-        true
-    }) {
+    }
+}
+
+/// Whether window `window`'s downloads list is open.
+pub fn popover_open(window: u64) -> bool {
+    POPOVER.with(|p| p.borrow().as_ref().is_some_and(|o| o.window == window))
+}
+
+/// The open popover's list column.
+pub fn popover_view() -> Option<Retained<NSView>> {
+    POPOVER.with(|p| p.borrow().as_ref().map(|o| Retained::into_super(o.column.clone())))
+}
+
+/// The view the list opens from and the flight lands on: the bottom-bar button, or the
+/// toolbar indicator when the setting says so.
+fn anchor_view(window: u64) -> Option<Retained<NSView>> {
+    let b = find(window)?;
+    if position(&b.cx) == Position::Toolbar
+        && let Some(ind) = INDICATORS.with(|i| i.borrow().iter().find(|i| i.window == window).cloned())
+    {
+        return Some(Retained::into_super(ind.view.clone()));
+    }
+    bar::button_for(&b.sidebar.bottom_row()).map(|x| Retained::into_super(Retained::into_super(x.button.clone())))
+}
+
+/// Opens or closes window `window`'s list, anchored to `from` (the bottom-bar button, or the
+/// toolbar indicator); `upward` opens it above the anchor.
+fn toggle_popover(window: u64, from: Option<Retained<NSView>>, upward: bool) {
+    if POPOVER.with(|p| p.borrow().is_some()) {
+        close_popover();
         return;
     }
-    let (Some(b), Some(ind)) = (
-        find(window),
-        INDICATORS.with(|i| i.borrow().iter().find(|i| i.window == window).cloned()),
-    ) else {
+    let (Some(b), Some(anchor)) = (find(window), from.or_else(|| anchor_view(window))) else {
         return;
     };
     let cx = &b.cx;
@@ -152,76 +279,102 @@ fn toggle_popover(window: u64) {
     let rows_target = FnTarget::new(mtm);
     let list = NSStackView::new(mtm);
     list.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    list.setSpacing(10.0);
+    list.setAlignment(NSLayoutAttribute::Width);
+    list.setSpacing(12.0);
+    list.setTranslatesAutoresizingMaskIntoConstraints(false);
     let scroll = NSScrollView::new(mtm);
     scroll.setHasVerticalScroller(true);
+    scroll.setAutohidesScrollers(true);
+    scroll.setDrawsBackground(false);
+    scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
     scroll.setDocumentView(Some(&list));
-    scroll.setFrame(NSRect::new(
-        objc2_foundation::NSPoint::ZERO,
-        objc2_foundation::NSSize::new(380.0, 320.0),
-    ));
-    // SAFETY: a plain push button; the target is bound below.
-    let clear = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Clear finished"), None, None, mtm) };
-    clear.setAccessibilityLabel(Some(&NSString::from_str("Clear finished downloads")));
-    target.bind(&clear, |_| {
-        store_io::with(|m| m.list.clear_finished());
-        store_io::schedule_save();
-        refresh();
+    let clip = scroll.contentView();
+    list.topAnchor().constraintEqualToAnchor(&clip.topAnchor()).setActive(true);
+    list.leadingAnchor().constraintEqualToAnchor(&clip.leadingAnchor()).setActive(true);
+    list.trailingAnchor().constraintEqualToAnchor(&clip.trailingAnchor()).setActive(true);
+    let height = scroll.heightAnchor().constraintEqualToConstant(120.0);
+    height.setActive(true);
+
+    let title = NSTextField::labelWithString(&NSString::from_str("Downloads"), mtm);
+    // SAFETY: an immutable extern static.
+    title.setFont(Some(&objc2_app_kit::NSFont::systemFontOfSize_weight(13.0, unsafe { objc2_app_kit::NSFontWeightSemibold })));
+    title.setAccessibilityLabel(Some(&NSString::from_str("Downloads")));
+
+    let folder = crate::features::options::downloads_dir_now();
+    let open_folder = footer_button(mtm, &target, "Open Downloads folder", "Open Downloads folder", move || {
+        if let Some(dir) = &folder {
+            NSWorkspace::sharedWorkspace().openURL(&file_url(dir));
+        }
+        close_popover();
     });
-    // SAFETY: a plain push button; the target is bound below.
-    let tidy = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Tidy downloads\u{2026}"), None, None, mtm) };
-    tidy.setAccessibilityLabel(Some(&NSString::from_str("Tidy downloads")));
-    target.bind(&tidy, |_| {
+    let library = footer_button(mtm, &target, "Show all in Library", "Show all downloads in Library", || {
+        close_popover();
+        crate::features::library::open(Some(onyx_core::library::LibraryTab::Downloads));
+    });
+    let tidy = footer_button(mtm, &target, "Tidy downloads\u{2026}", "Tidy downloads", || {
         if let Some(cx) = crate::context::context() {
             tidy::run(&cx);
         }
     });
+    let clear = footer_button(mtm, &target, "Clear finished", "Clear finished downloads", || {
+        store_io::with(|m| m.list.clear_finished());
+        store_io::schedule_save();
+        refresh();
+    });
+    let footer = |a: &NSButton, c: &NSButton| {
+        let row = NSStackView::new(mtm);
+        row.setSpacing(8.0);
+        row.addArrangedSubview(a);
+        row.addArrangedSubview(c);
+        row
+    };
     let column = NSStackView::new(mtm);
     column.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    column.setSpacing(8.0);
+    column.setAlignment(NSLayoutAttribute::Leading);
+    column.setSpacing(10.0);
+    column.setEdgeInsets(NSEdgeInsets { top: 14.0, left: 14.0, bottom: 12.0, right: 14.0 });
+    column.addArrangedSubview(&title);
     column.addArrangedSubview(&scroll);
-    column.addArrangedSubview(&tidy);
-    column.addArrangedSubview(&clear);
-    column.setFrame(NSRect::new(
-        objc2_foundation::NSPoint::ZERO,
-        objc2_foundation::NSSize::new(380.0, 360.0),
-    ));
+    column.addArrangedSubview(&footer(&open_folder, &library));
+    column.addArrangedSubview(&footer(&tidy, &clear));
+    column.widthAnchor().constraintEqualToConstant(POPOVER_WIDTH).setActive(true);
+    scroll.widthAnchor().constraintEqualToConstant(POPOVER_WIDTH - 28.0).setActive(true);
     let controller = NSViewController::new(mtm);
     controller.setView(&column);
     let popover = NSPopover::new(mtm);
     popover.setContentViewController(Some(&controller));
     popover.setBehavior(NSPopoverBehavior::Transient);
-    let setting = KEYS
-        .get()
-        .map(|k| cx.settings.borrow().get(&k.popup))
-        .unwrap_or_default();
-    match popover_anchor(&setting) {
-        Anchor::Toolbar => {
-            popover.showRelativeToRect_ofView_preferredEdge(ind.view.bounds(), &ind.view, NSRectEdge::MinY);
-        }
-        Anchor::Sidebar => {
-            let side = b.sidebar.view();
-            let bounds = side.bounds();
-            let bottom = NSRect::new(bounds.origin, objc2_foundation::NSSize::new(bounds.size.width, 24.0));
-            // Open toward the page: the right of a left sidebar, the left of a right one.
-            let edge = match b.sidebar_edge() {
-                onyx_core::layout::Edge::Left => NSRectEdge::MaxX,
-                onyx_core::layout::Edge::Right => NSRectEdge::MinX,
-            };
-            popover.showRelativeToRect_ofView_preferredEdge(bottom, &side, edge);
-        }
-    }
     POPOVER.with(|p| {
         *p.borrow_mut() = Some(Open {
-            popover,
+            popover: popover.clone(),
+            window,
             list,
+            column: column.clone(),
+            height,
+            rows: Vec::new(),
             target: rows_target,
             _button_target: target,
         });
     });
     // Looking at the list clears "finished and unseen".
     store_io::with(|m| m.unseen.clear());
+    fill_popover();
+    column.layoutSubtreeIfNeeded();
+    let size = column.fittingSize();
+    column.setFrameSize(size);
+    popover.setContentSize(size);
+    // Upward from the bottom bar; below the toolbar indicator.
+    let edge = if upward { NSRectEdge::MaxY } else { NSRectEdge::MinY };
+    popover.showRelativeToRect_ofView_preferredEdge(anchor.bounds(), &anchor, edge);
     refresh();
+}
+
+/// The bottom-bar button was clicked: opens or closes the list from it.
+pub fn toggle_from_bar(window: u64) {
+    let from = find(window).and_then(|b| {
+        bar::button_for(&b.sidebar.bottom_row()).map(|x| Retained::into_super(Retained::into_super(x.button.clone())))
+    });
+    toggle_popover(window, from, true);
 }
 
 // MARK: - Actions
@@ -326,9 +479,9 @@ impl Feature for Downloads {
             ),
             popup: settings.register(
                 "downloads.popup_position",
-                "toolbar".to_string(),
+                "bottom_bar".to_string(),
                 "Downloads list position",
-                &["popup", "popover", "toolbar", "sidebar"],
+                &["popup", "popover", "toolbar", "sidebar", "bottom bar"],
             ),
             keep: settings.register(
                 "downloads.keep_records",
@@ -350,8 +503,8 @@ impl Feature for Downloads {
             "downloads.popup_position",
             Info {
                 tab: Tab::General,
-                widget: Widget::Popup(&[("toolbar", "Toolbar"), ("sidebar", "Sidebar")]),
-                help: "",
+                widget: Widget::Popup(&[("bottom_bar", "Bottom bar"), ("top_toolbar", "Top toolbar")]),
+                help: "The bottom bar button shows progress and opens the list. The top toolbar puts the same list behind an indicator there.",
                 applied: true,
             },
         );
@@ -374,7 +527,7 @@ impl Feature for Downloads {
             .map_or(200, |k| cx.settings.borrow().get(&k.keep).clamp(20, 1000)) as usize;
         store_io::init(&cx.data_dir, keep);
         let id = b.id;
-        let ind = Rc::new(Indicator::new(cx.mtm, id, move || toggle_popover(id)));
+        let ind = Rc::new(Indicator::new(cx.mtm, id, move || toggle_popover(id, None, false)));
         INDICATORS.with(|i| i.borrow_mut().push(ind));
         if !OBSERVING.replace(true) {
             onyx_engine_webkit::set_download_observer(Rc::new(store_io::Observer {
@@ -383,9 +536,13 @@ impl Feature for Downloads {
             }));
             // The saved list loads after the first frame, never before.
             dispatch2::DispatchQueue::main().exec_async(|| {
+                migrate_position();
                 store_io::load();
                 refresh();
             });
+        } else {
+            // A window opened later: its button and indicator get the list as it is.
+            dispatch2::DispatchQueue::main().exec_async(refresh);
         }
     }
 
@@ -401,6 +558,9 @@ impl Feature for Downloads {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action == "settings.changed:downloads.popup_position" {
+            refresh();
+        }
         if action == "settings.changed:downloads.keep_records"
             && let Some(k) = KEYS.get()
         {
@@ -417,24 +577,32 @@ impl Feature for Downloads {
     }
 }
 
-/// Dims the indicator for an instant and back: the quiet version of the flight.
+/// The old values ("toolbar", "sidebar") become "bottom_bar": the toolbar was the default and
+/// its indicator never showed at normal widths.
+fn migrate_position() {
+    let (Some(cx), Some(k)) = (crate::context::context(), KEYS.get()) else { return };
+    let old = cx.settings.borrow().get(&k.popup);
+    if matches!(old.as_str(), "toolbar" | "sidebar") {
+        crate::features::settings_ui::set(&cx, "downloads.popup_position", "bottom_bar".into());
+    }
+}
+
+/// Dims the button for an instant and back: the quiet version of the flight.
 fn pulse(window: u64) {
-    let ind = INDICATORS.with(|i| i.borrow().iter().find(|i| i.window == window).cloned());
-    if let Some(ind) = ind {
-        ind.view.setAlphaValue(0.4);
+    if let Some(v) = anchor_view(window) {
+        v.setAlphaValue(0.4);
         let _ = dispatch2::DispatchQueue::main().after(
             dispatch2::DispatchTime::try_from(std::time::Duration::from_millis(180)).expect("a short delay"),
             move || {
-                let ind = INDICATORS.with(|i| i.borrow().iter().find(|i| i.window == window).cloned());
-                if let Some(ind) = ind {
-                    ind.view.setAlphaValue(1.0);
+                if let Some(v) = anchor_view(window) {
+                    v.setAlphaValue(1.0);
                 }
             },
         );
     }
 }
 
-/// A download started: fly an icon to the indicator, if allowed.
+/// A download started: fly an icon to the button, if allowed.
 fn on_started() {
     let Some(b) = browser() else { return };
     let cx = &b.cx;
@@ -447,16 +615,14 @@ fn on_started() {
         return;
     }
     let ms = KEYS.get().map_or(1000, |k| cx.settings.borrow().get(&k.animation_ms));
-    let Some(ind) = INDICATORS.with(|i| i.borrow().iter().find(|i| i.window == b.id).cloned()) else {
-        return;
-    };
+    let Some(target) = anchor_view(b.id) else { return };
     let bounds = cx.content.bounds();
     let from = (bounds.size.width / 2.0, bounds.size.height / 2.0);
     let centre = objc2_foundation::NSPoint::new(
-        ind.view.bounds().size.width / 2.0,
-        ind.view.bounds().size.height / 2.0,
+        target.bounds().size.width / 2.0,
+        target.bounds().size.height / 2.0,
     );
-    let to = cx.content.convertPoint_fromView(centre, Some(&ind.view));
+    let to = cx.content.convertPoint_fromView(centre, Some(&target));
     flight::fly(&cx.content, from, (to.x, to.y), ms);
 }
 
@@ -465,11 +631,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn popover_anchor_follows_setting() {
-        assert_eq!(popover_anchor("toolbar"), Anchor::Toolbar);
-        assert_eq!(popover_anchor("sidebar"), Anchor::Sidebar);
-        assert_eq!(popover_anchor("nonsense"), Anchor::Toolbar);
-        assert_eq!(popover_anchor(""), Anchor::Toolbar);
+    fn position_follows_setting_and_old_values_mean_the_bottom_bar() {
+        assert_eq!(position_of("top_toolbar"), Position::Toolbar);
+        assert_eq!(position_of("bottom_bar"), Position::BottomBar);
+        for old in ["toolbar", "sidebar", "nonsense", ""] {
+            assert_eq!(position_of(old), Position::BottomBar, "{old:?}");
+        }
     }
 
     #[test]
@@ -478,7 +645,7 @@ mod tests {
         FEATURE.register_settings(&mut s);
         assert_eq!(s.value_json("downloads.animation"), Some(true.into()));
         assert_eq!(s.value_json("downloads.animation_ms"), Some(1000.into()));
-        assert_eq!(s.value_json("downloads.popup_position"), Some("toolbar".into()));
+        assert_eq!(s.value_json("downloads.popup_position"), Some("bottom_bar".into()));
         assert_eq!(s.value_json("downloads.keep_records"), Some(200.into()));
     }
 }

@@ -13,6 +13,8 @@ pub struct RowCtx {
     /// A dangerous type that finished: Keep or Delete first.
     pub needs_check: bool,
     pub eta: Option<f64>,
+    /// Bytes per second lately.
+    pub speed: Option<f64>,
 }
 
 /// "3.1 MB": decimal units, one decimal under ten.
@@ -31,6 +33,15 @@ pub fn size_text(bytes: u64) -> String {
         format!("{v:.1} {}", UNITS[u])
     } else {
         format!("{v:.0} {}", UNITS[u])
+    }
+}
+
+/// "3.1 of 12 MB": the unit once when both sides share it.
+pub fn progress_text(received: u64, total: u64) -> String {
+    let (r, t) = (size_text(received), size_text(total));
+    match (r.split_once(' '), t.split_once(' ')) {
+        (Some((rn, ru)), Some((_, tu))) if ru == tu => format!("{rn} of {t}"),
+        _ => format!("{r} of {t}"),
     }
 }
 
@@ -54,19 +65,18 @@ pub fn state_text(i: &Item, ctx: &RowCtx) -> String {
     match &i.state {
         State::Waiting => "Starting".into(),
         State::Running | State::Paused => {
-            let mut t = match i.total {
-                Some(total) => format!(
-                    "Downloading, {} of {}",
-                    size_text(i.received),
-                    size_text(total)
-                ),
-                None => format!("Downloading, {}", size_text(i.received)),
-            };
-            if let Some(eta) = ctx.eta {
-                t.push_str(", ");
-                t.push_str(&eta_text(eta).to_lowercase());
+            // "3.1 of 12 MB · 1.2 MB/s · 40 seconds left"
+            let mut parts = vec![match i.total {
+                Some(total) => progress_text(i.received, total),
+                None => size_text(i.received),
+            }];
+            if let Some(speed) = ctx.speed.filter(|s| *s >= 1.0) {
+                parts.push(format!("{}/s", size_text(speed as u64)));
             }
-            t
+            if let Some(eta) = ctx.eta {
+                parts.push(eta_text(eta));
+            }
+            parts.join(" \u{b7} ")
         }
         State::Done if ctx.needs_check => "Needs a check".into(),
         State::Done if !ctx.exists => "The file is gone.".into(),
@@ -142,9 +152,9 @@ use std::path::Path;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSColor, NSImage, NSImageView,
-    NSLayoutAttribute, NSProgressIndicator, NSProgressIndicatorStyle, NSStackView, NSTextField,
-    NSUserInterfaceLayoutOrientation, NSView, NSWorkspace,
+    NSAccessibility, NSButton, NSColor, NSFont, NSImage, NSImageView, NSLayoutAttribute,
+    NSLayoutConstraintOrientation, NSProgressIndicator, NSProgressIndicatorStyle, NSStackView,
+    NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWorkspace,
 };
 use objc2_foundation::NSString;
 use uuid::Uuid;
@@ -166,68 +176,176 @@ fn file_icon(mtm: MainThreadMarker, path: Option<&Path>, exists: bool) -> Retain
     v
 }
 
-/// One row: icon, name, state text, a progress bar while it runs, and a button per action.
+impl Action {
+    /// The SF Symbol of the action's icon button.
+    fn symbol(self) -> &'static str {
+        match self {
+            Action::Cancel => "xmark.circle",
+            Action::Open => "arrow.up.forward.app",
+            Action::ShowInFinder => "magnifyingglass.circle",
+            Action::QuickLook => "eye",
+            Action::MoveToTrash | Action::Delete => "trash",
+            Action::CopyLink => "link",
+            Action::Remove => "xmark",
+            Action::Keep => "checkmark",
+            Action::TryAgain => "arrow.clockwise",
+        }
+    }
+}
+
+fn label(mtm: MainThreadMarker, text: &str, size: f64, secondary: bool) -> Retained<NSTextField> {
+    let t = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    t.setFont(Some(&NSFont::systemFontOfSize(size)));
+    if secondary {
+        t.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    }
+    t.setAlignment(objc2_app_kit::NSTextAlignment::Left);
+    t.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+    t.setContentCompressionResistancePriority_forOrientation(250.0, NSLayoutConstraintOrientation::Horizontal);
+    t
+}
+
+/// A row's views: kept so a progress event changes them in place.
+pub struct RowViews {
+    pub view: Retained<NSView>,
+    state: Retained<NSTextField>,
+    bar: Option<Retained<NSProgressIndicator>>,
+}
+
+#[derive(PartialEq, Debug)]
+enum BarKind {
+    None,
+    Known,
+    Unknown,
+}
+
+fn bar_kind(item: &Item) -> BarKind {
+    match (&item.state, item.total) {
+        (State::Running | State::Waiting, Some(t)) if t > 0 => BarKind::Known,
+        (State::Running | State::Waiting, _) => BarKind::Unknown,
+        _ => BarKind::None,
+    }
+}
+
+/// What gives a row its shape: its buttons, its bar and its icon. A change rebuilds the row;
+/// anything else (the numbers) updates it in place.
+pub fn row_key(item: &Item, ctx: &RowCtx) -> String {
+    format!(
+        "{:?}|{:?}|{}|{}|{}",
+        actions(item, ctx),
+        bar_kind(item),
+        ctx.exists,
+        item.path.is_some(),
+        item.name
+    )
+}
+
+impl RowViews {
+    /// Sets the text and the bar from the item's numbers.
+    pub fn update(&self, item: &Item, ctx: &RowCtx) {
+        let text = state_text(item, ctx);
+        if self.state.stringValue().to_string() != text {
+            self.state.setStringValue(&NSString::from_str(&text));
+            self.view
+                .setAccessibilityLabel(Some(&NSString::from_str(&format!("{}, {}", item.name, text))));
+        }
+        if let (Some(bar), Some(t)) = (&self.bar, item.total.filter(|t| *t > 0)) {
+            bar.setMaxValue(t as f64);
+            bar.setDoubleValue(item.received as f64);
+        }
+    }
+}
+
+/// One row: icon, name, state text and a progress bar while it runs, and a button per action.
 pub fn row_view(
     mtm: MainThreadMarker,
     target: &FnTarget,
     item: &Item,
     ctx: &RowCtx,
     on_action: impl Fn(Action, Uuid) + Clone + 'static,
-) -> Retained<NSView> {
+) -> RowViews {
     let text = state_text(item, ctx);
     let line = NSStackView::new(mtm);
     line.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
     line.setSpacing(10.0);
+    line.setAlignment(NSLayoutAttribute::CenterY);
     line.addArrangedSubview(&file_icon(mtm, item.path.as_deref(), ctx.exists));
 
     let col = NSStackView::new(mtm);
     col.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     col.setAlignment(NSLayoutAttribute::Leading);
-    col.setSpacing(2.0);
-    let name = NSTextField::labelWithString(&NSString::from_str(&item.name), mtm);
+    col.setSpacing(3.0);
+    col.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+    let name = label(mtm, &item.name, 12.5, false);
     name.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingMiddle);
-    let state = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
-    state.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    state.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+    let state = label(mtm, &text, 11.0, true);
     col.addArrangedSubview(&name);
     col.addArrangedSubview(&state);
-    if matches!(item.state, State::Running | State::Waiting) {
-        let bar = NSProgressIndicator::new(mtm);
-        bar.setStyle(NSProgressIndicatorStyle::Bar);
-        match item.total {
-            Some(t) if t > 0 => {
+    let mut bar_out = None;
+    match bar_kind(item) {
+        BarKind::None => {}
+        kind => {
+            let bar = NSProgressIndicator::new(mtm);
+            bar.setStyle(NSProgressIndicatorStyle::Bar);
+            if kind == BarKind::Known {
                 bar.setIndeterminate(false);
                 bar.setMinValue(0.0);
-                bar.setMaxValue(t as f64);
+                bar.setMaxValue(item.total.unwrap_or(1) as f64);
                 bar.setDoubleValue(item.received as f64);
-            }
-            _ => {
+            } else {
                 bar.setIndeterminate(true);
                 // SAFETY: starting a spinner on the main thread.
                 unsafe { bar.startAnimation(None) };
             }
+            bar.setControlSize(objc2_app_kit::NSControlSize::Small);
+            bar.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} progress", item.name))));
+            col.addArrangedSubview(&bar);
+            bar.widthAnchor().constraintEqualToAnchor(&col.widthAnchor()).setActive(true);
+            bar_out = Some(bar);
         }
-        bar.widthAnchor().constraintGreaterThanOrEqualToConstant(160.0).setActive(true);
-        bar.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} progress", item.name))));
-        col.addArrangedSubview(&bar);
     }
+    line.addArrangedSubview(&col);
     let buttons = NSStackView::new(mtm);
-    buttons.setSpacing(8.0);
+    buttons.setSpacing(2.0);
+    buttons.setContentHuggingPriority_forOrientation(760.0, NSLayoutConstraintOrientation::Horizontal);
+    buttons.setContentCompressionResistancePriority_forOrientation(760.0, NSLayoutConstraintOrientation::Horizontal);
     for a in actions(item, ctx) {
-        // SAFETY: a plain push button; the target is bound below.
-        let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(a.title()), None, None, mtm) };
-        b.setControlSize(objc2_app_kit::NSControlSize::Small);
+        let b = if matches!(a, Action::Keep | Action::Delete) {
+            // The two a dangerous file asks for stay words.
+            // SAFETY: a plain push button; the target is bound below.
+            let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(a.title()), None, None, mtm) };
+            b.setControlSize(objc2_app_kit::NSControlSize::Small);
+            b
+        } else {
+            let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str(a.symbol()),
+                Some(&NSString::from_str(a.title())),
+            );
+            // SAFETY: a plain button; the target is bound below.
+            let b = unsafe {
+                match &image {
+                    Some(i) => NSButton::buttonWithImage_target_action(i, None, None, mtm),
+                    None => NSButton::buttonWithTitle_target_action(&NSString::from_str(a.title()), None, None, mtm),
+                }
+            };
+            b.setBordered(false);
+            b.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+            for anchor in [b.widthAnchor(), b.heightAnchor()] {
+                anchor.constraintEqualToConstant(22.0).setActive(true);
+            }
+            b
+        };
+        b.setToolTip(Some(&NSString::from_str(a.title())));
         b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{} {}", a.title(), item.name))));
         let (id, f) = (item.id, on_action.clone());
         target.bind(&b, move |_| f(a, id));
         buttons.addArrangedSubview(&b);
     }
-    col.addArrangedSubview(&buttons);
-    line.addArrangedSubview(&col);
+    line.addArrangedSubview(&buttons);
     // VoiceOver reads the row as one: name, then the state.
     let view: Retained<NSView> = Retained::into_super(line);
     view.setAccessibilityLabel(Some(&NSString::from_str(&format!("{}, {}", item.name, text))));
-    view
+    RowViews { view, state, bar: bar_out }
 }
 
 #[cfg(test)]
@@ -260,9 +378,11 @@ mod tests {
     fn row_state_text_variants() {
         let running = item(State::Running, 3_100_000, Some(12_000_000));
         let c = RowCtx { eta: Some(40.0), ..ctx() };
-        assert_eq!(state_text(&running, &c), "Downloading, 3.1 MB of 12 MB, 40 seconds left");
+        assert_eq!(state_text(&running, &c), "3.1 of 12 MB \u{b7} 40 seconds left");
+        let fast = RowCtx { speed: Some(1_200_000.0), ..c };
+        assert_eq!(state_text(&running, &fast), "3.1 of 12 MB \u{b7} 1.2 MB/s \u{b7} 40 seconds left");
         let unknown = item(State::Running, 3_100_000, None);
-        assert_eq!(state_text(&unknown, &ctx()), "Downloading, 3.1 MB");
+        assert_eq!(state_text(&unknown, &ctx()), "3.1 MB");
         assert_eq!(state_text(&item(State::Waiting, 0, None), &ctx()), "Starting");
         assert_eq!(state_text(&item(State::Done, 5, Some(5)), &ctx()), "Done, 5 bytes, in tmp");
         assert_eq!(
@@ -283,6 +403,8 @@ mod tests {
         assert_eq!(size_text(512), "512 bytes");
         assert_eq!(size_text(1_500), "1.5 KB");
         assert_eq!(size_text(25_000_000), "25 MB");
+        assert_eq!(progress_text(900_000, 12_000_000), "900 KB of 12 MB");
+        assert_eq!(progress_text(3_100_000, 12_000_000), "3.1 of 12 MB");
         assert_eq!(eta_text(1.0), "A few seconds left");
         assert_eq!(eta_text(40.0), "40 seconds left");
         assert_eq!(eta_text(120.0), "2 minutes left");

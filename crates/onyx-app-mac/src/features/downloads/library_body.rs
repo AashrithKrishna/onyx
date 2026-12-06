@@ -41,12 +41,10 @@ pub fn clear_all_needs_confirmation() -> bool {
 
 // MARK: - The rows
 
-use std::path::Path;
-
 use objc2_app_kit::{NSStackView, NSTextField};
 use objc2_foundation::NSString;
 
-use super::popover::{self, RowCtx};
+use super::popover;
 use super::{perform, store_io};
 use crate::context::AppContext;
 use crate::features::boosts::fn_target::FnTarget;
@@ -66,21 +64,15 @@ pub fn fill(
         list.removeArrangedSubview(&v);
         v.removeFromSuperview();
     }
-    let items = store_io::items();
-    let (needs, trashed) =
-        store_io::with(|m| (m.needs_check.clone(), m.trashed.clone())).unwrap_or_default();
+    let private = crate::features::window::browser().is_some_and(|b| b.controller.borrow().is_private());
+    let items = store_io::items_for(private);
     for (day, group) in group_by_day(&items, query, utc_offset) {
         let heading = NSTextField::labelWithString(&NSString::from_str(&day_title(day)), mtm);
         heading.setFont(Some(&cx.typography.font(12.0, true)));
         list.addArrangedSubview(&heading);
         for item in group {
-            let ctx = RowCtx {
-                exists: item.path.as_deref().is_some_and(Path::exists),
-                trashed: trashed.contains(&item.id),
-                needs_check: needs.contains(&item.id),
-                eta: store_io::with(|m| m.list.eta(item.id, store_io::now())).flatten(),
-            };
-            list.addArrangedSubview(&popover::row_view(mtm, target, item, &ctx, perform));
+            let ctx = store_io::row_ctx(item);
+            list.addArrangedSubview(&popover::row_view(mtm, target, item, &ctx, perform).view);
         }
     }
     !items.is_empty()

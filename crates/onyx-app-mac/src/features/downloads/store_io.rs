@@ -148,6 +148,24 @@ impl DownloadObserver for Observer {
     }
 }
 
+/// What a row needs to know about `item` besides the item.
+pub fn row_ctx(item: &Item) -> super::popover::RowCtx {
+    let t = now();
+    with(|m| super::popover::RowCtx {
+        exists: item.path.as_deref().is_some_and(std::path::Path::exists),
+        trashed: m.trashed.contains(&item.id),
+        needs_check: m.needs_check.contains(&item.id),
+        eta: m.list.eta(item.id, t),
+        speed: m.list.speed(item.id, t),
+    })
+    .unwrap_or_default()
+}
+
+/// The items a window may show, newest first: private downloads only in a private window.
+pub fn items_for(private_window: bool) -> Vec<Item> {
+    items().into_iter().filter(|i| private_window || !i.private).collect()
+}
+
 /// The items to show, newest first.
 pub fn items() -> Vec<Item> {
     with(|m| m.list.items().into_iter().cloned().collect()).unwrap_or_default()
@@ -209,6 +227,19 @@ mod tests {
             obs.finished(id, Ok(format!("/tmp/f{n}").into()));
         }
         assert!(items().len() <= 3);
+    }
+
+    #[test]
+    fn private_downloads_show_only_in_a_private_window() {
+        let dir = tempfile::tempdir().unwrap();
+        init(dir.path(), 200);
+        let obs = Observer { changed: Rc::new(|| {}), started: Rc::new(|| {}) };
+        let url = Url::parse("https://example.com/x").unwrap();
+        obs.started(Uuid::new_v4(), &url, "open.zip", false);
+        obs.started(Uuid::new_v4(), &url, "hidden.zip", true);
+        let names = |private| items_for(private).into_iter().map(|i| i.name).collect::<Vec<_>>();
+        assert_eq!(names(false), ["open.zip"]);
+        assert_eq!(names(true).len(), 2);
     }
 
     #[test]

@@ -56,6 +56,22 @@ fn handle(mut s: TcpStream, log: &Hits) {
         let _ = s.write_all(&wav);
         return;
     }
+    if route == "/slowdl" {
+        // A download that takes about eight seconds: 20 chunks of 32 KiB, 400 ms apart, with
+        // its size promised up front.
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+                    Content-Disposition: attachment; filename=\"qa-slow-download.bin\"\r\n\
+                    Content-Length: 655360\r\nConnection: close\r\n\r\n";
+        let _ = s.write_all(head.as_bytes());
+        let chunk = [0x5au8; 32 * 1024];
+        for _ in 0..20 {
+            if s.write_all(&chunk).is_err() || s.flush().is_err() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(400));
+        }
+        return;
+    }
     let (ctype, extra, body) = respond(route, query);
     let reply = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",

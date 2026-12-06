@@ -1,7 +1,7 @@
 //! The toolbar indicator: a download glyph with a progress ring and a count, shown while
 //! something runs or finished unseen.
 
-use onyx_downloads::list::DownloadList;
+use onyx_downloads::list::Item;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndicatorModel {
@@ -26,15 +26,33 @@ pub fn value_text(running: usize, unseen: usize, fraction: Option<f64>) -> Strin
     format!("{unseen} {} finished", plural(unseen))
 }
 
-pub fn model(list: &DownloadList, unseen: usize) -> IndicatorModel {
-    let running = list.active();
+/// How many items run, and their combined progress (`None` when any has no known size).
+pub fn combined(items: &[Item]) -> (usize, Option<f64>) {
+    let moving: Vec<&Item> = items.iter().filter(|i| i.state.is_active()).collect();
+    let (mut got, mut all) = (0u64, 0u64);
+    let mut known = true;
+    for i in &moving {
+        match i.total {
+            Some(t) => {
+                all += t;
+                got += i.received.min(t);
+            }
+            None => known = false,
+        }
+    }
+    (moving.len(), (known && all > 0).then(|| got as f64 / all as f64))
+}
+
+/// The model for the items one window may show.
+pub fn model(items: &[Item], unseen: usize) -> IndicatorModel {
+    let (running, fraction) = combined(items);
     let visible = running > 0 || unseen > 0;
     IndicatorModel {
         visible,
-        fraction: list.fraction(),
+        fraction,
         running,
         count: if running > 0 { running } else { unseen },
-        value: if visible { value_text(running, unseen, list.fraction()) } else { String::new() },
+        value: if visible { value_text(running, unseen, fraction) } else { String::new() },
     }
 }
 
@@ -133,13 +151,13 @@ mod tests {
     use super::*;
     use url::Url;
 
-    fn list_with(progress: &[(u64, Option<u64>)]) -> DownloadList {
-        let mut l = DownloadList::new(50);
+    fn list_with(progress: &[(u64, Option<u64>)]) -> Vec<Item> {
+        let mut l = onyx_downloads::list::DownloadList::new(50);
         for (n, (got, total)) in progress.iter().enumerate() {
             let id = l.start(Url::parse("https://a.test/f").unwrap(), "f", false, n as f64);
             l.progress(id, *got, *total, 1.0);
         }
-        l
+        l.items().into_iter().cloned().collect()
     }
 
     #[test]
@@ -153,7 +171,7 @@ mod tests {
 
     #[test]
     fn indicator_hidden_when_nothing_to_show_and_shown_when_unseen_finished() {
-        let l = DownloadList::new(5);
+        let l: Vec<Item> = Vec::new();
         assert!(!model(&l, 0).visible);
         assert!(model(&l, 1).visible, "a finished download nobody has looked at yet");
         let running = list_with(&[(10, Some(100))]);

@@ -174,6 +174,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::swipe::steps());
     v.extend(tabs());
     v.extend(x::pages());
+    v.extend(super::downloads_ui::steps());
     v.extend(https_checks());
     v.extend(space_strip_checks());
     v.extend(new_tab_row_checks());

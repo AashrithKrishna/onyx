@@ -19,9 +19,9 @@ use objc2_app_kit::{
     NSButton, NSColor, NSDragOperation, NSDraggingInfo, NSFont, NSImage, NSImageScaling,
     NSLayoutAttribute, NSLineBreakMode, NSMenu, NSMenuItem, NSPopUpButton, NSScrollView, NSStackView,
     NSStackViewDistribution, NSStackViewGravity, NSTextField, NSUserInterfaceItemIdentification,
-    NSUserInterfaceLayoutOrientation, NSView, NSWorkspace,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL, ns_string};
+use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, ns_string};
 use onyx_browser::Controller;
 use onyx_browser::controller::sections::CloseOutcome;
 use onyx_core::icon::{Glyph, Icon, Rgb};
@@ -405,7 +405,10 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
             }
         });
     }
-    parts.bottom.addView_inGravity(&bar_button("arrow.down.circle", "downloads", "Downloads"), NSStackViewGravity::Trailing);
+    let downloads = bar_button("arrow.down.circle", "downloads", "Downloads");
+    // The ring and count of what is downloading sit on this button.
+    crate::features::downloads::bar::attach(mtm, parts.bottom, &downloads);
+    parts.bottom.addView_inGravity(&downloads, NSStackViewGravity::Trailing);
     if !private {
         parts.bottom.addView_inGravity(&bar_button("plus", "new-space", "New space"), NSStackViewGravity::Trailing);
     }
@@ -740,12 +743,8 @@ pub fn run(cmd: &str) {
                 b.sidebar.choose_overflow(n);
             }
         }
-        ("downloads", _) => {
-            if let Some(dir) = crate::features::options::downloads_dir_now() {
-                let url = NSURL::fileURLWithPath(&NSString::from_str(&dir.to_string_lossy()));
-                NSWorkspace::sharedWorkspace().openURL(&url);
-            }
-        }
+        // The list of recent downloads, opening upward from the button (never Finder).
+        ("downloads", _) => crate::features::downloads::toggle_from_bar(b.id),
         ("more-favorites", _) => {
             let m = menu(mtm);
             let c = ctl.borrow();
