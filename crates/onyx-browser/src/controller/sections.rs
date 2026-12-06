@@ -349,18 +349,22 @@ impl Controller {
         Err(last_error)
     }
 
+    /// The tab a Back with no history would return to: the one that opened `item`, when the
+    /// "close on back" preference is on and that tab is still there.
+    pub fn opener_of(&self, item: Uuid) -> Option<Uuid> {
+        if !self.prefs.close_on_back_without_history {
+            return None;
+        }
+        self.tree
+            .trail_parent(item)
+            .or_else(|| self.openers.get(&item).copied())
+            .filter(|&o| self.tree.item(o).is_some_and(|i| !i.is_folder()))
+    }
+
     /// Back with nothing to go back to: closes a link-opened tab and selects its opener.
     /// Returns whether it did.
     pub fn back_without_history(&mut self, item: Uuid) -> bool {
-        if !self.prefs.close_on_back_without_history {
-            return false;
-        }
-        let opener = self
-            .tree
-            .trail_parent(item)
-            .or_else(|| self.openers.get(&item).copied())
-            .filter(|&o| self.tree.item(o).is_some_and(|i| !i.is_folder()));
-        let Some(opener) = opener else {
+        let Some(opener) = self.opener_of(item) else {
             return false;
         };
         if self.close(item).is_err() {
@@ -737,6 +741,7 @@ mod tests {
             let opener = c.selected().unwrap();
             let id = opened(opener, &mut c, 2);
             c.select(id).unwrap();
+            assert_eq!(c.opener_of(id), Some(opener));
             assert!(c.back_without_history(id));
             assert!(c.tree().item(id).is_none());
             assert_eq!(c.selected(), Some(opener));
