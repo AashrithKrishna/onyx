@@ -21,7 +21,10 @@ parsed.querySelectorAll("*").forEach((n) => {
   for (const a of [...n.attributes]) {
     if (/^on/i.test(a.name) || /^srcset$/i.test(a.name)) { n.removeAttribute(a.name); continue; }
     if (URL_ATTRS.test(a.name)) {
-      const ok = safeUrl(a.value);
+      // An inline raster picture is allowed in <img src> only: not SVG (it can carry script), and
+      // not in any other attribute (a link to a data: page).
+      const inline = n.tagName === "IMG" && /^src$/i.test(a.name) && /^data:image\/(png|jpeg|gif|webp|avif)[;,]/i.test(a.value.replace(/[\t\n\r ]/g, ""));
+      const ok = inline ? a.value.replace(/[\t\n\r]/g, "") : safeUrl(a.value);
       if (ok === null) n.removeAttribute(a.name); else n.setAttribute(a.name, ok);
     }
   }

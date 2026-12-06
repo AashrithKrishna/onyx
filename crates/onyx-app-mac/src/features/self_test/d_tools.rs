@@ -275,9 +275,13 @@ fn reader() -> Vec<Step> {
             let v: serde_json::Value = serde_json::from_str(&got("rd")).unwrap_or_default();
             let links: Vec<String> = v["links"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
             let imgs: Vec<String> = v["imgs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
-            let bad = |s: &String| s.to_lowercase().contains("script") || s.starts_with("data:");
+            let bad = |s: &String| s.to_lowercase().contains("script");
+            let data_imgs: Vec<&String> = imgs.iter().filter(|s| s.starts_with("data:")).collect();
+            // A PNG picture inline stays; SVG and a data: link do not.
+            let data_ok = data_imgs.len() == 1 && data_imgs[0].starts_with("data:image/png;base64,") && !links.iter().any(|l| l.starts_with("data:"));
             expect(
                 !links.iter().chain(&imgs).any(bad)
+                    && data_ok
                     && links.iter().any(|l| l.starts_with("http://127.0.0.1:") && l.ends_with("/p?t=Rel"))
                     && links.iter().any(|l| l == "mailto:a@b.test"),
                 format!("kept {links:?} / {imgs:?}"),

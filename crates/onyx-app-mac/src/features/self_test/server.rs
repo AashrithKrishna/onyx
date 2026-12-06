@@ -126,7 +126,7 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
                 "<nav><a href=/>Home</a> <a href=/p>Other</a></nav><div class=banner>Subscribe now! Buy things!</div>\
                  <article><h1>The long read</h1><p class=byline>By Ada Writer</p><p>{para}{para}</p><p>{para}{para}</p><p>{para}{para}</p>\
                  <script>window.__ranInReader = 1</script><p onclick=\"alert(1)\">{para}{para}</p>\
-                 <p>{para}<a id=l1 href=\"java&#9;script:alert(1)\">tab</a> <a id=l2 href=\"JaVaScRiPt:alert(2)\">case</a> <a id=l3 href=\"data:text/html,x\">data</a> <a id=l4 href=\"/p?t=Rel\">relative</a> <a id=l5 href=\"mailto:a@b.test\">mail</a> <img id=i1 src=\"java&#10;script:alert(3)\"> <img id=i2 src=\"/tone.wav\"></p></article><footer>Copyright junk</footer>"
+                 <p>{para}<a id=l1 href=\"java&#9;script:alert(1)\">tab</a> <a id=l2 href=\"JaVaScRiPt:alert(2)\">case</a> <a id=l3 href=\"data:text/html,x\">data</a> <a id=l4 href=\"/p?t=Rel\">relative</a> <a id=l5 href=\"mailto:a@b.test\">mail</a> <img id=i1 src=\"java&#10;script:alert(3)\"> <img id=i2 src=\"/tone.wav\"> <img id=i3 src=\"data:image/png;base64,iVBORw0KGgo=\"> <img id=i4 src=\"data:image/svg+xml,<svg onload=alert(4)>\"> <a id=l6 href=\"data:image/png;base64,iVBORw0KGgo=\">pic</a></p></article><footer>Copyright junk</footer>"
             );
             (html, String::new(), page("The long read", &body))
         }
