@@ -772,7 +772,7 @@ pub fn run(cmd: &str) {
         // Nook's "Clear": the loose tabs go to the archive, where they can be reopened.
         ("clear-tabs", _) => {
             let ids = crate::features::sidebar::clearable_tabs(&ctl.borrow());
-            close_all(ctl, ids);
+            super::bulk::close_many(&b, ids);
         }
         ("more", _) => b.sidebar.show_more(),
         ("more-item", _) => {
@@ -933,11 +933,11 @@ pub fn run(cmd: &str) {
             if ctl.borrow().selected() != Some(id) {
                 report("select the tab", ctl.borrow_mut().select(id));
             }
-            close_all(ctl, ids);
+            super::bulk::close_many(&b, ids);
         }
         ("close-above", Some(id)) => {
             let ids = ctl.borrow().tabs_above(id);
-            close_all(ctl, ids);
+            super::bulk::close_many(&b, ids);
         }
         ("sort-folder", Some(id)) => report("sort the folder", ctl.borrow_mut().sort_folder(id)),
         ("unload-folder", Some(id)) => {
@@ -976,7 +976,7 @@ pub fn run(cmd: &str) {
         }
         ("close-below", Some(id)) => {
             let ids = ctl.borrow().tabs_below(id);
-            close_all(ctl, ids);
+            super::bulk::close_many(&b, ids);
         }
         ("new-window", Some(id)) => move_to_new_window(&b, id),
         ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
@@ -1011,7 +1011,7 @@ fn ids_in(cmd: &str) -> Vec<Uuid> {
 }
 
 /// Closes each tab (they go to the archive, so Reopen closed tab brings them back).
-fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
+pub(super) fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
     for id in ids {
         report("close it", ctl.borrow_mut().close(id));
     }

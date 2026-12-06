@@ -31,7 +31,8 @@ pub enum Event {
     },
     /// A user-facing message, such as "favourites are full".
     Notice(String),
-    /// The space's last unpinned tab closed and `new_tab_when_last_closed` is on.
+    /// The space's last unpinned tab closed and `new_tab_when_last_closed` or
+    /// `close_window_when_empty` is on.
     LastTabClosed(Uuid),
 }
 
@@ -522,7 +523,9 @@ impl Controller {
 
     /// Emits `LastTabClosed` when a Tabs-section close emptied the space of unpinned tabs.
     fn check_last_tab(&mut self, closed_in: Option<Uuid>) {
-        let Some(space) = closed_in.filter(|_| self.prefs.new_tab_when_last_closed) else {
+        let Some(space) = closed_in
+            .filter(|_| self.prefs.new_tab_when_last_closed || self.prefs.close_window_when_empty)
+        else {
             return;
         };
         let any_tab = self.tree.items.iter().any(|i| {

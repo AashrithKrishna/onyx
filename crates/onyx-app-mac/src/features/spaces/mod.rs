@@ -6,6 +6,7 @@
 //! own website data store ([`store_for`]); private windows get a throwaway one each.
 
 pub mod bar;
+pub(crate) mod bulk;
 pub(crate) mod edge;
 pub(crate) mod icons;
 mod picker;
@@ -107,6 +108,7 @@ impl Feature for Spaces {
     }
 
     fn install(&self, cx: &AppContext) {
+        bulk::init(cx);
         let prefs = KEYS.with(|k| k.borrow().as_ref().map(|k| k.read(&cx.settings.borrow())));
         let mut c = cx.controller.borrow_mut();
         if let Some(p) = prefs {
@@ -155,6 +157,9 @@ impl Feature for Spaces {
     }
 
     fn on_controller_event(&self, _cx: &AppContext, event: &onyx_browser::Event) {
+        if matches!(event, onyx_browser::Event::TreeChanged) {
+            bulk::on_tree_changed(_cx);
+        }
         if matches!(event, onyx_browser::Event::SpaceChanged(_)) {
             dispatch2::DispatchQueue::main().exec_async(search::close);
         }

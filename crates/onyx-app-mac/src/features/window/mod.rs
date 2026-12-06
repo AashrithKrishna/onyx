@@ -881,7 +881,11 @@ impl Browser {
             }
             Event::LastTabClosed(space) => {
                 if self.controller.borrow().current_space() == space {
-                    self.begin_new_tab();
+                    if self.controller.borrow().prefs().close_window_when_empty {
+                        self.window.performClose(None);
+                    } else {
+                        self.begin_new_tab();
+                    }
                 }
             }
         }

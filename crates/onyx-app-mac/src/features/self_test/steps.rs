@@ -1795,7 +1795,7 @@ fn rename_checks() -> Vec<Step> {
 }
 
 /// Presses the button titled `title` in the sheet on the front window; false when there is none.
-fn press_sheet_button(title: &str) -> bool {
+pub(super) fn press_sheet_button(title: &str) -> bool {
     fn find(v: &NSView, title: &str) -> Option<objc2::rc::Retained<objc2_app_kit::NSButton>> {
         if let Some(b) = v.downcast_ref::<objc2_app_kit::NSButton>()
             && b.title().to_string() == title

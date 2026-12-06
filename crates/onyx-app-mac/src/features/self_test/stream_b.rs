@@ -6,7 +6,7 @@ use objc2_app_kit::NSMenu;
 use onyx_core::model::{Parent, SidebarSection};
 use uuid::Uuid;
 
-use super::steps::{b, cmd, ctl, space};
+use super::steps::{b, cmd, ctl, press_sheet_button, space};
 use super::*;
 
 /// Titles in a menu, submenus' items included (as "Parent > Item").
@@ -42,7 +42,93 @@ fn exists(t: Uuid) -> bool {
     ctl().borrow().tree().item(t).is_some()
 }
 
+fn toast_text() -> String {
+    b().toast.stringValue().to_string()
+}
+
+/// Sets prefs on the front window's controller (the settings window would do the same).
+fn prefs(f: impl FnOnce(&mut onyx_browser::prefs::Prefs)) {
+    let c = ctl();
+    let mut p = c.borrow().prefs().clone();
+    f(&mut p);
+    c.borrow_mut().set_prefs(p);
+}
+
+fn bulk_steps() -> Vec<Step> {
+    vec![
+        step("bulk close", "closing a tab says how to undo", 100, || {
+            let t = tab("note");
+            cmd(&format!("close:{t}"));
+            let text = toast_text();
+            expect(text.starts_with("Tab closed"), format!("{text:?}"), format!("toast was {text:?}"))
+        }),
+        step("bulk close", "the note can be turned off", 700, || {
+            prefs(|p| p.closure_toast = false);
+            b().toast.setStringValue(&objc2_foundation::NSString::from_str(""));
+            let t = tab("quiet");
+            cmd(&format!("close:{t}"));
+            prefs(|p| p.closure_toast = true);
+            let text = toast_text();
+            expect(text.is_empty(), "no note with the setting off", format!("toast was {text:?}"))
+        }),
+        step("bulk close", "closing 5 or more tabs asks first; Cancel keeps them", 200, || {
+            let ids: Vec<Uuid> = ["w1", "w2", "w3", "w4", "w5", "w6"].into_iter().map(tab).collect();
+            let keep = *ids.last().unwrap();
+            set_id("b_keep", keep);
+            let before = ctl().borrow().other_tabs(keep).len();
+            cmd(&format!("close-others:{keep}"));
+            let asked = b().window.attachedSheet().is_some();
+            let cancelled = press_sheet_button("Cancel");
+            let after = ctl().borrow().other_tabs(keep).len();
+            expect(
+                asked && cancelled && after == before && before >= 5,
+                format!("sheet shown, Cancel kept all {after}"),
+                format!("asked {asked}, cancelled {cancelled}, {before} -> {after}"),
+            )
+        }),
+        step("bulk close", "the question's Close button closes them", 300, || {
+            let keep = id("b_keep").unwrap();
+            cmd(&format!("close-others:{keep}"));
+            let n = ctl().borrow().other_tabs(keep).len();
+            let pressed = press_sheet_button(&format!("Close {n} tabs"));
+            expect(pressed, "pressed Close", "no Close button in the sheet")
+        }),
+        step("bulk close", "the tabs are gone, and the setting off skips the question", 500, || {
+            let keep = id("b_keep").unwrap();
+            let left = ctl().borrow().other_tabs(keep).len();
+            prefs(|p| p.warn_close_many = false);
+            let more: Vec<Uuid> = ["x1", "x2", "x3", "x4", "x5"].into_iter().map(tab).collect();
+            cmd(&format!("close-others:{keep}"));
+            let sheet = b().window.attachedSheet().is_some();
+            prefs(|p| p.warn_close_many = true);
+            let left2 = ctl().borrow().other_tabs(keep).len();
+            expect(
+                left == 0 && !sheet && left2 == 0 && more.len() == 5,
+                "closed after Close; no sheet with the setting off",
+                format!("left {left}, sheet {sheet}, left2 {left2}"),
+            )
+        }),
+        step("links", "a link opens in the background when the setting is on", 200, || {
+            let from = tab("opener");
+            let u = url("/qa-b-bg");
+            prefs(|p| p.open_links_in_background = true);
+            b().handle(from, onyx_engine::PageEvent::OpenRequested { url: u.clone() });
+            let stayed = ctl().borrow().selected() == Some(from);
+            prefs(|p| p.open_links_in_background = false);
+            b().handle(from, onyx_engine::PageEvent::OpenRequested { url: u });
+            let moved = ctl().borrow().selected() != Some(from);
+            expect(stayed && moved, "stayed with the setting on, switched with it off", format!("stayed {stayed}, moved {moved}"))
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
+    let mut v = folder_steps();
+    v.extend(bulk_steps());
+    v
+}
+
+fn folder_steps() -> Vec<Step> {
     vec![
         step("tab menu", "has Markdown, Share, folder and close-above items", 100, || {
             let (a, m, z) = (tab("zeta"), tab("mid"), tab("alpha"));

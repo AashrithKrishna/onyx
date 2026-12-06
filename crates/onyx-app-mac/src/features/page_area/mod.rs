@@ -629,7 +629,9 @@ impl Browser {
                 let opened = self.controller.borrow_mut().open_from_link(id, url);
                 match opened {
                     Ok(new) => {
-                        let _ = self.controller.borrow_mut().select(new);
+                        if !self.controller.borrow().prefs().open_links_in_background {
+                            let _ = self.controller.borrow_mut().select(new);
+                        }
                     }
                     Err(e) => eprintln!("onyx: couldn't open the link: {e}"),
                 }

@@ -133,6 +133,31 @@ mod tests {
     }
 
     #[test]
+    fn last_tab_closing_is_reported_for_either_setting() {
+        use std::{cell::Cell, rc::Rc};
+        for (new_tab, close_window, expect) in [(false, false, false), (true, false, true), (false, true, true)] {
+            let mut c = Controller::new_private(now());
+            let mut p = c.prefs().clone();
+            (p.new_tab_when_last_closed, p.close_window_when_empty) = (new_tab, close_window);
+            c.set_prefs(p);
+            let seen = Rc::new(Cell::new(false));
+            let flag = seen.clone();
+            c.subscribe(Box::new(move |e| {
+                if matches!(e, crate::Event::LastTabClosed(_)) {
+                    flag.set(true);
+                }
+            }));
+            tab(&mut c, "only");
+            let space = c.current_space();
+            let ids: Vec<Uuid> = c.tree().children(&Parent::Tabs { space_id: space }).iter().map(|i| i.id).collect();
+            for id in ids {
+                c.close(id).unwrap();
+            }
+            assert_eq!(seen.get(), expect, "{new_tab} {close_window}");
+        }
+    }
+
+    #[test]
     fn above_and_sort_and_gather() {
         let mut c = Controller::new_private(now());
         let ids: Vec<Uuid> = ["c", "a", "b"].iter().map(|t| tab(&mut c, t)).collect();

@@ -56,6 +56,10 @@ pub struct Prefs {
     pub nest_tabs_from_links: bool,
     pub close_on_back_without_history: bool,
     pub new_tab_position: NewTabPosition,
+    pub open_links_in_background: bool,
+    pub warn_close_many: bool,
+    pub closure_toast: bool,
+    pub close_window_when_empty: bool,
 }
 
 impl Default for Prefs {
@@ -78,6 +82,10 @@ impl Default for Prefs {
             nest_tabs_from_links: true,
             close_on_back_without_history: true,
             new_tab_position: NewTabPosition::Top,
+            open_links_in_background: false,
+            warn_close_many: true,
+            closure_toast: true,
+            close_window_when_empty: false,
         }
     }
 }
@@ -100,6 +108,10 @@ pub struct PrefKeys {
     pub nest_tabs_from_links: Key<bool>,
     pub close_on_back_without_history: Key<bool>,
     pub new_tab_position: Key<NewTabPosition>,
+    pub open_links_in_background: Key<bool>,
+    pub warn_close_many: Key<bool>,
+    pub closure_toast: Key<bool>,
+    pub close_window_when_empty: Key<bool>,
 }
 
 pub fn register(reg: &mut Registry) -> PrefKeys {
@@ -219,6 +231,38 @@ pub fn register(reg: &mut Registry) -> PrefKeys {
             );
             key
         },
+        open_links_in_background: {
+            let key = reg.register("tabs.open_links_in_background", d.open_links_in_background, "Open links in the background", &["link", "background", "new tab", "switch"]);
+            reg.describe(
+                "tabs.open_links_in_background",
+                Info { tab: onyx_settings::tab_for("tabs.open_links_in_background"), widget: Widget::Switch, help: "A link a page opens in a new tab appears in the sidebar without taking you away from the page you are on.", applied: true },
+            );
+            key
+        },
+        warn_close_many: {
+            let key = reg.register("tabs.warn_close_many", d.warn_close_many, "Ask before closing several tabs", &["close", "confirm", "warn", "others", "below"]);
+            reg.describe(
+                "tabs.warn_close_many",
+                Info { tab: onyx_settings::tab_for("tabs.warn_close_many"), widget: Widget::Switch, help: "Asks first when one command (Clear, Close other tabs, Close tabs above or below, a selection) would close 5 or more tabs.", applied: true },
+            );
+            key
+        },
+        closure_toast: {
+            let key = reg.register("tabs.closure_toast", d.closure_toast, "Show a note after closing tabs", &["close", "undo", "toast"]);
+            reg.describe(
+                "tabs.closure_toast",
+                Info { tab: onyx_settings::tab_for("tabs.closure_toast"), widget: Widget::Switch, help: "Says how to bring closed tabs back.", applied: true },
+            );
+            key
+        },
+        close_window_when_empty: {
+            let key = reg.register("spaces.close_window_when_empty", d.close_window_when_empty, "Close the window when its last tab closes", &["empty", "window", "last tab"]);
+            reg.describe(
+                "spaces.close_window_when_empty",
+                Info { tab: onyx_settings::tab_for("spaces.close_window_when_empty"), widget: Widget::Switch, help: "Instead of showing a new tab. Wins over opening a new tab when both are on.", applied: true },
+            );
+            key
+        },
     }
 }
 
@@ -242,6 +286,10 @@ impl PrefKeys {
             nest_tabs_from_links: reg.get(&self.nest_tabs_from_links),
             close_on_back_without_history: reg.get(&self.close_on_back_without_history),
             new_tab_position: reg.get(&self.new_tab_position),
+            open_links_in_background: reg.get(&self.open_links_in_background),
+            warn_close_many: reg.get(&self.warn_close_many),
+            closure_toast: reg.get(&self.closure_toast),
+            close_window_when_empty: reg.get(&self.close_window_when_empty),
         }
     }
 }
@@ -270,6 +318,8 @@ mod tests {
         assert!(p.nest_tabs_from_links);
         assert!(p.close_on_back_without_history);
         assert_eq!(p.new_tab_position, NewTabPosition::Top);
+        assert!(!p.open_links_in_background && !p.close_window_when_empty);
+        assert!(p.warn_close_many && p.closure_toast);
     }
 
     #[test]
