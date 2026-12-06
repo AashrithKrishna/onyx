@@ -163,7 +163,10 @@ mod tests {
     fn reads_workspace_version() {
         let v = workspace_version(&crate::bundle::root()).unwrap();
         // Any valid x.y.z: the number changes every release.
-        assert_eq!(Version::parse(&v.to_string()).unwrap().to_string(), v.to_string());
+        assert_eq!(
+            Version::parse(&v.to_string()).unwrap().to_string(),
+            v.to_string()
+        );
     }
 
     #[test]
