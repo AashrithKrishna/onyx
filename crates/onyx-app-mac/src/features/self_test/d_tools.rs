@@ -19,6 +19,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(reader());
     v.extend(region());
     v.extend(ad_lists());
+    v.extend(isolation());
     v
 }
 
@@ -387,6 +388,36 @@ fn ad_lists() -> Vec<Step> {
         step("ad blocker lists", "switching it back on clears the file's entry", 100, || {
             crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
             expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
+        }),
+    ]
+}
+
+fn isolation() -> Vec<Step> {
+    vec![
+        step("page tools", "open a page that tampers with the browser's helpers", 100, || {
+            open("/p?t=Tamper", "Tamper");
+            pass("opened")
+        }),
+        step("page tools", "a page replaces getSelection, fetch and String", 3000, || {
+            eval(
+                "tamper",
+                "getSelection().selectAllChildren(document.querySelector('h1')); const real = String(getSelection()); window.getSelection = () => 'FORGED'; window.fetch = () => Promise.resolve({ ok: true, text: () => 'FORGED SOURCE' }); window.String = () => 'FORGED'; real",
+            );
+            pass("replaced")
+        }),
+        step("page tools", "the selection and the source still come from the real thing", 600, || {
+            let Some(p) = page() else { return fail("no page") };
+            p.selected_text(Box::new(|t| { with(|r| r.strs.insert("seltext", t)); }));
+            p.source_text(Box::new(|t| { with(|r| r.strs.insert("srctext", t.unwrap_or_default())); }));
+            pass("asked")
+        }),
+        step("page tools", "a page cannot forge them", 1500, || {
+            let (sel, src) = (got("seltext"), got("srctext"));
+            expect(
+                sel == "Tamper" && src.contains("needle-Tamper") && !src.contains("FORGED"),
+                "the heading and the real HTML came back",
+                format!("selection {sel:?}, source has forged text {}", src.contains("FORGED")),
+            )
         }),
     ]
 }
