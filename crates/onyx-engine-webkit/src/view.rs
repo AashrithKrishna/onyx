@@ -241,6 +241,12 @@ impl WebKitPage {
         }
     }
 
+    /// Main-frame PDFs are handed to the host as `PageEvent::OpenPdf` (the navigation is
+    /// cancelled) instead of opening in this web view.
+    pub fn set_pdf_handoff(&self, on: bool) {
+        self.delegate.pdf_handoff().set(on);
+    }
+
     /// Puts this page under `lists`: they apply to every navigation it makes.
     pub fn use_rule_lists(&self, lists: Rc<RuleLists>) {
         self.delegate.set_rule_lists(lists);

@@ -38,6 +38,12 @@ pub enum PageEvent {
     OpenRequested {
         url: url::Url,
     },
+    /// The main frame's response is a PDF and the page was told to hand those over
+    /// (`WebKitPage::set_pdf_handoff`): the navigation was cancelled, and the host shows the
+    /// document itself.
+    OpenPdf {
+        url: url::Url,
+    },
     /// The server's certificate was refused. The host shows its interstitial instead of the page.
     CertificateError {
         url: url::Url,

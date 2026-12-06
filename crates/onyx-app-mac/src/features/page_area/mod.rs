@@ -609,6 +609,8 @@ impl Browser {
             PageEvent::CanGoBackChanged(b) if shown => self.back.setEnabled(b),
             PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
             PageEvent::FirstPaint => self.cover_off(Some(id)),
+            // The pdf feature takes the tab over (its `on_page_event` ran first).
+            PageEvent::OpenPdf { .. } => {}
             PageEvent::FormDirty(dirty) => self.pages.borrow_mut().set_dirty(id, dirty),
             PageEvent::IconLinks(json) => {
                 let url = self.pages.borrow().page_info(id).and_then(|(u, _)| u);
