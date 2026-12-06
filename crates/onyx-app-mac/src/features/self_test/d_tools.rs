@@ -20,6 +20,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(region());
     v.extend(ad_lists());
     v.extend(isolation());
+    v.extend(private_choices());
     v
 }
 
@@ -461,6 +462,37 @@ fn isolation() -> Vec<Step> {
                 "the heading and the real HTML came back",
                 format!("selection {sel:?}, source has forged text {}", src.contains("FORGED")),
             )
+        }),
+    ]
+}
+
+fn private_choices() -> Vec<Step> {
+    fn saved() -> String {
+        std::fs::read_to_string(onyx_store::settings_file(&cx().data_dir)).unwrap_or_default()
+    }
+    vec![
+        step("page tools", "a private window's pop-up and ad blocker choices stay out of the settings file", 100, || {
+            let Some(w) = crate::features::window::open_window(crate::features::window::SyncKind::Private, None) else {
+                return fail("no private window");
+            };
+            crate::features::privacy::tools::set_site_popups(&w.cx, "private-choice.test", true);
+            crate::features::security::allow_site(&w.cx, "private-choice.test");
+            // Another setting saved from the private window writes the whole file.
+            crate::features::settings_ui::commit(&w.cx, &["compact.enabled"], &[]);
+            let in_window = w.cx.settings.borrow().value_json("page.popup_sites").map(|v| v.to_string()).unwrap_or_default();
+            let file = saved();
+            w.window.close();
+            expect(
+                in_window.contains("private-choice.test") && !file.contains("private-choice.test"),
+                "the private window has both choices; the file has neither",
+                format!("window {in_window}; file mentions it: {}", file.contains("private-choice.test")),
+            )
+        }),
+        step("page tools", "a normal window's choices are saved", 100, || {
+            crate::features::privacy::tools::set_site_popups(&cx(), "normal-choice.test", true);
+            let file = saved();
+            crate::features::privacy::tools::set_site_popups(&cx(), "normal-choice.test", false);
+            expect(file.contains("normal-choice.test"), "saved to the file", "a normal window's choice was not saved")
         }),
     ]
 }

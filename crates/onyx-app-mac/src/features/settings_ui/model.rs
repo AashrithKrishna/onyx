@@ -156,6 +156,23 @@ pub fn merged_for_save(saved: Value, reg: &Registry) -> Value {
     Value::Object(out)
 }
 
+/// Settings a private window changes for its own session only: a site it allowed pop-ups on or
+/// turned the ad blocker off for. Whatever else a private window saves, these stay as the file
+/// has them.
+pub const PRIVATE_SESSION_ONLY: [&str; 2] = ["adblock.allowlist", "page.popup_sites"];
+
+/// `json` (about to be written by a private window) with each of `keys` put back as `saved`
+/// has it, or removed when `saved` has none.
+pub fn keep_saved(json: &mut Value, saved: &Value, keys: &[&str]) {
+    let Some(out) = json.as_object_mut() else { return };
+    for k in keys {
+        match saved.get(*k) {
+            Some(v) => out.insert((*k).to_owned(), v.clone()),
+            None => out.remove(*k),
+        };
+    }
+}
+
 /// Coalesces saves: the first change schedules one write, later ones ride along.
 #[derive(Default)]
 pub struct Coalescer {
@@ -200,6 +217,15 @@ pub fn contributions(tab: Tab) -> Vec<std::rc::Rc<Make>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_private_save_keeps_the_session_only_keys_as_the_file_has_them() {
+        use serde_json::json;
+        let saved = json!({"adblock.allowlist": ["kept.test"], "ui.font": "Inter"});
+        let mut now = json!({"adblock.allowlist": ["kept.test", "private.test"], "page.popup_sites": ["private.test"], "ui.font": "Menlo"});
+        super::keep_saved(&mut now, &saved, &super::PRIVATE_SESSION_ONLY);
+        assert_eq!(now, json!({"adblock.allowlist": ["kept.test"], "ui.font": "Menlo"}));
+    }
+
     use super::*;
     use serde_json::json;
 
