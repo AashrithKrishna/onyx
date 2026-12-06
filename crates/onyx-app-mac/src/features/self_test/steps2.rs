@@ -1711,7 +1711,7 @@ pub fn windows() -> Vec<Step> {
                 let sp2 = id("space2").unwrap();
                 let dir = cx().data_dir.clone();
                 let mut t = crate::features::boosts::routing::load(&dir);
-                let ok = crate::features::boosts::routing::add_rule(&mut t, "example.org", sp2)
+                let ok = crate::features::boosts::routing::add_rule(&mut t, onyx_tweaks::MatchKind::Domain, "example.org", sp2)
                     .is_some();
                 let saved = crate::features::boosts::routing::save(&dir, &t).is_ok();
                 if !(ok && saved) {

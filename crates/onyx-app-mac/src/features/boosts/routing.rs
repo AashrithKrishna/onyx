@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::Path;
 
-use onyx_tweaks::{RoutingRule, RoutingTable};
+use onyx_tweaks::{MOST_RECENT, MatchKind, RoutingRule, RoutingTable};
 use url::Url;
 use uuid::Uuid;
 
@@ -25,14 +25,14 @@ pub fn save(data_dir: &Path, table: &RoutingTable) -> std::io::Result<()> {
     std::fs::rename(tmp, data_dir.join("routing.json"))
 }
 
-/// Adds a rule, or points the existing rule for the same domain and path at `space`. `None`
-/// when the domain is not a usable host.
-pub fn add_rule(table: &mut RoutingTable, domain: &str, space: Uuid) -> Option<()> {
-    let rule = RoutingRule::new(domain, None, space)?;
+/// Adds a rule, or points the existing rule for the same match at `space` (which may be
+/// [`MOST_RECENT`]). `None` when `pattern` is no use for `kind`.
+pub fn add_rule(table: &mut RoutingTable, kind: MatchKind, pattern: &str, space: Uuid) -> Option<()> {
+    let rule = RoutingRule::with_kind(kind, pattern, space)?;
     match table
         .rules
         .iter_mut()
-        .find(|r| r.domain == rule.domain && r.path_prefix == rule.path_prefix)
+        .find(|r| r.match_kind == rule.match_kind && r.domain == rule.domain && r.path_prefix == rule.path_prefix)
     {
         Some(old) => old.target_space_id = space,
         None => table.rules.push(rule),
@@ -40,11 +40,13 @@ pub fn add_rule(table: &mut RoutingTable, domain: &str, space: Uuid) -> Option<(
     Some(())
 }
 
-/// Changes rule `id` to `domain` and `space`. `None` when the rule is gone or the domain is bad.
-pub fn edit_rule(table: &mut RoutingTable, id: Uuid, domain: &str, space: Uuid) -> Option<()> {
-    let domain = RoutingRule::new(domain, None, space)?.domain;
+/// Changes rule `id` to `kind`, `pattern` and `space`. `None` when the rule is gone or the
+/// pattern is no use.
+pub fn edit_rule(table: &mut RoutingTable, id: Uuid, kind: MatchKind, pattern: &str, space: Uuid) -> Option<()> {
+    let new = RoutingRule::with_kind(kind, pattern, space)?;
     let r = table.rules.iter_mut().find(|r| r.id == id)?;
-    r.domain = domain;
+    r.domain = new.domain;
+    r.match_kind = new.match_kind;
     r.target_space_id = space;
     Some(())
 }
@@ -59,13 +61,15 @@ pub fn target(
     table: &RoutingTable,
     url: &Url,
     current: Uuid,
+    recent: Option<Uuid>,
     live: &HashSet<Uuid>,
     private: bool,
 ) -> Option<Uuid> {
     if private || !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    table.route(url).filter(|s| *s != current && live.contains(s))
+    let to = table.route(url).map(|s| if s == MOST_RECENT { recent.unwrap_or(current) } else { s });
+    to.filter(|s| *s != current && live.contains(s))
 }
 
 /// What routing needs from the window.
@@ -105,7 +109,6 @@ pub fn switch_back(env: &dyn Env, live: &HashSet<Uuid>) -> bool {
 }
 
 /// "Open in space" submenu: the spaces in order, as (id, name), without the current one.
-#[allow(dead_code, reason = "the link menu's Open in space item is not built yet")]
 pub fn space_choices(spaces: &[(Uuid, String)], current: Uuid) -> Vec<(Uuid, String)> {
     spaces.iter().filter(|(id, _)| *id != current).cloned().collect()
 }
@@ -154,7 +157,7 @@ mod tests {
     fn routing_creates_tab_in_target_space_and_toasts() {
         let (t, home, work, live) = rig();
         let url = u("https://app.work.test/x");
-        let to = target(&t, &url, home, &live, false).unwrap();
+        let to = target(&t, &url, home, None, &live, false).unwrap();
         assert_eq!(to, work);
         let env = Fake { current: Cell::new(home), log: RefCell::default() };
         open_in(&env, &url, to);
@@ -168,17 +171,17 @@ mod tests {
     fn rules_add_edit_delete_and_round_trip_through_the_file() {
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let mut t = RoutingTable::default();
-        assert!(add_rule(&mut t, "  ", a).is_none());
-        assert!(add_rule(&mut t, "Example.com", a).is_some());
+        assert!(add_rule(&mut t, MatchKind::Domain, "  ", a).is_none());
+        assert!(add_rule(&mut t, MatchKind::Domain, "Example.com", a).is_some());
         // The same domain again retargets instead of adding a second rule.
-        assert!(add_rule(&mut t, "example.com", b).is_some());
+        assert!(add_rule(&mut t, MatchKind::Domain, "example.com", b).is_some());
         assert_eq!(t.rules.len(), 1);
         assert_eq!(t.rules[0].target_space_id, b);
         let id = t.rules[0].id;
-        assert!(edit_rule(&mut t, id, "work.test", a).is_some());
+        assert!(edit_rule(&mut t, id, MatchKind::Domain, "work.test", a).is_some());
         assert_eq!((t.rules[0].domain.as_str(), t.rules[0].target_space_id), ("work.test", a));
-        assert!(edit_rule(&mut t, id, "", a).is_none());
-        assert!(edit_rule(&mut t, Uuid::new_v4(), "x.test", a).is_none());
+        assert!(edit_rule(&mut t, id, MatchKind::Domain, "", a).is_none());
+        assert!(edit_rule(&mut t, Uuid::new_v4(), MatchKind::Domain, "x.test", a).is_none());
         let dir = tempfile::tempdir().unwrap();
         save(dir.path(), &t).unwrap();
         assert_eq!(load(dir.path()), t);
@@ -189,22 +192,22 @@ mod tests {
     #[test]
     fn routing_ignores_same_space_and_non_web_urls() {
         let (t, _home, work, live) = rig();
-        assert_eq!(target(&t, &u("https://work.test/"), work, &live, false), None);
-        assert_eq!(target(&t, &u("file:///work.test"), work, &live, false), None);
-        assert_eq!(target(&t, &u("https://other.test/"), Uuid::new_v4(), &live, false), None);
+        assert_eq!(target(&t, &u("https://work.test/"), work, None, &live, false), None);
+        assert_eq!(target(&t, &u("file:///work.test"), work, None, &live, false), None);
+        assert_eq!(target(&t, &u("https://other.test/"), Uuid::new_v4(), None, &live, false), None);
     }
 
     #[test]
     fn routing_ignores_dead_target_space() {
         let (t, home, work, mut live) = rig();
         live.remove(&work);
-        assert_eq!(target(&t, &u("https://work.test/"), home, &live, false), None);
+        assert_eq!(target(&t, &u("https://work.test/"), home, None, &live, false), None);
     }
 
     #[test]
     fn routing_skipped_in_private_window() {
         let (t, home, _work, live) = rig();
-        assert_eq!(target(&t, &u("https://work.test/"), home, &live, true), None);
+        assert_eq!(target(&t, &u("https://work.test/"), home, None, &live, true), None);
     }
 
     #[test]
@@ -217,7 +220,31 @@ mod tests {
             ],
         };
         let live = HashSet::from([home, a, b]);
-        assert_eq!(target(&t, &u("https://docs.example.com/"), home, &live, false), Some(b));
+        assert_eq!(target(&t, &u("https://docs.example.com/"), home, None, &live, false), Some(b));
+    }
+
+    #[test]
+    fn most_recent_target_follows_the_space_before_this_one() {
+        let (home, work) = (Uuid::new_v4(), Uuid::new_v4());
+        let t = RoutingTable { rules: vec![RoutingRule::with_kind(MatchKind::Domain, "x.test", MOST_RECENT).unwrap()] };
+        let live = HashSet::from([home, work]);
+        let url = u("https://x.test/");
+        assert_eq!(target(&t, &url, home, Some(work), &live, false), Some(work));
+        // No recent space (or it is gone): the link stays where it is.
+        assert_eq!(target(&t, &url, home, None, &live, false), None);
+        assert_eq!(target(&t, &url, home, Some(Uuid::new_v4()), &live, false), None);
+    }
+
+    #[test]
+    fn exact_and_regex_rules_can_be_added_and_edited() {
+        let a = Uuid::new_v4();
+        let mut t = RoutingTable::default();
+        assert!(add_rule(&mut t, MatchKind::Exact, "https://a.test/x", a).is_some());
+        assert!(add_rule(&mut t, MatchKind::Regex, "(bad", a).is_none());
+        assert!(add_rule(&mut t, MatchKind::Regex, "^https://b\\.test/", a).is_some());
+        let id = t.rules[1].id;
+        assert!(edit_rule(&mut t, id, MatchKind::Domain, "c.test", a).is_some());
+        assert_eq!((t.rules[1].match_kind, t.rules[1].domain.as_str()), (MatchKind::Domain, "c.test"));
     }
 
     #[test]

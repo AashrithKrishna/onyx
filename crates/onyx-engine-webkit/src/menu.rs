@@ -19,7 +19,7 @@ use objc2_app_kit::{
     NSApplication, NSEvent, NSMenu, NSMenuItem, NSResponder, NSUserInterfaceItemIdentification,
     NSView,
 };
-use objc2_foundation::{NSError, NSRect, NSString};
+use objc2_foundation::{NSError, NSRect, NSString, ns_string};
 use objc2_web_kit::{WKNavigationAction, WKWebView, WKWebViewConfiguration};
 use onyx_engine::link::{ContextAction, LinkRouter, search_text};
 
@@ -37,7 +37,12 @@ pub(crate) enum Pending {
     Split = 2,
     LittleWindow = 3,
     NewWindow = 4,
+    /// A space of the router's `space_choices`, by position (`SPACE_TAG` + index).
+    Space = 6,
 }
+
+/// A "Open link in space" item's tag is this plus its position in `space_choices`.
+const SPACE_TAG: isize = 100;
 
 const TAG_SEARCH: isize = 5;
 
@@ -48,6 +53,7 @@ impl Pending {
             Pending::Split,
             Pending::LittleWindow,
             Pending::NewWindow,
+            Pending::Space,
         ]
         .into_iter()
         .find(|p| *p as isize == tag)
@@ -59,6 +65,8 @@ impl Pending {
             Pending::Split => ContextAction::OpenInSplit(url),
             Pending::LittleWindow => ContextAction::OpenInLittleWindow(url),
             Pending::NewWindow => ContextAction::OpenInNewWindow(url),
+            // `take_pending` names the space; with none, the link opens as a new window would.
+            Pending::Space => ContextAction::OpenInNewWindow(url),
         }
     }
 }
@@ -70,6 +78,8 @@ type Original = (Retained<NSMenuItem>, Sel, Option<Retained<AnyObject>>);
 pub(crate) struct ViewIvars {
     router: RefCell<Option<Rc<dyn LinkRouter>>>,
     pending: Cell<Option<Pending>>,
+    /// Which of the router's spaces a pending `Pending::Space` wants.
+    space: Cell<usize>,
     original: RefCell<Option<Original>>,
 }
 
@@ -105,6 +115,9 @@ define_class!(
             // WebKit reads its own item's tag, so that item keeps it; it is known by identity.
             let kind = if std::ptr::eq(sender, &*item) {
                 Pending::NewWindow
+            } else if tag >= SPACE_TAG {
+                self.ivars().space.set((tag - SPACE_TAG) as usize);
+                Pending::Space
             } else {
                 match Pending::from_tag(tag) {
                     Some(k) => k,
@@ -190,6 +203,19 @@ impl OnyxWebView {
             if router.offers_little_window() {
                 ours.push(self.item("Open link in Little window", Pending::LittleWindow as isize));
             }
+            let spaces = router.space_choices();
+            if !spaces.is_empty() {
+                let mtm = MainThreadMarker::from(self);
+                let sub =
+                    NSMenu::initWithTitle(NSMenu::alloc(mtm), ns_string!("Open link in space"));
+                for (n, (_, name)) in spaces.iter().enumerate() {
+                    sub.addItem(&self.item(name, SPACE_TAG + n as isize));
+                }
+                let parent = NSMenuItem::new(mtm);
+                parent.setTitle(ns_string!("Open link in space"));
+                parent.setSubmenu(Some(&sub));
+                ours.push(parent);
+            }
             for (n, item) in ours.iter().enumerate() {
                 menu.insertItem_atIndex(item, at + 1 + n as isize);
             }
@@ -242,7 +268,18 @@ pub(crate) fn take_pending(web_view: &WKWebView, action: &WKNavigationAction) ->
     };
     // SAFETY: property getters on a live navigation action, on the main thread.
     if let Some(url) = unsafe { action.request().URL() }.and_then(|u| to_url(&u)) {
-        router.context(kind.action(url));
+        let act = match kind {
+            Pending::Space => match router
+                .space_choices()
+                .into_iter()
+                .nth(view.ivars().space.get())
+            {
+                Some((id, _)) => ContextAction::OpenInSpace(url, id),
+                None => kind.action(url),
+            },
+            _ => kind.action(url),
+        };
+        router.context(act);
     }
     true
 }

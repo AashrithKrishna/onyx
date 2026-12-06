@@ -280,10 +280,11 @@ pub fn unused_pictures(icons_dir: &Path, in_use: &HashSet<Uuid>) -> Vec<PathBuf>
 
 /// Every picture a space or profile names, tombstoned spaces included (undo may need them).
 pub fn pictures_in_use(tree: &onyx_core::tree::TabTree) -> HashSet<Uuid> {
-    tree.spaces
-        .iter()
-        .flat_map(|s| [Some(s.icon.as_str()), s.profile_icon.as_deref()])
-        .flatten()
+    let spaces = tree.spaces.iter().flat_map(|s| [Some(s.icon.as_str()), s.profile_icon.as_deref()]).flatten();
+    // Tabs and folders with their own icon too.
+    let items = tree.items.iter().filter_map(|i| i.custom_icon.as_deref());
+    spaces
+        .chain(items)
         .filter_map(|w| match Glyph::parse(w) {
             Glyph::Image(id) => Some(id),
             _ => None,

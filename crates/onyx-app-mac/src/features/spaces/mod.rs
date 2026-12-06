@@ -6,11 +6,13 @@
 //! own website data store ([`store_for`]); private windows get a throwaway one each.
 
 pub mod bar;
+pub(crate) mod bulk;
 pub(crate) mod edge;
 pub(crate) mod icons;
 mod picker;
 pub mod profiles;
 mod rows;
+pub(crate) mod scroll;
 pub(crate) mod search;
 mod tiles;
 
@@ -89,6 +91,46 @@ fn menu_key(action: Action) -> (String, NSEventModifierFlags) {
     (key.to_string(), mask)
 }
 
+/// The picture of an item's own icon (set with "Change icon…") at `size` points, in its
+/// space's colour; `None` when it has none, so the caller draws the page's icon.
+pub(crate) fn item_icon(
+    c: &onyx_browser::Controller,
+    item: &onyx_core::model::Item,
+    size: f64,
+) -> Option<Retained<objc2_app_kit::NSImage>> {
+    let wire = item.custom_icon.as_deref()?;
+    let colour = c.tree().space_id_of(item.id).and_then(|s| c.tree().space(s)).map(|s| s.icon_value().colour);
+    let colour = colour.or_else(|| onyx_core::icon::Rgb::from_hex(onyx_core::icon::DEFAULT_HEX))?;
+    let icon = onyx_core::icon::Icon { glyph: onyx_core::icon::Glyph::parse(wire), colour };
+    Some(icons::image(&icon, size, &icons::icons_dir(&crate::data_dir()), false))
+}
+
+/// The spaces "Open link in space" offers in `cx`'s window: every other space, as (id, name).
+pub(crate) fn link_spaces(cx: &AppContext) -> Vec<(String, String)> {
+    let c = cx.controller.borrow();
+    if c.is_private() {
+        return Vec::new();
+    }
+    let all: Vec<(Uuid, String)> = c.tree().ordered_spaces().iter().map(|s| (s.id, s.name.clone())).collect();
+    crate::features::boosts::routing::space_choices(&all, c.current_space())
+        .into_iter()
+        .map(|(id, name)| (id.to_string(), name))
+        .collect()
+}
+
+/// "Open link in space": a tab in that space, not switched to (a note says where it went).
+fn open_link_in_space(cx: &AppContext, url: &url::Url, space: &str) {
+    let Ok(space) = Uuid::parse_str(space) else { return };
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
+    let name = cx.controller.borrow().tree().space(space).map(|s| s.name.clone());
+    let opened = cx.controller.borrow_mut().open_in_space(url.clone(), space);
+    if let (Ok(_), Some(name), Some(b)) = (opened, name, crate::features::window::for_context(cx)) {
+        b.toast(&format!("Opened in {name}."));
+    }
+}
+
 /// After the first frame: delete icon pictures no space or profile names.
 fn clean_up(cx: &AppContext) {
     let tree = cx.controller.borrow().tree().clone();
@@ -102,11 +144,24 @@ fn clean_up(cx: &AppContext) {
 
 impl Feature for Spaces {
     fn register_settings(&self, settings: &mut Settings) {
+        scroll::register(settings);
         let keys = prefs::register(settings);
         KEYS.with(|k| *k.borrow_mut() = Some(keys));
     }
 
     fn install(&self, cx: &AppContext) {
+        bulk::init(cx);
+        // One handler for every window: it acts on the window the link came from.
+        thread_local!(static REGISTERED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+        if !REGISTERED.with(|r| r.replace(true)) {
+            crate::features::split_view::link_router::register_context(Rc::new(|cx, action, _tab| {
+                if let onyx_engine::link::ContextAction::OpenInSpace(url, space) = action {
+                    open_link_in_space(cx, url, space);
+                    return true;
+                }
+                false
+            }));
+        }
         let prefs = KEYS.with(|k| k.borrow().as_ref().map(|k| k.read(&cx.settings.borrow())));
         let mut c = cx.controller.borrow_mut();
         if let Some(p) = prefs {
@@ -126,6 +181,14 @@ impl Feature for Spaces {
     }
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        let folders = [("Expand all folders", "spaces.expand_all"), ("Collapse all folders", "spaces.collapse_all")]
+            .map(|(title, action)| MenuItem {
+                menu: "View",
+                title: title.to_string(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action,
+            });
         [
             ("File", "New private window", Action::NewPrivateWindow, "window.new_private"),
             ("File", "New space", Action::NewSpace, "spaces.new"),
@@ -137,15 +200,19 @@ impl Feature for Spaces {
             let (key, modifiers) = menu_key(action);
             MenuItem { menu, title: title.to_string(), key, modifiers, action: id }
         })
+        .chain(folders)
         .collect()
     }
 
-    fn on_event(&self, _cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+    fn on_event(&self, cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
         search::on_event(event);
-        rows::on_event(event)
+        scroll::on_event(cx, event) || rows::on_event(event)
     }
 
     fn on_controller_event(&self, _cx: &AppContext, event: &onyx_browser::Event) {
+        if matches!(event, onyx_browser::Event::TreeChanged) {
+            bulk::on_tree_changed(_cx);
+        }
         if matches!(event, onyx_browser::Event::SpaceChanged(_)) {
             dispatch2::DispatchQueue::main().exec_async(search::close);
         }
@@ -162,6 +229,8 @@ impl Feature for Spaces {
             "spaces.profiles" => "profiles",
             "spaces.next" => "next",
             "spaces.previous" => "prev",
+            "spaces.expand_all" => "expand-all",
+            "spaces.collapse_all" => "collapse-all",
             _ => return false,
         };
         if cx.controller.borrow().is_private() {

@@ -117,6 +117,10 @@ pub struct Item {
     pub kind: ItemKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_title: Option<String>,
+    /// An icon the user picked for a tab, pinned tab, favourite or folder: a space icon's wire
+    /// value (`""` the dot, a symbol name, an emoji, or `image:<UUID>`). `None` shows the page's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_icon: Option<String>,
     pub modified_at: Date,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<Date>,

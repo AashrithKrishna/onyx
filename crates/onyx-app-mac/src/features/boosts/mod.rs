@@ -241,7 +241,7 @@ impl Feature for Boosts {
         }
         let private = cx.controller.borrow().is_private();
         let current = cx.controller.borrow().current_space();
-        let Some(to) = routing::target(&table, url, current, &live_spaces(&b), private) else {
+        let Some(to) = routing::target(&table, url, current, cx.controller.borrow().recent_space(), &live_spaces(&b), private) else {
             return false;
         };
         routing::open_in(&BrowserEnv(b), url, to);

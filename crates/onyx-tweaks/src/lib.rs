@@ -11,5 +11,5 @@ pub mod store;
 pub mod tweakset;
 
 pub use boost::{Boost, BoostError, TextCase, boost_to_css, boost_to_script};
-pub use routing::{RoutingRule, RoutingTable};
+pub use routing::{MOST_RECENT, MatchKind, RoutingRule, RoutingTable};
 pub use tweakset::{Injection, TweakSet, TweakSettings, tweaks_for};

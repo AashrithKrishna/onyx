@@ -1573,8 +1573,10 @@ impl Source {
             }
             _ => None,
         };
-        let icon =
-            icon.unwrap_or_else(|| symbol(if item.is_folder() { "folder" } else { "globe" }));
+        // An icon the user picked wins over the page's.
+        let icon = crate::features::spaces::item_icon(&c, item, 16.0)
+            .or(icon)
+            .unwrap_or_else(|| symbol(if item.is_folder() { "folder" } else { "globe" }));
         let image = NSImageView::imageViewWithImage(&icon, mtm);
         image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
         image.setContentTintColor(Some(&color(Tone::Ink2)));

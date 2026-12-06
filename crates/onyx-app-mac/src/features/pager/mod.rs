@@ -333,6 +333,7 @@ pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInpu
             && p.gesture.borrow().can_start();
         if (fresh || sideways) && !dragging {
             p.refresh_pages(cx);
+            crate::features::spaces::scroll::apply_tuning(cx);
             p.gesture
                 .borrow_mut()
                 .set_natural(setting(cx, |k| &k.natural, false));

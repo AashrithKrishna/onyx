@@ -84,7 +84,12 @@ impl ShareUi {
 /// Opens the system share sheet for the window's current page.
 pub fn share(b: &Rc<Browser>) {
     let url = b.current.borrow().clone();
-    let Some(ns) = url.as_ref().filter(|u| share_enabled(Some(u))).and_then(|u| NSURL::URLWithString(&NSString::from_str(u.as_str()))) else {
+    share_url(b, url.as_ref());
+}
+
+/// Opens the system share sheet for `url` (a tab's menu shares its own tab).
+pub fn share_url(b: &Rc<Browser>, url: Option<&Url>) {
+    let Some(ns) = url.filter(|u| share_enabled(Some(u))).and_then(|u| NSURL::URLWithString(&NSString::from_str(u.as_str()))) else {
         b.toast("Open a website to share it.");
         return;
     };

@@ -434,9 +434,10 @@ fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, f
         (None, "") => item.url().map_or("Untitled".to_string(), |u| u.to_string()),
         (None, t) => t.to_string(),
     };
-    let image = match item.url() {
-        Some(u) => favicons.row_icon(u, 22.0),
-        None => symbol("globe", &title),
+    let image = match (super::item_icon(c, item, 22.0), item.url()) {
+        (Some(own), _) => own,
+        (None, Some(u)) => favicons.row_icon(u, 22.0),
+        (None, None) => symbol("globe", &title),
     };
     let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("select:{}", item.id), &title);
     b.setContentTintColor(Some(&color(Tone::Ink)));
@@ -532,6 +533,38 @@ fn move_to_space(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, id: Uuid) {
     }
 }
 
+/// "Change icon…", and "Reset icon" while the item has its own.
+fn icon_items(mtm: MainThreadMarker, m: &NSMenu, id: Uuid, custom: bool) {
+    item(mtm, m, "Change icon…", &format!("item-icon:{id}"));
+    if custom {
+        item(mtm, m, "Reset icon", &format!("reset-icon:{id}"));
+    }
+}
+
+/// "Add to folder ▸" (every folder of the items' space, nested ones indented) and "New folder
+/// with this tab". `ids` are what the menu acts on; the command carries them comma-joined.
+pub(crate) fn to_folder(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, ids: &[Uuid]) {
+    let Some(&first) = ids.first() else { return };
+    let Some(space) = c.tree().space_id_of(first) else { return };
+    let joined = ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
+    let skip: std::collections::HashSet<Uuid> = ids.iter().flat_map(|&i| c.tree().subtree(i)).collect();
+    let folders: Vec<_> = c
+        .tree()
+        .items
+        .iter()
+        .filter(|f| f.deleted_at.is_none() && f.is_folder() && f.live.is_none() && !skip.contains(&f.id))
+        .filter(|f| c.tree().space_id_of(f.id) == Some(space))
+        .collect();
+    if !folders.is_empty() {
+        let sub = submenu(mtm, m, "Add to folder");
+        for f in folders {
+            item(mtm, &sub, f.display_title(), &format!("to-folder:{}:{joined}", f.id));
+        }
+    }
+    let title = if ids.len() > 1 { "New folder with these tabs" } else { "New folder with this tab" };
+    item(mtm, m, title, &format!("folder-with:{joined}"));
+}
+
 fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
     item(mtm, &m, "Rename…", &format!("rename-space:{space}"));
@@ -547,6 +580,14 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
     item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
+    if c.tree().ordered_spaces().len() > 1 {
+        item(mtm, &m, "Unload other spaces", &format!("unload-others:{space}"));
+        let sub = submenu(mtm, &m, "Move all tabs to");
+        for s in c.tree().ordered_spaces().into_iter().filter(|s| s.id != space) {
+            let i = item(mtm, &sub, &s.name, &format!("move-all:{space}:{}", s.id));
+            i.setImage(Some(&icons::image(&s.icon_value(), 16.0, &icons_dir(), true)));
+        }
+    }
     // Items other features add (the theme editor's "Edit theme…").
     if let Some(cx) = crate::context::context() {
         for f in crate::features::FEATURES {
@@ -557,6 +598,13 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     let delete = item(mtm, &m, "Delete space", &format!("delete-space:{space}"));
     delete.setEnabled(c.tree().ordered_spaces().len() > 1);
     m
+}
+
+/// The space menu, for the self-test's check of its items.
+pub fn space_menu_for_test(mtm: MainThreadMarker, space: Uuid) -> Retained<NSMenu> {
+    let b = browser().expect("window");
+    let c = b.controller.borrow();
+    space_menu(mtm, &c, space)
 }
 
 fn profile_menu(mtm: MainThreadMarker, store: Uuid) -> Retained<NSMenu> {
@@ -586,6 +634,7 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         item(mtm, &m, "Reload tab", &format!("reload-tab:{id}"));
         item(mtm, &m, "Duplicate tab", &format!("duplicate:{id}"));
         item(mtm, &m, "Rename tab", &format!("rename:{id}"));
+        icon_items(mtm, &m, id, it.custom_icon.is_some());
         // A sleeping tab makes no sound, but a mute the user chose stays until they undo it.
         let live = b
             .pages
@@ -605,6 +654,14 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
             item(mtm, &m, "Convert to space", &format!("to-space:{id}"));
         }
         item(mtm, &m, "Rename folder", &format!("rename:{id}"));
+        icon_items(mtm, &m, id, it.custom_icon.is_some());
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+        item(mtm, &m, "Sort tabs A to Z", &format!("sort-folder:{id}"));
+        if !c.tabs_in_folder(id).is_empty() {
+            item(mtm, &m, "Unload all tabs", &format!("unload-folder:{id}"));
+        }
+        item(mtm, &m, "Expand all folders", "expand-all");
+        item(mtm, &m, "Collapse all folders", "collapse-all");
     } else {
         match section {
             Some(Parent::Favorites { .. } | Parent::Pinned { .. }) => {
@@ -639,7 +696,10 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !it.is_folder() {
         if it.url().is_some() {
             item(mtm, &m, "Copy link", &format!("copy-link:{id}"));
+            item(mtm, &m, "Copy link as Markdown", &format!("copy-md:{id}"));
+            item(mtm, &m, "Share…", &format!("share-tab:{id}"));
         }
+        to_folder(mtm, &c, &m, &[id]);
         let can_sleep = b.can_sleep(id);
         let others = !b.pages.borrow().sleepable().is_empty();
         if can_sleep || others {
@@ -669,6 +729,9 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !it.is_folder() {
         if !c.other_tabs(id).is_empty() {
             item(mtm, &m, "Close other tabs", &format!("close-others:{id}"));
+        }
+        if !c.tabs_above(id).is_empty() {
+            item(mtm, &m, "Close tabs above", &format!("close-above:{id}"));
         }
         if !c.tabs_below(id).is_empty() {
             item(mtm, &m, "Close tabs below", &format!("close-below:{id}"));
@@ -735,7 +798,7 @@ pub fn run(cmd: &str) {
         // Nook's "Clear": the loose tabs go to the archive, where they can be reopened.
         ("clear-tabs", _) => {
             let ids = crate::features::sidebar::clearable_tabs(&ctl.borrow());
-            close_all(ctl, ids);
+            super::bulk::close_many(&b, ids);
         }
         ("more", _) => b.sidebar.show_more(),
         ("more-item", _) => {
@@ -790,6 +853,25 @@ pub fn run(cmd: &str) {
                 tabs_to_unload(c.tree(), id, c.selected())
             };
             b.sleep(ids);
+        }
+        ("unload-others", Some(keep)) => {
+            let ids = {
+                let c = ctl.borrow();
+                let shown = c.selected();
+                c.tree().ordered_spaces().into_iter().filter(|s| s.id != keep).flat_map(|s| tabs_to_unload(c.tree(), s.id, shown)).collect()
+            };
+            b.sleep(ids);
+        }
+        ("move-all", Some(from)) => {
+            if let Some(to) = second {
+                let name = ctl.borrow().tree().space(to).map(|s| s.name.clone()).unwrap_or_default();
+                let moved = ctl.borrow_mut().move_all_tabs_to_space(from, to);
+                match moved {
+                    Ok(0) => b.toast("There are no tabs to move."),
+                    Ok(n) => b.toast(&format!("Moved {n} {} to {name}.", if n == 1 { "item" } else { "items" })),
+                    Err(e) => report("move the tabs", Err::<(), _>(e)),
+                }
+            }
         }
         ("delete-space", Some(id)) => report("delete the space", ctl.borrow_mut().delete_space(id)),
         ("rename-profile", Some(store)) => {
@@ -896,34 +978,102 @@ pub fn run(cmd: &str) {
             if ctl.borrow().selected() != Some(id) {
                 report("select the tab", ctl.borrow_mut().select(id));
             }
-            close_all(ctl, ids);
+            super::bulk::close_many(&b, ids);
+        }
+        ("close-above", Some(id)) => {
+            let ids = ctl.borrow().tabs_above(id);
+            super::bulk::close_many(&b, ids);
+        }
+        ("item-icon", Some(id)) => {
+            let Some(it) = ctl.borrow().tree().item(id).cloned() else { return };
+            let colour = ctl
+                .borrow()
+                .tree()
+                .space_id_of(id)
+                .and_then(|s| ctl.borrow().tree().space(s).map(|s| s.icon_value().colour))
+                .or_else(|| Rgb::from_hex(onyx_core::icon::DEFAULT_HEX))
+                .expect("default hex parses");
+            let current = Icon { glyph: Glyph::parse(it.custom_icon.as_deref().unwrap_or("")), colour };
+            let c = ctl.clone();
+            let title = if it.is_folder() { "Folder icon" } else { "Tab icon" };
+            IconPicker::show(mtm, &b.sidebar.header_view(), current, title, false, icons_dir(), Box::new(move |i| {
+                report("change the icon", c.borrow_mut().set_item_icon(id, Some(&i.glyph.to_wire())));
+            }));
+        }
+        ("reset-icon", Some(id)) => report("reset the icon", ctl.borrow_mut().set_item_icon(id, None)),
+        ("sort-folder", Some(id)) => report("sort the folder", ctl.borrow_mut().sort_folder(id)),
+        ("unload-folder", Some(id)) => {
+            let ids = {
+                let c = ctl.borrow();
+                let shown = c.selected();
+                c.tabs_in_folder(id).into_iter().filter(|t| Some(*t) != shown).collect()
+            };
+            b.sleep(ids);
+        }
+        ("expand-all", _) => ctl.borrow_mut().set_all_folders_open(true),
+        ("collapse-all", _) => ctl.borrow_mut().set_all_folders_open(false),
+        ("to-folder", Some(folder)) => {
+            let ids = ids_in(cmd);
+            report("add to the folder", ctl.borrow_mut().move_into_folder(&ids, folder));
+        }
+        ("folder-with", _) => {
+            let ids = ids_in(cmd);
+            report("make a folder", ctl.borrow_mut().folder_with(&ids, "New folder").map(|_| ()));
+        }
+        ("copy-md", Some(id)) => {
+            let (title, url) = {
+                let c = ctl.borrow();
+                let open = c.device().open_pages.get(&id);
+                let item = c.tree().item(id);
+                let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
+                (title.unwrap_or_default(), live_url(&b, id))
+            };
+            if let Some(url) = url {
+                copy_text(&onyx_browser::controller::bulk::markdown_link(&title, &url));
+            }
+        }
+        ("share-tab", Some(id)) => {
+            let url = live_url(&b, id).and_then(|u| url::Url::parse(&u).ok());
+            crate::features::privacy::share::share_url(&b, url.as_ref());
         }
         ("close-below", Some(id)) => {
             let ids = ctl.borrow().tabs_below(id);
-            close_all(ctl, ids);
+            super::bulk::close_many(&b, ids);
         }
         ("new-window", Some(id)) => move_to_new_window(&b, id),
         ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
-            // The page the tab is on (a pinned tab or favourite may have left its home URL).
-            let live = b.page_url(id).or_else(|| ctl.borrow().device().open_pages.get(&id).map(|p| p.url.clone()));
-            let url = live
-                .map(|u| u.to_string())
-                .or_else(|| ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())));
-            if let Some(url) = url {
-                let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
-                pb.clearContents();
-                // SAFETY: NSPasteboardTypeString is a static AppKit constant.
-                pb.setString_forType(&NSString::from_str(&url), unsafe { objc2_app_kit::NSPasteboardTypeString });
+            if let Some(url) = live_url(&b, id) {
+                copy_text(&url);
             }
         }
         _ => eprintln!("onyx: unknown sidebar command {cmd}"),
     }
 }
 
+/// The page the tab is on (a pinned tab or favourite may have left its home URL), else its URL.
+fn live_url(b: &Browser, id: Uuid) -> Option<String> {
+    let ctl = &b.controller;
+    let live = b.page_url(id).or_else(|| ctl.borrow().device().open_pages.get(&id).map(|p| p.url.clone()));
+    live.map(|u| u.to_string())
+        .or_else(|| ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())))
+}
+
+fn copy_text(text: &str) {
+    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: NSPasteboardTypeString is a static AppKit constant.
+    pb.setString_forType(&NSString::from_str(text), unsafe { objc2_app_kit::NSPasteboardTypeString });
+}
+
+/// The comma-joined item ids that end a command ("to-folder:<folder>:<a>,<b>", "folder-with:<a>,<b>").
+fn ids_in(cmd: &str) -> Vec<Uuid> {
+    cmd.rsplit(':').next().unwrap_or_default().split(',').filter_map(|s| Uuid::parse_str(s).ok()).collect()
+}
+
 /// Closes each tab (they go to the archive, so Reopen closed tab brings them back).
-fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
+pub(super) fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
     for id in ids {
         report("close it", ctl.borrow_mut().close(id));
     }

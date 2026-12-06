@@ -44,6 +44,27 @@ const GRAB_REACH: f64 = 160.0;
 const REST_DISTANCE: f64 = 0.5;
 const REST_SPEED: f64 = 10.0;
 
+thread_local! {
+    static TUNING: std::cell::Cell<(f64, f64)> = const { std::cell::Cell::new((SPRING_RESPONSE, FINGER_SCALE)) };
+}
+
+/// Settle length and swipe sensitivity as the settings make them (the main thread's; a test
+/// thread keeps Nook's constants). `response` in seconds, `scale` the strip's share of the
+/// finger's travel. Out-of-range values are clamped.
+pub fn set_tuning(response: f64, scale: f64) {
+    TUNING.with(|t| t.set((response.clamp(0.05, 1.0), scale.clamp(0.1, 2.0))));
+}
+
+/// The settle spring's response now ([`SPRING_RESPONSE`] unless tuned).
+pub fn spring_response() -> f64 {
+    TUNING.with(|t| t.get().0)
+}
+
+/// The strip's share of the finger's travel now ([`FINGER_SCALE`] unless tuned).
+pub fn finger_scale() -> f64 {
+    TUNING.with(|t| t.get().1)
+}
+
 /// Arc's end resistance: at most [`RUBBER_MAX`] points past either end of `0..=upper`.
 pub fn rubber_band(raw: f64, upper: f64) -> f64 {
     let clamped = raw.clamp(0.0, upper.max(0.0));
@@ -113,7 +134,7 @@ pub const SUCCESS_VELOCITY_CONTRIBUTION: f64 = 0.5;
 
 /// Strip points as Gecko's gesture amount: the fingers moved `1 / FINGER_SCALE` times as far.
 pub fn gesture_amount(strip_points: f64) -> f64 {
-    strip_points / FINGER_SCALE / SWIPE_PIXEL_SIZE
+    strip_points / finger_scale() / SWIPE_PIXEL_SIZE
 }
 
 /// Points a second between the last two samples, with Gecko's 8 ms floor on the interval
@@ -186,7 +207,7 @@ pub struct Spring {
 
 impl Spring {
     fn omega() -> f64 {
-        2.0 * std::f64::consts::PI / SPRING_RESPONSE
+        2.0 * std::f64::consts::PI / spring_response()
     }
 
     /// A spring travelling `distance` points that starts at `velocity` points a second
@@ -567,7 +588,7 @@ impl PagerGesture {
         let State::Dragging { samples, .. } = &mut self.state else {
             return Command::Pass;
         };
-        self.raw += dx * -FINGER_SCALE;
+        self.raw += dx * -finger_scale();
         let eased = self.carry.abs() * (1.0 - (-(time - self.carry_at).max(0.0) / CARRY_TAU).exp());
         self.carry -= self.carry.signum() * eased.min(CARRY_STEP);
         self.carry_at = time;
@@ -1241,6 +1262,24 @@ mod tests {
             g.handle(&ev(Phase::Ended, 0.0, 0.5), None),
             Command::Settle { .. }
         ));
+    }
+
+    #[test]
+    fn tuning_changes_the_settle_and_the_finger_ratio_and_clamps() {
+        assert_eq!(
+            (spring_response(), finger_scale()),
+            (SPRING_RESPONSE, FINGER_SCALE)
+        );
+        set_tuning(0.4, 1.0);
+        assert_eq!((spring_response(), finger_scale()), (0.4, 1.0));
+        // A slower spring takes longer to come to rest than the default one.
+        let slow = Spring::settle(300.0, 0.0);
+        set_tuning(SPRING_RESPONSE, FINGER_SCALE);
+        let normal = Spring::settle(300.0, 0.0);
+        assert!(slow.settling_duration() > normal.settling_duration());
+        assert!(gesture_amount(100.0) > 0.0);
+        set_tuning(9.0, 0.0);
+        assert_eq!((spring_response(), finger_scale()), (1.0, 0.1));
     }
 
     #[test]
