@@ -75,9 +75,14 @@ impl WebKitPage {
             prefs.setFraudulentWebsiteWarningEnabled(true);
             prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
             crate::fonts::apply(&prefs, &crate::fonts::current());
+            private::throttle_hidden_pages(&prefs);
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
+            if let Some(pool) = private::lean_process_pool() {
+                #[allow(deprecated)]
+                config.setProcessPool(&pool);
+            }
             // Without "Version/… Safari/…" sites such as Google treat Onyx as an old, unknown browser.
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_ua_suffix())));
             configure(&config);
@@ -212,7 +217,7 @@ impl WebKitPage {
         let done = Cell::new(Some(done));
         let block = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
             // SAFETY: WebKit passes a valid NSImage or null.
-            let jpeg = unsafe { img.as_ref() }.and_then(|i| image::jpeg(i, 0.7));
+            let jpeg = unsafe { img.as_ref() }.and_then(|i| image::jpeg(i, 0.5));
             if let Some(done) = done.take() {
                 done(jpeg);
             }

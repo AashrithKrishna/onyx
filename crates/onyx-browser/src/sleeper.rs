@@ -46,8 +46,8 @@ impl SleepMode {
             warning,
         };
         match self {
-            SleepMode::PowerSaving => preset(300.0, Some(8), true, Pressure::KeepRecent(2)),
-            SleepMode::Standard => preset(1800.0, None, false, Pressure::UnloadPercent(50)),
+            SleepMode::PowerSaving => preset(300.0, Some(3), true, Pressure::KeepRecent(2)),
+            SleepMode::Standard => preset(600.0, Some(5), false, Pressure::UnloadPercent(50)),
             SleepMode::Performance => preset(14400.0, None, false, Pressure::UnloadPercent(25)),
             SleepMode::Custom => *custom,
         }
@@ -355,7 +355,7 @@ mod tests {
             rules(SleepMode::PowerSaving),
             Rules {
                 sleep_after: 300.0,
-                max_awake: Some(8),
+                max_awake: Some(3),
                 in_background: true,
                 warning: Pressure::KeepRecent(2)
             }
@@ -363,8 +363,8 @@ mod tests {
         assert_eq!(
             rules(SleepMode::Standard),
             Rules {
-                sleep_after: 1800.0,
-                max_awake: None,
+                sleep_after: 600.0,
+                max_awake: Some(5),
                 in_background: false,
                 warning: Pressure::UnloadPercent(50)
             }
@@ -382,10 +382,17 @@ mod tests {
     }
 
     #[test]
-    fn standard_sleeps_hidden_tab_after_1800s() {
+    fn standard_sleeps_hidden_tab_after_600s() {
         let (s, ids) = sleeper(SleepMode::Standard, 1, None);
-        assert!(s.due(1799.0).is_empty());
-        assert_eq!(s.due(1800.0), vec![ids[0]]);
+        assert!(s.due(599.0).is_empty());
+        assert_eq!(s.due(600.0), vec![ids[0]]);
+    }
+
+    #[test]
+    fn standard_keeps_at_most_5_hidden_tabs_awake_least_recent_first() {
+        // 8 hidden tabs and a shown one, all past the grace period but before the timeout.
+        let (s, ids) = sleeper(SleepMode::Standard, 9, Some(8));
+        assert_eq!(s.due(100.0), ids[..3].to_vec());
     }
 
     #[test]
@@ -474,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn power_saving_caps_awake_at_8_least_recent_first() {
+    fn power_saving_caps_awake_at_3_least_recent_first() {
         // 11 hidden tabs plus a shown one, all past the grace period but before the timeout.
         let (s, ids) = sleeper(SleepMode::PowerSaving, 12, Some(11));
         assert_eq!(s.due(100.0), ids[..3].to_vec());
@@ -554,7 +561,7 @@ mod tests {
     #[test]
     fn next_deadline_is_earliest_hidden_timeout() {
         let (s, _) = sleeper(SleepMode::Standard, 3, Some(2));
-        assert_eq!(s.next_deadline(5.0), Some(1800.0));
+        assert_eq!(s.next_deadline(5.0), Some(600.0));
         let (s, _) = sleeper(SleepMode::Standard, 1, Some(0));
         assert_eq!(s.next_deadline(5.0), None);
     }
