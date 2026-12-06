@@ -66,6 +66,8 @@ pub fn steps() -> Vec<Step> {
     v.extend(look());
     v.extend(sizes());
     v.extend(no_browsers());
+    v.extend(settings_window());
+    v.extend(language());
     v
 }
 
@@ -206,6 +208,57 @@ fn no_browsers() -> Vec<Step> {
                 !lede.contains("We found") && lede.contains("no other browser") && button == "Nothing to import",
                 format!("{lede:?} / {button:?}"),
                 format!("lede {lede:?}, button {button:?}"),
+            )
+        }),
+    ]
+}
+
+fn settings_window() -> Vec<Step> {
+    vec![
+        step("macs", "Settings open, light", 100, || {
+            crate::features::settings_ui::set(&cx(), "ui.appearance", json!("light"));
+            crate::features::dispatch_action(&cx(), "settings.open");
+            pass("opened")
+        }),
+        step("macs", "Settings light picture", 1200, || {
+            shot("macs-10-settings-light");
+            crate::features::settings_ui::set(&cx(), "ui.appearance", json!("dark"));
+            pass("taken")
+        }),
+        step("macs", "Settings dark picture, then with accessibility settings", 1000, || {
+            shot("macs-11-settings-dark");
+            set_accessibility(true, true, false);
+            pass("taken")
+        }),
+        step("macs", "Settings dark with reduce transparency and increase contrast", 1000, || {
+            shot("macs-12-settings-dark-a11y");
+            set_accessibility(false, false, false);
+            if let Some(w) = ui::window_titled("Settings") {
+                w.close();
+            }
+            pass("taken")
+        }),
+    ]
+}
+
+fn language() -> Vec<Step> {
+    vec![
+        step("macs", "the Mac's language and region reach dates, the translate default and typed numbers", 200, || {
+            let first = objc2_foundation::NSLocale::preferredLanguages().iter().next().map(|l| l.to_string()).unwrap_or_default();
+            let when = crate::features::privacy::adlists::when(1_796_000_000);
+            let target = crate::features::translate::system_language_name();
+            let default = cx()
+                .settings
+                .borrow()
+                .value_json("translate.target_language")
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            let comma = crate::features::settings_ui::present::parse_number("1,5", 0.0, 2.0, false);
+            eprintln!("self-test: macs language {first:?}: date {when:?}, translate into {target:?}, \"1,5\" is {comma:?}");
+            expect(
+                when.chars().any(|c| c.is_ascii_digit() || !c.is_ascii()) && target == default && comma == Ok(Some(1.5)),
+                format!("{first}: {when} / {target}"),
+                format!("language {first:?}: date {when:?}, translate target {target:?} vs setting {default:?}, comma number {comma:?}"),
             )
         }),
     ]
