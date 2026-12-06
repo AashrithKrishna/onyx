@@ -31,6 +31,7 @@ pub fn run(args: &[String], bundle: impl FnOnce() -> Result<PathBuf>) -> Result<
             other => bail!("unknown argument {other}"),
         }
     }
+    crate::disk::check_start()?;
     let app = bundle()?;
     std::fs::create_dir_all(&out)?;
     let data = std::env::temp_dir().join(format!("onyx-selftest-{}", std::process::id()));
@@ -46,9 +47,16 @@ pub fn run(args: &[String], bundle: impl FnOnce() -> Result<PathBuf>) -> Result<
         .spawn()
         .context("starting Onyx")?;
     let start = Instant::now();
+    let mut disk = crate::disk::Watch::new();
     let status = loop {
         if let Some(s) = child.try_wait()? {
             break Some(s);
+        }
+        if let Err(e) = disk.poll() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&data);
+            return Err(e.context("self-test stopped; no report"));
         }
         if start.elapsed() > Duration::from_secs(timeout) {
             let _ = child.kill();

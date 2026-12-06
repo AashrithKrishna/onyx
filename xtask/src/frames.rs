@@ -370,7 +370,13 @@ fn has_xctrace() -> bool {
 fn run_with_timeout(mut cmd: Command, limit: Duration) -> Result<()> {
     let mut child = cmd.spawn().context("starting Onyx")?;
     let start = Instant::now();
+    let mut disk = crate::disk::Watch::new();
     loop {
+        if let Err(e) = disk.poll() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e.context("frame test stopped"));
+        }
         if let Some(status) = child.try_wait()? {
             if !status.success() {
                 bail!("Onyx's frame test exited with {status}");
@@ -392,6 +398,7 @@ fn read_log(path: &Path) -> Result<Log> {
 }
 
 pub fn run(args: &[String], default_app: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
+    crate::disk::check_start()?;
     let flag = |f: &str| args.iter().any(|a| a == f);
     let app = match args.iter().position(|a| a == "--app") {
         Some(i) => PathBuf::from(args.get(i + 1).context("--app needs a path")?),
