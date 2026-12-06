@@ -151,6 +151,19 @@ fn setting(cx: &AppContext, pick: fn(&Keys) -> &Key<bool>, default: bool) -> boo
 }
 
 /// `NSEventPhase` bits to the pager's phase.
+/// Whether swiping is on, and whether its direction is reversed.
+pub fn swipe_prefs(cx: &AppContext) -> (bool, bool) {
+    (
+        setting(cx, |k| &k.swipe, true),
+        setting(cx, |k| &k.natural, false),
+    )
+}
+
+/// An event's `NSEventPhase` as the pager's phase.
+pub fn phase_of_event(phase: NSEventPhase) -> Phase {
+    phase_of(phase_bits(phase))
+}
+
 fn phase_of(bits: usize) -> Phase {
     match bits {
         0 => Phase::None,
@@ -268,7 +281,11 @@ impl Feature for Pager {
                 .window(p.mtm)
                 .map_or(frame_test::active(), |w| std::ptr::eq(&*w, &*cx.window));
             let momentum = event.momentumPhase() != NSEventPhase::None;
-            if !ours || (!momentum && !p.contains(event.locationInWindow())) {
+            // The open Library covers the sidebar: its own swipe (shutting it) is not ours.
+            if !ours
+                || (!momentum
+                    && (crate::features::library::is_open() || !p.contains(event.locationInWindow())))
+            {
                 return false;
             }
             if !setting(cx, |k| &k.swipe, true) {

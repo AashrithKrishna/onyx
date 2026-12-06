@@ -5,7 +5,7 @@ use std::cell::RefCell;
 
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSButton, NSLayoutAttribute, NSScrollView,
+    NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSButton, NSLayoutAttribute,
     NSStackView, NSView,
 };
 use objc2_foundation::NSString;
@@ -60,7 +60,7 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     let mtm = cx.mtm;
     let target = FnTarget::new(mtm);
     let list = style::vstack(mtm, 6.0);
-    let scroll = NSScrollView::new(mtm);
+    let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
     scroll.setDocumentView(Some(&list));

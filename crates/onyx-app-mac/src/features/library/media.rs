@@ -11,7 +11,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, sel};
 use objc2::runtime::NSObject;
 use objc2_app_kit::{
     NSAccessibility, NSButton, NSImageScaling, NSImageView, NSLineBreakMode,
-    NSPopUpButton, NSScrollView, NSStackView, NSStackViewGravity, NSTextAlignment,
+    NSPopUpButton, NSStackView, NSStackViewGravity, NSTextAlignment,
     NSView,
 };
 use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
@@ -125,7 +125,7 @@ pub fn view(cx: &AppContext) -> Retained<NSView> {
 
     let grid = style::vstack(mtm, 12.0);
     grid.setEdgeInsets(NSEdgeInsets { top: 4.0, left: 16.0, bottom: 20.0, right: 16.0 });
-    let scroll = NSScrollView::new(mtm);
+    let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
     scroll.setAutohidesScrollers(true);
