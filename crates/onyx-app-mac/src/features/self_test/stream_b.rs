@@ -134,6 +134,7 @@ fn space_steps() -> Vec<Step> {
                 return fail("no new space");
             };
             set_id("b_second", second);
+            set_id("b_first", first);
             let _ = ctl().borrow_mut().switch_space(first);
             let _ = crate::features::spaces::scroll::switch(&b(), true);
             let moved = space() == second;
@@ -222,6 +223,83 @@ fn space_steps() -> Vec<Step> {
                 .iter()
                 .any(|i| i.url().is_some_and(|u| u.path() == "/qa-b-inspace"));
             expect(landed && c.current_space() != second, "tab in the other space, still here", format!("landed {landed}"))
+        }),
+        step("routing b", "exact and expression rules route, and others do not", 100, || {
+            use crate::features::boosts::routing;
+            use onyx_tweaks::{MOST_RECENT, MatchKind};
+            let (cx, second) = (super::steps::cx(), id("b_second").unwrap());
+            let dir = cx.data_dir.clone();
+            let old = routing::load(&dir);
+            with(|r| r.strs.insert("b_rules", serde_json::to_string(&old).unwrap()));
+            let mut t = old;
+            let added = [
+                routing::add_rule(&mut t, MatchKind::Exact, "https://exact.test/x", second),
+                routing::add_rule(&mut t, MatchKind::Regex, r"^https://rx\.test/", second),
+                routing::add_rule(&mut t, MatchKind::Domain, "recent.test", MOST_RECENT),
+            ];
+            if added.iter().any(Option::is_none) || routing::save(&dir, &t).is_err() {
+                return fail("could not add or save the rules");
+            }
+            let first = id("b_first").unwrap();
+            // A routed link switches to its space, so each one starts from the first again.
+            let took: Vec<bool> = ["https://exact.test/x", "https://rx.test/page", "https://exact.test/y"]
+                .iter()
+                .map(|u| {
+                    let _ = ctl().borrow_mut().switch_space(first);
+                    crate::features::new_tab_request(&cx, &url::Url::parse(u).unwrap())
+                })
+                .collect();
+            with(|r| r.strs.insert("b_took", format!("{took:?}")));
+            expect(took == [true, true, false], format!("took {took:?}"), format!("took {took:?}"))
+        }),
+        step("routing b", "exact and expression links landed in the rule's space", 800, || {
+            let (second, first) = (id("b_second").unwrap(), space());
+            let c = ctl();
+            let c = c.borrow();
+            let in_space = |host: &str, sp: uuid::Uuid| {
+                c.tree().items.iter().any(|i| {
+                    i.deleted_at.is_none() && i.url().is_some_and(|u| u.host_str() == Some(host)) && c.tree().space_id_of(i.id) == Some(sp)
+                })
+            };
+            let (a, b2) = (in_space("exact.test", second), in_space("rx.test", second));
+            expect(
+                (a && b2) || first == second,
+                "both tabs are in the rule's space",
+                format!("exact {a}, regex {b2}, now in {first}"),
+            )
+        }),
+        step("routing b", "a most-recent target goes to the space before this one", 100, || {
+            let (second, first, cx) = (id("b_second").unwrap(), id("b_first").unwrap(), super::steps::cx());
+            // Land in the second space from the first, so "recent" is the space we left.
+            let from = first;
+            let _ = ctl().borrow_mut().switch_space(first);
+            let _ = ctl().borrow_mut().switch_space(second);
+            let recent = ctl().borrow().recent_space();
+            with(|r| r.strs.insert("b_recent", format!("{recent:?}")));
+            let took = crate::features::new_tab_request(&cx, &url::Url::parse("https://recent.test/").unwrap());
+            expect(
+                recent == Some(from) && took,
+                format!("recent space is {from}, link taken"),
+                format!("recent {recent:?}, took {took}"),
+            )
+        }),
+        step("routing b", "the most-recent link landed there; rules put back", 800, || {
+            use crate::features::boosts::routing;
+            let c = ctl();
+            let landed = {
+                let c = c.borrow();
+                let at = c
+                    .tree()
+                    .items
+                    .iter()
+                    .find(|i| i.deleted_at.is_none() && i.url().is_some_and(|u| u.host_str() == Some("recent.test")))
+                    .and_then(|i| c.tree().space_id_of(i.id));
+                at.is_some_and(|s| Some(s) != id("b_second"))
+            };
+            let dir = super::steps::cx().data_dir.clone();
+            let old: onyx_tweaks::RoutingTable = serde_json::from_str(&with(|r| r.strs["b_rules"].clone())).unwrap();
+            let _ = routing::save(&dir, &old);
+            expect(landed, "tab opened in the earlier space", "the most-recent link did not leave the second space")
         }),
         step("space switch", "clean up", 100, || {
             if let Some(s) = id("b_second") {

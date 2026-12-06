@@ -10,7 +10,7 @@ use objc2_app_kit::{
     NSStackView, NSTextField, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use onyx_tweaks::RoutingTable;
+use onyx_tweaks::{MOST_RECENT, MatchKind, RoutingTable};
 use uuid::Uuid;
 
 use super::style::{self, ink};
@@ -31,18 +31,33 @@ pub fn rows(table: &RoutingTable, name_of: &dyn Fn(Uuid) -> Option<String>) -> V
         .rules
         .iter()
         .map(|r| {
-            let space = name_of(r.target_space_id)
-                .map_or_else(|| "a space that no longer exists".to_string(), |n| format!("the space {n}"));
+            let space = if r.target_space_id == MOST_RECENT {
+                "the most recent space".to_string()
+            } else {
+                name_of(r.target_space_id)
+                    .map_or_else(|| "a space that no longer exists".to_string(), |n| format!("the space {n}"))
+            };
+            let kind = match r.match_kind {
+                MatchKind::Domain => "",
+                MatchKind::Exact => "Exact address. ",
+                MatchKind::Regex => "Expression. ",
+            };
             let path = r.path_prefix.as_deref().map(|p| format!(" under {p}")).unwrap_or_default();
             let off = if r.is_enabled { "" } else { " (off)" };
             Row {
                 id: r.id,
                 title: r.domain.clone(),
-                detail: format!("Opens in {space}{path}{off}"),
+                detail: format!("{kind}Opens in {space}{path}{off}"),
             }
         })
         .collect()
 }
+
+const KINDS: [(MatchKind, &str); 3] = [
+    (MatchKind::Domain, "Site and its subdomains"),
+    (MatchKind::Exact, "Exact address"),
+    (MatchKind::Regex, "Regular expression"),
+];
 
 struct Body {
     list: Retained<NSStackView>,
@@ -176,7 +191,7 @@ fn edit_dialog(cx: &AppContext, id: Option<Uuid>) {
     let current = id.and_then(|id| routing::load(&cx.data_dir).rules.iter().find(|r| r.id == id).cloned());
     let a = NSAlert::new(mtm);
     a.setMessageText(&NSString::from_str(if current.is_some() { "Edit site rule" } else { "Add site rule" }));
-    a.setInformativeText(&NSString::from_str("Links to this site, and its subdomains, open in the space you choose."));
+    a.setInformativeText(&NSString::from_str("Links that match open in the space you choose. A site covers its subdomains; an exact address or a regular expression is matched against the whole address."));
     a.addButtonWithTitle(&NSString::from_str("Save"));
     a.addButtonWithTitle(&NSString::from_str("Cancel"));
     let site = NSTextField::new(mtm);
@@ -185,34 +200,59 @@ fn edit_dialog(cx: &AppContext, id: Option<Uuid>) {
     if let Some(r) = &current {
         site.setStringValue(&NSString::from_str(&r.domain));
     }
+    let kind = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, false);
+    for (_, label) in KINDS {
+        kind.addItemWithTitle(&NSString::from_str(label));
+    }
+    if let Some(i) = current.as_ref().and_then(|r| KINDS.iter().position(|(k, _)| *k == r.match_kind)) {
+        kind.selectItemAtIndex(i as isize);
+    }
+    kind.setAccessibilityLabel(Some(&NSString::from_str("Match")));
     let space = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, false);
+    space.addItemWithTitle(&NSString::from_str("Most recent space"));
     for (_, name) in &known {
         space.addItemWithTitle(&NSString::from_str(name));
     }
-    if let Some(i) = current.as_ref().and_then(|r| known.iter().position(|(s, _)| *s == r.target_space_id)) {
-        space.selectItemAtIndex(i as isize);
+    match current.as_ref().map(|r| r.target_space_id) {
+        Some(t) if t != MOST_RECENT => {
+            if let Some(i) = known.iter().position(|(s, _)| *s == t) {
+                space.selectItemAtIndex(i as isize + 1);
+            }
+        }
+        Some(_) => space.selectItemAtIndex(0),
+        None => space.selectItemAtIndex(1.min(known.len() as isize)),
     }
     space.setAccessibilityLabel(Some(&NSString::from_str("Space")));
     let stack = style::vstack(mtm, 8.0);
     stack.addArrangedSubview(&site);
+    stack.addArrangedSubview(&kind);
     stack.addArrangedSubview(&space);
-    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(300.0, 56.0)));
+    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(300.0, 88.0)));
     a.setAccessoryView(Some(&stack));
     crate::features::window::sheet::alert(&a, mtm, move |response| {
         let Some(cx) = crate::context::context() else { return };
         if response != NSAlertFirstButtonReturn {
             return;
         }
-        let target = usize::try_from(space.indexOfSelectedItem()).ok().and_then(|i| known.get(i)).map(|(s, _)| *s);
+        let target = match usize::try_from(space.indexOfSelectedItem()) {
+            Ok(0) => Some(MOST_RECENT),
+            Ok(i) => known.get(i - 1).map(|(s, _)| *s),
+            Err(_) => None,
+        };
+        let match_kind = usize::try_from(kind.indexOfSelectedItem()).ok().and_then(|i| KINDS.get(i)).map_or(MatchKind::Domain, |(k, _)| *k);
         let (domain, Some(target)) = (site.stringValue().to_string(), target) else { return };
         // The table as it is now: a rule changed in another window while the sheet was up stays.
         let mut table = routing::load(&cx.data_dir);
         let ok = match id.filter(|id| table.rules.iter().any(|r| r.id == *id)) {
-            Some(id) => routing::edit_rule(&mut table, id, &domain, target),
-            None => routing::add_rule(&mut table, &domain, target),
+            Some(id) => routing::edit_rule(&mut table, id, match_kind, &domain, target),
+            None => routing::add_rule(&mut table, match_kind, &domain, target),
         };
         if ok.is_none() {
-            crate::features::window::sheet::notice(mtm, "That isn't a site", Some("Enter a site name such as example.com."));
+            crate::features::window::sheet::notice(
+                mtm,
+                "That doesn't work as a rule",
+                Some("Enter a site such as example.com, a full web address, or a valid regular expression."),
+            );
             return;
         }
         save(&cx, &table);
@@ -223,6 +263,17 @@ fn edit_dialog(cx: &AppContext, id: Option<Uuid>) {
 mod tests {
     use super::*;
     use onyx_tweaks::RoutingRule;
+
+    #[test]
+    fn rows_say_the_kind_and_the_most_recent_target() {
+        let a = Uuid::new_v4();
+        let mut t = RoutingTable::default();
+        t.rules.push(RoutingRule::with_kind(MatchKind::Exact, "https://a.test/x", a).unwrap());
+        t.rules.push(RoutingRule::with_kind(MatchKind::Regex, "a", MOST_RECENT).unwrap());
+        let r = rows(&t, &|_| Some("Work".into()));
+        assert_eq!(r[0].detail, "Exact address. Opens in the space Work");
+        assert_eq!(r[1].detail, "Expression. Opens in the most recent space");
+    }
 
     #[test]
     fn rows_name_the_space_and_flag_a_missing_one() {

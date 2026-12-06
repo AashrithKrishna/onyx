@@ -99,6 +99,12 @@ impl Controller {
         Ok(folder)
     }
 
+    /// The space used before this one, if it still exists and is not this one ("most recent
+    /// space" in a routing rule).
+    pub fn recent_space(&self) -> Option<Uuid> {
+        self.last_space.filter(|&s| s != self.current_space() && self.tree.space(s).is_some())
+    }
+
     /// "Open link in space": a new tab at the top of `space`'s Tabs, left unselected (the
     /// space is not switched to). Returns the new tab.
     pub fn open_in_space(&mut self, url: url::Url, space: Uuid) -> Result<Uuid, TreeError> {

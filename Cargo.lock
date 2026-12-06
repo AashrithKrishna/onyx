@@ -1359,6 +1359,7 @@ dependencies = [
  "onyx-core",
  "onyx-settings",
  "onyx-store",
+ "regex",
  "serde",
  "serde_json",
  "sha2",
