@@ -498,6 +498,8 @@ pub fn parse_number(text: &str, min: f64, max: f64, optional: bool) -> Result<Op
     if t.is_empty() && optional {
         return Ok(None);
     }
+    // A region with a decimal comma (de, fr, es…) types "1,5": one comma and no point is a point.
+    let t = if t.matches(',').count() == 1 && !t.contains('.') { t.replace(',', ".") } else { t.to_owned() };
     match t.parse::<f64>() {
         Ok(x) if x.is_finite() && x >= min && x <= max => Ok(Some(x)),
         _ => Err(format!("Enter a number from {} to {}.", fmt_number(min), fmt_number(max))),
@@ -519,6 +521,16 @@ mod tests {
             modified: false,
             info: onyx_settings::Info { tab: tab_for(key), widget, help: "", applied: true },
         }
+    }
+
+    #[test]
+    fn a_decimal_comma_is_accepted_but_thousands_separators_are_not() {
+        assert_eq!(parse_number("1,5", 0.0, 10.0, false), Ok(Some(1.5)));
+        assert_eq!(parse_number(" 0,25 ", 0.0, 1.0, false), Ok(Some(0.25)));
+        assert_eq!(parse_number("1.5", 0.0, 10.0, false), Ok(Some(1.5)));
+        assert!(parse_number("1,000.5", 0.0, 10_000.0, false).is_err());
+        assert!(parse_number("1,2,3", 0.0, 10.0, false).is_err());
+        assert!(parse_number("11,5", 0.0, 10.0, false).is_err());
     }
 
     #[test]
