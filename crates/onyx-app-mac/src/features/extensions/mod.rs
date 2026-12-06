@@ -10,7 +10,7 @@
 mod install;
 pub(crate) mod manager;
 mod tabs;
-mod toolbar;
+pub(crate) mod toolbar;
 
 use std::cell::RefCell;
 use std::collections::HashSet;

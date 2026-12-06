@@ -139,6 +139,24 @@ fn extensions_manager() -> Vec<Step> {
             let _ = c.set_hidden(EXT_ID, false);
             expect(hidden && saved, "hidden flag set and saved", format!("hidden {hidden} saved {saved}"))
         }),
+        step("stream e", "extensions: a hidden extension is reachable from the overflow menu", 0, || {
+            use crate::features::extensions::toolbar;
+            let Some(c) = existing() else { return fail("no controllers") };
+            let none = toolbar::overflow_menu(cx().mtm).is_none();
+            let _ = c.set_hidden(EXT_ID, true);
+            let menu = toolbar::overflow_menu(cx().mtm);
+            let titles: Vec<String> = menu
+                .as_ref()
+                .map(|m| m.itemArray().iter().map(|i| i.title().to_string()).collect())
+                .unwrap_or_default();
+            let _ = c.set_hidden(EXT_ID, false);
+            let gone = toolbar::overflow_menu(cx().mtm).is_none();
+            expect(
+                none && gone && titles == ["Probe extension"],
+                "no menu with nothing hidden; the hidden extension is listed; none after showing it",
+                format!("empty at start {none}, titles {titles:?}, gone after {gone}"),
+            )
+        }),
         step("stream e", "extensions: remove deletes its files and registry entry", 0, || {
             let Some(c) = existing() else { return fail("no controllers") };
             let cx = cx();
