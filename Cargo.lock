@@ -1110,6 +1110,7 @@ dependencies = [
  "onyx-settings",
  "onyx-store",
  "onyx-tweaks",
+ "percent-encoding",
  "security-framework",
  "serde",
  "serde_json",

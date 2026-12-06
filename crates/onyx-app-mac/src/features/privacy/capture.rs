@@ -103,12 +103,12 @@ pub fn now_stamp() -> Stamp {
 }
 
 /// The folder a save panel opens in: the last one used, else `default` under the home folder.
-pub(super) fn dir_for(private: bool, default: &str) -> PathBuf {
+pub(crate) fn dir_for(private: bool, default: &str) -> PathBuf {
     MEMORY.with(|m| m.borrow().dir_for(private, &home_sub(default)))
 }
 
 /// Remembers the folder of a file just saved (not for a private window).
-pub(super) fn remember(private: bool, file: &Path) {
+pub(crate) fn remember(private: bool, file: &Path) {
     MEMORY.with(|m| m.borrow_mut().remember(private, file));
 }
 

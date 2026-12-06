@@ -233,6 +233,21 @@ pub(crate) fn response(
             .to_ascii_lowercase()
             .starts_with("attachment")
     });
+    // A PDF in the main frame goes to the host's own viewer: no web content process holds it.
+    if !attachment
+        && delegate.pdf_handoff().get()
+        // SAFETY: property getter on a live navigation response, on the main thread.
+        && unsafe { response.isForMainFrame() }
+        && resp
+            .MIMEType()
+            .is_some_and(|m| m.to_string().eq_ignore_ascii_case("application/pdf"))
+        && let Some(url) = resp.URL().and_then(|u| to_url(&u))
+        && matches!(url.scheme(), "http" | "https" | "file")
+    {
+        handler.call((WKNavigationResponsePolicy::Cancel,));
+        delegate.emit(onyx_engine::PageEvent::OpenPdf { url });
+        return;
+    }
     handler.call((if !can_show || attachment {
         WKNavigationResponsePolicy::Download
     } else {

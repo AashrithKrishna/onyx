@@ -766,6 +766,13 @@ impl Browser {
             if taken && Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
                 continue;
             }
+            // A PDF from Finder opens in the viewer, in a tab of its own.
+            if let Ok(u) = Url::parse(s)
+                && crate::features::pdf::is_pdf_file(&u)
+            {
+                self.open_tab(u);
+                continue;
+            }
             if Url::parse(s).is_ok_and(|u| u.scheme() == "onyx") {
                 crate::features::command_bar::url_command::handle(self, s);
                 continue;

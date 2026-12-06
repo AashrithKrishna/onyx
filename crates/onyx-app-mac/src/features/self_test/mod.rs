@@ -7,6 +7,7 @@
 
 mod d_tools;
 mod other_macs;
+mod pdf;
 mod downloads_ui;
 mod hide;
 mod lights;

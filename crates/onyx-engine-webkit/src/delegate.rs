@@ -50,6 +50,8 @@ pub(crate) struct Ivars {
     last_error: RefCell<Option<(String, i64)>>,
     /// When the web content process last died.
     crashed_at: Cell<Option<std::time::Instant>>,
+    /// Main-frame PDFs are handed to the host (`PageEvent::OpenPdf`) instead of shown here.
+    pdf_handoff: Cell<bool>,
     /// Swipe back to the opener tab, for a page with no history of its own.
     opener_swipe: RefCell<Option<Rc<crate::gestures::OpenerSwipe>>>,
     /// Navigation gestures begun so far (the snapshot clean-up waits for the newest).
@@ -339,6 +341,10 @@ impl NavigationDelegate {
 
     pub(crate) fn last_error(&self) -> Option<(String, i64)> {
         self.ivars().last_error.borrow().clone()
+    }
+
+    pub(crate) fn pdf_handoff(&self) -> &Cell<bool> {
+        &self.ivars().pdf_handoff
     }
 
     pub(crate) fn set_opener_swipe(&self, s: Rc<crate::gestures::OpenerSwipe>) {

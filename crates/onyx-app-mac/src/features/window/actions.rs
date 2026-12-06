@@ -67,6 +67,9 @@ define_class!(
         #[unsafe(method(goBack:))]
         fn go_back(&self, _sender: Option<&AnyObject>) {
             let Some(b) = browser() else { return };
+            if crate::features::pdf::back(&b) {
+                return;
+            }
             let Some(page) = b.shown_page() else { return };
             // SAFETY: property getter on the main thread.
             if unsafe { page.web_view().canGoBack() } {
@@ -79,6 +82,9 @@ define_class!(
 
         #[unsafe(method(goForward:))]
         fn go_forward(&self, _sender: Option<&AnyObject>) {
+            if browser().is_some_and(|b| crate::features::pdf::forward(&b)) {
+                return;
+            }
             if let Some(page) = browser().and_then(|b| b.shown_page()) {
                 page.go_forward();
             }
