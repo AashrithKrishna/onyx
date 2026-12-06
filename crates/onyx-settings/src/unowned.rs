@@ -277,11 +277,11 @@ pub fn register_unowned(reg: &mut Registry) {
         r,
         "layout.sidebar_draggable",
         true,
-        "Sidebar can be resized by dragging",
-        &["sidebar", "resize", "drag"],
+        "Drag the sidebar to resize or close it",
+        &["sidebar", "resize", "drag", "hide"],
         None,
-        "",
-        false,
+        "Off keeps the sidebar at its width; Cmd-S still hides it.",
+        true,
     );
     add(
         r,

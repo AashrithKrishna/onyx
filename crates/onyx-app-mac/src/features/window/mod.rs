@@ -253,6 +253,8 @@ pub struct Browser {
     pub(crate) layout_hidden: Cell<bool>,
     /// The split view's width at the last resize notice: a change means the window was resized.
     pub(crate) split_width: Cell<f64>,
+    /// Whether the sidebar was hidden at the last resize notice (see `note_collapse`).
+    pub(crate) was_collapsed: Cell<bool>,
     /// The split view's resize observer, removed when the window's `Browser` goes.
     pub(crate) drag_observer: RefCell<Option<layout::DragObserver>>,
     /// The top row's frame observers (for "More"), removed with the window.
@@ -579,6 +581,7 @@ impl Browser {
             width_saved: Cell::new(0),
             layout_hidden: Cell::new(false),
             split_width: Cell::new(0.0),
+            was_collapsed: Cell::new(false),
             drag_observer: RefCell::new(None),
             top_row_observers: RefCell::new(Vec::new()),
             sidebar,

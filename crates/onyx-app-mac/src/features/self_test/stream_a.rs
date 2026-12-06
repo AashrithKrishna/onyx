@@ -11,6 +11,7 @@ pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(chrome());
     v.extend(sidebar_toggles());
+    v.extend(drag_close());
     v
 }
 
@@ -136,6 +137,42 @@ fn sidebar_toggles() -> Vec<Step> {
                 "shows when off screen, hides with its switch off, press scrolls the tab into view",
                 format!("wanted={wanted} hidden={hidden:?} wanted_when_off={off} wanted_after_press={after}"),
             )
+        }),
+    ]
+}
+
+fn drag_close() -> Vec<Step> {
+    vec![
+        step("stream-a", "draggable off pins the sidebar's width; on frees it again", 300, || {
+            let br = b();
+            set("layout.sidebar_draggable", false.into());
+            let pinned = br.side.minimumThickness() == br.side.maximumThickness();
+            set("layout.sidebar_draggable", true.into());
+            let freed = br.side.minimumThickness() < br.side.maximumThickness();
+            expect(pinned && freed, "min = max while off, range restored on", format!("pinned={pinned} freed={freed}"))
+        }),
+        step("stream-a", "a sidebar dragged shut says \"Sidebar hidden\"", 300, || {
+            let br = b();
+            br.was_collapsed.set(false);
+            br.side.setCollapsed(true);
+            br.note_collapse(true);
+            let said = br.toast.stringValue().to_string();
+            br.side.setCollapsed(false);
+            br.note_collapse(false);
+            br.update_insets();
+            expect(said.starts_with("Sidebar hidden"), format!("toast: {said}"), format!("toast was {said:?}"))
+        }),
+        step("stream-a", "hiding with Cmd-S (not a drag) shows no toast", 100, || {
+            let br = b();
+            br.toast("cleared");
+            br.was_collapsed.set(false);
+            br.side.setCollapsed(true);
+            br.note_collapse(false);
+            let said = br.toast.stringValue().to_string();
+            br.side.setCollapsed(false);
+            br.note_collapse(false);
+            br.update_insets();
+            expect(said == "cleared", "no toast without a drag", format!("toast {said:?}"))
         }),
     ]
 }

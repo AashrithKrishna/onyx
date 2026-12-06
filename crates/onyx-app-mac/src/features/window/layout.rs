@@ -214,6 +214,26 @@ impl Browser {
         }
     }
 
+    /// `layout.sidebar_draggable`.
+    pub(crate) fn sidebar_draggable(&self) -> bool {
+        self.cx
+            .settings
+            .borrow()
+            .value_json("layout.sidebar_draggable")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+    }
+
+    /// The sidebar just went from shown to hidden: when the user dragged it shut, say so, as Zen
+    /// does, so a vanished sidebar is not a surprise (Cmd-S brings it back).
+    pub(crate) fn note_collapse(&self, by_drag: bool) {
+        let now = self.side.isCollapsed();
+        let was = self.was_collapsed.replace(now);
+        if by_drag && now && !was {
+            self.toast("Sidebar hidden. Press Cmd-S to show it.");
+        }
+    }
+
     fn pin_width(&self, width: f64) {
         self.applying_width.set(true);
         self.side.setMinimumThickness(width);
@@ -228,8 +248,11 @@ impl Browser {
         };
         split.setPosition_ofDividerAtIndex(at, 0);
         split.layoutSubtreeIfNeeded();
-        self.side.setMinimumThickness(SIDEBAR_MIN);
-        self.side.setMaximumThickness(SIDEBAR_MAX);
+        // `layout.sidebar_draggable` off: the divider cannot move, so the width stays as set.
+        if self.sidebar_draggable() {
+            self.side.setMinimumThickness(SIDEBAR_MIN);
+            self.side.setMaximumThickness(SIDEBAR_MAX);
+        }
         self.applying_width.set(false);
     }
 
@@ -302,6 +325,7 @@ impl Browser {
         // The split view's own width changing is the window being resized (its edge is dragged
         // with the button down too), never the divider.
         let total = self.split.splitView().frame().size.width;
+        self.note_collapse(objc2_app_kit::NSEvent::pressedMouseButtons() & 1 != 0);
         let window_resized = (self.split_width.replace(total) - total).abs() >= 0.5;
         if window_resized || self.applying_width.get() || self.side.isCollapsed() {
             return;

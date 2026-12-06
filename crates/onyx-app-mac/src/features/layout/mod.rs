@@ -20,6 +20,7 @@ impl Feature for Layout {
                 | "layout.sidebar_right"
                 | "layout.sidebar_width"
                 | "layout.content_gap"
+                | "layout.sidebar_draggable"
                 | "layout.grey_inactive_windows"
                 | "ui.window_vibrancy"
                 | "ui.window_material"
