@@ -6,6 +6,15 @@
     <description>Onyx updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.1.0</title>
+      <pubDate>Sun, 06 Dec 2026 16:36:23 +0000</pubDate>
+      <sparkle:version>1001000</sparkle:version>
+      <sparkle:shortVersionString>1.1.0</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/AashrithKrishna/onyx/releases/tag/v1.1.0</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/AashrithKrishna/onyx/releases/download/v1.1.0/Onyx-1.1.0.zip" sparkle:edSignature="YI7xgos0yGh+nJREPGcSeLMW2LLWXIjkbWi2jrSdIET+D4cRL6JqHPmnDtnCVQB7KYTU568zejlkKLl12EuBAg==" length="14825627" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.0.1</title>
       <pubDate>Sun, 06 Dec 2026 14:49:43 +0000</pubDate>
       <sparkle:version>1000001</sparkle:version>
