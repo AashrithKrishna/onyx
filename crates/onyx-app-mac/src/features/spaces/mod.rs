@@ -126,6 +126,14 @@ impl Feature for Spaces {
     }
 
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        let folders = [("Expand all folders", "spaces.expand_all"), ("Collapse all folders", "spaces.collapse_all")]
+            .map(|(title, action)| MenuItem {
+                menu: "View",
+                title: title.to_string(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action,
+            });
         [
             ("File", "New private window", Action::NewPrivateWindow, "window.new_private"),
             ("File", "New space", Action::NewSpace, "spaces.new"),
@@ -137,6 +145,7 @@ impl Feature for Spaces {
             let (key, modifiers) = menu_key(action);
             MenuItem { menu, title: title.to_string(), key, modifiers, action: id }
         })
+        .chain(folders)
         .collect()
     }
 
@@ -162,6 +171,8 @@ impl Feature for Spaces {
             "spaces.profiles" => "profiles",
             "spaces.next" => "next",
             "spaces.previous" => "prev",
+            "spaces.expand_all" => "expand-all",
+            "spaces.collapse_all" => "collapse-all",
             _ => return false,
         };
         if cx.controller.borrow().is_private() {

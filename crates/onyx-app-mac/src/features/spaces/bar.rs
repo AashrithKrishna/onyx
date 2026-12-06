@@ -532,6 +532,30 @@ fn move_to_space(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, id: Uuid) {
     }
 }
 
+/// "Add to folder ▸" (every folder of the items' space, nested ones indented) and "New folder
+/// with this tab". `ids` are what the menu acts on; the command carries them comma-joined.
+pub(crate) fn to_folder(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, ids: &[Uuid]) {
+    let Some(&first) = ids.first() else { return };
+    let Some(space) = c.tree().space_id_of(first) else { return };
+    let joined = ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
+    let skip: std::collections::HashSet<Uuid> = ids.iter().flat_map(|&i| c.tree().subtree(i)).collect();
+    let folders: Vec<_> = c
+        .tree()
+        .items
+        .iter()
+        .filter(|f| f.deleted_at.is_none() && f.is_folder() && f.live.is_none() && !skip.contains(&f.id))
+        .filter(|f| c.tree().space_id_of(f.id) == Some(space))
+        .collect();
+    if !folders.is_empty() {
+        let sub = submenu(mtm, m, "Add to folder");
+        for f in folders {
+            item(mtm, &sub, f.display_title(), &format!("to-folder:{}:{joined}", f.id));
+        }
+    }
+    let title = if ids.len() > 1 { "New folder with these tabs" } else { "New folder with this tab" };
+    item(mtm, m, title, &format!("folder-with:{joined}"));
+}
+
 fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
     item(mtm, &m, "Rename…", &format!("rename-space:{space}"));
@@ -605,6 +629,13 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
             item(mtm, &m, "Convert to space", &format!("to-space:{id}"));
         }
         item(mtm, &m, "Rename folder", &format!("rename:{id}"));
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+        item(mtm, &m, "Sort tabs A to Z", &format!("sort-folder:{id}"));
+        if !c.tabs_in_folder(id).is_empty() {
+            item(mtm, &m, "Unload all tabs", &format!("unload-folder:{id}"));
+        }
+        item(mtm, &m, "Expand all folders", "expand-all");
+        item(mtm, &m, "Collapse all folders", "collapse-all");
     } else {
         match section {
             Some(Parent::Favorites { .. } | Parent::Pinned { .. }) => {
@@ -639,7 +670,10 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !it.is_folder() {
         if it.url().is_some() {
             item(mtm, &m, "Copy link", &format!("copy-link:{id}"));
+            item(mtm, &m, "Copy link as Markdown", &format!("copy-md:{id}"));
+            item(mtm, &m, "Share…", &format!("share-tab:{id}"));
         }
+        to_folder(mtm, &c, &m, &[id]);
         let can_sleep = b.can_sleep(id);
         let others = !b.pages.borrow().sleepable().is_empty();
         if can_sleep || others {
@@ -669,6 +703,9 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     if !it.is_folder() {
         if !c.other_tabs(id).is_empty() {
             item(mtm, &m, "Close other tabs", &format!("close-others:{id}"));
+        }
+        if !c.tabs_above(id).is_empty() {
+            item(mtm, &m, "Close tabs above", &format!("close-above:{id}"));
         }
         if !c.tabs_below(id).is_empty() {
             item(mtm, &m, "Close tabs below", &format!("close-below:{id}"));
@@ -898,6 +935,45 @@ pub fn run(cmd: &str) {
             }
             close_all(ctl, ids);
         }
+        ("close-above", Some(id)) => {
+            let ids = ctl.borrow().tabs_above(id);
+            close_all(ctl, ids);
+        }
+        ("sort-folder", Some(id)) => report("sort the folder", ctl.borrow_mut().sort_folder(id)),
+        ("unload-folder", Some(id)) => {
+            let ids = {
+                let c = ctl.borrow();
+                let shown = c.selected();
+                c.tabs_in_folder(id).into_iter().filter(|t| Some(*t) != shown).collect()
+            };
+            b.sleep(ids);
+        }
+        ("expand-all", _) => ctl.borrow_mut().set_all_folders_open(true),
+        ("collapse-all", _) => ctl.borrow_mut().set_all_folders_open(false),
+        ("to-folder", Some(folder)) => {
+            let ids = ids_in(cmd);
+            report("add to the folder", ctl.borrow_mut().move_into_folder(&ids, folder));
+        }
+        ("folder-with", _) => {
+            let ids = ids_in(cmd);
+            report("make a folder", ctl.borrow_mut().folder_with(&ids, "New folder").map(|_| ()));
+        }
+        ("copy-md", Some(id)) => {
+            let (title, url) = {
+                let c = ctl.borrow();
+                let open = c.device().open_pages.get(&id);
+                let item = c.tree().item(id);
+                let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
+                (title.unwrap_or_default(), live_url(&b, id))
+            };
+            if let Some(url) = url {
+                copy_text(&onyx_browser::controller::bulk::markdown_link(&title, &url));
+            }
+        }
+        ("share-tab", Some(id)) => {
+            let url = live_url(&b, id).and_then(|u| url::Url::parse(&u).ok());
+            crate::features::privacy::share::share_url(&b, url.as_ref());
+        }
         ("close-below", Some(id)) => {
             let ids = ctl.borrow().tabs_below(id);
             close_all(ctl, ids);
@@ -906,20 +982,32 @@ pub fn run(cmd: &str) {
         ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
-            // The page the tab is on (a pinned tab or favourite may have left its home URL).
-            let live = b.page_url(id).or_else(|| ctl.borrow().device().open_pages.get(&id).map(|p| p.url.clone()));
-            let url = live
-                .map(|u| u.to_string())
-                .or_else(|| ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())));
-            if let Some(url) = url {
-                let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
-                pb.clearContents();
-                // SAFETY: NSPasteboardTypeString is a static AppKit constant.
-                pb.setString_forType(&NSString::from_str(&url), unsafe { objc2_app_kit::NSPasteboardTypeString });
+            if let Some(url) = live_url(&b, id) {
+                copy_text(&url);
             }
         }
         _ => eprintln!("onyx: unknown sidebar command {cmd}"),
     }
+}
+
+/// The page the tab is on (a pinned tab or favourite may have left its home URL), else its URL.
+fn live_url(b: &Browser, id: Uuid) -> Option<String> {
+    let ctl = &b.controller;
+    let live = b.page_url(id).or_else(|| ctl.borrow().device().open_pages.get(&id).map(|p| p.url.clone()));
+    live.map(|u| u.to_string())
+        .or_else(|| ctl.borrow().tree().item(id).and_then(|i| i.url().map(|u| u.to_string())))
+}
+
+fn copy_text(text: &str) {
+    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: NSPasteboardTypeString is a static AppKit constant.
+    pb.setString_forType(&NSString::from_str(text), unsafe { objc2_app_kit::NSPasteboardTypeString });
+}
+
+/// The comma-joined item ids that end a command ("to-folder:<folder>:<a>,<b>", "folder-with:<a>,<b>").
+fn ids_in(cmd: &str) -> Vec<Uuid> {
+    cmd.rsplit(':').next().unwrap_or_default().split(',').filter_map(|s| Uuid::parse_str(s).ok()).collect()
 }
 
 /// Closes each tab (they go to the archive, so Reopen closed tab brings them back).

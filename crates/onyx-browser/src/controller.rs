@@ -35,6 +35,7 @@ pub enum Event {
     LastTabClosed(Uuid),
 }
 
+pub mod bulk;
 mod import;
 pub mod live;
 pub mod sections;

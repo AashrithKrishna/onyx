@@ -11,6 +11,7 @@ mod server;
 mod snap;
 mod steps;
 mod steps2;
+mod stream_b;
 mod swipe;
 mod theme_editor;
 mod ui;
