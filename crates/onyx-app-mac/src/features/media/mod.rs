@@ -1,18 +1,19 @@
-//! Step 13c: the media-controls card and picture-in-picture.
-//! Plan: `docs/superpowers/plans/2026-12-05-onyx-step-13.md` (Tasks 13 to 15).
+//! The media-controls cards and picture-in-picture.
 //!
-//! The card sits in the sidebar while a tab on a media site has media, following the tab that
-//! is playing; it asks that one tab every two seconds, and nothing at all when no media site is
-//! open. Picture-in-picture is the system's: a toolbar button and a menu item (Cmd-Option-P),
-//! and, if `media.auto_pip` is on, leaving a tab that is playing on an allowed site. Docking
-//! the video in the sidebar is not built (see `pip_panel.rs`).
+//! A card sits in the sidebar for every awake tab that has media: tabs on known media sites,
+//! any tab that is making sound, and any tab capturing the microphone or camera. Each card is
+//! asked for its state every two seconds (nothing runs while no such tab exists). Picture in
+//! picture is the system's: a toolbar button, a card button and a menu item (Cmd-Option-P),
+//! and, if `media.auto_pip` is on, leaving a tab that is playing on an allowed site. Docking the
+//! video in the sidebar is not built (see `pip_panel.rs`).
 
+pub mod cards;
 pub mod controls_card;
 pub mod pip_panel;
 pub mod pip_policy;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -24,8 +25,8 @@ use objc2_foundation::NSString;
 use onyx_browser::Event;
 use onyx_downloads::media::{MediaState, is_media_host, parse_state, scripts};
 use onyx_downloads::pip::PipAction;
-use onyx_engine::caps::{PageMedia, PagePip};
 use onyx_engine::PageEvent;
+use onyx_engine::caps::{PageMedia, PagePip};
 use onyx_settings::{Key, Registry as Settings};
 use url::Url;
 use uuid::Uuid;
@@ -34,7 +35,8 @@ use crate::context::AppContext;
 use crate::features::boosts::fn_target::FnTarget;
 use crate::features::window::{find, for_context};
 use crate::features::{Feature, MenuItem};
-use controls_card::{Button, Card, Runner, Tracker};
+use cards::{Action, Cards};
+use controls_card::{Button, Runner, Tracker};
 use pip_policy::PipHub;
 
 pub struct Media;
@@ -43,6 +45,8 @@ pub static FEATURE: Media = Media;
 
 const PIP: &str = "media.pip";
 const POLL: Duration = Duration::from_secs(2);
+/// Most tabs asked for their state in one round.
+const POLL_CAP: usize = 6;
 
 static KEYS: OnceLock<(Key<bool>, Key<bool>)> = OnceLock::new();
 
@@ -56,10 +60,13 @@ fn auto_pip_on(cx: &AppContext) -> bool {
 
 struct Win {
     id: u64,
-    card: Card,
+    cards: Cards,
+    act: Rc<dyn Fn(Uuid, Action)>,
     pip_button: Retained<NSButton>,
     _target: Retained<FnTarget>,
     tracker: RefCell<Tracker>,
+    /// Tabs whose card the user closed; it comes back when the tab plays again.
+    dismissed: RefCell<HashSet<Uuid>>,
     hub: RefCell<PipHub>,
     shown: Cell<Option<Uuid>>,
     polling: Cell<bool>,
@@ -81,6 +88,8 @@ fn win_for(cx: &AppContext) -> Option<Rc<Win>> {
 thread_local! {
     /// The self-test's audio page is on localhost, not a media site: this makes the card follow it.
     static TEST_TAB: Cell<Option<Uuid>> = const { Cell::new(None) };
+    /// Self-test: while set, the timer's polls leave the cards as the test fed them.
+    static HOLD: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Self-test hook: the card follows `tab` as if it were on a media site, and asks it for its state.
@@ -96,35 +105,100 @@ pub fn test_unfollow() {
 
 /// Self-test hook: asks the followed tab for its state again, which redraws the card.
 pub fn test_poll() {
-    if let (Some(w), Some(tab)) = (crate::features::window::browser().and_then(|b| win(b.id)), TEST_TAB.get()) {
+    if let (Some(w), Some(tab)) = (
+        crate::features::window::browser().and_then(|b| win(b.id)),
+        TEST_TAB.get(),
+    ) {
         w.poll_tab(tab);
     }
 }
 
-/// Self-test hook: the card's mute button label while the card shows.
+/// Self-test hook: the followed tab's card's mute button label while the card shows.
 pub fn test_card_mute_label() -> Option<String> {
-    crate::features::window::browser().and_then(|b| win(b.id)).and_then(|w| w.card.shown_mute_label())
+    let w = crate::features::window::browser().and_then(|b| win(b.id))?;
+    let tab = TEST_TAB.get()?;
+    w.cards.with_card(tab, |c| c.mute_label())
 }
 
-/// Self-test hook: presses the card's mute button.
+/// Self-test hook: presses the followed tab's card's mute button.
 pub fn test_press_mute() {
-    if let Some(b) = crate::features::window::browser() {
-        press(b.id, Button::Mute);
+    if let (Some(b), Some(tab)) = (crate::features::window::browser(), TEST_TAB.get()) {
+        press(b.id, tab, Action::Mute);
     }
 }
 
-/// Tabs of this window, awake and on a media site.
-fn media_tabs(id: u64) -> Vec<Uuid> {
+/// Self-test hooks for the cards of window `window`.
+pub mod test {
+    use super::*;
+
+    /// Stops the timer's polls from changing the cards (for steps that feed their own states).
+    pub fn hold(on: bool) {
+        HOLD.set(on);
+    }
+
+    pub fn tabs(window: u64) -> Vec<Uuid> {
+        win(window).map(|w| w.cards.tabs()).unwrap_or_default()
+    }
+
+    pub fn snapshot(window: u64, tab: Uuid) -> Option<cards::Snapshot> {
+        win(window)?.cards.with_card(tab, |c| c.snapshot())
+    }
+
+    /// Feeds `state` as a poll's answer for its tab and redraws.
+    pub fn feed(window: u64, state: Option<MediaState>, tab: Uuid) {
+        if let Some(w) = win(window) {
+            w.tracker.borrow_mut().update(tab, state);
+            w.refresh_card();
+        }
+    }
+
+    pub fn card<R>(window: u64, tab: Uuid, f: impl FnOnce(&cards::Card) -> R) -> Option<R> {
+        win(window)?.cards.with_card(tab, f)
+    }
+
+    pub fn dismissed(window: u64, tab: Uuid) -> bool {
+        win(window).is_some_and(|w| w.dismissed.borrow().contains(&tab))
+    }
+
+    pub fn poll_all(window: u64) {
+        if let Some(w) = win(window) {
+            w.poll_once();
+        }
+    }
+
+    /// Runs card action `a` of `tab` as its control would.
+    pub fn act(window: u64, tab: Uuid, a: Action) {
+        press(window, tab, a);
+    }
+
+    pub fn is_candidate(window: u64, tab: Uuid) -> bool {
+        win(window).is_some_and(|w| candidates(w.id, &w.tracker.borrow()).contains(&tab))
+    }
+}
+
+/// Tabs of this window that may have a card: awake, and on a media site, making sound,
+/// capturing the microphone or camera, or already known to have media.
+fn candidates(id: u64, tracker: &Tracker) -> Vec<Uuid> {
     let Some(b) = find(id) else { return Vec::new() };
     let pages = b.pages.borrow();
-    // The self-test follows one tab alone, so other media tabs never take the card.
+    // The self-test follows one tab alone, so other media tabs never take a card.
     if let Some(t) = TEST_TAB.get() {
         return pages.ids().into_iter().filter(|x| *x == t).collect();
     }
     pages
         .ids()
         .into_iter()
-        .filter(|t| pages.page_info(*t).and_then(|(u, _)| u).is_some_and(|u| is_media_host(&u)))
+        .filter(|t| {
+            tracker.knows(*t)
+                || pages
+                    .page_info(*t)
+                    .and_then(|(u, _)| u)
+                    .is_some_and(|u| is_media_host(&u))
+                || pages.get(*t).is_some_and(|p| {
+                    let m = p.media();
+                    m.audio || m.capture
+                })
+        })
         .collect()
 }
 
@@ -132,59 +206,138 @@ fn url_of(id: u64, tab: Uuid) -> Option<Url> {
     find(id)?.pages.borrow().page_info(tab).and_then(|(u, _)| u)
 }
 
+/// `Some(muted)` while the page captures with the microphone (`mic`) or camera.
+fn capture_state(page: &onyx_engine_webkit::WebKitPage, mic: bool) -> Option<bool> {
+    use objc2_web_kit::WKMediaCaptureState as S;
+    // SAFETY: property getters on a live web view, on the main thread.
+    let s = unsafe {
+        if mic {
+            page.web_view().microphoneCaptureState()
+        } else {
+            page.web_view().cameraCaptureState()
+        }
+    };
+    match s {
+        S::Active => Some(false),
+        S::Muted => Some(true),
+        _ => None,
+    }
+}
+
+/// Mutes or unmutes the page's microphone or camera capture.
+fn toggle_capture(page: &onyx_engine_webkit::WebKitPage, mic: bool) {
+    use objc2_web_kit::WKMediaCaptureState as S;
+    let Some(muted) = capture_state(page, mic) else { return };
+    let to = if muted { S::Active } else { S::Muted };
+    let done = block2::RcBlock::new(|| {});
+    // SAFETY: public WKWebView setters, on the main thread, with a completion block that
+    // outlives the call.
+    unsafe {
+        if mic {
+            page.web_view().setMicrophoneCaptureState_completionHandler(to, Some(&done));
+        } else {
+            page.web_view().setCameraCaptureState_completionHandler(to, Some(&done));
+        }
+    }
+}
+
 impl Win {
     fn refresh_card(&self) {
         let Some(b) = find(self.id) else { return };
-        let tabs = media_tabs(self.id);
         let tracker = self.tracker.borrow();
-        self.card.show(controls_on(&b.cx), tracker.active(&tabs));
+        let tabs = candidates(self.id, &tracker);
+        let dismissed = self.dismissed.borrow();
+        let states: Vec<&MediaState> = tracker
+            .all(&tabs)
+            .into_iter()
+            .filter(|s| !dismissed.contains(&s.tab))
+            .collect();
+        self.cards.sync(b.cx.mtm, controls_on(&b.cx), &states, &self.act);
     }
 
-    /// Asks one media tab for its state, then redraws the card.
+    /// Asks every candidate tab for its state, then redraws the cards.
     fn poll_once(self: &Rc<Self>) {
-        let tabs = media_tabs(self.id);
-        let Some(tab) = self.tracker.borrow_mut().next_to_poll(&tabs) else {
+        if HOLD.get() {
             return self.refresh_card();
+        }
+        let tabs = {
+            let tracker = self.tracker.borrow();
+            candidates(self.id, &tracker)
         };
-        self.poll_tab(tab);
+        let ask = self.tracker.borrow_mut().tabs_to_poll(&tabs, POLL_CAP);
+        if ask.is_empty() {
+            return self.refresh_card();
+        }
+        for tab in ask {
+            self.poll_tab(tab);
+        }
     }
 
-    /// Asks `tab` for its state, then redraws the card.
+    /// Asks `tab` for its state, then redraws the cards.
     fn poll_tab(self: &Rc<Self>, tab: Uuid) {
         let Some(page) = find(self.id).and_then(|b| b.pages.borrow().get(tab)) else {
             return;
         };
         let page_muted = crate::features::options::tab_muted(tab, Some(page.web_view()));
+        let (mic, camera) = (capture_state(&page, true), capture_state(&page, false));
         let (me, host) = (
             self.id,
             url_of(self.id, tab)
                 .and_then(|u| u.host_str().map(str::to_string))
                 .unwrap_or_default(),
         );
+        let page_title = find(self.id)
+            .and_then(|b| b.pages.borrow().page_info(tab).map(|(_, t)| t))
+            .unwrap_or_default();
         page.run_media_script(
             scripts::STATE,
             Box::new(move |json| {
                 let Some(w) = win(me) else { return };
-                let state = json.as_deref().and_then(parse_state).map(|p| MediaState {
+                let mut state = json.as_deref().and_then(parse_state).map(|p| MediaState {
                     title: p.title,
-                    host,
+                    artist: p.artist,
+                    host: host.clone(),
                     playing: p.playing,
                     // The page-level mute, the same one the tab menu flips.
                     muted: page_muted,
                     can_next: p.can_next,
                     can_prev: p.can_prev,
+                    time: p.time,
+                    duration: p.duration,
+                    mic,
+                    camera,
                     tab,
                 });
+                // A call with no media element still gets a card for its mic and camera.
+                if state.is_none() && (mic.is_some() || camera.is_some()) {
+                    state = Some(MediaState {
+                        title: page_title,
+                        artist: String::new(),
+                        host,
+                        playing: false,
+                        muted: page_muted,
+                        can_next: false,
+                        can_prev: false,
+                        time: 0.0,
+                        duration: 0.0,
+                        mic,
+                        camera,
+                        tab,
+                    });
+                }
+                if state.as_ref().is_some_and(|s| s.playing) {
+                    w.dismissed.borrow_mut().remove(&tab);
+                }
                 w.tracker.borrow_mut().update(tab, state);
                 w.refresh_card();
             }),
         );
     }
 
-    /// Starts the two-second poll if it is not running and a media site is open.
+    /// Starts the two-second poll if it is not running and the cards are on.
     fn ensure_polling(self: &Rc<Self>) {
         let on = find(self.id).is_some_and(|b| controls_on(&b.cx));
-        if self.polling.get() || !on || media_tabs(self.id).is_empty() {
+        if self.polling.get() || !on {
             return;
         }
         self.polling.set(true);
@@ -205,8 +358,8 @@ fn schedule(window: u64, generation: u64) {
                 return;
             }
             let on = find(window).is_some_and(|b| controls_on(&b.cx));
-            if !on || media_tabs(window).is_empty() {
-                // Nothing to watch: stop, and take the card away.
+            if !on {
+                // Cards off: stop, and take them away.
                 w.polling.set(false);
                 w.refresh_card();
                 return;
@@ -228,10 +381,10 @@ impl Runner for PageRunner {
         // The mute button is the tab menu's page-level mute, so the two always agree.
         if script == scripts::TOGGLE_MUTE {
             crate::features::options::toggle_tab_mute(tab, Some(page.web_view()));
-            // Not now: the caller still holds the tracker, and a poll borrows it to write.
+            // Not now: the caller may still hold the tracker, and a poll borrows it to write.
             dispatch2::DispatchQueue::main().exec_async(move || {
                 if let Some(w) = win(me) {
-                    w.poll_once();
+                    w.poll_tab(tab);
                 }
             });
             return;
@@ -240,28 +393,52 @@ impl Runner for PageRunner {
             script,
             Box::new(move |_| {
                 if let Some(w) = win(me) {
-                    w.poll_once();
+                    w.poll_tab(tab);
                 }
             }),
         );
     }
 }
 
-fn press(window: u64, b: Button) {
+/// Runs a card control against `tab`'s page.
+fn press(window: u64, tab: Uuid, a: Action) {
     let Some(w) = win(window) else { return };
-    let tabs = media_tabs(window);
-    controls_card::press(&w.tracker.borrow(), &tabs, b, &PageRunner(window));
+    let runner = PageRunner(window);
+    match a {
+        Action::PlayPause => runner.run(tab, controls_card::script(Button::PlayPause)),
+        Action::Previous => runner.run(tab, controls_card::script(Button::Previous)),
+        Action::Next => runner.run(tab, controls_card::script(Button::Next)),
+        Action::Mute => runner.run(tab, controls_card::script(Button::Mute)),
+        Action::Mic | Action::Camera => {
+            if let Some(page) = find(window).and_then(|b| b.pages.borrow().get(tab)) {
+                toggle_capture(&page, a == Action::Mic);
+                dispatch2::DispatchQueue::main().exec_async(move || {
+                    if let Some(w) = win(window) {
+                        w.poll_tab(tab);
+                    }
+                });
+            }
+        }
+        Action::Pip => set_pip(window, tab, None, false),
+        Action::Close => {
+            // Stops the sound and hides the card until the tab plays again.
+            runner.run(tab, scripts::PAUSE);
+            w.dismissed.borrow_mut().insert(tab);
+            w.refresh_card();
+        }
+        Action::GoToTab => go_to_tab(window, tab),
+        Action::Seek(frac) => {
+            let duration = w.tracker.borrow().state(tab).map_or(0.0, |s| s.duration);
+            if duration > 0.0 {
+                runner.run(tab, &scripts::seek(frac.clamp(0.0, 1.0) * duration));
+            }
+        }
+    }
 }
 
-fn go_to_tab(window: u64) {
-    let (Some(w), Some(b)) = (win(window), find(window)) else {
-        return;
-    };
-    let tabs = media_tabs(window);
-    let tab = w.tracker.borrow().active(&tabs).map(|s| s.tab);
-    if let Some(tab) = tab
-        && let Err(e) = b.controller.borrow_mut().select(tab)
-    {
+fn go_to_tab(window: u64, tab: Uuid) {
+    let Some(b) = find(window) else { return };
+    if let Err(e) = b.controller.borrow_mut().select(tab) {
         eprintln!("onyx: couldn't go to the tab: {e}");
     }
 }
@@ -326,7 +503,8 @@ impl Feature for Media {
         let Some(b) = for_context(cx) else { return };
         let id = b.id;
         let target = FnTarget::new(cx.mtm);
-        let card = Card::new(cx.mtm, &target, move |btn| press(id, btn), move || go_to_tab(id));
+        let act: Rc<dyn Fn(Uuid, Action)> = Rc::new(move |tab, a| press(id, tab, a));
+        let cards = Cards::new(cx.mtm);
         let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
             &NSString::from_str("pip.enter"),
             Some(&NSString::from_str("Picture in picture")),
@@ -348,7 +526,9 @@ impl Feature for Media {
                 id,
                 Rc::new(Win {
                     id,
-                    card,
+                    cards,
+                    act,
+                    dismissed: RefCell::default(),
                     pip_button,
                     _target: target,
                     tracker: RefCell::default(),
@@ -363,7 +543,7 @@ impl Feature for Media {
 
     fn sidebar_sections(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
         win_for(cx)
-            .map(|w| vec![Retained::into_super(w.card.view.clone())])
+            .map(|w| vec![Retained::into_super(w.cards.view.clone())])
             .unwrap_or_default()
     }
 

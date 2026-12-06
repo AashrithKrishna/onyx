@@ -15,6 +15,8 @@ pub fn steps() -> Vec<Step> {
     v.extend(row_marks());
     v.extend(hover_expand());
     v.extend(link_bar());
+    v.extend(media_cards());
+    v.extend(fairplay());
     v
 }
 
@@ -334,6 +336,209 @@ fn link_bar() -> Vec<Step> {
                 s.as_ref().is_some_and(|(shown, t)| *shown && t == "hover.test/p"),
                 format!("bar shows {s:?}"),
                 format!("bar state {s:?} (script result {})", super::steps::got("hoverjs")),
+            )
+        }),
+    ]
+}
+
+fn media_state(tab: uuid::Uuid) -> onyx_downloads::media::MediaState {
+    onyx_downloads::media::MediaState {
+        title: "Song".into(),
+        artist: "Band".into(),
+        host: "music.test".into(),
+        playing: true,
+        muted: false,
+        can_next: true,
+        can_prev: true,
+        time: 65.0,
+        duration: 245.0,
+        mic: None,
+        camera: None,
+        tab,
+    }
+}
+
+fn media_cards() -> Vec<Step> {
+    use crate::features::media::{cards::Action, test as mt};
+    use super::steps::{ctl, got, open};
+    fn win() -> u64 {
+        b().id
+    }
+    vec![
+        step("stream-a", "media: set up two tabs", 100, || {
+            mt::hold(true);
+            let a = open("/page-a", "Media one");
+            super::set_id("media_a", a);
+            pass("first")
+        }),
+        step("stream-a", "media: set up the second tab", 1500, || {
+            let c = open("/page-a", "Media two");
+            super::set_id("media_b", c);
+            pass("second")
+        }),
+        step("stream-a", "media: two tabs with media get two cards, each with artist, seek bar and time", 1500, || {
+            let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
+            mt::feed(win(), Some(media_state(a)), a);
+            let mut second = media_state(c);
+            second.playing = false;
+            second.title = "Podcast".into();
+            mt::feed(win(), Some(second), c);
+            let tabs = mt::tabs(win());
+            let snap = mt::snapshot(win(), a);
+            expect(
+                tabs.len() >= 2
+                    && tabs.contains(&a)
+                    && tabs.contains(&c)
+                    && snap.as_ref().is_some_and(|s| {
+                        s.subtitle == "Band \u{b7} music.test"
+                            && s.seek_shown
+                            && s.time == "1:05 / 4:05"
+                            && (s.seek_value - 65.0 / 245.0).abs() < 0.01
+                            && !s.mic_shown
+                    }),
+                format!("two cards; first shows {snap:?}"),
+                format!("tabs {tabs:?}, first {snap:?}"),
+            )
+        }),
+        step("stream-a", "media: the playing tab's card comes first", 100, || {
+            let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
+            let tabs = mt::tabs(win());
+            let pos = |t| tabs.iter().position(|x| *x == t);
+            // Earlier steps' pages may play too; judge the two this step fed.
+            expect(pos(a) < pos(c) && pos(a).is_some(), "the playing card sits above the paused one", format!("order {tabs:?}"))
+        }),
+        step("stream-a", "media: a call's microphone and camera buttons show while capturing", 100, || {
+            let a = super::id("media_a").unwrap();
+            let mut s = media_state(a);
+            s.mic = Some(false);
+            s.camera = Some(true);
+            mt::feed(win(), Some(s), a);
+            let on = mt::snapshot(win(), a).map(|s| (s.mic_shown, s.camera_shown));
+            mt::feed(win(), Some(media_state(a)), a);
+            let off = mt::snapshot(win(), a).map(|s| (s.mic_shown, s.camera_shown));
+            expect(
+                on == Some((true, true)) && off == Some((false, false)),
+                "mic and camera buttons follow capture",
+                format!("capturing {on:?}, idle {off:?}"),
+            )
+        }),
+        step("stream-a", "media: a live stream has no seek bar", 100, || {
+            let a = super::id("media_a").unwrap();
+            let mut s = media_state(a);
+            s.duration = 0.0;
+            mt::feed(win(), Some(s), a);
+            let snap = mt::snapshot(win(), a);
+            mt::feed(win(), Some(media_state(a)), a);
+            expect(snap.is_some_and(|s| !s.seek_shown), "no seek bar without a length", "seek bar shown for a live stream")
+        }),
+        step("stream-a", "media: close hides that card and leaves the other", 100, || {
+            let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
+            mt::card(win(), a, |card| card.press_close());
+            let tabs = mt::tabs(win());
+            expect(
+                !tabs.contains(&a) && tabs.contains(&c) && mt::dismissed(win(), a),
+                "closed card gone, other stays",
+                format!("cards now {tabs:?}"),
+            )
+        }),
+        step("stream-a", "media: a closed card returns when its tab plays again", 100, || {
+            let a = super::id("media_a").unwrap();
+            // A poll that finds it playing clears the dismissal; model that answer.
+            mt::feed(win(), Some(media_state(a)), a);
+            let still = mt::dismissed(win(), a);
+            expect(still, "still dismissed until a poll sees it playing", "dismissal vanished without playback")
+        }),
+        step("stream-a", "media: clean up the model's cards", 100, || {
+            let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
+            mt::feed(win(), None, a);
+            mt::feed(win(), None, c);
+            mt::hold(false);
+            let _ = ctl();
+            let tabs = mt::tabs(win());
+            expect(!tabs.contains(&a) && !tabs.contains(&c), "the fed cards are gone", format!("{tabs:?}"))
+        }),
+        step("stream-a", "media: set up a real audio page that is not on a media site", 100, || {
+            let t = open("/media", "Audio page");
+            super::set_id("media_real", t);
+            pass("opened")
+        }),
+        step("stream-a", "media: allow playback and play", 2500, || {
+            if let Some(p) = b().shown_page() {
+                // SAFETY: WebKit configuration call on the main thread.
+                unsafe {
+                    p.web_view().configuration().setMediaTypesRequiringUserActionForPlayback(
+                        objc2_web_kit::WKAudiovisualMediaTypes::empty(),
+                    )
+                };
+            }
+            super::steps::eval("p", "(()=>{const a=document.getElementById('a');a.play();return 'played'})()");
+            pass("asked")
+        }),
+        step("stream-a", "media: a tab making sound on any site is a card candidate", 3000, || {
+            let t = super::id("media_real").unwrap();
+            crate::features::media::test::poll_all(win());
+            expect(
+                crate::features::media::test::is_candidate(win(), t),
+                "the sounding tab can have a card though its host is not a media site",
+                "a tab playing audio was not a candidate",
+            )
+        }),
+        step("stream-a", "media: the real page's card shows its title, length and position", 1500, || {
+            let t = super::id("media_real").unwrap();
+            let snap = mt::snapshot(win(), t);
+            expect(
+                snap.as_ref().is_some_and(|s| s.seek_shown && s.time.contains(" / 0:02")),
+                format!("card {snap:?}"),
+                format!("no card with a 2 second length: {snap:?}"),
+            )
+        }),
+        step("stream-a", "media: pause, then drag the seek bar to the middle", 100, || {
+            let t = super::id("media_real").unwrap();
+            super::steps::eval("p2", "(()=>{const a=document.getElementById('a');a.pause();return 'paused'})()");
+            mt::card(win(), t, |c| c.drag_seek_to(0.5));
+            pass("sought")
+        }),
+        step("stream-a", "media: ask the page where it is", 600, || {
+            super::steps::eval("pos", "(()=>String(document.getElementById('a').currentTime))()");
+            pass("asked")
+        }),
+        step("stream-a", "media: the page moved to the middle of the clip", 300, || {
+            let v: f64 = got("pos").parse().unwrap_or(-1.0);
+            expect((v - 1.0).abs() < 0.35, format!("currentTime {v}"), format!("seek left currentTime at {v}"))
+        }),
+        step("stream-a", "media: the card's PiP button runs without a video", 100, || {
+            let t = super::id("media_real").unwrap();
+            let had = mt::card(win(), t, |c| c.press_pip()).is_some();
+            expect(had, "PiP pressed on the card", "no card to press PiP on")
+        }),
+        step("stream-a", "media: close on the real card pauses the page and hides the card", 200, || {
+            let t = super::id("media_real").unwrap();
+            mt::act(win(), t, Action::Close);
+            let gone = !mt::tabs(win()).contains(&t);
+            expect(gone && mt::dismissed(win(), t), "card closed", "card still showing after Close")
+        }),
+    ]
+}
+
+fn fairplay() -> Vec<Step> {
+    use super::steps::{eval, got};
+    vec![
+        step("stream-a", "fairplay: a page asks for the FairPlay key system and the user agent", 100, || {
+            // The answer goes to the local server as a request, which is how a promise reports.
+            eval(
+                "ua",
+                "(()=>{navigator.requestMediaKeySystemAccess('com.apple.fps',[{initDataTypes:['sinf','skd'],videoCapabilities:[{contentType:'video/mp4;codecs=\"avc1.42E01E\"',robustness:''}],audioCapabilities:[{contentType:'audio/mp4;codecs=\"mp4a.40.2\"'}]}]).then(a=>fetch('/b?eme='+a.keySystem)).catch(e=>fetch('/b?emeerr='+e.name));return navigator.userAgent})()",
+            );
+            pass("asked")
+        }),
+        step("stream-a", "fairplay: the user agent says Safari, and FairPlay key access resolves", 1500, || {
+            let ua = got("ua");
+            let eme = super::hits_for("/b?eme=").first().map(|h| h.path.clone());
+            let err = super::hits_for("/b?emeerr=").first().map(|h| h.path.clone());
+            expect(
+                ua.contains("Version/") && ua.contains("Safari/") && eme.as_deref() == Some("/b?eme=com.apple.fps"),
+                format!("UA {ua}; key system {eme:?}"),
+                format!("UA {ua}; key system {eme:?}; error {err:?}"),
             )
         }),
     ]

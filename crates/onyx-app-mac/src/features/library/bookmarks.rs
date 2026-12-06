@@ -264,6 +264,7 @@ fn rename(cx: &AppContext, id: Uuid) {
 }
 
 /// What the Library's search finds here: (id, title, detail, url).
+#[allow(dead_code)] // shortcut: Library search calls it in stream C's next batch; drop this then
 pub fn hits(cx: &AppContext, query: &str) -> Vec<(Uuid, String, String, Url)> {
     with(cx, |s| {
         s.search(query)
