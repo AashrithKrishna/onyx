@@ -20,11 +20,6 @@ const LAYOUT_MODE: &[(&str, &str)] = &[
     ("only_sidebar", "Only sidebar"),
     ("collapsed_sidebar", "Collapsed sidebar"),
 ];
-const WINDOW_CONTROLS: &[(&str, &str)] = &[
-    ("standard", "Standard"),
-    ("mono", "Mono"),
-    ("hidden", "Hidden"),
-];
 
 pub(crate) fn stepper(min: f64, max: f64, step: f64) -> Widget {
     Widget::Stepper { min, max, step }
@@ -184,7 +179,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["translucent", "blur", "vibrancy"],
         None,
         "",
-        false,
+        true,
     );
     add(
         r,
@@ -194,7 +189,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["material", "vibrancy", "blur"],
         Some(Widget::Popup(MATERIAL)),
         "",
-        false,
+        true,
     );
     add(
         r,
@@ -204,17 +199,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["trackpad", "feedback", "vibration"],
         None,
         "",
-        false,
-    );
-    add(
-        r,
-        "ui.smooth_tab_scroll",
         true,
-        "Smooth scrolling in the tab list",
-        &["scroll", "animation", "sidebar"],
-        None,
-        "",
-        false,
     );
     add(
         r,
@@ -250,16 +235,6 @@ pub fn register_unowned(reg: &mut Registry) {
     );
     add(
         r,
-        "layout.tabs_on_top",
-        false,
-        "Tabs on top",
-        &["tab strip", "horizontal tabs"],
-        None,
-        "",
-        false,
-    );
-    add(
-        r,
         "layout.sidebar_right",
         false,
         "Sidebar on the right",
@@ -276,6 +251,16 @@ pub fn register_unowned(reg: &mut Registry) {
         &["sidebar", "width"],
         Some(stepper(180.0, 500.0, 10.0)),
         "",
+        true,
+    );
+    add(
+        r,
+        "layout.content_gap",
+        8u32,
+        "Gap around the page",
+        &["gap", "padding", "margin", "page", "border"],
+        Some(stepper(0.0, 16.0, 1.0)),
+        "Space between the page and the window edge and sidebar.",
         true,
     );
     add(
@@ -330,53 +315,13 @@ pub fn register_unowned(reg: &mut Registry) {
     );
     add(
         r,
-        "layout.window_controls",
-        "mono".to_string(),
-        "Window controls",
-        &["traffic lights", "close button", "window buttons"],
-        Some(Widget::Popup(WINDOW_CONTROLS)),
-        "",
-        false,
-    );
-    add(
-        r,
         "layout.grey_inactive_windows",
         true,
         "Grey out inactive windows",
         &["inactive", "dim", "background window"],
         None,
         "",
-        false,
-    );
-    add(
-        r,
-        "layout.drag_from_content",
         true,
-        "Drag the window from the page's top edge",
-        &["drag", "move window"],
-        None,
-        "",
-        false,
-    );
-    add(
-        r,
-        "layout.drag_from_content_percent",
-        5u32,
-        "Drag area height (percent)",
-        &["drag", "move window"],
-        Some(stepper(1.0, 30.0, 1.0)),
-        "",
-        false,
-    );
-    add(
-        r,
-        "layout.hide_content_border",
-        false,
-        "Hide the page border",
-        &["border", "edge"],
-        None,
-        "",
-        false,
     );
     add(
         r,

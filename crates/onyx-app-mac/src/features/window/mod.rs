@@ -6,6 +6,7 @@
 mod actions;
 mod address;
 pub(crate) mod handoff;
+pub(crate) mod chrome;
 pub(crate) mod layout;
 pub(crate) mod look;
 pub(crate) mod sheet;
@@ -640,6 +641,7 @@ impl Browser {
         this.apply_layout(&this.cx.settings.borrow());
         this.watch_sidebar_drag();
         this.watch_top_row();
+        this.watch_active();
         // Once more after the first full layout pass, which can move the divider.
         let me = this.id;
         DispatchQueue::main().exec_async(move || {

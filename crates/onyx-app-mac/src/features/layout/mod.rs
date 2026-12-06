@@ -14,7 +14,16 @@ impl Feature for Layout {
         let Some(key) = action.strip_prefix("settings.changed:") else {
             return false;
         };
-        if matches!(key, "layout.mode" | "layout.sidebar_right" | "layout.sidebar_width") {
+        if matches!(
+            key,
+            "layout.mode"
+                | "layout.sidebar_right"
+                | "layout.sidebar_width"
+                | "layout.content_gap"
+                | "layout.grey_inactive_windows"
+                | "ui.window_vibrancy"
+                | "ui.window_material"
+        ) {
             for b in windows() {
                 b.apply_layout(&cx.settings.borrow());
             }

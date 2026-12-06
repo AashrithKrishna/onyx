@@ -180,6 +180,7 @@ pub fn all() -> Vec<Step> {
     v.extend(new_tab_row_checks());
     v.extend(x::settings());
     v.extend(x::windows());
+    v.extend(super::stream_a::steps());
     v.extend(x::library_bar());
     v.extend(x::extras());
     v.extend(x::library_reopen());

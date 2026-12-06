@@ -1339,6 +1339,8 @@ impl Source {
             .move_item(dragged, parent, after);
         if let Err(e) = &result {
             eprintln!("onyx: can't move that tab there: {e}");
+        } else {
+            crate::features::window::chrome::haptic();
         }
         result.is_ok()
     }

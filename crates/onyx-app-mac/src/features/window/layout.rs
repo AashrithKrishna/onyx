@@ -22,6 +22,14 @@ pub(crate) struct DragObserver(
     Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
 );
 
+impl DragObserver {
+    pub(crate) fn new(
+        o: Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+    ) -> Self {
+        Self(o)
+    }
+}
+
 impl Drop for DragObserver {
     fn drop(&mut self) {
         // SAFETY: removing an observer this centre handed out.
@@ -63,6 +71,7 @@ impl Browser {
     /// with the same settings.
     pub(crate) fn apply_layout(&self, settings: &Registry) {
         self.sidebar.drop_frame_constraints();
+        self.apply_chrome(settings);
         let p = plan(&read(settings), false);
         let (mode, edge) = (read(settings).mode, p.sidebar_edge);
         self.place_sidebar(edge);
@@ -156,7 +165,7 @@ impl Browser {
         let Some(holder) = parent_of(&self.content) else {
             return;
         };
-        let gap = look::GAP;
+        let gap = look::gap();
         let edge = self.sidebar_edge();
         let hidden = self.side.isCollapsed();
         // The traffic lights sit over the page when the sidebar is on the right or hidden.
