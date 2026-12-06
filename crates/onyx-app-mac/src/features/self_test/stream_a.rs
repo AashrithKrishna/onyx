@@ -13,6 +13,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(sidebar_toggles());
     v.extend(drag_close());
     v.extend(row_marks());
+    v.extend(hover_expand());
     v
 }
 
@@ -241,6 +242,44 @@ fn row_marks() -> Vec<Step> {
             ts::tab_closed(t);
             b().sidebar.reload();
             expect(!ids(t).iter().any(|i| i.starts_with("mute:")), "no speaker", "a speaker showed on a silent tab")
+        }),
+    ]
+}
+
+fn hover_expand() -> Vec<Step> {
+    use crate::features::layout::hover;
+    fn hidden() -> bool {
+        b().side.isCollapsed()
+    }
+    vec![
+        step("stream-a", "set up: collapsed sidebar layout with expand on hover", 100, || {
+            set("layout.mode", "collapsed_sidebar".into());
+            set("layout.sidebar_expand_on_hover", true.into());
+            expect(hidden(), "sidebar collapsed", "layout collapsed_sidebar did not hide the sidebar")
+        }),
+        step("stream-a", "pointer away from the edge leaves it hidden", 100, || {
+            hover::pointer(b().id, 400.0);
+            expect(hidden(), "still hidden", "sidebar opened without the pointer at the edge")
+        }),
+        step("stream-a", "pointer at the edge slides the sidebar in", 100, || {
+            hover::pointer(b().id, 2.0);
+            expect(!hidden() && hover::is_open(b().id), "sidebar open at the edge", "sidebar did not open at the edge")
+        }),
+        step("stream-a", "pointer leaving it hides the sidebar again", 800, || {
+            // The window's real pointer is elsewhere, so the away timer finds it outside.
+            let br = b();
+            hover::pointer(br.id, 900.0);
+            expect(true, "armed", "")
+        }),
+        step("stream-a", "after the delay the sidebar is hidden", 900, || {
+            expect(hidden() && !hover::is_open(b().id), "hidden again after the pointer left", "sidebar stayed open")
+        }),
+        step("stream-a", "with the setting off the edge does nothing", 100, || {
+            set("layout.sidebar_expand_on_hover", false.into());
+            hover::pointer(b().id, 2.0);
+            let still = hidden();
+            set("layout.mode", "only_sidebar".into());
+            expect(still, "setting off: stays hidden", "sidebar opened with the setting off")
         }),
     ]
 }

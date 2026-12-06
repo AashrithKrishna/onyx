@@ -270,8 +270,8 @@ pub fn register_unowned(reg: &mut Registry) {
         "Expand sidebar on hover",
         &["sidebar", "hover", "compact"],
         None,
-        "",
-        false,
+        "With the collapsed sidebar layout, the sidebar slides in while the pointer rests at its edge.",
+        true,
     );
     add(
         r,

@@ -1,6 +1,7 @@
 //! Applies the `layout.*` settings to every window when one changes (the window applies them at
 //! launch itself, in `Browser::open`).
 
+pub(crate) mod hover;
 pub(crate) mod tab_status;
 
 use crate::context::AppContext;
@@ -14,8 +15,13 @@ pub struct Layout;
 pub static FEATURE: Layout = Layout;
 
 impl Feature for Layout {
-    fn install(&self, _cx: &AppContext) {
+    fn install(&self, cx: &AppContext) {
         tab_status::start_polling();
+        hover::install(cx);
+    }
+
+    fn on_event(&self, cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        hover::on_event(cx, event)
     }
 
     fn on_page_event(&self, _cx: &AppContext, tab: Uuid, event: &PageEvent) {
@@ -57,4 +63,9 @@ impl Feature for Layout {
         }
         false
     }
+}
+
+/// The saved layout mode.
+pub(crate) fn mode_of(settings: &onyx_settings::Registry) -> onyx_core::layout::LayoutMode {
+    crate::features::window::layout::read(settings).mode
 }
