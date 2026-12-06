@@ -191,8 +191,15 @@ pub fn decode(s: &str) -> Option<Binding> {
         return Some(NONE);
     }
     let mut b = NONE;
-    let mut parts: Vec<&str> = s.split('+').collect();
-    let key = parts.pop()?;
+    // "cmd++" is Cmd and the plus key.
+    let (mods, key) = match s.strip_suffix('+') {
+        Some(rest) => (rest.strip_suffix('+').unwrap_or(rest), "+"),
+        None => match s.rsplit_once('+') {
+            Some((m, k)) => (m, k),
+            None => ("", s),
+        },
+    };
+    let parts: Vec<&str> = mods.split('+').filter(|p| !p.is_empty()).collect();
     for p in parts {
         match p {
             "ctrl" => b.ctrl = true,
