@@ -1,5 +1,6 @@
 //! The chat panel's state and choices, free of AppKit so it can be tested.
 
+use onyx_ai::library::{self, Source};
 use onyx_ai::{Message, ModelInfo, ProviderConfig, ProviderKind};
 
 /// Providers in the order the picker lists them, with their names.
@@ -87,6 +88,16 @@ const SYSTEM: &str = "You are the assistant in the Onyx web browser. You see onl
 sends you, including page text they share. You cannot click, type, open pages or change \
 anything. Answer concisely.";
 
+/// The system prompt: Onyx's rules, how to use the user's reading, and what the user said
+/// about themselves in Settings (About you), if anything.
+pub fn system_prompt(about_user: &str) -> String {
+    let mut s = format!("{SYSTEM}\n\n{}", library::LIBRARY_RULES);
+    if !about_user.trim().is_empty() {
+        s.push_str(&format!("\n\nAbout the user, in their words: {}", about_user.trim()));
+    }
+    s
+}
+
 /// Page text sent with "Ask about this page", in characters.
 pub const PAGE_CHARS: usize = 40_000;
 
@@ -102,6 +113,11 @@ struct Turn {
     shown: String,
     sent: Message,
     reply: Option<String>,
+    /// Passages the user read that went with the question, numbered from 1.
+    sources: Vec<Source>,
+    /// An "Organize tabs" turn: its reply is the plan's summary, and it is not sent again as
+    /// chat history (the model saw a tab list, not this question).
+    plan: bool,
 }
 
 /// One conversation. A question is in flight between `ask` and `finish`.
@@ -110,6 +126,8 @@ pub struct Chat {
     turns: Vec<Turn>,
     streaming: Option<String>,
     error: Option<String>,
+    /// Settings > About you, sent in the system prompt.
+    pub about_user: String,
 }
 
 impl Chat {
@@ -133,15 +151,55 @@ impl Chat {
             }
             None => (question.to_string(), question.to_string()),
         };
+        self.push(shown, sent, vec![], false)
+    }
+
+    /// A question sent with passages the user read (none is fine: it goes alone).
+    pub fn ask_with_sources(&mut self, question: &str, sources: Vec<Source>) -> Vec<Message> {
+        let (sent, n) = library::question_with_sources(question, &sources);
+        let shown = match n {
+            0 => question.to_string(),
+            1 => format!("{question}\n(with 1 passage you read)"),
+            n => format!("{question}\n(with {n} passages you read)"),
+        };
+        let mut sources = sources;
+        sources.truncate(n);
+        self.push(shown, sent, sources, false)
+    }
+
+    /// Starts an "Organize tabs" turn. The caller sends its own request (the tab list); the
+    /// reply shown is the plan's summary, given to `finish`.
+    pub fn begin_plan(&mut self, request: &str) {
+        let shown = if request.trim().is_empty() {
+            "Organize my tabs".to_string()
+        } else {
+            format!("Organize my tabs: {}", request.trim())
+        };
+        let _ = self.push(shown.clone(), shown, vec![], true);
+    }
+
+    /// The last turn's sources that its reply cites, in citation order.
+    pub fn cited_sources(&self) -> Vec<Source> {
+        let Some(t) = self.turns.last() else { return vec![] };
+        let Some(r) = &t.reply else { return vec![] };
+        library::cited(r, t.sources.len())
+            .into_iter()
+            .map(|k| t.sources[k - 1].clone())
+            .collect()
+    }
+
+    fn push(&mut self, shown: String, sent: String, sources: Vec<Source>, plan: bool) -> Vec<Message> {
         self.turns.push(Turn {
             shown,
             sent: Message::user(sent),
             reply: None,
+            sources,
+            plan,
         });
         self.streaming = Some(String::new());
         self.error = None;
-        let mut out = vec![Message::system(SYSTEM)];
-        for t in &self.turns {
+        let mut out = vec![Message::system(system_prompt(&self.about_user))];
+        for t in self.turns.iter().filter(|t| !t.plan) {
             out.push(t.sent.clone());
             if let Some(r) = &t.reply {
                 out.push(Message::assistant(r.clone()));
@@ -175,7 +233,11 @@ impl Chat {
     }
 
     pub fn clear(&mut self) {
-        *self = Chat::default();
+        let about_user = std::mem::take(&mut self.about_user);
+        *self = Chat {
+            about_user,
+            ..Chat::default()
+        };
     }
 
     pub fn transcript(&self) -> String {
@@ -190,6 +252,16 @@ impl Chat {
                 _ => "",
             };
             s.push_str(&format!("Assistant\n{reply}\n\n"));
+            if let Some(r) = &t.reply {
+                let cited = library::cited(r, t.sources.len());
+                if !cited.is_empty() {
+                    s.push_str("Sources\n");
+                    for k in cited {
+                        s.push_str(&format!("[{k}] {}\n", t.sources[k - 1].label()));
+                    }
+                    s.push('\n');
+                }
+            }
         }
         if let Some(e) = &self.error {
             s.push_str(&format!("Couldn\u{2019}t answer\n{e}\n"));
@@ -286,6 +358,39 @@ mod tests {
         assert_eq!(c.ask("third", None).len(), 4);
         c.clear();
         assert_eq!(c.transcript(), "");
+    }
+
+    #[test]
+    fn reading_sources_go_with_the_question_and_cited_ones_are_listed() {
+        let mut c = Chat {
+            about_user: "IB student".into(),
+            ..Chat::default()
+        };
+        let src = |i: usize| Source {
+            title: format!("Paper {i}"),
+            url: format!("https://p{i}.test/"),
+            open_url: format!("https://p{i}.test/#:~:text=x"),
+            text: format!("passage {i}"),
+        };
+        let sent = c.ask_with_sources("what breaks it?", vec![src(1), src(2)]);
+        assert!(sent[0].content.contains("About the user, in their words: IB student"));
+        assert!(sent[1].content.contains("[2] Paper 2"));
+        assert!(c.transcript().contains("what breaks it?\n(with 2 passages you read)"));
+        c.finish(Ok("An enzyme [2].".into()));
+        assert_eq!(c.cited_sources(), vec![src(2)]);
+        assert!(c.transcript().contains("Sources\n[2] Paper 2 (p2.test)\n"));
+        c.clear();
+        assert_eq!(c.about_user, "IB student");
+    }
+
+    #[test]
+    fn plan_turns_show_but_are_not_sent_as_history() {
+        let mut c = Chat::default();
+        c.begin_plan(" by project ");
+        c.finish(Ok("Work (2 tabs)".into()));
+        assert!(c.transcript().contains("You\nOrganize my tabs: by project\n\nAssistant\nWork (2 tabs)"));
+        let sent = c.ask("hi", None);
+        assert_eq!(sent.len(), 2, "system and the new question only");
     }
 
     #[test]

@@ -9,7 +9,9 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use onyx_history::{HistoryDb, PAGE_TEXT_CAP, PageMatch, Passage, RETENTION_DAYS, Visit};
+use onyx_history::{
+    HistoryDb, MemoryHit, PAGE_TEXT_CAP, PageMatch, Passage, RETENTION_DAYS, Visit, parse_query,
+};
 use url::Url;
 
 const DAY: i64 = 86_400;
@@ -17,6 +19,7 @@ const DAY: i64 = 86_400;
 const MATCH_LIMIT: usize = 5;
 
 type Done = Box<dyn FnOnce(u64, Vec<PageMatch>) + Send>;
+type Recalled = Box<dyn FnOnce(Vec<MemoryHit>) + Send>;
 
 enum Job {
     PageText {
@@ -35,6 +38,11 @@ enum Job {
         query: String,
         token: u64,
         done: Done,
+    },
+    Recall {
+        query: String,
+        limit: usize,
+        done: Recalled,
     },
     Sync(Sender<()>),
     #[cfg(test)]
@@ -124,6 +132,10 @@ impl HistoryService {
                                 );
                             }
                         }
+                        Job::Recall { query, limit, done } => {
+                            let q = parse_query(&query, unix_now(), offset.load(Ordering::SeqCst));
+                            done(db.search_memory(&q, unix_now(), limit).unwrap_or_default());
+                        }
                         Job::Sync(ack) => {
                             let _ = ack.send(());
                         }
@@ -164,6 +176,13 @@ impl HistoryService {
     pub fn search_text(&self, query: String, token: u64, done: Done) {
         self.latest_search.fetch_max(token, Ordering::SeqCst);
         self.send(Job::Search { query, token, done });
+    }
+
+    /// What the user read that bears on `query` (a question in their words), best first, at
+    /// most `limit` pages with their best passage, for the assistant's answers. Runs on the
+    /// worker; `done` is called there.
+    pub fn recall(&self, query: String, limit: usize, done: Recalled) {
+        self.send(Job::Recall { query, limit, done });
     }
 
     /// Jobs queued to the worker so far (a test hook for the private-mode invariant).
@@ -503,6 +522,31 @@ mod tests {
             assert_eq!(search(&s, "enzyme today").len(), 1, "{off}");
             assert!(search(&s, "enzyme yesterday").is_empty(), "{off}");
         }
+    }
+
+    #[test]
+    fn recall_finds_passages_for_a_question_in_plain_words() {
+        let (s, r) = setup();
+        let url = u("https://news.test/pfas");
+        r.on_commit(&url, "PFAS news", unix_now(), false);
+        r.on_read_passages(
+            &url,
+            "PFAS news",
+            vec![passage(READ, 9000)],
+            unix_now(),
+            false,
+        );
+        let (tx, rx) = channel();
+        s.recall(
+            "what did that article say breaks the carbon fluorine bond?".into(),
+            4,
+            Box::new(move |hits| tx.send(hits).unwrap()),
+        );
+        s.sync();
+        let hits = rx.try_recv().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].passage.as_deref(), Some(READ));
+        assert!(hits[0].open_url().contains("#:~:text="));
     }
 
     #[test]

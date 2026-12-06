@@ -1,6 +1,9 @@
-//! Step 13d: the AI chat panel on the right of the page. Read-only: it sees only what the
-//! person sends (a question, or the shown page's text), and has no tools that act.
-//! Plan: `docs/superpowers/plans/2026-12-05-onyx-ai-live-app.md`.
+//! Step 13d: the AI chat panel on the right of the page. It sees only what the person sends: a
+//! question, the shown page's text, passages they read (Answer from what you've read), or the
+//! space's tab titles (Organize tabs). It has no tools that act; an Organize tabs plan changes
+//! nothing until the person chooses Apply.
+//! Plans: `docs/superpowers/plans/2026-12-05-onyx-ai-live-app.md`,
+//! `docs/superpowers/plans/2026-12-06-onyx-ai-library-organize.md`.
 
 pub mod keychain;
 pub(crate) mod model;
@@ -25,6 +28,8 @@ struct Keys {
     provider: Key<ProviderKind>,
     model: Key<String>,
     base_url: Key<String>,
+    about_user: Key<String>,
+    use_reading: Key<bool>,
 }
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
@@ -50,6 +55,18 @@ impl Feature for Ai {
                 d.base_url,
                 "Assistant base URL",
                 &["ai", "assistant", "url", "endpoint", "ollama"],
+            ),
+            about_user: settings.register(
+                "ai.about_user",
+                String::new(),
+                "About you",
+                &["ai", "assistant", "personal", "profile", "context", "me"],
+            ),
+            use_reading: settings.register(
+                "ai.use_reading",
+                true,
+                "Answer from what you've read",
+                &["ai", "assistant", "library", "reading", "sources", "memory"],
             ),
         });
     }
@@ -82,6 +99,19 @@ pub(crate) fn prefs(cx: &AppContext) -> model::Prefs {
         model: s.get(&k.model),
         base_url: s.get(&k.base_url),
     }
+}
+
+/// Settings > Assistant > About you: what the assistant keeps in mind about the person.
+pub(crate) fn about_user(cx: &AppContext) -> String {
+    KEYS.get()
+        .map(|k| cx.settings.borrow().get(&k.about_user))
+        .unwrap_or_default()
+}
+
+/// Settings > Assistant > Answer from what you've read.
+pub(crate) fn use_reading(cx: &AppContext) -> bool {
+    KEYS.get()
+        .is_none_or(|k| cx.settings.borrow().get(&k.use_reading))
 }
 
 /// Stores the prefs in the settings file, keeping keys other windows or features wrote.

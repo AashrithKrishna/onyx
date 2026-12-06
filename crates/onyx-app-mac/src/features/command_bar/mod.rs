@@ -211,6 +211,14 @@ fn history() -> Option<&'static HistoryService> {
     }))
 }
 
+/// The history service, opened if it isn't yet, with the local zone set for "yesterday" and
+/// "last week": for features that look through what the person read (the assistant).
+pub(crate) fn history_service() -> Option<&'static HistoryService> {
+    let h = history()?;
+    h.set_utc_offset(objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32);
+    Some(h)
+}
+
 fn on_load_started(tab: Uuid) {
     TIMERS.with(|t| t.borrow_mut().cancel(tab));
 }

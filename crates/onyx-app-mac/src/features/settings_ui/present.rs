@@ -290,6 +290,8 @@ pub fn help_for(key: &str, registered: &'static str) -> &'static str {
         "fonts.web.minimum_size" => "0 lets pages use any size.",
         "ai.provider" => "The service the assistant talks to.",
         "ai.base_url" => "Leave empty to use the provider's own address.",
+        "ai.about_user" => "A sentence or two about you and your work. The assistant keeps it in mind and uses it when organizing tabs.",
+        "ai.use_reading" => "Sends the passages you read that match a question with it, and cites them.",
         "sync.enabled" => "Keeps pinned tabs and open tabs in step across windows.",
         "updates.auto_check" => "Looks for a new version of Onyx in the background.",
         _ => "",

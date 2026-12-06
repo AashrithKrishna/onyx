@@ -1,5 +1,10 @@
 //! The panel: built the first time it opens, laid over the right of the normal window's
 //! page area. Replies stream on a worker thread and hop back to the main thread.
+//!
+//! A question goes with the passages the person read that match it (Settings > Assistant >
+//! Answer from what you've read), and the Sources menu opens the ones the reply cites at the
+//! passage. Organize tabs sends the space's tab titles and hosts, shows the plan, and changes
+//! nothing until Apply (one undo step for the folders).
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -16,8 +21,12 @@ use objc2_app_kit::{
     NSVisualEffectView,
 };
 use objc2_foundation::{NSEdgeInsets, NSPoint, NSRange, NSRect, NSSize, NSString};
+use onyx_ai::library::Source;
+use onyx_ai::organize::{self, Plan, TabLine};
 use onyx_ai::{CancelToken, Client, Delta, Error, UreqTransport};
+use onyx_core::model::SidebarSection;
 use onyx_engine::PageView;
+use uuid::Uuid;
 
 use super::keychain;
 use super::model::{self, Chat, PROVIDERS, Page, Prefs};
@@ -38,6 +47,12 @@ struct Panel {
     transcript: Retained<NSTextView>,
     input: Retained<NSTextField>,
     send: Retained<NSButton>,
+    /// Pull-down of the sources the last reply cites; hidden when there are none.
+    sources_menu: Retained<NSPopUpButton>,
+    sources: Vec<Source>,
+    /// Apply and Cancel for a proposed plan; hidden when there is none.
+    plan_row: Retained<NSStackView>,
+    plan: Option<Pending>,
     _target: Retained<Target>,
     chat: Chat,
     /// Bumped by Stop and Clear, so a cancelled reply's late callbacks are dropped.
@@ -45,6 +60,15 @@ struct Panel {
     cancel: Option<CancelToken>,
     client: Option<Arc<Client>>,
 }
+
+/// An "Organize tabs" plan waiting for Apply, with the tabs it numbered.
+struct Pending {
+    plan: Plan,
+    ids: Vec<Uuid>,
+}
+
+/// Pages that answer a question, at most.
+const RECALL: usize = 6;
 
 thread_local! {
     static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
@@ -243,6 +267,23 @@ fn build(b: &Browser) -> Panel {
     let send = button(mtm, "Send", &target, sel!(send:));
     let clear = button(mtm, "Clear", &target, sel!(clear:));
     add_full(&stack, &row(mtm, &[&page, &send, &clear]));
+    let organize = button(mtm, "Organize tabs", &target, sel!(organizeTabs:));
+    // SAFETY: `Target` implements `openSource:` and lives as long as the panel.
+    let sources_menu = unsafe {
+        let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::ZERO, true);
+        p.setTarget(Some(&*target as &AnyObject));
+        p.setAction(Some(sel!(openSource:)));
+        p
+    };
+    sources_menu.addItemWithTitle(&NSString::from_str("Sources"));
+    sources_menu.setAccessibilityLabel(Some(&NSString::from_str("Open a source")));
+    sources_menu.setHidden(true);
+    add_full(&stack, &row(mtm, &[&organize, &sources_menu]));
+    let apply = button(mtm, "Apply", &target, sel!(applyPlan:));
+    let cancel_plan = button(mtm, "Cancel", &target, sel!(cancelPlan:));
+    let plan_row = row(mtm, &[&apply, &cancel_plan]);
+    plan_row.setHidden(true);
+    add_full(&stack, &plan_row);
 
     content.addSubview(&root);
     let mut panel = Panel {
@@ -257,6 +298,10 @@ fn build(b: &Browser) -> Panel {
         transcript,
         input,
         send,
+        sources_menu,
+        sources: vec![],
+        plan_row,
+        plan: None,
         _target: target,
         chat: Chat::default(),
         generation: 0,
@@ -318,8 +363,37 @@ fn error_text(e: &Error) -> String {
     }
 }
 
-/// Sends the question, with the page when given. Runs on the main thread.
-fn ask(question: String, page: Option<Page>) {
+/// A typed question: with the passages the person read that match it when Answer from what
+/// you've read is on, else alone.
+fn ask_question(question: String) {
+    let Some(cx) = normal().map(|b| b.cx.clone()) else { return };
+    let service = super::use_reading(&cx)
+        .then(crate::features::command_bar::history_service)
+        .flatten();
+    let Some(service) = service else {
+        return ask(question, None, vec![]);
+    };
+    let q = question.clone();
+    service.recall(
+        question,
+        RECALL,
+        Box::new(move |hits| {
+            let sources: Vec<Source> = hits
+                .into_iter()
+                .map(|h| Source {
+                    open_url: h.open_url(),
+                    text: h.passage.unwrap_or(h.snippet),
+                    title: h.title,
+                    url: h.url,
+                })
+                .collect();
+            DispatchQueue::main().exec_async(move || ask(q, None, sources));
+        }),
+    );
+}
+
+/// Sends the question, with the page or the passages when given. Runs on the main thread.
+fn ask(question: String, page: Option<Page>, sources: Vec<Source>) {
     let Some(cx) = normal().map(|b| b.cx.clone()) else { return };
     let prefs = super::prefs(&cx);
     let Some(cfg) = prefs.config() else {
@@ -333,8 +407,13 @@ fn ask(question: String, page: Option<Page>) {
         if p.chat.busy() {
             return None;
         }
-        let messages = p.chat.ask(&question, page);
+        p.chat.about_user = super::about_user(&cx);
+        let messages = match page {
+            Some(page) => p.chat.ask(&question, Some(page)),
+            None => p.chat.ask_with_sources(&question, sources),
+        };
         p.input.setStringValue(&NSString::from_str(""));
+        set_plan(p, None);
         let cancel = CancelToken::new();
         p.cancel = Some(cancel.clone());
         // Made on first use: nothing AI-related runs until someone asks.
@@ -367,11 +446,169 @@ fn ask(question: String, page: Option<Page>) {
                 if p.generation == generation {
                     p.chat.finish(result);
                     p.cancel = None;
+                    let cited = p.chat.cited_sources();
+                    set_sources(p, cited);
                     render(p);
                 }
             });
         });
     });
+}
+
+/// Shows the sources the last reply cites in the Sources menu (hidden when none).
+fn set_sources(p: &mut Panel, sources: Vec<Source>) {
+    p.sources_menu.removeAllItems();
+    p.sources_menu.addItemWithTitle(&NSString::from_str("Sources"));
+    for (i, s) in sources.iter().enumerate() {
+        // Numbered, so two pages with the same title stay two items.
+        p.sources_menu
+            .addItemWithTitle(&NSString::from_str(&format!("[{}] {}", i + 1, s.label())));
+    }
+    p.sources_menu.setHidden(sources.is_empty());
+    p.sources = sources;
+}
+
+fn set_plan(p: &mut Panel, plan: Option<Pending>) {
+    p.plan_row.setHidden(plan.is_none());
+    p.plan = plan;
+}
+
+/// Organize tabs: the space's tab titles and hosts go to the model with what the person typed
+/// ("by project", "close duplicates"); its plan is shown and waits for Apply.
+fn organize_tabs() {
+    let Some(b) = normal() else { return };
+    let cx = b.cx.clone();
+    let Some(cfg) = super::prefs(&cx).config() else {
+        with(|p| {
+            p.settings.setHidden(false);
+            p.status.setStringValue(&NSString::from_str("Choose a model first"));
+        });
+        return;
+    };
+    let tabs = b.controller.borrow().space_tabs();
+    if tabs.len() < 2 {
+        b.toast("There aren't enough tabs in this space to organize");
+        return;
+    }
+    let lines: Vec<TabLine> = tabs
+        .iter()
+        .map(|(_, title, url)| TabLine {
+            title: title.clone(),
+            host: url
+                .as_ref()
+                .and_then(|u| u.host_str())
+                .unwrap_or("")
+                .trim_start_matches("www.")
+                .to_string(),
+        })
+        .collect();
+    let ids: Vec<Uuid> = tabs.iter().map(|(id, _, _)| *id).collect();
+    let started = with(|p| {
+        if p.chat.busy() {
+            return None;
+        }
+        let request = p.input.stringValue().to_string().trim().to_string();
+        let messages = organize::messages(&lines, &request, &super::about_user(&cx));
+        p.chat.begin_plan(&request);
+        p.input.setStringValue(&NSString::from_str(""));
+        set_plan(p, None);
+        set_sources(p, vec![]);
+        let cancel = CancelToken::new();
+        p.cancel = Some(cancel.clone());
+        let client = p
+            .client
+            .get_or_insert_with(|| {
+                Arc::new(Client::new(Arc::new(UreqTransport::new()), Arc::new(keychain::Keys)))
+            })
+            .clone();
+        render(p);
+        Some((messages, cancel, client, p.generation))
+    });
+    let Some(Some((messages, cancel, client, generation))) = started else { return };
+    std::thread::spawn(move || {
+        // The reply is JSON: nothing streams into the transcript; the summary shows at the end.
+        let result = client.chat(&cfg, &messages, &[], &cancel, |_| {});
+        let result = result
+            .map_err(|e| error_text(&e))
+            .and_then(|m| organize::parse_plan(&m.content, ids.len()));
+        DispatchQueue::main().exec_async(move || {
+            with(|p| {
+                if p.generation != generation {
+                    return;
+                }
+                p.cancel = None;
+                match result {
+                    Ok(plan) => {
+                        p.chat.finish(Ok(plan.summary(&lines)));
+                        let pending = (!plan.is_empty()).then_some(Pending { plan, ids });
+                        set_plan(p, pending);
+                    }
+                    Err(e) => p.chat.finish(Err(e)),
+                }
+                render(p);
+            });
+        });
+    });
+}
+
+/// Apply: makes the plan's folders (one undo step) and closes its tabs.
+fn apply_plan() {
+    let Some(b) = normal() else { return };
+    // Taken out first, so no panel borrow is held while the controller tells other features.
+    let Some(Some(pending)) = with(|p| {
+        let pending = p.plan.take();
+        p.plan_row.setHidden(true);
+        pending
+    }) else {
+        return;
+    };
+    let id = |i: &usize| pending.ids.get(*i).copied();
+    let groups: Vec<(String, Vec<Uuid>)> = pending
+        .plan
+        .folders
+        .iter()
+        .map(|f| (f.name.clone(), f.tabs.iter().filter_map(id).collect()))
+        .collect();
+    let close: Vec<Uuid> = pending.plan.close.iter().filter_map(id).collect();
+    let result = b.controller.borrow_mut().organize(&groups, &close);
+    match result {
+        Ok((0, 0)) => b.toast("Nothing changed: those tabs are gone"),
+        Ok((folders, closed)) => {
+            let mut parts = vec![];
+            if folders > 0 {
+                parts.push(format!("made {folders} folder{}", if folders == 1 { "" } else { "s" }));
+            }
+            if closed > 0 {
+                parts.push(format!("closed {closed} tab{}", if closed == 1 { "" } else { "s" }));
+            }
+            let text = parts.join(" and ");
+            let mut chars = text.chars();
+            let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+            b.toast(&format!("{first}{}. Edit > Undo puts them back", chars.as_str()));
+        }
+        Err(e) => b.toast(&format!("Couldn't organize the tabs: {e}")),
+    }
+}
+
+/// Sources menu: opens the chosen source in a new tab, scrolled to the passage.
+fn open_source() {
+    let Some(b) = normal() else { return };
+    let chosen = with(|p| {
+        let i = p.sources_menu.indexOfSelectedItem();
+        // Item 0 is the pull-down's title.
+        (i >= 1).then(|| p.sources.get(i as usize - 1).cloned()).flatten()
+    })
+    .flatten();
+    let Some(source) = chosen else { return };
+    let Ok(url) = url::Url::parse(&source.open_url) else { return };
+    let title = source.title.clone();
+    let opened = b
+        .controller
+        .borrow_mut()
+        .new_tab(url, &title, SidebarSection::Tabs);
+    if let Err(e) = opened {
+        b.toast(&format!("Couldn't open the source: {e}"));
+    }
 }
 
 fn stop() {
@@ -405,7 +642,7 @@ fn ask_page() {
             .unwrap_or_default()
     };
     page.page_text(Box::new(move |text| match text {
-        Some(text) => ask(question, Some(Page { title, url, text })),
+        Some(text) => ask(question, Some(Page { title, url, text }), vec![]),
         None => {
             if let Some(b) = normal() {
                 b.toast("This page's text can't be shared");
@@ -434,8 +671,28 @@ define_class!(
             }
             let q = with(|p| p.input.stringValue().to_string().trim().to_string()).unwrap_or_default();
             if !q.is_empty() {
-                ask(q, None);
+                ask_question(q);
             }
+        }
+
+        #[unsafe(method(organizeTabs:))]
+        fn organize_tabs(&self, _sender: Option<&AnyObject>) {
+            organize_tabs();
+        }
+
+        #[unsafe(method(applyPlan:))]
+        fn apply_plan(&self, _sender: Option<&AnyObject>) {
+            apply_plan();
+        }
+
+        #[unsafe(method(cancelPlan:))]
+        fn cancel_plan(&self, _sender: Option<&AnyObject>) {
+            with(|p| set_plan(p, None));
+        }
+
+        #[unsafe(method(openSource:))]
+        fn open_source(&self, _sender: Option<&AnyObject>) {
+            open_source();
         }
 
         #[unsafe(method(askPage:))]
@@ -449,6 +706,8 @@ define_class!(
             with(|p| {
                 p.generation += 1;
                 p.chat.clear();
+                set_plan(p, None);
+                set_sources(p, vec![]);
                 render(p);
             });
         }
