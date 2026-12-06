@@ -71,6 +71,17 @@ pub struct Step {
     pub check: &'static str,
     pub wait_ms: u64,
     pub run: Box<dyn Fn() -> Outcome>,
+    /// How many more times a failing run waits `wait_ms` and tries again before it counts. For
+    /// results that land on another thread, whose time depends on the machine's load.
+    pub retries: u32,
+}
+
+impl Step {
+    /// Lets a failing run try again up to `n` more times, each after `wait_ms`.
+    pub fn retry(mut self, n: u32) -> Step {
+        self.retries = n;
+        self
+    }
 }
 
 pub fn step(
@@ -84,6 +95,7 @@ pub fn step(
         check,
         wait_ms,
         run: Box::new(run),
+        retries: 0,
     }
 }
 
@@ -207,7 +219,7 @@ fn next() {
     let when = DispatchTime::try_from(Duration::from_millis(wait)).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, || {
         ui::mute_all_web_views();
-        let Some(step) = with(|r| r.queue.pop_front()) else {
+        let Some(mut step) = with(|r| r.queue.pop_front()) else {
             return;
         };
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (step.run)()))
@@ -217,6 +229,13 @@ fn next() {
                     PANIC.with(|p| p.borrow().clone())
                 ))
             });
+        // A failure with tries left goes back to the front of the queue, to run again later.
+        if matches!(outcome, Outcome::Fail(_)) && step.retries > 0 {
+            step.retries -= 1;
+            with(|r| r.queue.push_front(step));
+            next();
+            return;
+        }
         let (result, detail) = match outcome {
             Outcome::Pass(d) => ("pass", d),
             Outcome::Fail(d) => ("fail", d),
