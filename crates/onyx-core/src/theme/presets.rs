@@ -209,7 +209,12 @@ mod tests {
     fn no_built_in_preset_adds_grain_or_texture() {
         for p in PRESETS {
             let t = p.theme();
-            assert_eq!((t.texture, t.texture_kind), (0.0, super::super::Texture::None), "{:?}", p.rgb);
+            assert_eq!(
+                (t.texture, t.texture_kind),
+                (0.0, super::super::Texture::None),
+                "{:?}",
+                p.rgb
+            );
         }
     }
 
