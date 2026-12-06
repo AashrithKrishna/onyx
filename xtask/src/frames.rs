@@ -555,7 +555,34 @@ impl std::ops::Deref for Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
+        // xctrace ignores TMPDIR for its raw recording: the system's ktrace writes
+        // `instruments*.ktrace` (several GB) into the user's own temp folder. Remove them.
+        for dir in user_temp_dirs() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if is_instruments_trace(&name) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
     }
+}
+
+/// `$TMPDIR` and the per-user temp folder `getconf DARWIN_USER_TEMP_DIR` names.
+fn user_temp_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![std::env::temp_dir()];
+    if let Ok(out) = Command::new("getconf").arg("DARWIN_USER_TEMP_DIR").output() {
+        let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !p.is_empty() {
+            dirs.push(PathBuf::from(p));
+        }
+    }
+    dirs
+}
+
+fn is_instruments_trace(name: &str) -> bool {
+    name.starts_with("instruments") && name.ends_with(".ktrace")
 }
 
 fn tempfile_dir() -> Result<Scratch> {
@@ -598,6 +625,13 @@ mod tests {
             handoffs: 0,
             handoff_ended: 0,
         }
+    }
+
+    #[test]
+    fn recognises_instruments_traces() {
+        assert!(is_instruments_trace("instrumentsF1a6U4.ktrace"));
+        assert!(!is_instruments_trace("onyx-frames-1"));
+        assert!(!is_instruments_trace("instruments.log"));
     }
 
     #[test]
