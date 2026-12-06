@@ -7,9 +7,23 @@ if (!article || !article.content || article.length < 250) return null;
 const parsed = new DOMParser().parseFromString("<!doctype html><body>" + article.content, "text/html");
 parsed.querySelectorAll("script, style, link, meta, base, iframe, frame, object, embed, form, input, button, select, textarea, noscript")
   .forEach((n) => n.remove());
+// Attributes that hold an address. One is kept only if it parses against the page's address as
+// an http, https or mailto URL (the URL parser drops tabs and newlines, so "java<TAB>script:" is
+// seen for what it is), and is then written back as the parsed, absolute address.
+const URL_ATTRS = /^(href|src|srcset|poster|cite|longdesc|action|formaction|xlink:href|data|background|ping|usemap|manifest|codebase)$/i;
+const safeUrl = (v) => {
+  try {
+    const u = new URL(v, location.href);
+    return /^(https?|mailto):$/.test(u.protocol) ? u.href : null;
+  } catch (_) { return null; }
+};
 parsed.querySelectorAll("*").forEach((n) => {
   for (const a of [...n.attributes]) {
-    if (/^on/i.test(a.name) || (/^(href|src|srcset|xlink:href|action|formaction)$/i.test(a.name) && /^\s*(javascript|data:text\/html|vbscript):/i.test(a.value))) n.removeAttribute(a.name);
+    if (/^on/i.test(a.name) || /^srcset$/i.test(a.name)) { n.removeAttribute(a.name); continue; }
+    if (URL_ATTRS.test(a.name)) {
+      const ok = safeUrl(a.value);
+      if (ok === null) n.removeAttribute(a.name); else n.setAttribute(a.name, ok);
+    }
   }
   if (n.tagName === "A") { n.setAttribute("rel", "noopener noreferrer"); }
 });

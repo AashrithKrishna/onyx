@@ -62,7 +62,10 @@ pub fn render(article: &Article, url: &Url) -> String {
     .map(|m| escape(&m))
     .collect::<Vec<_>>()
     .join(" · ");
+    // A fresh random value per page: only the reader's own style and script carry it.
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
     let head = TEMPLATE
+        .replace("{{NONCE}}", &nonce)
         .replace("{{LANG}}", &escape(&article.lang))
         .replace("{{DIR}}", dir_of(&article.dir))
         .replace("{{URL}}", &escape(url.as_str()))
@@ -133,7 +136,13 @@ mod tests {
         assert!(html.contains(r#"dir="ltr""#) && !html.contains("onload"));
         assert!(html.contains("Ann · example.com · 3 min read"));
         assert!(!html.contains("y=\"2\"") && html.contains("%222%22"));
-        assert!(!html.contains("{{TITLE}}") && !html.contains("{{META}}"));
+        assert!(!html.contains("{{TITLE}}") && !html.contains("{{META}}") && !html.contains("{{NONCE}}"));
+        // No inline allowance: a nonce for the page's own style and script, and a fresh one each time.
+        assert!(!html.contains("unsafe-inline"));
+        let nonce_of = |h: &str| h.split("script-src 'nonce-").nth(1).and_then(|r| r.split('\'').next()).map(str::to_owned);
+        let n = nonce_of(&html).unwrap();
+        assert!(n.len() >= 32 && html.contains(&format!("<script nonce=\"{n}\">")) && html.contains(&format!("<style nonce=\"{n}\">")));
+        assert_ne!(nonce_of(&render(&article("<p>x</p>"), &url)), Some(n));
     }
 
     #[test]

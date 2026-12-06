@@ -250,7 +250,7 @@ fn reader() -> Vec<Step> {
         step("reader", "the reader page holds the article and nothing else", 2500, || {
             eval(
                 "rd",
-                "JSON.stringify({reader: !!document.querySelector('meta[name=onyx-reader]'), title: document.title, text: document.body.innerText, ran: typeof window.__ranInReader, onclick: !!document.querySelector('[onclick]'), nav: !!document.querySelector('nav'), banner: document.body.innerText.includes('Subscribe now')})",
+                "JSON.stringify({reader: !!document.querySelector('meta[name=onyx-reader]'), title: document.title, text: document.body.innerText, links: [...document.querySelectorAll('a')].map(a => a.getAttribute('href')), imgs: [...document.querySelectorAll('img')].map(i => i.getAttribute('src')), ran: typeof window.__ranInReader, onclick: !!document.querySelector('[onclick]'), nav: !!document.querySelector('nav'), banner: document.body.innerText.includes('Subscribe now')})",
             );
             pass("asked the page")
         }),
@@ -269,6 +269,32 @@ fn reader() -> Vec<Step> {
                 "reader page with the article text, no nav, banner, script or handlers",
                 format!("{v}"),
             )
+        }),
+        step("reader", "links keep only http, https and mailto, made absolute", 100, || {
+            let v: serde_json::Value = serde_json::from_str(&got("rd")).unwrap_or_default();
+            let links: Vec<String> = v["links"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+            let imgs: Vec<String> = v["imgs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+            let bad = |s: &String| s.to_lowercase().contains("script") || s.starts_with("data:");
+            expect(
+                !links.iter().chain(&imgs).any(bad)
+                    && links.iter().any(|l| l.starts_with("http://127.0.0.1:") && l.ends_with("/p?t=Rel"))
+                    && links.iter().any(|l| l == "mailto:a@b.test"),
+                format!("kept {links:?} / {imgs:?}"),
+                format!("links {links:?} images {imgs:?}"),
+            )
+        }),
+        step("reader", "the reader's own script runs under its nonce", 100, || {
+            eval("rds", "document.getElementById('bigger').click(); getComputedStyle(document.documentElement).getPropertyValue('--fs').trim()");
+            pass("clicked A+")
+        }),
+        step("reader", "A+ made the text bigger and the CSP has no unsafe-inline", 500, || {
+            let size = got("rds");
+            eval("rdc", "document.querySelector('meta[http-equiv=Content-Security-Policy]').content");
+            expect(size == "22px", "the nonce'd script ran: 22px", format!("--fs is {size:?}"))
+        }),
+        step("reader", "the policy allows no inline script", 400, || {
+            let csp = got("rdc");
+            expect(csp.contains("nonce-") && !csp.contains("unsafe-inline"), "script and style by nonce only", csp)
         }),
         step("reader", "reader view again returns to the page", 100, || {
             dispatch_action(&cx(), "privacy.reader");

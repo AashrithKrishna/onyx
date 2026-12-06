@@ -2,11 +2,11 @@
 <html lang="{{LANG}}" dir="{{DIR}}" class="theme-auto font-serif">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; media-src *; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; media-src *; style-src 'nonce-{{NONCE}}'; script-src 'nonce-{{NONCE}}'; base-uri 'none'; form-action 'none'; frame-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="onyx-reader" content="{{URL}}">
 <title>{{TITLE}}</title>
-<style>
+<style nonce="{{NONCE}}">
 :root { --fs: 20px; --bg: #fbfbfa; --fg: #1d1d1f; --muted: #6e6e73; --link: #0b63ce; --rule: #d8d8d4; }
 .theme-sepia { --bg: #f4ecd8; --fg: #3b3226; --muted: #7d6e58; --link: #8a4b08; --rule: #d9cdb0; }
 .theme-light { --bg: #fbfbfa; --fg: #1d1d1f; }
@@ -42,7 +42,7 @@ main figcaption { color: var(--muted); font-size: .8em; }
 <div class="meta">{{META}}</div>
 <article id="content">{{CONTENT}}</article>
 </main>
-<script>
+<script nonce="{{NONCE}}">
 (() => {
   const root = document.documentElement;
   let size = 20;
