@@ -21,6 +21,29 @@ Repo: https://github.com/AashrithKrishna/onyx. Releases: GitHub Releases. Update
 - `scripts/`: `make-signing-identity.sh` and `make-update-key.sh` (one-time owner setup, run by a person, never by an agent).
 - Plans and specs: `docs/superpowers/plans/`, `docs/release.md`, `docs/INSTALL.md`, `docs/spikes.md`.
 
+## What to use for what
+
+| You want to… | Use | Notes |
+|---|---|---|
+| Run Onyx while developing | `cargo xtask run` | Builds the bundle and opens it. Set `ONYX_DATA_DIR=/tmp/onyx-dev` so your real data is untouched. |
+| Build the .app without opening it | `cargo xtask bundle` (add `--release` for a release build) | Output goes to `dist/Onyx.app`. |
+| Check that a change works | `cargo test -p <crate>` for logic; `ONYX_SELFTEST_ONLY="<section>" cargo xtask selftest --out <dir>` for UI | Every feature has self-test steps in `features/self_test/`. Add a step for anything new. |
+| Check everything before merging | `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, then the full `cargo xtask selftest` | The full self-test takes ~15–20 min and runs hidden. |
+| Check swiping still feels instant | `cargo xtask frames --release --allow-60hz` | Only on a quiet Mac. It fails if other heavy work is running. |
+| Check memory and launch speed | `ONYX_DATA_DIR=<tmp> cargo xtask bench` | Hidden. Opens 30 tabs from `bench/urls-30.txt`. |
+| Add a feature | A new folder in `crates/onyx-app-mac/src/features/`, one line in `features!`, logic in a pure crate if it can be | Look at a similar feature first and copy its shape. |
+| Add a setting | Register it in the feature's `register_settings` (or `onyx-settings` / `onyx-browser/src/prefs.rs`), add a catalogue row in `onyx-settings/src/catalogue.rs`, and make something read it | The settings audit test fails on keys nothing reads. |
+| Add or change tab, space or folder behaviour | `onyx-core` (tree, order keys, undo) and `onyx-browser` (controller and intents) | Pure Rust with unit tests; the UI only calls intents. |
+| Talk to WebKit | `onyx-engine-webkit` (`view.rs`, `delegate.rs`, `script.rs`, `caps/`) | Private selectors only in `private.rs`, each guarded. Page scripts run in an isolated content world when they must not be tampered with. |
+| Show a bundled HTML page (welcome tour, reader, what's new) | `onyx_engine_webkit::local_page::LocalPage` with a folder in `crates/onyx-app-mac/resources/` | Served on the `onyx://<host>/` scheme with a strict CSP. |
+| Fonts and text sizes | The typography roles in `context.rs` and the type scale in `onyx-core::fonts` | Never a hard-coded font or size in a view. |
+| Colours and themes | `onyx-core::theme` (presets, `.onyxtheme` files) and `features/themes/` | Space themes apply through the theme feature. Don't set colours ad hoc. |
+| Store data | `onyx-store` (atomic JSON writes, backups, SQLite with FTS5 for history) | Never `std::fs::write` user data directly. Use the atomic writer. |
+| Show a short message to the user | `Banners::toast` (`features/toasts/`) or `window::sheet::notice` | Pop-ups are sheets on their window, never free-floating. |
+| Find features in Nook or Zen to copy | Nook's source: `github.com/nook-browser/nook`. Zen's: `github.com/zen-browser/desktop` (branch `dev`). | Behaviour can be copied; names, logos and art cannot (Nook's trademark rules). |
+| Make a release | `cargo xtask release`, then `cargo xtask gate --allow-60hz`, then `cargo xtask release --publish` | See Releasing below. Only the owner's Mac has the signing identity and update key. |
+| Report or track a bug | A GitHub Issue with a screenshot, macOS version and steps | Bugs that only show on someone else's Mac count. |
+
 ## Rules for the code
 
 - Pins: objc2 `=0.6.5`; objc2-foundation, objc2-app-kit and objc2-web-kit `=0.3.2`. Hold a `MainThreadMarker` for every AppKit call.
