@@ -341,7 +341,7 @@ pub fn register_unowned(reg: &mut Registry) {
         7u32,
         "Backups to keep",
         &["backup", "restore"],
-        Some(stepper(1.0, 30.0, 1.0)),
+        Some(stepper(2.0, 30.0, 1.0)),
         "How many tab backups Onyx keeps. The oldest are deleted first.",
         true,
     );

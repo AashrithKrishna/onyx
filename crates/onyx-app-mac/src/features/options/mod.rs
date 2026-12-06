@@ -25,6 +25,13 @@ use model::{NewTabPage, Startup};
 fn apply_backup_policy(cx: &AppContext) {
     let n = |k: &str, d: u64| cx.settings.borrow().value_json(k).and_then(|v| v.as_u64()).unwrap_or(d);
     let (keep, hours) = (n("session.max_backups", 7), n("session.backup_hours", 24));
+    // A 1 saved before the minimum became 2 is raised, so the stepper shows what applies.
+    let keep = if keep < 2 {
+        crate::features::settings_ui::set(cx, "session.max_backups", 2.into());
+        2
+    } else {
+        keep
+    };
     if let Ok(c) = cx.controller.try_borrow() {
         c.set_backup_policy(keep as usize, hours as u32);
     }

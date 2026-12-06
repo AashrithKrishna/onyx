@@ -191,7 +191,7 @@ pub fn range_for(key: &str, float: bool) -> (f64, f64, f64) {
         "folders.max_depth" => (1.0, 10.0, 1.0),
         "tabs.switcher.card_size" => (3.0, 20.0, 1.0),
         "bar.wait_to_clear_secs" => (0.0, 600.0, 5.0),
-        "session.max_backups" => (1.0, 50.0, 1.0),
+        "session.max_backups" => (2.0, 50.0, 1.0),
         "session.backup_hours" => (1.0, 168.0, 1.0),
         "layout.sidebar_width" => (180.0, 480.0, 10.0),
         "boosts.invert_channel_floor" => (0.0, 100.0, 1.0),

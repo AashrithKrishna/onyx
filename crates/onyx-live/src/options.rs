@@ -104,12 +104,16 @@ impl StoredOptions {
 
 const FILE: &str = "live-options.json";
 
-/// Every folder's saved options; a missing or unreadable file is empty.
+/// Every folder's saved options; a missing or unreadable file is empty, and an entry that
+/// doesn't parse is skipped without dropping the others.
 pub fn load_all(dir: &std::path::Path) -> std::collections::HashMap<uuid::Uuid, StoredOptions> {
-    std::fs::read(dir.join(FILE))
+    let raw: std::collections::HashMap<String, serde_json::Value> = std::fs::read(dir.join(FILE))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    raw.into_iter()
+        .filter_map(|(k, v)| Some((k.parse().ok()?, serde_json::from_value(v).ok()?)))
+        .collect()
 }
 
 pub fn save_all(
@@ -117,7 +121,17 @@ pub fn save_all(
     all: &std::collections::HashMap<uuid::Uuid, StoredOptions>,
 ) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(all).map_err(std::io::Error::other)?;
-    std::fs::write(dir.join(FILE), bytes)
+    onyx_store::atomic::write(&dir.join(FILE), &bytes)
+}
+
+/// Drops the entries of folders that no longer exist; true if any went.
+pub fn prune(
+    all: &mut std::collections::HashMap<uuid::Uuid, StoredOptions>,
+    folders: &std::collections::HashSet<uuid::Uuid>,
+) -> bool {
+    let before = all.len();
+    all.retain(|id, _| folders.contains(id));
+    all.len() != before
 }
 
 /// Tokens passed in by the app (read from the Keychain there). `Debug` never prints them.
@@ -169,6 +183,33 @@ mod tests {
         assert_eq!(l.time_range, Duration::from_secs(7 * 86_400));
         assert_eq!(l.max_items, 100);
         assert_eq!(o.interval(), crate::schedule::MIN_INTERVAL);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_bad_entry_does_not_drop_the_rest_and_deleted_folders_are_pruned() {
+        let dir = std::env::temp_dir().join(format!("onyx-live-opts-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (good, gone) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let ok = serde_json::to_value(StoredOptions {
+            author_me: true,
+            ..Default::default()
+        })
+        .unwrap();
+        let file = serde_json::json!({
+            good.to_string(): ok, gone.to_string(): ok,
+            uuid::Uuid::new_v4().to_string(): {"max_items": "many"},
+            "not-a-uuid": ok,
+        });
+        std::fs::write(dir.join(FILE), file.to_string()).unwrap();
+        let mut all = load_all(&dir);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(all[&good].author_me);
+        assert!(prune(&mut all, &[good].into()));
+        assert_eq!(all.keys().copied().collect::<Vec<_>>(), [good]);
+        assert!(!prune(&mut all, &[good].into()));
+        save_all(&dir, &all).unwrap();
+        assert_eq!(load_all(&dir), all);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
