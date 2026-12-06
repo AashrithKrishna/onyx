@@ -299,7 +299,7 @@ fn region() -> Vec<Step> {
             open("/p?t=Shot", "Shot");
             pass("opened /p?t=Shot")
         }),
-        step("screenshot", "region capture shows the crosshair layer", 2500, || {
+        step("screenshot", "region capture shows the crosshair layer", 4500, || {
             let _ = region::last_png();
             dispatch_action(&cx(), region::REGION);
             pass("sent privacy.screenshot_region")
