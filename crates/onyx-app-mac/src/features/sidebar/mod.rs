@@ -1155,6 +1155,12 @@ impl Source {
         let Some(outline) = self.ivars().outline.borrow().clone() else {
             return;
         };
+        if !Self::exposed(&outline, event) {
+            if let Some(b) = crate::features::window::browser() {
+                b.hover_end();
+            }
+            return;
+        }
         let point = outline.convertPoint_fromView(event.locationInWindow(), None);
         let row = outline.rowAtPoint(point);
         let is_item = row >= 0
@@ -1173,6 +1179,23 @@ impl Source {
         if let Some(b) = crate::features::window::browser() {
             b.hover_row(id, &outline, outline.rectOfRow(row.max(0)));
         }
+    }
+
+    /// Whether the outline (or a part of it) is what the window shows at the mouse: a hidden
+    /// sidebar or one under the Library is not.
+    fn exposed(outline: &NSOutlineView, event: &NSEvent) -> bool {
+        let Some(frame) = outline
+            .window()
+            .and_then(|w| w.contentView())
+            // SAFETY: a plain getter, on the main thread.
+            .and_then(|c| unsafe { c.superview() })
+        else {
+            return false;
+        };
+        let point = frame.convertPoint_fromView(event.locationInWindow(), None);
+        frame
+            .hitTest(point)
+            .is_some_and(|v| std::ptr::eq(&*v, outline.as_ref()) || v.isDescendantOf(outline))
     }
 
     /// Moves the hover background to `row` (-1: none).

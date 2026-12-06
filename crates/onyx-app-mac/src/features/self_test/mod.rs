@@ -6,6 +6,7 @@
 //! Space and cannot reach any other app. It refuses to run unless `ONYX_DATA_DIR` is set.
 
 mod hide;
+mod hover;
 mod server;
 mod snap;
 mod steps;

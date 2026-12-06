@@ -814,6 +814,11 @@ impl Browser {
             }
         }
         match event {
+            Event::SpaceChanged(_) => self.preview.end(),
+            Event::TreeChanged | Event::SelectionChanged(_) => self.validate_hover(),
+            _ => {}
+        }
+        match event {
             // (A tree change that arrives while a swipe moves, such as the title of the page its
             // lift just opened, redraws the sidebar in two turns like the switch itself.)
             Event::TreeChanged if split => {

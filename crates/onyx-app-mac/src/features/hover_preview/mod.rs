@@ -11,7 +11,7 @@ use objc2_app_kit::{
     NSPopover, NSPopoverBehavior, NSStackView, NSStackViewGravity, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
-use objc2_foundation::{NSData, NSEdgeInsets, NSRect, NSRectEdge, NSSize, NSString, ns_string};
+use objc2_foundation::{NSData, NSEdgeInsets, NSRect, NSRectEdge, NSString, ns_string};
 use uuid::Uuid;
 
 use crate::context::Typography;
@@ -58,6 +58,8 @@ pub struct Preview {
     generation: Cell<u64>,
     delay: Duration,
     anchor: RefCell<Option<(Retained<NSView>, NSRect)>>,
+    /// How many times the card has been put up (the self-test reads it).
+    shown_count: Cell<u64>,
 }
 
 impl Preview {
@@ -69,10 +71,12 @@ impl Preview {
             .widthAnchor()
             .constraintEqualToConstant(WIDTH)
             .setActive(true);
+        // Hidden image views leave the stack, so the height only counts when there is a preview.
         image
             .heightAnchor()
             .constraintEqualToConstant(IMAGE_HEIGHT)
             .setActive(true);
+        image.setHidden(true);
         let label = |size: f64, bold: bool| {
             let t = NSTextField::labelWithString(ns_string!(""), mtm);
             t.setFont(Some(&typography.font(size, bold)));
@@ -85,6 +89,7 @@ impl Preview {
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         stack.setAlignment(NSLayoutAttribute::Leading);
         stack.setSpacing(4.0);
+        stack.setDetachesHiddenViews(true);
         stack.setEdgeInsets(NSEdgeInsets {
             top: 10.0,
             left: 10.0,
@@ -94,13 +99,16 @@ impl Preview {
         for v in [&*image as &NSView, &title, &host, &memory] {
             stack.addView_inGravity(v, NSStackViewGravity::Top);
         }
+        stack
+            .widthAnchor()
+            .constraintEqualToConstant(WIDTH + 20.0)
+            .setActive(true);
         let controller = NSViewController::new(mtm);
         controller.setView(&stack);
         let popover = NSPopover::new(mtm);
         popover.setContentViewController(Some(&controller));
         popover.setBehavior(NSPopoverBehavior::ApplicationDefined);
         popover.setAnimates(false);
-        popover.setContentSize(NSSize::new(WIDTH + 20.0, IMAGE_HEIGHT + 80.0));
         Preview {
             popover,
             image,
@@ -112,6 +120,7 @@ impl Preview {
             generation: Cell::new(0),
             delay: Duration::from_millis(delay_ms),
             anchor: RefCell::new(None),
+            shown_count: Cell::new(0),
         }
     }
 
@@ -151,6 +160,22 @@ impl Preview {
         g
     }
 
+    /// Closes the card if its row is gone (`exists` says whether a row is still a tab).
+    pub fn validate(&self, exists: impl Fn(Uuid) -> bool) {
+        if self.hovered.get().is_some_and(|id| !exists(id)) {
+            self.end();
+        }
+    }
+
+    pub fn shown_count(&self) -> u64 {
+        self.shown_count.get()
+    }
+
+    /// The card's height: it fits its content.
+    pub fn content_height(&self) -> f64 {
+        self.popover.contentSize().height
+    }
+
     pub fn is_open(&self) -> bool {
         self.popover.isShown()
     }
@@ -165,7 +190,10 @@ impl Preview {
         self.host.setStringValue(&NSString::from_str(host));
         self.set_snapshot(snapshot);
         self.set_memory(memory);
+        self.content.layoutSubtreeIfNeeded();
+        self.popover.setContentSize(self.content.fittingSize());
         if let Some((view, rect)) = self.anchor.borrow().as_ref() {
+            self.shown_count.set(self.shown_count.get() + 1);
             self.popover
                 .showRelativeToRect_ofView_preferredEdge(*rect, view, NSRectEdge::MaxX);
         }
@@ -176,6 +204,10 @@ impl Preview {
             jpeg.and_then(|j| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&j)));
         self.image.setImage(image.as_deref());
         self.image.setHidden(image.is_none());
+        if self.popover.isShown() {
+            self.content.layoutSubtreeIfNeeded();
+            self.popover.setContentSize(self.content.fittingSize());
+        }
     }
 
     pub fn set_memory(&self, memory: &Memory) {
@@ -206,7 +238,18 @@ impl Preview {
 impl Browser {
     /// The mouse moved onto sidebar row `id` (or off the tabs), at `rect` in `view`.
     pub fn hover_row(&self, id: Option<Uuid>, view: &NSView, rect: NSRect) {
+        if crate::features::library::is_open() {
+            self.preview.end();
+            return;
+        }
         self.preview.hover(id, view, rect);
+    }
+
+    /// Closes the card if its tab is no longer in the tree.
+    pub fn validate_hover(&self) {
+        let c = self.controller.borrow();
+        self.preview
+            .validate(|id| c.tree().item(id).is_some_and(|i| !i.is_folder()));
     }
 
     pub fn hover_end(&self) {

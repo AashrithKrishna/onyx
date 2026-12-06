@@ -301,6 +301,7 @@ impl Feature for Pager {
 /// events it plays, so it needs no window on screen. Returns whether the event is swallowed.
 pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInput) -> bool {
     LAST_ACTIVITY.with(|a| a.set(Some(std::time::Instant::now())));
+    if input.phase == Phase::Began && let Some(b) = crate::features::window::browser() { b.hover_end(); }
     let dragging = p.gesture.borrow().is_dragging();
     {
         if input.phase == Phase::Changed {
