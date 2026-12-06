@@ -295,6 +295,16 @@ impl Browser {
             let image =
                 NSImage::imageWithSystemSymbolName_accessibilityDescription(symbol, Some(label))
                     .expect("SF Symbol exists");
+            // Nook's 15 pt symbol.
+            let image = image
+                .imageWithSymbolConfiguration(
+                    &objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(
+                        crate::features::sidebar::hover_box::SYMBOL,
+                        // SAFETY: an immutable extern static.
+                        unsafe { objc2_app_kit::NSFontWeightRegular },
+                    ),
+                )
+                .unwrap_or(image);
             // SAFETY: `Actions` implements the action selector and outlives the button.
             let b = unsafe {
                 NSButton::buttonWithImage_target_action(&image, Some(target), Some(action), mtm)
@@ -302,18 +312,20 @@ impl Browser {
             b.setBordered(false);
             b.setContentTintColor(Some(&look::color(Tone::Ink2)));
             b.setAccessibilityLabel(Some(label));
-            for (anchor, size) in [(b.widthAnchor(), 26.0), (b.heightAnchor(), 26.0)] {
+            for (anchor, size) in [
+                (b.widthAnchor(), crate::features::sidebar::hover_box::BUTTON),
+                (
+                    b.heightAnchor(),
+                    crate::features::sidebar::hover_box::BUTTON,
+                ),
+            ] {
                 anchor.constraintEqualToConstant(size).setActive(true);
             }
             b
         };
-        let back = button(
-            ns_string!("chevron.left"),
-            ns_string!("Back"),
-            sel!(goBack:),
-        );
+        let back = button(ns_string!("arrow.left"), ns_string!("Back"), sel!(goBack:));
         let forward = button(
-            ns_string!("chevron.right"),
+            ns_string!("arrow.right"),
             ns_string!("Forward"),
             sel!(goForward:),
         );

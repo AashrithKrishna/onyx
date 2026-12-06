@@ -39,6 +39,7 @@ use crate::features::window::look::color;
 use crate::features::window::theme_look::Tone;
 
 mod extras;
+pub(crate) mod hover_box;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
@@ -107,9 +108,11 @@ impl Sidebar {
         top.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         top.setSpacing(2.0);
         for v in nav {
-            top.addView_inGravity(v, NSStackViewGravity::Trailing);
+            // Nook's size, with a hover highlight behind each.
+            let boxed = hover_box::HoverBox::wrap(mtm, v);
+            top.addView_inGravity(&boxed, NSStackViewGravity::Trailing);
             // Back, forward and reload stay however narrow the sidebar is.
-            top.setVisibilityPriority_forView(1000.0, v);
+            top.setVisibilityPriority_forView(1000.0, &boxed);
         }
         // The "More" button ends the row: shown only when something dropped out of it.
         let more = crate::features::spaces::bar::more_button(mtm);
@@ -291,7 +294,7 @@ impl Sidebar {
             .take(3)
             .map(|v| v.frame().size.width + spacing)
             .sum();
-        let more_slot = self.more.frame().size.width.max(26.0) + spacing;
+        let more_slot = self.more.frame().size.width.max(hover_box::BUTTON) + spacing;
         let items = self.items.borrow();
         let promoted = self.promoted.borrow().clone();
         // An item the feature shows takes its natural width; one it hides takes none.
@@ -559,7 +562,7 @@ impl Sidebar {
         wrap.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         wrap.setSpacing(0.0);
         wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
-        wrap.addArrangedSubview(item);
+        wrap.addArrangedSubview(&hover_box::HoverBox::wrap(self.source.mtm(), item));
         wrap.setPostsFrameChangedNotifications(true);
         let at = self.top.arrangedSubviews().count().saturating_sub(1);
         self.top

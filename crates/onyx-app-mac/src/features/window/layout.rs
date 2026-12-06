@@ -18,8 +18,8 @@ const LIGHTS_HEIGHT: f64 = 30.0;
 /// Clear space kept between the zoom button's right edge and the first control beside it.
 const LIGHTS_GAP: f64 = 10.0;
 /// What the top row's items that never drop out need: back, forward, reload, "More" and the
-/// gaps between them (each button is 26 pt, the gap 2 pt).
-const NAV_MIN: f64 = 4.0 * 26.0 + 3.0 * 2.0;
+/// gaps between them (each button is 30 pt, the gap 2 pt).
+const NAV_MIN: f64 = 4.0 * 30.0 + 3.0 * 2.0;
 /// The sidebar's side margins around its rows (12 on the left, 4 on the right).
 const SIDE_MARGINS: f64 = 16.0;
 
