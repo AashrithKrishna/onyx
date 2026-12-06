@@ -12,6 +12,7 @@ pub(crate) mod icons;
 mod picker;
 pub mod profiles;
 mod rows;
+pub(crate) mod tear;
 pub(crate) mod scroll;
 pub(crate) mod search;
 mod tiles;

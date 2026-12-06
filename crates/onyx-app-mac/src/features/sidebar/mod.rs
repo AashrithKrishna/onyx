@@ -149,6 +149,8 @@ impl Sidebar {
         outline.setIntercellSpacing(NSSize::new(0.0, 0.0));
         outline.setIndentationPerLevel(12.0);
         outline.setFloatsGroupRows(false);
+        // Cmd-click and Shift-click select several rows for the bulk menu.
+        outline.setAllowsMultipleSelection(true);
         outline.setAccessibilityLabel(Some(ns_string!("Tabs")));
         let drag_type = NSString::from_str(DRAG_TYPE);
         outline.registerForDraggedTypes(&NSArray::from_retained_slice(&[drag_type]));
@@ -460,6 +462,27 @@ impl Sidebar {
     /// The bottom bar: the spaces strip, downloads and new space.
     pub(crate) fn bottom_row(&self) -> Retained<NSStackView> {
         self.spaces.clone()
+    }
+
+    /// The items of the rows picked with Cmd or Shift click (one row picked is not a set).
+    pub(crate) fn picked_ids(&self) -> Vec<Uuid> {
+        self.outline.selected_ids()
+    }
+
+    /// Picks the rows of `ids` as Cmd or Shift click would (for the self-test, which sends no
+    /// mouse events).
+    pub(crate) fn pick(&self, ids: &[Uuid]) {
+        let set = objc2_foundation::NSMutableIndexSet::new();
+        for id in ids {
+            let key = self.source.key(&id.to_string());
+            // SAFETY: the item is one this data source returned.
+            let row = unsafe { self.outline.rowForItem(Some(&key)) };
+            if row >= 0 {
+                set.addIndex(row as usize);
+            }
+        }
+        self.outline
+            .selectRowIndexes_byExtendingSelection(&set, false);
     }
 
     /// Starts renaming tab or folder `id` in its row.
@@ -997,6 +1020,23 @@ define_class!(
             }
         }
 
+        /// A drag from the tab list ended: let go over the desktop, the tabs get a window.
+        #[unsafe(method(outlineView:draggingSession:endedAtPoint:operation:))]
+        fn drag_ended(
+            &self,
+            o: &NSOutlineView,
+            _session: &AnyObject,
+            point: NSPoint,
+            operation: NSDragOperation,
+        ) {
+            let Some(b) = self.browser() else { return };
+            let ids = o
+                .downcast_ref::<Outline>()
+                .map(Outline::selected_ids)
+                .unwrap_or_default();
+            crate::features::spaces::tear::on_drag_end(&b, &ids, point, operation);
+        }
+
         #[unsafe(method(outlineView:acceptDrop:item:childIndex:))]
         fn accept_drop(
             &self,
@@ -1079,6 +1119,10 @@ define_class!(
             else {
                 return;
             };
+            // Several rows picked (Cmd or Shift click): they only wait for the bulk menu.
+            if outline.numberOfSelectedRows() > 1 {
+                return;
+            }
             let id = outline.itemAtRow(outline.selectedRow()).and_then(|i| uuid_of(&i));
             if let Some(b) = crate::features::window::browser() {
                 b.hover_end();
@@ -1390,11 +1434,28 @@ impl Source {
             .ivars()
             .controller
             .borrow_mut()
-            .move_item(dragged, parent, after);
+            .move_item(dragged, parent.clone(), after);
         if let Err(e) = &result {
             eprintln!("onyx: can't move that tab there: {e}");
         } else {
             crate::features::window::chrome::haptic();
+        }
+        // A dragged selection: the others follow the first, in order.
+        let mut last = dragged;
+        for next in crate::features::spaces::bar::dragged_ids(info)
+            .into_iter()
+            .skip(1)
+        {
+            if result.is_ok()
+                && self
+                    .ivars()
+                    .controller
+                    .borrow_mut()
+                    .move_item(next, parent.clone(), Some(last))
+                    .is_ok()
+            {
+                last = next;
+            }
         }
         result.is_ok()
     }
@@ -1866,7 +1927,13 @@ define_class!(
         fn menu_for_event(&self, event: &NSEvent) -> Option<Retained<NSMenu>> {
             let row = self.rowAtPoint(self.convertPoint_fromView(event.locationInWindow(), None));
             let id = (row >= 0).then(|| self.itemAtRow(row)).flatten().and_then(|i| uuid_of(&i));
-            id.map(|id| crate::features::spaces::bar::row_menu(self.mtm(), id))
+            // A right-click inside a picked set of rows acts on all of them.
+            let picked = self.selected_ids();
+            if picked.len() > 1 && id.is_some_and(|id| picked.contains(&id)) {
+                Some(crate::features::spaces::bar::multi_menu(self.mtm(), &picked))
+            } else {
+                id.map(|id| crate::features::spaces::bar::row_menu(self.mtm(), id))
+            }
         }
     }
 );
@@ -1875,6 +1942,20 @@ define_class!(
 const TRAILING: f64 = 22.0;
 
 impl Outline {
+    /// The items of the picked rows, top to bottom.
+    pub(crate) fn selected_ids(&self) -> Vec<Uuid> {
+        let rows = self.selectedRowIndexes();
+        let mut out = Vec::new();
+        let mut row = rows.firstIndex();
+        while row != objc2_foundation::NSNotFound as usize {
+            if let Some(id) = self.itemAtRow(row as NSInteger).and_then(|i| uuid_of(&i)) {
+                out.push(id);
+            }
+            row = rows.indexGreaterThanIndex(row);
+        }
+        out
+    }
+
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: NSOutlineView's `init`.
         unsafe { msg_send![Self::alloc(mtm), init] }

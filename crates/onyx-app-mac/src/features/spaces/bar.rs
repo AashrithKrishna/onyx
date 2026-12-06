@@ -533,6 +533,49 @@ fn move_to_space(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, id: Uuid) {
     }
 }
 
+/// The menu for a picked set of rows: what applies to all of them.
+pub fn multi_menu(mtm: MainThreadMarker, ids: &[Uuid]) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    let Some(b) = browser() else { return m };
+    let c = b.controller.borrow();
+    let tabs: Vec<Uuid> = ids.iter().copied().filter(|&i| c.tree().item(i).is_some_and(|i| !i.is_folder())).collect();
+    let joined = |v: &[Uuid]| v.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
+    let all = joined(ids);
+    let tabs_joined = joined(&tabs);
+    let n = ids.len();
+    let loose = tabs.iter().filter(|&&t| matches!(c.tree().section_of(t), Some(Parent::Tabs { .. }))).count();
+    let pinned = tabs.iter().filter(|&&t| matches!(c.tree().section_of(t), Some(Parent::Pinned { .. }))).count();
+    if !tabs.is_empty() {
+        item(mtm, &m, &format!("Copy {} links", tabs.len()), &format!("copy-links:{tabs_joined}"));
+        item(mtm, &m, "Copy links as Markdown", &format!("copy-md-many:{tabs_joined}"));
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+    }
+    if !c.is_private() {
+        if loose > 0 {
+            item(mtm, &m, &format!("Pin {loose} tabs"), &format!("pin-many:{tabs_joined}"));
+        }
+        if pinned > 0 {
+            item(mtm, &m, &format!("Unpin {pinned} tabs"), &format!("unpin-many:{tabs_joined}"));
+        }
+        let here = c.tree().space_id_of(ids[0]);
+        let others: Vec<_> = c.tree().ordered_spaces().into_iter().filter(|s| Some(s.id) != here).collect();
+        if !others.is_empty() {
+            let sub = submenu(mtm, &m, "Move to space");
+            for s in others {
+                let i = item(mtm, &sub, &s.name, &format!("move-many:{}:{all}", s.id));
+                i.setImage(Some(&icons::image(&s.icon_value(), 16.0, &icons_dir(), true)));
+            }
+        }
+    }
+    to_folder(mtm, &c, &m, ids);
+    if !tabs.is_empty() {
+        item(mtm, &m, &format!("Put {} tabs to sleep", tabs.len()), &format!("sleep-many:{tabs_joined}"));
+    }
+    m.addItem(&NSMenuItem::separatorItem(mtm));
+    item(mtm, &m, &format!("Close {n} items"), &format!("close-many:{all}"));
+    m
+}
+
 /// "Change icon…", and "Reset icon" while the item has its own.
 fn icon_items(mtm: MainThreadMarker, m: &NSMenu, id: Uuid, custom: bool) {
     item(mtm, m, "Change icon…", &format!("item-icon:{id}"));
@@ -889,10 +932,54 @@ pub fn run(cmd: &str) {
             }));
         }
         ("move", Some(item)) | ("drop-space", Some(item)) => {
-            // "move:<item>:<space>" from menus, "drop-space:<space>:<item>" from drops.
-            let (item, space) = if verb == "move" { (Some(item), second) } else { (second, Some(item)) };
-            if let (Some(item), Some(space)) = (item, space) {
-                report("move it to that space", ctl.borrow_mut().move_to_space(item, space));
+            // "move:<item>:<space>" from menus, "drop-space:<space>:<items>" from drops (a
+            // dragged selection brings several, comma-joined).
+            if verb == "move" {
+                if let Some(space) = second {
+                    report("move it to that space", ctl.borrow_mut().move_to_space(item, space));
+                }
+            } else {
+                for moved in ids_in(cmd) {
+                    report("move it to that space", ctl.borrow_mut().move_to_space(moved, item));
+                }
+            }
+        }
+        // A picked set of rows (Cmd or Shift click): the ids ride at the end, comma-joined.
+        ("close-many", _) => {
+            let ids = ids_in(cmd);
+            super::bulk::close_many(&b, ids);
+        }
+        ("move-many", Some(space)) => {
+            for id in ids_in(cmd) {
+                report("move it to that space", ctl.borrow_mut().move_to_space(id, space));
+            }
+        }
+        ("pin-many", _) | ("unpin-many", _) => {
+            let space = ctl.borrow().current_space();
+            let section = if verb == "pin-many" { Parent::Pinned { space_id: space } } else { Parent::Tabs { space_id: space } };
+            for id in ids_in(cmd) {
+                report("move it", ctl.borrow_mut().move_item(id, section.clone(), None));
+            }
+        }
+        ("sleep-many", _) => {
+            let shown = ctl.borrow().selected();
+            b.sleep(ids_in(cmd).into_iter().filter(|t| Some(*t) != shown).collect());
+        }
+        ("copy-links", _) | ("copy-md-many", _) => {
+            let lines: Vec<String> = ids_in(cmd)
+                .into_iter()
+                .filter_map(|id| {
+                    let url = live_url(&b, id)?;
+                    Some(if verb == "copy-links" {
+                        url
+                    } else {
+                        let title = ctl.borrow().tree().item(id).map(|i| i.display_title().to_string()).unwrap_or_default();
+                        onyx_browser::controller::bulk::markdown_link(&title, &url)
+                    })
+                })
+                .collect();
+            if !lines.is_empty() {
+                copy_text(&lines.join("\n"));
             }
         }
         ("fav-drop", Some(id)) => {
@@ -1040,7 +1127,7 @@ pub fn run(cmd: &str) {
             let ids = ctl.borrow().tabs_below(id);
             super::bulk::close_many(&b, ids);
         }
-        ("new-window", Some(id)) => move_to_new_window(&b, id),
+        ("new-window", _) => move_tabs_to_new_window(&b, &ids_in(cmd), None),
         ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
@@ -1075,38 +1162,60 @@ fn ids_in(cmd: &str) -> Vec<Uuid> {
 /// Closes each tab (they go to the archive, so Reopen closed tab brings them back).
 pub(super) fn close_all(ctl: &Rc<RefCell<Controller>>, ids: Vec<Uuid>) {
     for id in ids {
-        report("close it", ctl.borrow_mut().close(id));
+        // A tab that went with its folder is already closed.
+        if ctl.borrow().tree().item(id).is_some() {
+            report("close it", ctl.borrow_mut().close(id));
+        }
     }
 }
 
-/// "Move to new window": the tab, with its live page, leaves this window for a new one with its
-/// own tab list (an unsynced window). The tab is closed here, so it can be reopened.
-fn move_to_new_window(src: &Rc<Browser>, id: Uuid) {
-    // A private tab never leaves its window, whatever asked.
+/// "Move to new window": the tabs, with their live pages, leave this window for one new window
+/// with its own tab list (an unsynced window), whose top-left corner goes to `at` when given.
+/// The tabs are closed here, so they can be reopened. Only loose tabs go; a private window's
+/// never leave it.
+pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Option<NSPoint>) {
     if src.controller.borrow().is_private() {
         return;
     }
-    let (url, title) = {
+    let tabs: Vec<(Uuid, url::Url, String)> = {
         let c = src.controller.borrow();
-        let item = c.tree().item(id);
-        let open = c.device().open_pages.get(&id);
-        let url = open.map(|p| p.url.clone()).or_else(|| item.and_then(|i| i.url().cloned()));
-        let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
-        (url, title.unwrap_or_default())
+        ids.iter()
+            .filter(|&&id| {
+                c.tree().item(id).is_some_and(|i| !i.is_folder())
+                    && matches!(c.tree().section_of(id), Some(Parent::Tabs { .. }))
+            })
+            .filter_map(|&id| {
+                let item = c.tree().item(id);
+                let open = c.device().open_pages.get(&id);
+                let url = src
+                    .page_url(id)
+                    .or_else(|| open.map(|p| p.url.clone()))
+                    .or_else(|| item.and_then(|i| i.url().cloned()))?;
+                let title = open.map(|p| p.title.clone()).or_else(|| item.map(|i| i.display_title().to_string()));
+                Some((id, url, title.unwrap_or_default()))
+            })
+            .collect()
     };
-    let Some(url) = src.page_url(id).or(url) else { return };
+    if tabs.is_empty() {
+        return;
+    }
     let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
         return src.toast("Couldn't open a new window.");
     };
-    let page = src.release_page(id);
-    let tab = {
-        let mut c = dst.controller.borrow_mut();
-        c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
-    };
-    if let (Some(tab), Some(page)) = (tab, page) {
-        dst.adopt_moved_page(tab, page, url);
+    for (id, url, title) in tabs {
+        let page = src.release_page(id);
+        let tab = {
+            let mut c = dst.controller.borrow_mut();
+            c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
+        };
+        if let (Some(tab), Some(page)) = (tab, page) {
+            dst.adopt_moved_page(tab, page, url);
+        }
+        report("close the moved tab", src.controller.borrow_mut().close(id));
     }
-    report("close the moved tab", src.controller.borrow_mut().close(id));
+    if let Some(p) = at {
+        dst.window.setFrameTopLeftPoint(p);
+    }
     dst.window.makeKeyAndOrderFront(None);
 }
 
@@ -1464,7 +1573,15 @@ define_class!(
                     let on = super::tiles::tile_at(self, info.draggingLocation()).map(|t| t.to_string());
                     format!("fav-drop:{id}:{}", on.unwrap_or_default())
                 }
-                Some(id) => format!("{}{id}", self.ivars().on_drop),
+                Some(id) => {
+                    let all = dragged_ids(info);
+                    let joined = if all.len() > 1 {
+                        all.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")
+                    } else {
+                        id.to_string()
+                    };
+                    format!("{}{joined}", self.ivars().on_drop)
+                }
                 None if grid => {
                     let pb = info.draggingPasteboard();
                     let Some(url) = pb.stringForType(&url_type()) else { return Bool::NO };
@@ -1483,6 +1600,20 @@ define_class!(
         }
     }
 );
+
+/// Every sidebar row being dragged (a picked set drags together), in order.
+pub(crate) fn dragged_ids(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<Uuid> {
+    let ty = NSString::from_str(DRAG_TYPE);
+    info.draggingPasteboard()
+        .pasteboardItems()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|i| i.stringForType(&ty).and_then(|s| Uuid::parse_str(&s.to_string()).ok()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// The sidebar row or favourite being dragged, if it is one of ours.
 fn dragged_item(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Uuid> {
