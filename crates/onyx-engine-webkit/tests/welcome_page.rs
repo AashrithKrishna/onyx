@@ -227,7 +227,11 @@ fn main() {
                     && inbound().contains(&Inbound::Goto(Scene::Done))
                     && probes().contains(&"scene=done".into()),
             );
-            js("document.querySelector('#makeDefault').click();
+            js("onyxNative.receive({type:'extensions',items:[{id:'cjpalhdlnbpafiamejdnhcphjbkeiagm',name:'uBlock Origin',from:'Chrome'},{id:'eimadpbcbfnmbkopoojfekhnkhdbieeh',name:'Dark Reader',from:'Firefox'}]});
+                T('ext-cards=' + document.querySelectorAll('#extList .bcard').length);
+                document.querySelector('#extList input').click();
+                document.querySelector('#extBtn').click();
+                document.querySelector('#makeDefault').click();
                 document.querySelector('#startBrowsing').click();
                 document.querySelector('#skipAll').click();
                 document.querySelector('#bitwarden').click();
@@ -255,6 +259,13 @@ fn main() {
             check(
                 "skip_posts_finish_skipped_true",
                 inbound().contains(&Inbound::Finish { skipped: true }),
+            );
+            check(
+                "extensions_step_lists_the_offered_extensions_and_posts_the_ticked_ones",
+                probes().contains(&"ext-cards=2".into())
+                    && inbound().contains(&Inbound::InstallExtensions(vec![
+                        "eimadpbcbfnmbkopoojfekhnkhdbieeh".into(),
+                    ])),
             );
             check(
                 "every_control_has_an_accessible_name",

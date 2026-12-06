@@ -2,6 +2,7 @@
 //! install into every profile's controller. Downloads and unpacking run off the main thread.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use objc2::rc::{Retained, Weak};
 use objc2::{MainThreadMarker, sel};
@@ -149,9 +150,107 @@ pub(super) fn start() {
     });
 }
 
+type Done = Rc<dyn Fn(Vec<String>, usize)>;
+
+thread_local! {
+    /// What runs with the result of the install in progress (the welcome tour's step).
+    static DONE: RefCell<Option<Done>> = const { RefCell::new(None) };
+}
+
+fn finish(installed: Vec<String>, failed: usize) {
+    if let Some(done) = DONE.with(|d| d.borrow_mut().take()) {
+        done(installed, failed);
+    }
+}
+
+/// The one question for a batch: each extension with what it can do.
+pub fn describe_batch(items: &[(String, Vec<String>)]) -> String {
+    items
+        .iter()
+        .map(|(name, lines)| {
+            let what = if lines.is_empty() { "no special permissions".to_owned() } else { lines.join("; ") };
+            format!("• {name}: {what}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Downloads each of `ids` (Web Store id, name), asks once with every extension's permissions,
+/// and installs them all if the person agrees. `done` gets the ids added and how many were not
+/// (failed, or declined).
+pub(super) fn install_many(ids: Vec<(String, String)>, done: Done) {
+    let Some(data_dir) = crate::context::context().map(|cx| cx.data_dir.clone()) else {
+        return done(vec![], ids.len());
+    };
+    if ids.is_empty() || DONE.with(|d| d.borrow().is_some()) {
+        return done(vec![], ids.len());
+    }
+    DONE.with(|d| *d.borrow_mut() = Some(done));
+    std::thread::spawn(move || {
+        let mut got = Vec::new();
+        let mut failed = 0;
+        for (id, name) in ids {
+            match webstore::download(&id).and_then(|crx| Ok((webstore::read_manifest(&crx)?, crx))) {
+                Ok((manifest, crx)) => got.push((id, name, manifest, crx)),
+                Err(_) => failed += 1,
+            }
+        }
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let mtm = MainThreadMarker::new().expect("main queue");
+            if got.is_empty() {
+                return finish(vec![], failed);
+            }
+            let shown: Vec<(String, Vec<String>)> =
+                got.iter().map(|(_, n, m, _)| (n.clone(), webstore::describe_permissions(m))).collect();
+            let a = NSAlert::new(mtm);
+            a.setAlertStyle(NSAlertStyle::Informational);
+            a.setMessageText(&NSString::from_str(&format!("Add {} extension{} to Onyx?", got.len(), if got.len() == 1 { "" } else { "s" })));
+            a.setInformativeText(&NSString::from_str(&describe_batch(&shown)));
+            a.addButtonWithTitle(&NSString::from_str("Add extensions"));
+            a.addButtonWithTitle(&NSString::from_str("Cancel"));
+            crate::features::window::sheet::alert(&a, mtm, move |response| {
+                if response != 1000 {
+                    return finish(vec![], failed + got.len());
+                }
+                std::thread::spawn(move || {
+                    let results: Vec<_> = got.iter().map(|(id, _, _, crx)| webstore::install_crx(&data_dir, id, crx, now())).collect();
+                    dispatch2::DispatchQueue::main().exec_async(move || {
+                        let mut installed = Vec::new();
+                        let mut failed = failed;
+                        for r in results {
+                            match r {
+                                Ok(i) => {
+                                    if let Some(c) = existing() {
+                                        c.install(&i);
+                                    }
+                                    installed.push(i.id);
+                                }
+                                Err(_) => failed += 1,
+                            }
+                        }
+                        finish(installed, failed);
+                    });
+                });
+            });
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
-    use super::store_id;
+    use super::{describe_batch, store_id};
+
+    #[test]
+    fn the_batch_question_lists_each_extension_with_its_permissions() {
+        let text = describe_batch(&[
+            ("uBlock Origin".into(), vec!["Block content on any page".into(), "Show notifications".into()]),
+            ("Dark Reader".into(), vec![]),
+        ]);
+        assert_eq!(
+            text,
+            "• uBlock Origin: Block content on any page; Show notifications\n• Dark Reader: no special permissions"
+        );
+    }
 
     #[test]
     fn store_ids_come_from_detail_pages_only() {
