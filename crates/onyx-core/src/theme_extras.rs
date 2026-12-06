@@ -170,7 +170,7 @@ mod tests {
                 ..Default::default()
             }),
             icons: Some(ThemeIcon {
-                style: "gold-navy".into(),
+                style: "ocean".into(),
                 follow_space: true,
             }),
             layout: Some(ThemeLayout {
@@ -236,7 +236,7 @@ mod tests {
         let mut f = file();
         f.icons = Some(json!({ "style": "rainbow", "followSpace": true }));
         let i = read(&f).icons.unwrap();
-        assert_eq!(i.style, "gold-onyx");
+        assert_eq!(i.style, "teal");
         assert!(i.follow_space);
     }
 

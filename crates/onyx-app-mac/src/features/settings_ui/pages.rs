@@ -465,7 +465,7 @@ mod tests {
             ("ui.font", Value::from("Inter")),
             ("fonts.headings", Value::from("Literata")),
             ("fonts.scale", Value::from(1.2)),
-            ("app_icon.style", Value::from("gold-navy")),
+            ("app_icon.style", Value::from("ocean")),
             ("layout.sidebar_width", Value::from(320)),
             ("layout.mode", Value::from("only_sidebar")),
         ] {

@@ -249,7 +249,7 @@ mod tests {
         assert!(exe.metadata().unwrap().permissions().mode() & 0o111 != 0);
         assert!(app.join("Contents/Resources").is_dir());
         assert!(app.join("Contents/Resources/Onyx.icns").is_file());
-        assert!(app.join("Contents/Resources/icons/gold-onyx.png").is_file());
+        assert!(app.join("Contents/Resources/icons/teal.png").is_file());
         // bundle_copies_every_resource_directory
         assert!(app.join("Contents/Resources/welcome/index.html").is_file());
         assert!(

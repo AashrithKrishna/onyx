@@ -317,14 +317,14 @@ mod tests {
             assert!(png_path(&dir, f.slug).is_file(), "{}", f.slug);
         }
         // An unknown setting falls back to the default's file.
-        assert!(png_path(&dir, "rainbow").ends_with("gold-onyx.png"));
+        assert!(png_path(&dir, "rainbow").ends_with("teal.png"));
     }
 
     #[test]
     fn follow_space_wins_only_when_on() {
-        assert_eq!(chosen("gold-navy", false, Some("gold-emerald")), "gold-navy");
-        assert_eq!(chosen("gold-navy", true, Some("gold-emerald")), "gold-emerald");
-        assert_eq!(chosen("nope", true, None), "gold-onyx");
+        assert_eq!(chosen("ocean", false, Some("forest")), "ocean");
+        assert_eq!(chosen("ocean", true, Some("forest")), "forest");
+        assert_eq!(chosen("nope", true, None), "teal");
     }
 
     #[test]

@@ -39,61 +39,37 @@ const fn f(
 
 /// Picker order; the first is the default (also `Onyx.icns`).
 pub static FINISHES: &[Finish] = &[
-    f("gold-onyx", "Gold on onyx", "#0c0c0f", "#e8b54b", "#c9a03a"),
+    f("teal", "Teal stone", "#246b64", "#a4c0bd", "#2a8a80"),
+    f("dark", "Dark", "#262a2d", "#9b9e9e", "#3a3f44"),
+    f("ocean", "Ocean stone", "#095a6e", "#a9c5c8", "#0b7590"),
+    f("forest", "Forest stone", "#385837", "#b9c0a4", "#4a7a48"),
     f(
-        "silver-onyx",
-        "Silver on onyx",
-        "#0e0f10",
-        "#c6cad1",
-        "#8a9099",
+        "midnight",
+        "Midnight stone",
+        "#1a3f69",
+        "#a9bccb",
+        "#24569a",
     ),
     f(
-        "copper-onyx",
-        "Copper on onyx",
-        "#0d0b0b",
-        "#d5884c",
-        "#b8693a",
+        "graphite",
+        "Graphite stone",
+        "#33373a",
+        "#bec0c2",
+        "#55595c",
     ),
-    f("gold-navy", "Gold on navy", "#0e1735", "#e8b54b", "#2c4a9a"),
+    f("ember", "Ember stone", "#7a4114", "#cbb799", "#a3561a"),
+    f("banded", "Banded onyx", "#262a2d", "#9b9e9e", "#2e3236"),
     f(
-        "gold-emerald",
-        "Gold on emerald",
-        "#0a241b",
-        "#e8b54b",
-        "#1f7a55",
+        "spectral",
+        "Spectral stone",
+        "#246b64",
+        "#a4c0bd",
+        "#2f7f76",
     ),
-    f(
-        "gold-oxblood",
-        "Gold on oxblood",
-        "#2f080b",
-        "#e8b54b",
-        "#8a1f2a",
-    ),
-    f(
-        "gold-porcelain",
-        "Gold on porcelain",
-        "#e9e6df",
-        "#dba53e",
-        "#e6dcc4",
-    ),
-    f(
-        "onyx-porcelain",
-        "Onyx on porcelain",
-        "#e9e9ec",
-        "#222427",
-        "#f2f2f5",
-    ),
-    f(
-        "silver-graphite",
-        "Silver on graphite",
-        "#1f2226",
-        "#c6cad1",
-        "#4a5058",
-    ),
-    f("mono-dark", "Mono dark", "#090909", "#e5e5e5", "#101010"),
+    f("light", "Light", "#ebeee9", "#979899", "#d8ddd6"),
 ];
 
-pub const DEFAULT: &str = "gold-onyx";
+pub const DEFAULT: &str = "teal";
 
 /// The finish named `slug`, or the default for an unknown value.
 pub fn finish(slug: &str) -> &'static Finish {
@@ -165,21 +141,23 @@ mod tests {
 
     #[test]
     fn unknown_slug_falls_back_to_default() {
-        assert_eq!(finish("nope").slug, "gold-onyx");
-        assert_eq!(finish("gold-navy").slug, "gold-navy");
+        assert_eq!(finish("nope").slug, "teal");
+        assert_eq!(
+            finish("gold-onyx").slug,
+            "teal",
+            "old Kintsugi finishes fall back"
+        );
+        assert_eq!(finish("ocean").slug, "ocean");
     }
 
     #[test]
     fn nearest_picks_by_colour() {
         let pick = |h: &str| nearest(hex(h)).slug;
-        assert_eq!(pick("#1e3a8a"), "gold-navy");
-        assert_eq!(pick("#d4a017"), "gold-onyx");
-        assert_eq!(pick("#2e8b57"), "gold-emerald");
-        assert_eq!(pick("#8b0000"), "gold-oxblood");
-        assert_eq!(pick("#c26a2e"), "copper-onyx");
-        assert_eq!(pick("#ffffff"), "onyx-porcelain");
-        assert_eq!(pick("#000000"), "mono-dark");
-        assert_eq!(pick("#555a60"), "silver-graphite");
+        assert_eq!(pick("#1e3a8a"), "midnight");
+        assert_eq!(pick("#2e8b57"), "forest");
+        assert_eq!(pick("#c26a2e"), "ember");
+        assert_eq!(pick("#ffffff"), "light");
+        assert_eq!(pick("#2a8a80"), "teal");
     }
 
     #[test]
@@ -209,11 +187,11 @@ mod tests {
     fn dock_record_round_trips_and_ignores_unknown_fields() {
         let r = DockRecord {
             png: "/tmp/x.png".into(),
-            spec_key: "gold-onyx".into(),
+            spec_key: "teal".into(),
             updated: 1.5,
         };
         let json = serde_json::to_value(&r).unwrap();
-        assert_eq!(json["specKey"], "gold-onyx");
+        assert_eq!(json["specKey"], "teal");
         let mut with_extra = json.clone();
         with_extra["other"] = serde_json::json!(1);
         assert_eq!(serde_json::from_value::<DockRecord>(with_extra).unwrap(), r);

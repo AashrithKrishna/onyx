@@ -7,7 +7,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::{Info, Registry, Widget, tab_for};
 
 /// The default app icon finish (`onyx_core::app_icon::FINISHES` lists all ten).
-pub const APP_ICON_DEFAULT: &str = "gold-onyx";
+pub const APP_ICON_DEFAULT: &str = "teal";
 
 const APPEARANCE: &[(&str, &str)] = &[("auto", "Automatic"), ("light", "Light"), ("dark", "Dark")];
 const MATERIAL: &[(&str, &str)] = &[
