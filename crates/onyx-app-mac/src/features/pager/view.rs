@@ -305,7 +305,7 @@ impl SpacePager {
 
     /// The strip landed: the live sidebar (already showing the new space, which switched at
     /// lift) comes back.
-    fn finish(&self) {
+    pub(super) fn finish(&self) {
         if self.moving.get()
             && let Some(cx) = crate::context::context()
         {

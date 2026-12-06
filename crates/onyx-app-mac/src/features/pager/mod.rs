@@ -124,6 +124,14 @@ pub fn is_quiet_for(still: std::time::Duration) -> bool {
     !is_moving() && LAST_ACTIVITY.with(|a| a.get()).is_none_or(|t| t.elapsed() >= still)
 }
 
+/// Ends a settle now, as its landing would (the self-test's window is never on screen, so no
+/// display refresh ever lands a spring).
+pub fn settle_now() {
+    if let Some(p) = pager() {
+        p.finish();
+    }
+}
+
 /// Whether the pager is installed in the window of `cx`.
 pub(super) fn owned_by(cx: &AppContext) -> bool {
     OWNER.with(Cell::get) == std::ptr::from_ref(cx) as usize
