@@ -349,6 +349,15 @@ impl Panel {
         &self.panel
     }
 
+    /// What the field and its editor hold now (for the self-test's failure messages).
+    pub(crate) fn debug_state(&self) -> String {
+        let editor = self.field.currentEditor().map(|e| {
+            let text: String = e.string().to_string();
+            (text, e.selectedRange())
+        });
+        format!("field {:?}; editor {editor:?}", self.field.stringValue().to_string())
+    }
+
     pub fn text(&self) -> String {
         self.field.stringValue().to_string()
     }

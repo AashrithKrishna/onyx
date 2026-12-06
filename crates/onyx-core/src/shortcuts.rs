@@ -77,6 +77,10 @@ pub enum Action {
     Home,
     NewBoost,
     OpenSettings,
+    /// System-wide (with `shortcuts.global_enabled`): brings Onyx to the front.
+    GlobalShowOnyx,
+    /// System-wide: brings Onyx forward and opens the command bar for a new tab.
+    GlobalNewTab,
 }
 
 /// The actions Cmd+1 to Cmd+8 run, in order.
@@ -319,6 +323,20 @@ impl Registry {
                 (Home, Binding::cmd_shift('h')),
                 (NewBoost, Binding::cmd_opt('b')),
                 (OpenSettings, Binding::cmd(',')),
+                (
+                    GlobalShowOnyx,
+                    Binding {
+                        ctrl: true,
+                        ..Binding::cmd('o')
+                    },
+                ),
+                (
+                    GlobalNewTab,
+                    Binding {
+                        ctrl: true,
+                        ..Binding::cmd('t')
+                    },
+                ),
             ],
         }
     }

@@ -10,6 +10,46 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSSize, NSString};
 
+objc2::define_class!(
+    /// A view whose origin is the top left, so a list in a scroll view starts at the top.
+    // SAFETY: NSView may be subclassed; no ivars.
+    #[unsafe(super(NSView))]
+    #[thread_kind = objc2::MainThreadOnly]
+    #[name = "OnyxLibraryFlipped"]
+    pub struct Flipped;
+
+    impl Flipped {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+/// Makes `list` the content of `scroll`, hung from the top edge and as wide as the scroll view.
+pub fn list_in_scroll(mtm: MainThreadMarker, scroll: &objc2_app_kit::NSScrollView, list: &NSView) {
+    use objc2::msg_send;
+    // SAFETY: NSView's designated initialiser.
+    let doc: Retained<Flipped> = unsafe { msg_send![mtm.alloc::<Flipped>(), init] };
+    doc.addSubview(list);
+    scroll.setDocumentView(Some(&doc));
+    let clip = scroll.contentView();
+    doc.setTranslatesAutoresizingMaskIntoConstraints(false);
+    list.setTranslatesAutoresizingMaskIntoConstraints(false);
+    for (a, b) in [
+        (doc.leadingAnchor(), clip.leadingAnchor()),
+        (doc.trailingAnchor(), clip.trailingAnchor()),
+    ] {
+        a.constraintEqualToAnchor(&b).setActive(true);
+    }
+    doc.topAnchor().constraintEqualToAnchor(&clip.topAnchor()).setActive(true);
+    for (a, b) in [(list.leadingAnchor(), doc.leadingAnchor()), (list.trailingAnchor(), doc.trailingAnchor())] {
+        a.constraintEqualToAnchor(&b).setActive(true);
+    }
+    list.topAnchor().constraintEqualToAnchor(&doc.topAnchor()).setActive(true);
+    list.bottomAnchor().constraintEqualToAnchor(&doc.bottomAnchor()).setActive(true);
+}
+
 /// The mockup's gradient stops (`--g1`, `--g2`, `--g3`).
 pub const GRADIENT: [u32; 3] = [0x0f3b40, 0x1d5a52, 0x2a6f6a];
 
@@ -101,6 +141,15 @@ pub fn pin(view: &NSView, to: &NSView, inset: f64) {
     view.bottomAnchor()
         .constraintEqualToAnchor_constant(&to.bottomAnchor(), -inset)
         .setActive(true);
+}
+
+/// Pins `view` to `to`'s sides and bottom, and `top` points below its top edge.
+pub fn pin_under(view: &NSView, to: &NSView, top: f64) {
+    view.setTranslatesAutoresizingMaskIntoConstraints(false);
+    view.leadingAnchor().constraintEqualToAnchor(&to.leadingAnchor()).setActive(true);
+    view.trailingAnchor().constraintEqualToAnchor(&to.trailingAnchor()).setActive(true);
+    view.topAnchor().constraintEqualToAnchor_constant(&to.topAnchor(), top).setActive(true);
+    view.bottomAnchor().constraintEqualToAnchor(&to.bottomAnchor()).setActive(true);
 }
 
 /// A centred empty state: an SF Symbol, a short line, and an optional button below.

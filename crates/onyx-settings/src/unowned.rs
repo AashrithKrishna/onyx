@@ -376,8 +376,8 @@ pub fn register_unowned(reg: &mut Registry) {
         "Global shortcuts",
         &["shortcuts", "global", "hotkey"],
         None,
-        "",
-        false,
+        "Lets \"Bring Onyx to the front\" and \"New tab from anywhere\" work while another app is in front. Change their keys under Shortcuts.",
+        true,
     );
     add(
         r,

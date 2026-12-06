@@ -216,6 +216,15 @@ unsafe extern "C" {
         out: *mut *mut c_void,
     ) -> i32;
     fn UnregisterEventHotKey(hotkey: *mut c_void) -> i32;
+    fn GetEventParameter(
+        event: *mut c_void,
+        name: u32,
+        desired_type: u32,
+        actual_type: *mut u32,
+        size: usize,
+        actual_size: *mut usize,
+        data: *mut c_void,
+    ) -> i32;
 }
 
 /// `'keyb'` and `kEventHotKeyPressed`.
@@ -234,13 +243,36 @@ impl Drop for Registration {
     }
 }
 
-extern "C" fn on_hotkey(_call: *mut c_void, _event: *mut c_void, _user: *mut c_void) -> i32 {
+extern "C" fn on_hotkey(_call: *mut c_void, event: *mut c_void, _user: *mut c_void) -> i32 {
+    let mut id = EventHotKeyId { signature: 0, id: LITTLE_ID };
+    // SAFETY: `event` is the live hotkey event Carbon handed us; `id` is writable and sized.
+    let status = unsafe {
+        GetEventParameter(
+            event,
+            EVENT_PARAM_DIRECT_OBJECT,
+            TYPE_EVENT_HOTKEY_ID,
+            std::ptr::null_mut(),
+            std::mem::size_of::<EventHotKeyId>(),
+            std::ptr::null_mut(),
+            (&mut id as *mut EventHotKeyId).cast(),
+        )
+    };
     // Carbon delivers application events on the main thread's run loop.
     if let Some(cx) = crate::context::context() {
-        super::on_hotkey(&cx);
+        if status == 0 && id.id != LITTLE_ID {
+            super::global::fire(&cx, id.id);
+        } else {
+            super::on_hotkey(&cx);
+        }
     }
     0
 }
+
+/// The Little window hotkey's Carbon id; the global shortcuts take the ones after it.
+const LITTLE_ID: u32 = 1;
+/// `kEventParamDirectObject` ('----') and `typeEventHotKeyID` ('hkid').
+const EVENT_PARAM_DIRECT_OBJECT: u32 = 0x2D2D_2D2D;
+const TYPE_EVENT_HOTKEY_ID: u32 = 0x686B_6964;
 
 static INSTALL: Once = Once::new();
 
@@ -250,6 +282,13 @@ impl Registrar for Carbon {
     type Handle = Registration;
 
     fn register(&mut self, key: &Hotkey) -> Result<Registration, HotkeyFailure> {
+        register_id(key, LITTLE_ID)
+    }
+}
+
+/// Registers `key` as Carbon hotkey `id` (1 is the Little window's).
+pub fn register_id(key: &Hotkey, id: u32) -> Result<Registration, HotkeyFailure> {
+    {
         let code = keycode(key.key).ok_or(HotkeyFailure::Invalid)?;
         INSTALL.call_once(|| {
             let spec = EventTypeSpec {
@@ -281,7 +320,7 @@ impl Registrar for Carbon {
                 carbon_modifiers(key),
                 EventHotKeyId {
                     signature: SIGNATURE,
-                    id: 1,
+                    id,
                 },
                 GetApplicationEventTarget(),
                 0,

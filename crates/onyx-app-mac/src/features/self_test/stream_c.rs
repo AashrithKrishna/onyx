@@ -7,9 +7,13 @@ use super::*;
 pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(palette());
+    v.extend(bar_text());
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
+    v.extend(library_search());
+    v.extend(site_info());
+    v.extend(global_keys());
     v
 }
 
@@ -399,11 +403,13 @@ fn links() -> Vec<Step> {
         }),
         step("links", "Open at login asks the system to add and remove the login item", 200, || {
             let c = cx();
+            let before = test_login_log().len();
             crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(true));
             crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(false));
             crate::features::settings_ui::set(&c, "links.onyx_urls", serde_json::json!(false));
             let log = test_login_log();
-            expect(log == vec![true, false], "register then unregister", format!("{log:?}"))
+            let new = &log[before.min(log.len())..];
+            expect(new == [true, false], "register then unregister", format!("{log:?} (from {before})"))
         }),
     ]
 }
@@ -454,4 +460,200 @@ fn bookmarks() -> Vec<Step> {
             )
         }),
     ]
+}
+
+fn library_search() -> Vec<Step> {
+    use onyx_core::library::LibraryTab as T;
+    vec![
+        step("library search", "the welcome tour is out of the way", 300, || {
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(r#"{"type":"finish","skipped":true}"#);
+            }
+            pass("tour dismissed")
+        }),
+        step("library search", "set up a bookmark and a tab to find", 100, || {
+            let c = cx();
+            crate::features::library::bookmarks::with(&c, |s| {
+                s.add(url::Url::parse("https://example.test/zebra-notes").unwrap(), "Zebra bookmark", 1);
+            });
+            open("/p?t=ZebraTab", "Zebra tab");
+            pass("ready")
+        }),
+        step("library search", "open the Library", 100, || {
+            crate::features::library::open(Some(T::History));
+            pass("asked")
+        }),
+        step("library search", "type a search for the picture", 100, || {
+            crate::features::library::test_search("zebra");
+            pass("typed")
+        }),
+        step("library search", "picture of the results", 800, || {
+            shot("library-search-results");
+            pass("taken")
+        }),
+        step("library search", "one field finds across sections; clearing brings the section back", 500, || {
+            let Some((hits, showing)) = crate::features::library::test_search("zebra") else {
+                return fail("no Library");
+            };
+            let has = |t: T| hits.iter().any(|(x, title)| *x == t && title.to_lowercase().contains("zebra"));
+            let (bookmarks, spaces) = (has(T::Bookmarks), has(T::Spaces));
+            shot("library-search");
+            let none = crate::features::library::test_search("qqqqnothing").map(|(h, _)| h.len());
+            // Escape (through the real key path) clears the text before it closes the Library.
+            crate::features::library::test_search("zebra");
+            let handled = press(53, "\u{1b}", F::empty());
+            let state = crate::features::library::test_search_state();
+            let still_open = crate::features::library::is_open();
+            crate::features::library::close();
+            expect(
+                bookmarks && spaces && showing && none == Some(0) && handled
+                    && state.is_some_and(|(active, _)| !active) && still_open,
+                "bookmark and tab found; nothing found for nonsense; Esc cleared the search and kept the Library open",
+                format!("hits {hits:?}; bookmark {bookmarks} tab {spaces} showing {showing} none {none:?} esc {handled} state {state:?} open {still_open}"),
+            )
+        }),
+        step("library search", "cleanup: the test bookmark is removed", 100, || {
+            let c = cx();
+            crate::features::library::bookmarks::with(&c, |s| {
+                let ids: Vec<_> = s.items().iter().map(|b| b.id).collect();
+                for id in ids { s.remove(id); }
+            });
+            pass("removed")
+        }),
+    ]
+}
+
+fn site_info() -> Vec<Step> {
+    use super::ui;
+    vec![
+        step("site info", "open a local page", 100, || {
+            open("/p?t=SiteInfo", "Site info");
+            pass("opened")
+        }),
+        step("site info", "the padlock is in the window and says the page is on this Mac", 2000, || {
+            let Some(root) = b().window.contentView() else { return fail("no window") };
+            let Some((label, button)) = ui::controls(&root).into_iter().find(|(l, _)| l.contains("Site information")) else {
+                return fail("no padlock button in the window");
+            };
+            expect(
+                label.contains("on your Mac") && button.isEnabled(),
+                format!("padlock: {label}"),
+                format!("padlock label {label:?}, enabled {}", button.isEnabled()),
+            )
+        }),
+    ]
+}
+
+fn global_keys() -> Vec<Step> {
+    use crate::features::little_window::global;
+    use crate::features::settings_ui::shortcuts::{rebind, reset_all, NONE};
+    vec![
+        step("global shortcuts", "off by default: nothing registered; on: both; unbound one drops; off again: none", 100, || {
+            let c = cx();
+            let off = global::test_ids();
+            crate::features::settings_ui::set(&c, "shortcuts.global_enabled", serde_json::json!(true));
+            let on = global::test_ids();
+            rebind(&c, Action::GlobalNewTab, NONE);
+            crate::features::little_window::global::apply(&c);
+            let one = global::test_ids();
+            reset_all(&c);
+            let both = global::test_ids();
+            crate::features::settings_ui::set(&c, "shortcuts.global_enabled", serde_json::json!(false));
+            let none = global::test_ids();
+            expect(
+                off.is_empty() && on == vec![2, 3] && one == vec![2] && both == vec![2, 3] && none.is_empty(),
+                "registered ids follow the setting and the bindings",
+                format!("off {off:?} on {on:?} one {one:?} both {both:?} none {none:?}"),
+            )
+        }),
+        step("global shortcuts", "the New tab from any app key opens the command bar", 100, || {
+            global::fire(&cx(), 3);
+            let open = crate::features::command_bar::bar_is_open();
+            crate::features::command_bar::focus_toolbar_field();
+            expect(open, "the bar opened", "the bar did not open")
+        }),
+    ]
+}
+
+fn bar_text() -> Vec<Step> {
+    use crate::features::command_bar::{test_bar_text, test_close, test_open_with};
+    vec![
+        step("bar text", "text put in the bar is exactly what shows, however often it is reopened", 100, || {
+            let mut bad = Vec::new();
+            for (i, (old, new)) in [
+                ("youtube ", "zebra"),
+                ("a long line of text typed before", "yt"),
+                ("x", "a longer new query"),
+                ("", "SA"),
+                ("needs to do", "zebra"),
+            ]
+            .into_iter()
+            .cycle()
+            .take(15)
+            .enumerate()
+            {
+                test_open_with(old);
+                test_close();
+                test_open_with(new);
+                let got = test_bar_text().unwrap_or_default();
+                if got != new {
+                    bad.push(format!("#{i}: put {new:?}, field has {got:?} (after {old:?})"));
+                }
+                test_close();
+            }
+            expect(bad.is_empty(), "15 reopen cycles, text exact each time", format!("{bad:?}"))
+        }),
+    ]
+    .into_iter()
+    .chain(bar_text_over_time())
+    .collect()
+}
+
+/// The same, but with run-loop turns between the steps, so a suggestion or page-text answer for
+/// the old text can land in between (the way a person types, closes and reopens).
+fn bar_text_over_time() -> Vec<Step> {
+    use crate::features::command_bar::{test_bar_text, test_close, test_open_with};
+    let pairs = [
+        ("youtube ", "zebra"),
+        ("needs to do", "yt"),
+        ("a long line of text typed before", "SA"),
+        ("x", "a longer new query"),
+        ("zebra", "ab"),
+        ("how do bees fly", "z"),
+    ];
+    let mut v = Vec::new();
+    for (i, (old, new)) in pairs.into_iter().enumerate() {
+        v.push(step("bar text", "type into the bar", 150, move || {
+            test_open_with(old);
+            pass(format!("typed {old:?}"))
+        }));
+        v.push(step("bar text", "close it while answers are still arriving", 900, || {
+            test_close();
+            pass("closed")
+        }));
+        v.push(step("bar text", "reopen with new text", 40, move || {
+            test_open_with(new);
+            pass(format!("typed {new:?}"))
+        }));
+        v.push(step("bar text", "the field has exactly the new text", 700, move || {
+            let got = test_bar_text().unwrap_or_default();
+            let state = crate::features::command_bar::test_bar_debug();
+            test_close();
+            expect(got == new, format!("#{i}: {got:?}"), format!("#{i}: put {new:?}, field has {got:?} (after {old:?}); {state}"))
+        }));
+    }
+    v
+}
+
+/// The last check of the run: the hidden instance was never the active app, never had a key
+/// window, and no real key event reached it.
+pub fn focus_check() -> Step {
+    step("focus", "the hidden instance never became the active app or a key window, and no real key reached it", 300, || {
+        let (active, key, keys) = super::focus_counts();
+        expect(
+            active == 0 && key == 0 && keys == 0,
+            "never active, never key, no real key events",
+            format!("looks active {active}, looks with a key window {key}, real key events {keys}"),
+        )
+    })
 }

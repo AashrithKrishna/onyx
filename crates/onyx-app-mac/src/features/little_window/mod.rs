@@ -6,6 +6,7 @@ mod default_browser;
 mod external;
 mod focus;
 mod hotkey;
+pub(crate) mod global;
 mod panel;
 mod promote;
 mod router;
@@ -154,6 +155,7 @@ impl Feature for LittleWindow {
 
     fn install(&self, cx: &AppContext) {
         apply_hotkey(cx);
+        global::apply(cx);
         // Cmd-Option-click (step 9's link router) opens the link in the Little window.
         crate::features::split_view::link_router::register(
             onyx_browser::click::ClickAction::LittleWindow,
@@ -185,6 +187,7 @@ impl Feature for LittleWindow {
 
     fn on_quit(&self, cx: &AppContext) {
         hotkey::clear();
+        global::clear();
         sync::windows::save_unsynced(restore_unsynced(cx));
     }
 
@@ -261,6 +264,10 @@ impl Feature for LittleWindow {
                 true
             }
             a if default_browser::on_action(a, || default_browser::request(cx)) => true,
+            "settings.changed:shortcuts.global_enabled" => {
+                global::apply(cx);
+                false
+            }
             a if a.starts_with("settings.changed:little.") => {
                 apply_hotkey(cx);
                 true

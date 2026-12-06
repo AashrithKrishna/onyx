@@ -41,6 +41,50 @@ pub fn instant() -> bool {
 
 pub use hide::install as hide_windows;
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// How many 20 ms looks found the app active, or a key window, during the run.
+static SAW_ACTIVE: AtomicU64 = AtomicU64::new(0);
+static SAW_KEY: AtomicU64 = AtomicU64::new(0);
+static REAL_KEYS: AtomicU64 = AtomicU64::new(0);
+
+/// (looks that found the app active, looks that found a key window, real key events dropped).
+pub fn focus_counts() -> (u64, u64, u64) {
+    (
+        SAW_ACTIVE.load(Ordering::SeqCst),
+        SAW_KEY.load(Ordering::SeqCst),
+        REAL_KEYS.load(Ordering::SeqCst),
+    )
+}
+
+/// Looks every 20 ms at whether this hidden instance is the active app or has a key window,
+/// and says so (once per change) on stderr. A test instance must never be either.
+fn watch_focus() {
+    use objc2_app_kit::NSApplication;
+    thread_local! { static LAST: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) }; }
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let app = NSApplication::sharedApplication(mtm);
+    let active = app.isActive();
+    let key = app.keyWindow();
+    if active {
+        SAW_ACTIVE.fetch_add(1, Ordering::SeqCst);
+    }
+    if key.is_some() {
+        SAW_KEY.fetch_add(1, Ordering::SeqCst);
+    }
+    let now = (active, key.is_some());
+    if LAST.get() != now {
+        LAST.set(now);
+        eprintln!(
+            "self-test: FOCUS active={active} key_window={:?} policy={:?}",
+            key.map(|w| w.title().to_string()),
+            app.activationPolicy()
+        );
+    }
+    let when = DispatchTime::try_from(Duration::from_millis(20)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, watch_focus);
+}
+
 pub struct SelfTest;
 
 pub static FEATURE: SelfTest = SelfTest;
@@ -334,6 +378,26 @@ fn start(out: PathBuf) {
 }
 
 impl Feature for SelfTest {
+    /// The run's own checks never post key events, so any real one is somebody else's typing
+    /// that reached this hidden app. It must not land in a field under test: log it and drop it.
+    fn on_event(&self, _cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+        use objc2_app_kit::NSEventType;
+        if !instant() || !matches!(event.r#type(), NSEventType::KeyDown | NSEventType::KeyUp) {
+            return false;
+        }
+        // A synthesised event (the checks' own, via `on_event`) has timestamp 0.
+        if event.timestamp() > 0.0 {
+            REAL_KEYS.fetch_add(1, Ordering::SeqCst);
+            eprintln!(
+                "self-test: dropped a real key event {:?} (code {})",
+                event.characters().map(|c| c.to_string()),
+                event.keyCode()
+            );
+            return true;
+        }
+        false
+    }
+
     fn configure_page(
         &self,
         _b: &crate::features::window::Browser,
@@ -375,6 +439,7 @@ impl Feature for SelfTest {
         if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
+        watch_focus();
         let when = DispatchTime::try_from(Duration::from_secs(2)).unwrap_or(DispatchTime::NOW);
         let _ = DispatchQueue::main().after(when, move || start(out));
     }

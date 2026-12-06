@@ -164,12 +164,18 @@ unsafe extern "C-unwind" fn order_front_key(
     cmd: Sel,
     sender: *mut AnyObject,
 ) {
-    // SAFETY: the original, then parked again.
+    // The hidden instance must never become a key window (the system then hands it the
+    // user's typing): order the window like `orderFront:`, without making it key.
+    let _ = (cmd, &ORDER_FRONT_KEY);
+    // SAFETY: the original `orderFront:`, then parked again.
     unsafe {
-        orig::<OrderOne>(&ORDER_FRONT_KEY)(this, cmd, sender);
+        orig::<OrderOne>(&ORDER_FRONT)(this, sel!(orderFront:), sender);
         repark(this);
     }
 }
+
+/// `makeKeyWindow` and `makeMainWindow`: nothing, for the same reason.
+unsafe extern "C-unwind" fn no_key(_this: *mut AnyObject, _cmd: Sel) {}
 
 unsafe extern "C-unwind" fn order_front(this: *mut AnyObject, cmd: Sel, sender: *mut AnyObject) {
     // SAFETY: the original, then parked again.
@@ -299,6 +305,9 @@ pub fn install() {
         imp!(order_window as OrderWindow, OrderWindow),
         Some(&ORDER_WINDOW),
     );
+    type NoKey = unsafe extern "C-unwind" fn(*mut AnyObject, Sel);
+    swap(sel!(makeKeyWindow), imp!(no_key as NoKey, NoKey), None);
+    swap(sel!(makeMainWindow), imp!(no_key as NoKey, NoKey), None);
     type Center = unsafe extern "C-unwind" fn(*mut AnyObject, Sel);
     swap(sel!(center), imp!(center as Center, Center), None);
     guard();

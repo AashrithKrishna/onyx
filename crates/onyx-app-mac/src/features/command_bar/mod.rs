@@ -9,6 +9,7 @@ mod card;
 mod glue;
 mod keys;
 mod login;
+pub(crate) mod site_info;
 pub(crate) mod url_command;
 mod panel;
 
@@ -1456,6 +1457,21 @@ pub(crate) fn test_key(a: onyx_core::shortcuts::Action) -> bool {
     browser().is_some_and(|b| keys::perform(&b, a))
 }
 
+/// Self-test hook: the text in the bar's field now.
+pub(crate) fn test_bar_text() -> Option<String> {
+    with_bar(|bar, _| bar.panel.text())
+}
+
+/// Self-test hook: the field's and its editor's contents.
+pub(crate) fn test_bar_debug() -> String {
+    with_bar(|bar, _| bar.panel.debug_state()).unwrap_or_default()
+}
+
+/// Self-test hook: closes the bar.
+pub(crate) fn test_close() {
+    with_bar(|bar, b| bar.close(b));
+}
+
 /// Whether the bar offers command `id`.
 pub(crate) fn offered(id: &str) -> bool {
     SUPPORTED.contains(id)
@@ -1611,7 +1627,19 @@ impl Feature for CommandBar {
         }
     }
 
+    fn toolbar_items(&self, cx: &AppContext) -> Vec<(&'static str, Retained<objc2_app_kit::NSView>)> {
+        site_info::toolbar_item(cx)
+            .map(|v| vec![("onyx.siteinfo", v)])
+            .unwrap_or_default()
+    }
+
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
+        if matches!(
+            event,
+            PageEvent::UrlChanged(_) | PageEvent::LoadFinished | PageEvent::FirstPaint
+        ) {
+            site_info::refresh_soon(cx);
+        }
         match event {
             PageEvent::LoadStarted => on_load_started(tab),
             PageEvent::LoadFinished => {
@@ -1624,7 +1652,10 @@ impl Feature for CommandBar {
         }
     }
 
-    fn on_controller_event(&self, _cx: &AppContext, event: &Event) {
+    fn on_controller_event(&self, cx: &AppContext, event: &Event) {
+        if matches!(event, Event::SelectionChanged(_)) {
+            site_info::refresh_soon(cx);
+        }
         let Some(b) = browser() else { return };
         match event {
             Event::TreeChanged => switch_tree_changed(&b.controller.borrow()),
