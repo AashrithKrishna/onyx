@@ -644,3 +644,16 @@ fn bar_text_over_time() -> Vec<Step> {
     }
     v
 }
+
+/// The last check of the run: the hidden instance was never the active app, never had a key
+/// window, and no real key event reached it.
+pub fn focus_check() -> Step {
+    step("focus", "the hidden instance never became the active app or a key window, and no real key reached it", 300, || {
+        let (active, key, keys) = super::focus_counts();
+        expect(
+            active == 0 && key == 0 && keys == 0,
+            "never active, never key, no real key events",
+            format!("looks active {active}, looks with a key window {key}, real key events {keys}"),
+        )
+    })
+}
