@@ -190,17 +190,25 @@ pub fn run(args: &[String]) -> Result<()> {
 
     let frames_json = gates.join("frames.json");
     // A failing frame test exits 1 but still writes its JSON first.
-    let _ = Command::new(&exe)
+    let mut frames_cmd = Command::new(&exe);
+    frames_cmd
         .args(["frames", "--hitches", "--app"])
         .arg(&app)
         .arg("--json")
-        .arg(&frames_json)
-        .status()?;
+        .arg(&frames_json);
+    // A 60 Hz screen (MacBook Air) can only give a provisional part (a).
+    if args.iter().any(|a| a == "--allow-60hz") {
+        frames_cmd.arg("--allow-60hz");
+    }
+    let _ = frames_cmd.status()?;
     let frames: FramesJson = serde_json::from_str(
         &std::fs::read_to_string(&frames_json).context("the frame test wrote no JSON")?,
     )?;
 
+    // The bench refuses the real data folder; it gets a throwaway one per run.
+    let bench_data = std::env::temp_dir().join(format!("onyx-gate-bench-{}", std::process::id()));
     let out = Command::new(&exe)
+        .env("ONYX_DATA_DIR", &bench_data)
         .args([
             "bench",
             "--visible",
@@ -215,6 +223,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .arg("--app")
         .arg(&app)
         .output()?;
+    let _ = std::fs::remove_dir_all(&bench_data);
     if !out.status.success() {
         bail!("bench failed: {}", String::from_utf8_lossy(&out.stderr));
     }
