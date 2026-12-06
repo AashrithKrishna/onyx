@@ -130,6 +130,8 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
             );
             (html, String::new(), page("The long read", &body))
         }
+        "/doc.pdf" => ("application/pdf", String::new(), sample_pdf(5, 1)),
+        "/big.pdf" => ("application/pdf", String::new(), sample_pdf(150, 45)),
         "/okscript.js" => ("text/javascript", String::new(), "/* ok */".into()),
         "/dl" => (
             "application/octet-stream",
@@ -151,6 +153,41 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
         ),
         _ => (html, String::new(), page("Self test", "<p>ok</p>")),
     }
+}
+
+/// A plain PDF of `pages` pages, each with `lines` lines of text ("needle-pdf page N line M"),
+/// ASCII only, with a correct cross-reference table.
+pub fn sample_pdf(pages: usize, lines: usize) -> String {
+    let mut objects: Vec<String> = Vec::new();
+    objects.push("<< /Type /Catalog /Pages 2 0 R >>".into());
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
+    objects.push(format!("<< /Type /Pages /Kids [{}] /Count {pages} >>", kids.join(" ")));
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
+    for i in 0..pages {
+        objects.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+            5 + 2 * i
+        ));
+        let mut text = String::from("BT /F1 14 Tf 16 TL 72 740 Td\n");
+        for l in 0..lines {
+            text.push_str(&format!("(needle-pdf page {} line {l}) Tj T*\n", i + 1));
+        }
+        text.push_str("ET");
+        objects.push(format!("<< /Length {} >>\nstream\n{text}\nendstream", text.len()));
+    }
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets = Vec::new();
+    for (n, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{body}\nendobj\n", n + 1));
+    }
+    let xref = out.len();
+    out.push_str(&format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1));
+    for o in offsets {
+        out.push_str(&format!("{o:010} 00000 n \n"));
+    }
+    out.push_str(&format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1));
+    out
 }
 
 /// Two seconds of 440 Hz, 8-bit mono at 8 kHz.

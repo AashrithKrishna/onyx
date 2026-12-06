@@ -26,6 +26,15 @@ thread_local! {
 /// The largest document fetched (a runaway download must not fill memory).
 pub const MAX_BYTES: usize = 512 * 1024 * 1024;
 
+/// The user agent a tab's pages send: WebKit's own macOS string plus the Safari part Onyx adds
+/// (`safari_ua_suffix`), so a server that checks it treats the PDF request as the page's.
+pub fn document_user_agent() -> String {
+    format!(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) {}",
+        crate::view::safari_ua_suffix()
+    )
+}
+
 /// Whether a cookie of `domain` and `path` goes with a request to `host` and `request_path`.
 pub fn cookie_matches(
     domain: &str,
@@ -94,6 +103,10 @@ fn start(id: u64, url: &url::Url, ephemeral: bool, cookies: &[Retained<NSHTTPCoo
         .map(|c| format!("{}={}", c.name(), c.value()))
         .collect();
     let request = NSMutableURLRequest::requestWithURL(&ns);
+    request.setValue_forHTTPHeaderField(
+        Some(&NSString::from_str(&document_user_agent())),
+        &NSString::from_str("User-Agent"),
+    );
     if !header.is_empty() {
         request.setValue_forHTTPHeaderField(
             Some(&NSString::from_str(&header.join("; "))),
@@ -139,6 +152,13 @@ fn start(id: u64, url: &url::Url, ephemeral: bool, cookies: &[Retained<NSHTTPCoo
 #[cfg(test)]
 mod tests {
     use super::cookie_matches as m;
+
+    #[test]
+    fn the_request_says_it_is_the_pages_browser() {
+        let ua = super::document_user_agent();
+        assert!(ua.starts_with("Mozilla/5.0 (Macintosh;") && ua.contains("AppleWebKit/605.1.15"));
+        assert!(ua.contains(" Version/") && ua.ends_with("Safari/605.1.15"), "{ua}");
+    }
 
     #[test]
     fn a_cookie_goes_with_its_domain_path_and_scheme() {

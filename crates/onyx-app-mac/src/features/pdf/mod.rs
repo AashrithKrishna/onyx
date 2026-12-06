@@ -13,7 +13,7 @@
 //! memory only and writes nothing.
 
 mod kit;
-mod viewer;
+pub mod viewer;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -66,6 +66,11 @@ pub(crate) fn tab(id: Uuid) -> Option<Rc<Tab>> {
 /// Whether `id` is showing (or holding) a PDF.
 pub fn is_pdf_tab(id: Uuid) -> bool {
     tab(id).is_some()
+}
+
+/// Whether the PDF tab belongs to a private window.
+pub fn tab_is_private(id: Uuid) -> bool {
+    tab(id).is_some_and(|t| t.private)
 }
 
 /// A local file with a `.pdf` name.
@@ -129,6 +134,8 @@ fn begin(window: u64, id: Uuid, url: Url) {
         }
         if b.controller.borrow().selected() == Some(id) {
             b.pages.borrow_mut().set_shown(Some(id));
+            // The snapshot that covered the loading page has nothing left to wait for.
+            b.cover_off(Some(id));
             b.refresh_content();
         }
     });
@@ -262,7 +269,17 @@ impl Feature for Pdf {
                 begin_local(&b, id, url)
             }
         };
-        Some(viewer::view_of(cx, id, &t).container.clone())
+        let view = viewer::view_of(cx, id, &t).container.clone();
+        // A PDF tab can go back (to the page it came from) and has nothing to go forward to; the
+        // title is the document's name until its own title is read.
+        if b.shown() == Some(id) || b.controller.borrow().selected() == Some(id) {
+            b.back.setEnabled(true);
+            b.forward.setEnabled(false);
+            let title = b.controller.borrow().device().open_pages.get(&id).map(|p| p.title.clone()).filter(|t| !t.is_empty());
+            let title = title.unwrap_or_else(|| viewer::file_name(&t.url));
+            b.window.setTitle(&objc2_foundation::NSString::from_str(&title));
+        }
+        Some(view)
     }
 
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {

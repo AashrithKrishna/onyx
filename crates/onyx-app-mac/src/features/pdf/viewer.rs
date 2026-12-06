@@ -310,15 +310,6 @@ impl Viewer {
         self.page_label.setStringValue(&NSString::from_str(&text));
     }
 
-    /// The document text of the page label and find count, for the self-test.
-    pub fn page_text(&self) -> String {
-        self.page_label.stringValue().to_string()
-    }
-
-    pub fn pdf_view(&self) -> &AnyObject {
-        &self.pdf_view
-    }
-
     fn set_thumbnails(&self, on: bool) {
         let Some(th) = &self.thumbs else { return };
         self.thumbs_on.set(on);
@@ -330,8 +321,61 @@ impl Viewer {
         }
     }
 
-    pub fn thumbnails_shown(&self) -> bool {
-        self.thumbs_on.get()
+}
+
+/// What a viewer shows now, for the self-test.
+#[derive(Debug, PartialEq)]
+pub struct Probe {
+    pub pages: usize,
+    pub label: String,
+    pub scale: f64,
+    pub index: usize,
+    pub fit_width: bool,
+    pub thumbnails: bool,
+    pub two_page: bool,
+    pub find_status: String,
+}
+
+/// The viewer of `id`, or `None` while it is asleep (or the tab is not a PDF tab).
+pub fn probe(id: Uuid) -> Option<Probe> {
+    let v = tab(id)?.viewer.borrow().clone()?;
+    let doc = kit::document(&v.pdf_view);
+    Some(Probe {
+        pages: doc.as_ref().map_or(0, |d| kit::page_count(d)),
+        label: v.page_label.stringValue().to_string(),
+        scale: kit::scale(&v.pdf_view),
+        index: kit::current_index(&v.pdf_view),
+        fit_width: kit::auto_scales(&v.pdf_view),
+        thumbnails: v.thumbs_on.get(),
+        two_page: kit::two_page(&v.pdf_view),
+        find_status: v.status.stringValue().to_string(),
+    })
+}
+
+/// Types `query` in the find field and searches; the number of matches.
+pub fn search(id: Uuid, query: &str) -> usize {
+    let Some(t) = tab(id) else { return 0 };
+    let (Some(v), Some(b)) = (t.viewer.borrow().clone(), browser_of(&t)) else { return 0 };
+    v.find_field.setStringValue(&NSString::from_str(query));
+    find(&v, &b, false);
+    let n = v.matches.borrow().len();
+    n
+}
+
+/// Highlights the current selection; how many lines.
+pub fn highlight(id: Uuid) -> usize {
+    tab(id)
+        .and_then(|t| t.viewer.borrow().clone())
+        .map_or(0, |v| kit::highlight_selection(&v.pdf_view))
+}
+
+/// Goes to page `index` (from 0) and sets the zoom.
+pub fn go_to(id: Uuid, index: usize, scale: Option<f64>) {
+    if let Some(v) = tab(id).and_then(|t| t.viewer.borrow().clone()) {
+        kit::go_to(&v.pdf_view, index);
+        if let Some(s) = scale {
+            kit::set_scale(&v.pdf_view, s);
+        }
     }
 }
 
@@ -454,6 +498,10 @@ fn ask_password(id: Uuid, doc: Obj) {
 }
 
 /// A toolbar button or menu item.
+pub fn act(id: Uuid, act: Act) {
+    act_on(id, act);
+}
+
 fn act_on(id: Uuid, act: Act) {
     let Some(t) = tab(id) else { return };
     let Some(v) = t.viewer.borrow().clone() else { return };
@@ -584,7 +632,7 @@ fn preview(t: &Tab, b: &Browser, id: Uuid) {
 }
 
 /// Menu items that mean something to a PDF: find, zoom, print, save.
-pub(super) fn menu_action(b: &Browser, id: Uuid, action: &str) -> bool {
+pub fn menu_action(b: &Browser, id: Uuid, action: &str) -> bool {
     use crate::features::privacy::{capture, find_bar, page_files, zoom_popup};
     let Some(v) = tab(id).and_then(|t| t.viewer.borrow().clone()) else { return false };
     let act = match action {

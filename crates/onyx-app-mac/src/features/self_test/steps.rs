@@ -190,6 +190,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::typography::steps());
     v.extend(super::stream_a::steps());
     v.extend(super::d_tools::steps());
+    v.extend(super::pdf::steps());
     v.extend(super::lights::steps());
     v.extend(super::other_macs::steps());
     // Last, so it covers every check before it.

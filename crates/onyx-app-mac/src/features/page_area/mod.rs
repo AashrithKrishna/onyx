@@ -469,7 +469,7 @@ impl Browser {
     }
 
     /// Removes the snapshot cover, if it covers `id` (or anything, for `None`).
-    fn cover_off(&self, id: Option<Uuid>) {
+    pub(crate) fn cover_off(&self, id: Option<Uuid>) {
         if id.is_none() || self.covering.get() == id {
             self.cover.setHidden(true);
             self.cover.set_picture(None);
