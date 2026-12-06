@@ -1,0 +1,457 @@
+//! Stream C's checks (command bar, keys, links, Library search, bookmarks). One file, so the
+//! other streams' self-test edits don't collide with it.
+
+use super::steps::{b, cx, ctl, open};
+use super::*;
+
+pub fn steps() -> Vec<Step> {
+    let mut v = Vec::new();
+    v.extend(palette());
+    v.extend(keys());
+    v.extend(links());
+    v.extend(bookmarks());
+    v
+}
+
+fn palette() -> Vec<Step> {
+    vec![
+        step("palette", "start: the welcome tour is out of the way", 300, || {
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(
+                    r#"{"type":"finish","skipped":true}"#,
+                );
+            }
+            pass("tour dismissed")
+        }),
+        step("palette", "every registered command is offered", 0, || {
+            let hidden: Vec<_> = onyx_browser::commands::CommandRegistry::defaults()
+                .all()
+                .iter()
+                .filter(|c| !crate::features::command_bar::offered(c.id))
+                .map(|c| c.id)
+                .collect();
+            expect(hidden.is_empty(), "all 48 offered", format!("hidden: {hidden:?}"))
+        }),
+        step("palette", "Open Library asks the Library to open", 300, || {
+            crate::features::library::close();
+            crate::features::command_bar::test_run("open-library");
+            pass("asked")
+        }),
+        step("palette", "Open Library opened the Library", 600, || {
+            let a = crate::features::library::is_open();
+            crate::features::library::close();
+            expect(a, "Library opened from the palette", "Library did not open")
+        }),
+        step("palette", "Toggle Tabs on right flips the setting", 300, || {
+            let key = "layout.sidebar_right";
+            let before = cx().settings.borrow().value_json(key);
+            crate::features::command_bar::test_run("toggle-tabs-on-right");
+            let after = cx().settings.borrow().value_json(key);
+            crate::features::command_bar::test_run("toggle-tabs-on-right");
+            let back = cx().settings.borrow().value_json(key);
+            expect(
+                before != after && before == back,
+                "flipped and flipped back",
+                format!("before {before:?} after {after:?} back {back:?}"),
+            )
+        }),
+        step("palette", "Sleep all tabs puts background tabs to sleep", 200, || {
+            let t = open("/p?t=SleepMe", "SleepMe");
+            let _ = t;
+            let other = open("/p?t=Shown", "Shown");
+            let _ = other;
+            crate::features::command_bar::test_run("sleep-all-tabs");
+            let awake = b().pages.borrow().sleepable().len();
+            expect(awake == 0, "no background page left awake", format!("{awake} still awake"))
+        }),
+        step("palette", "Reset Pinned Tab runs on a pinned tab", 100, || {
+            let t = open("/p?t=Pin", "Pin");
+            let space = ctl().borrow().current_space();
+            let _ = ctl().borrow_mut().set_parent(t, onyx_core::model::Parent::Pinned { space_id: space });
+            let ok = crate::features::command_bar::test_run("reset-pinned-tab");
+            expect(ok, "ran", "command not found")
+        }),
+    ]
+}
+
+use objc2_app_kit::{NSEvent, NSEventModifierFlags as F, NSEventType, NSPasteboard};
+use objc2_foundation::NSString;
+use onyx_core::shortcuts::{Action, Binding};
+
+/// Sends a key press through every feature's `on_event`, as AppKit would. Never posted to the
+/// system. `code` is an ANSI key code (the layout decides what it types).
+fn press(code: u16, chars: &str, mods: F) -> bool {
+    let ev = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+        NSEventType::KeyDown,
+        objc2_foundation::NSPoint::ZERO,
+        mods,
+        0.0,
+        b().window.windowNumber(),
+        None,
+        &NSString::from_str(chars),
+        &NSString::from_str(chars),
+        false,
+        code,
+    );
+    let Some(ev) = ev else { return false };
+    let c = cx();
+    crate::features::FEATURES.iter().any(|f| f.on_event(&c, &ev))
+}
+
+const CMD: F = F::Command;
+const K1: u16 = 18;
+const K2: u16 = 19;
+const K9: u16 = 25;
+const K_LBRACKET: u16 = 33;
+const K_RBRACKET: u16 = 30;
+
+fn selected() -> Option<uuid::Uuid> {
+    ctl().borrow().selected()
+}
+
+fn save_clipboard() {
+    let pb = NSPasteboard::generalPasteboard();
+    // SAFETY: an immutable extern static naming the plain-text type.
+    let s = pb.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString });
+    with(|r| r.strs.insert("clip", s.map(|s| s.to_string()).unwrap_or_default()));
+}
+
+fn restore_clipboard() {
+    let s = with(|r| r.strs.get("clip").cloned().unwrap_or_default());
+    let pb = NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    // SAFETY: an immutable extern static naming the plain-text type.
+    pb.setString_forType(&NSString::from_str(&s), unsafe { objc2_app_kit::NSPasteboardTypeString });
+}
+
+fn clipboard() -> String {
+    let pb = NSPasteboard::generalPasteboard();
+    // SAFETY: an immutable extern static naming the plain-text type.
+    pb.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString })
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn keys() -> Vec<Step> {
+    vec![
+        step("keys", "Cmd+1, Cmd+2, Cmd+9, next and previous tab", 200, || {
+            save_clipboard();
+            for n in 0..3 {
+                open(&format!("/p?t=Key{n}"), "Key");
+            }
+            let order = crate::features::command_bar::test_tab_order();
+            if order.len() < 3 {
+                return fail(format!("only {} tabs", order.len()));
+            }
+            let mut log = Vec::new();
+            let h1 = press(K1, "1", CMD);
+            log.push(selected() == Some(order[0]));
+            let h2 = press(K2, "2", CMD);
+            log.push(selected() == Some(order[1]));
+            let h9 = press(K9, "9", CMD);
+            log.push(selected() == order.last().copied());
+            let hp = press(K_LBRACKET, "[", CMD | F::Shift);
+            log.push(selected() == Some(order[order.len() - 2]));
+            let hn = press(K_RBRACKET, "]", CMD | F::Shift);
+            log.push(selected() == order.last().copied());
+            expect(
+                h1 && h2 && h9 && hp && hn && log.iter().all(|x| *x),
+                "Cmd+1, 2, 9 and Cmd+Shift+[ ] move the selection",
+                format!("handled {h1} {h2} {h9} {hp} {hn}; moved {log:?}"),
+            )
+        }),
+        step("keys", "a rebound key works and the old one is released", 100, || {
+            let order = crate::features::command_bar::test_tab_order();
+            let c = cx();
+            let new = Binding::cmd_opt('1');
+            let ok = crate::features::settings_ui::shortcuts::rebind(&c, Action::GoToTab1, new);
+            let _ = ctl().borrow_mut().select(*order.last().unwrap());
+            let old_swallowed = press(K1, "1", CMD);
+            let still_last = selected() == order.last().copied();
+            let handled = press(K1, "1", CMD | F::Option);
+            let moved = selected() == Some(order[0]);
+            crate::features::settings_ui::shortcuts::reset_all(&c);
+            let back = press(K1, "1", CMD) && selected() == Some(order[0]);
+            expect(
+                ok && !old_swallowed && still_last && handled && moved && back,
+                "Cmd+Opt+1 goes to tab 1, Cmd+1 does not, reset restores Cmd+1",
+                format!("rebind {ok}; old {old_swallowed}; handled {handled}; moved {moved}; back {back}"),
+            )
+        }),
+        step("keys", "keys that were fixed menu items rebind (find, zoom, print, devtools, PiP, assistant, home, boost)", 100, || {
+            use objc2_app_kit::NSApplication;
+            let c = cx();
+            let app = NSApplication::sharedApplication(c.mtm);
+            let Some(main) = app.mainMenu() else { return fail("no main menu") };
+            fn key_of(menu: &objc2_app_kit::NSMenu, title: &str) -> Option<(String, F)> {
+                for it in menu.itemArray().iter() {
+                    if let Some(sub) = it.submenu()
+                        && let Some(k) = key_of(&sub, title)
+                    {
+                        return Some(k);
+                    }
+                    if it.title().to_string() == title {
+                        return Some((it.keyEquivalent().to_string(), it.keyEquivalentModifierMask()));
+                    }
+                }
+                None
+            }
+            let cases = [
+                (Action::Find, "Find in page\u{2026}"),
+                (Action::ZoomIn, "Zoom in"),
+                (Action::Print, "Print\u{2026}"),
+                (Action::DeveloperTools, "Show developer tools"),
+                (Action::PictureInPicture, "Picture in picture"),
+                (Action::ToggleAssistant, "Show or hide assistant"),
+                (Action::Home, "Home"),
+                (Action::NewBoost, "New Boost for this site"),
+            ];
+            let mut bad = Vec::new();
+            for (a, title) in cases {
+                let new = Binding { key: 'j', ..Binding::cmd_opt('j') };
+                let new = if a == Action::Find { new } else { Binding { ctrl: true, ..new } };
+                if !crate::features::settings_ui::shortcuts::rebind(&c, a, new) {
+                    bad.push(format!("{a:?} refused"));
+                    continue;
+                }
+                match key_of(&main, title) {
+                    Some((k, m)) if k == "j" && m.contains(F::Option) => {}
+                    other => bad.push(format!("{a:?}: {other:?}")),
+                }
+                crate::features::settings_ui::shortcuts::reset_all(&c);
+            }
+            expect(bad.is_empty(), "all eight menu items took the new keys", format!("{bad:?}"))
+        }),
+        step("keys", "duplicate, pin and unpin, reset pinned, close all unpinned", 100, || {
+            let t = open("/p?t=Dup", "Dup");
+            let before = ctl().borrow().tree().items.iter().filter(|i| i.deleted_at.is_none()).count();
+            let dup = crate::features::command_bar::test_key(Action::DuplicateTab);
+            let after = ctl().borrow().tree().items.iter().filter(|i| i.deleted_at.is_none()).count();
+            let _ = ctl().borrow_mut().select(t);
+            let pin = crate::features::command_bar::test_key(Action::TogglePin);
+            let pinned = matches!(ctl().borrow().tree().section_of(t), Some(onyx_core::model::Parent::Pinned { .. }));
+            let reset = crate::features::command_bar::test_key(Action::ResetPinned);
+            let _ = ctl().borrow_mut().select(t);
+            let unpin = crate::features::command_bar::test_key(Action::TogglePin);
+            let unpinned = matches!(ctl().borrow().tree().section_of(t), Some(onyx_core::model::Parent::Tabs { .. }));
+            let _ = ctl().borrow_mut().select(t);
+            let _ = crate::features::command_bar::test_key(Action::TogglePin);
+            let closed = crate::features::command_bar::test_key(Action::CloseAllUnpinned);
+            let space = ctl().borrow().current_space();
+            let left = ctl().borrow().tree().children(&onyx_core::model::Parent::Tabs { space_id: space }).len();
+            let pinned_kept = ctl().borrow().tree().item(t).is_some_and(|i| i.deleted_at.is_none());
+            let _ = ctl().borrow_mut().set_parent(t, onyx_core::model::Parent::Tabs { space_id: space });
+            expect(
+                dup && after == before + 1 && pin && pinned && reset && unpin && unpinned && closed && left == 0 && pinned_kept,
+                "duplicate adds a tab, pin and unpin move it, close all unpinned keeps the pinned one",
+                format!("dup {dup} {before}->{after}; pin {pin}/{pinned}; reset {reset}; unpin {unpin}/{unpinned}; closed {closed}; left {left}; kept {pinned_kept}"),
+            )
+        }),
+        step("keys", "open a page to copy", 100, || {
+            open("/p?t=CopyMe", "Copy me");
+            pass("opened")
+        }),
+        step("keys", "copy URL and copy URL as Markdown", 2000, || {
+            let a = crate::features::command_bar::test_key(Action::CopyUrl);
+            let url = clipboard();
+            let b2 = crate::features::command_bar::test_key(Action::CopyUrlMarkdown);
+            let md = clipboard();
+            expect(
+                a && b2 && url.contains("/p?t=CopyMe") && md.starts_with('[') && md.contains("](") && md.contains("/p?t=CopyMe"),
+                format!("url {url}; markdown {md}"),
+                format!("url {url:?}; markdown {md:?}"),
+            )
+        }),
+        step("keys", "the address field's menu offers Paste and go, or Paste and search for words", 100, || {
+            use objc2::sel;
+            let pb = NSPasteboard::generalPasteboard();
+            let titles = |text: &str| {
+                pb.clearContents();
+                // SAFETY: an immutable extern static naming the plain-text type.
+                pb.setString_forType(&NSString::from_str(text), unsafe { objc2_app_kit::NSPasteboardTypeString });
+                let menu = objc2_app_kit::NSMenu::new(cx().mtm);
+                crate::features::command_bar::add_paste_and_go(&menu);
+                menu.itemArray().iter().next().map(|i| i.title().to_string())
+            };
+            let url = titles("https://example.com/a");
+            let words = titles("how do bees fly");
+            let wired: bool = {
+                let f = b();
+                let sel = sel!(textView:menu:forEvent:atIndex:);
+                // SAFETY: respondsToSelector: takes a selector and answers a BOOL.
+                unsafe { objc2::msg_send![&*f.field, respondsToSelector: sel] }
+            };
+            expect(
+                url.as_deref() == Some("Paste and go") && words.as_deref() == Some("Paste and search") && wired,
+                "go for an address, search for words, and the field serves the menu",
+                format!("{url:?} {words:?} wired {wired}"),
+            )
+        }),
+        step("keys", "paste and go opens the clipboard address in this tab", 100, || {
+            clear_hits();
+            let pb = NSPasteboard::generalPasteboard();
+            pb.clearContents();
+            let u = super::url("/p?t=PasteGo").to_string();
+            // SAFETY: an immutable extern static naming the plain-text type.
+            pb.setString_forType(&NSString::from_str(&u), unsafe { objc2_app_kit::NSPasteboardTypeString });
+            let ok = press(9, "v", CMD | F::Shift);
+            expect(ok, "Cmd+Shift+V handled", "key not handled")
+        }),
+        step("keys", "paste and go loaded the page; hard reload fetches again", 2500, || {
+            let n = hits_for("/p?t=PasteGo").len();
+            if n == 0 {
+                return fail("the clipboard address was not loaded");
+            }
+            crate::features::command_bar::test_key(Action::HardReload);
+            with(|r| r.strs.insert("hits", n.to_string()));
+            pass(format!("{n} hit(s) after paste and go"))
+        }),
+        step("keys", "hard reload hit the server again; stop loading is handled", 1200, || {
+            let before: usize = with(|r| r.strs.get("hits").and_then(|s| s.parse().ok()).unwrap_or(0));
+            let after = hits_for("/p?t=PasteGo").len();
+            let stop = crate::features::command_bar::test_key(Action::StopLoading);
+            restore_clipboard();
+            expect(
+                after > before && stop,
+                format!("hits {before} -> {after}; stop handled"),
+                format!("hits {before} -> {after}; stop {stop}"),
+            )
+        }),
+    ]
+}
+
+fn live_tabs() -> usize {
+    ctl().borrow().tree().items.iter().filter(|i| i.deleted_at.is_none() && !i.is_folder()).count()
+}
+
+fn links() -> Vec<Step> {
+    use crate::features::command_bar::{test_login_log, test_onyx_url};
+    use crate::features::command_bar::url_command::Outcome;
+    vec![
+        step("links", "onyx:// links do nothing until the setting is on", 100, || {
+            let n = live_tabs();
+            let link = format!("onyx://open?url={}", super::url("/p?t=OnyxOff"));
+            let out = test_onyx_url(&link);
+            expect(
+                out == Outcome::Off && live_tabs() == n,
+                "refused with a toast, no tab opened",
+                format!("{out:?}; tabs {n} -> {}", live_tabs()),
+            )
+        }),
+        step("links", "onyx://open opens a page; reuse selects it again", 200, || {
+            clear_hits();
+            crate::features::settings_ui::set(&cx(), "links.onyx_urls", serde_json::json!(true));
+            let n = live_tabs();
+            let link = format!("onyx://open?url={}", super::url("/p?t=OnyxOpen"));
+            let a = test_onyx_url(&link);
+            let n1 = live_tabs();
+            let a2 = test_onyx_url(&format!("{link}&reuse=1"));
+            let n2 = live_tabs();
+            let a3 = test_onyx_url(&link);
+            let n3 = live_tabs();
+            expect(
+                a == Outcome::Done && a2 == Outcome::Done && a3 == Outcome::Done && n1 == n + 1 && n2 == n1 && n3 == n1 + 1,
+                "one tab, reuse added none, a plain open added another",
+                format!("{a:?} {a2:?} {a3:?}; tabs {n} {n1} {n2} {n3}"),
+            )
+        }),
+        step("links", "the opened page loaded", 1500, || {
+            let hits = hits_for("/p?t=OnyxOpen").len();
+            expect(hits >= 1, format!("{hits} request(s)"), "the server saw no request")
+        }),
+        step("links", "onyx://space switches by name and refuses an unknown space", 200, || {
+            let first = crate::features::self_test::steps::id1();
+            if ctl().borrow().tree().ordered_spaces().len() < 2 {
+                let _ = ctl().borrow_mut().new_space("Zed Space", "circle", "#123456", false);
+            }
+            let second = {
+                let c = ctl();
+                let c = c.borrow();
+                c.tree().ordered_spaces().get(1).map(|s| (s.id, s.name.clone()))
+            };
+            let Some((second_id, name)) = second else { return fail("no second space") };
+            let _ = ctl().borrow_mut().switch_space(first);
+            let enc = name.replace(' ', "%20");
+            let ok = test_onyx_url(&format!("onyx://space?name={enc}"));
+            let now = ctl().borrow().current_space();
+            let bad = test_onyx_url("onyx://space?name=No%20such%20space");
+            let _ = ctl().borrow_mut().switch_space(first);
+            expect(
+                ok == Outcome::Done && now == second_id && matches!(bad, Outcome::Refused(_)),
+                "switched to the named space; the unknown one was refused",
+                format!("{ok:?}; in second: {}; {bad:?}", now == second_id),
+            )
+        }),
+        step("links", "onyx://search opens a results tab; javascript: is refused", 200, || {
+            let n = live_tabs();
+            let s = test_onyx_url("onyx://search?q=onyx%20browser");
+            let n1 = live_tabs();
+            let sel = selected();
+            if let Some(id) = sel {
+                let _ = ctl().borrow_mut().close(id);
+            }
+            let bad = test_onyx_url("onyx://open?url=javascript%3Aalert(1)");
+            expect(
+                s == Outcome::Done && n1 == n + 1 && matches!(bad, Outcome::Refused(_)),
+                "a search tab opened; the script link was refused",
+                format!("{s:?} tabs {n}->{n1}; {bad:?}"),
+            )
+        }),
+        step("links", "Open at login asks the system to add and remove the login item", 200, || {
+            let c = cx();
+            crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(true));
+            crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(false));
+            crate::features::settings_ui::set(&c, "links.onyx_urls", serde_json::json!(false));
+            let log = test_login_log();
+            expect(log == vec![true, false], "register then unregister", format!("{log:?}"))
+        }),
+    ]
+}
+
+fn bookmark_count() -> usize {
+    crate::features::library::bookmarks::with(&cx(), |s| s.items().len())
+}
+
+fn bookmarks() -> Vec<Step> {
+    use super::ui;
+    vec![
+        step("bookmarks", "open a page to bookmark", 100, || {
+            open("/p?t=BookmarkMe", "BookmarkMe");
+            pass("opened")
+        }),
+        step("bookmarks", "Cmd+D bookmarks the page once, and saves the file", 2000, || {
+            let n = bookmark_count();
+            let first = press(2, "d", CMD);
+            let n1 = bookmark_count();
+            let again = press(2, "d", CMD);
+            let n2 = bookmark_count();
+            let saved = std::fs::read_to_string(cx().data_dir.join("bookmarks.json")).unwrap_or_default();
+            expect(
+                first && again && n1 == n + 1 && n2 == n1 && saved.contains("BookmarkMe"),
+                "one bookmark, the second Cmd+D added none, the file has it",
+                format!("count {n} {n1} {n2}; file has it: {}", saved.contains("BookmarkMe")),
+            )
+        }),
+        step("bookmarks", "the Bookmarks section lists it; Remove deletes it", 300, || {
+            crate::features::library::open(Some(onyx_core::library::LibraryTab::Bookmarks));
+            pass("asked")
+        }),
+        step("bookmarks", "Remove button removes the bookmark and its file entry", 400, || {
+            let Some(root) = b().window.contentView() else { return fail("no window") };
+            let texts = super::steps::texts(&root);
+            let listed = texts.iter().any(|t| t.contains("BookmarkMe"));
+            let Some(button) = ui::find(&root, "Remove BookmarkMe") else {
+                return fail(format!("no Remove button; texts {texts:?}"));
+            };
+            ui::press(&button);
+            let n = bookmark_count();
+            let saved = std::fs::read_to_string(cx().data_dir.join("bookmarks.json")).unwrap_or_default();
+            crate::features::library::close();
+            expect(
+                listed && n == 0 && !saved.contains("BookmarkMe"),
+                "listed, then removed from the list and the file",
+                format!("listed {listed}; count {n}"),
+            )
+        }),
+    ]
+}

@@ -12,6 +12,7 @@
 //! TODO(step 4): when private windows get their own controller in the app, never pass it here.
 
 mod archive;
+pub(crate) mod bookmarks;
 mod boosts;
 mod downloads;
 mod history;
@@ -420,7 +421,7 @@ impl Panel {
             chip.setTranslatesAutoresizingMaskIntoConstraints(false);
             chip.widthAnchor().constraintEqualToConstant(80.0).setActive(true);
             chip.setContentViewMargins(objc2_foundation::NSSize::new(0.0, 8.0));
-            chip.heightAnchor().constraintEqualToConstant(76.0).setActive(true);
+            chip.heightAnchor().constraintEqualToConstant(66.0).setActive(true);
             rail_stack.addView_inGravity(&chip, NSStackViewGravity::Center);
             rail.push((tab, chip, button));
         }
@@ -498,6 +499,7 @@ impl Panel {
                 LibraryTab::Boosts => boosts::body(cx),
                 LibraryTab::Downloads => downloads::body(cx, &target),
                 LibraryTab::SiteRules => site_rules::body(cx),
+                LibraryTab::Bookmarks => bookmarks::body(cx),
             };
             body.addSubview(&view);
             style::pin(&view, &body, 0.0);
@@ -708,6 +710,7 @@ impl Panel {
             LibraryTab::Boosts => boosts::reload(&cx),
             LibraryTab::Downloads => downloads::reload(),
             LibraryTab::SiteRules => site_rules::reload(&cx),
+            LibraryTab::Bookmarks => bookmarks::reload(&cx),
         }
     }
 
@@ -895,5 +898,6 @@ fn rail_symbol(tab: LibraryTab) -> &'static str {
         LibraryTab::Media => "photo.on.rectangle",
         LibraryTab::Boosts => "wand.and.stars",
         LibraryTab::SiteRules => "arrow.triangle.branch",
+        LibraryTab::Bookmarks => "bookmark",
     }
 }

@@ -759,8 +759,7 @@ impl Browser {
                 continue;
             }
             if Url::parse(s).is_ok_and(|u| u.scheme() == "onyx") {
-                // Declared so the OS routes it here; commands arrive with the command bar.
-                eprintln!("onyx: ignoring command URL {s}");
+                crate::features::command_bar::url_command::handle(self, s);
                 continue;
             }
             match interpret_typed(s) {

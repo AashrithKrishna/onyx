@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use objc2_app_kit::NSEventModifierFlags;
 use onyx_browser::bar::ResultAction;
 use onyx_browser::recorder::PageRecorder;
-use onyx_core::shortcuts::{Mods, SpaceModifier};
+use onyx_core::library::LibraryTab;
+use onyx_core::shortcuts::{Action, Mods, SpaceModifier};
 use onyx_history::{GroupKind, Source, TopRow};
 use url::Url;
 use uuid::Uuid;
@@ -50,9 +51,45 @@ pub enum UiCommand {
     EditAddress,
     /// `None` follows the system; otherwise an `NSAppearance` name.
     Appearance(Option<&'static str>),
+    /// Another feature's action id (a menu item's), sent on with `dispatch_action`.
+    Action(&'static str),
+    OpenLibrary(Option<LibraryTab>),
+    ResetPinned,
+    SleepAll,
+    UnloadOtherSpaces,
+    ToggleTabsOnRight,
+    ManageExtensions,
+    /// A key action (`keys::perform`).
+    Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 10] = [
+const UI_COMMANDS: [(&str, UiCommand); 33] = [
+    ("add-bookmark", UiCommand::Key(Action::AddBookmark)),
+    ("show-bookmarks", UiCommand::Key(Action::ShowBookmarks)),
+    ("copy-url-as-markdown", UiCommand::Key(Action::CopyUrlMarkdown)),
+    ("stop-loading", UiCommand::Key(Action::StopLoading)),
+    ("close-all-unpinned", UiCommand::Key(Action::CloseAllUnpinned)),
+    ("paste-and-go", UiCommand::Key(Action::PasteAndGo)),
+    ("open-theme-picker", UiCommand::Action("themes.edit")),
+    ("open-library", UiCommand::OpenLibrary(None)),
+    ("open-history", UiCommand::OpenLibrary(Some(LibraryTab::History))),
+    (
+        "open-space-routing",
+        UiCommand::OpenLibrary(Some(LibraryTab::SiteRules)),
+    ),
+    ("open-private-window", UiCommand::Action("window.new_private")),
+    ("open-new-window", UiCommand::Action("window.new")),
+    ("new-blank-window", UiCommand::Action("window.new_unsynced")),
+    ("new-little-window", UiCommand::Action("little.new")),
+    ("new-boost", UiCommand::Action("boosts.new")),
+    ("capture-screenshot", UiCommand::Action("privacy.screenshot_visible")),
+    ("find-in-page", UiCommand::Action("privacy.find")),
+    ("print", UiCommand::Action("privacy.print")),
+    ("reset-pinned-tab", UiCommand::ResetPinned),
+    ("sleep-all-tabs", UiCommand::SleepAll),
+    ("unload-other-spaces", UiCommand::UnloadOtherSpaces),
+    ("toggle-tabs-on-right", UiCommand::ToggleTabsOnRight),
+    ("manage-extensions", UiCommand::ManageExtensions),
     ("reload-tab", UiCommand::Reload),
     ("reload-tab-without-cache", UiCommand::ReloadFromOrigin),
     ("copy-current-url", UiCommand::CopyUrl),
@@ -72,7 +109,14 @@ const UI_COMMANDS: [(&str, UiCommand); 10] = [
 ];
 
 /// Commands another feature runs: the bar sends the id on as an action (`dispatch_action`).
-pub const FEATURE_COMMANDS: [&str; 3] = ["translate-page", "show-developer-tools", "show-tour"];
+pub const FEATURE_COMMANDS: [&str; 6] = [
+    "translate-page",
+    "show-developer-tools",
+    "show-tour",
+    "toggle-compact-mode",
+    "new-split-view",
+    "unsplit-view",
+];
 
 pub fn ui_command(id: &str) -> Option<UiCommand> {
     UI_COMMANDS.iter().find(|(i, _)| *i == id).map(|(_, c)| *c)
@@ -300,6 +344,17 @@ mod tests {
                 "{id} needs the app"
             );
         }
+    }
+
+    #[test]
+    fn every_registered_command_is_offered() {
+        let hidden: Vec<_> = CommandRegistry::defaults()
+            .all()
+            .iter()
+            .map(|c| c.id)
+            .filter(|id| !supported().contains(id))
+            .collect();
+        assert!(hidden.is_empty(), "hidden commands: {hidden:?}");
     }
 
     #[test]

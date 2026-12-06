@@ -22,10 +22,11 @@ pub enum LibraryTab {
     Media,
     Boosts,
     SiteRules,
+    Bookmarks,
 }
 
 impl LibraryTab {
-    pub const ALL: [LibraryTab; 7] = [
+    pub const ALL: [LibraryTab; 8] = [
         LibraryTab::History,
         LibraryTab::Archive,
         LibraryTab::Spaces,
@@ -33,6 +34,7 @@ impl LibraryTab {
         LibraryTab::Media,
         LibraryTab::Boosts,
         LibraryTab::SiteRules,
+        LibraryTab::Bookmarks,
     ];
 
     pub fn preferred_width(&self) -> f64 {
@@ -51,6 +53,7 @@ impl LibraryTab {
             LibraryTab::Media => "Media",
             LibraryTab::Boosts => "Boosts",
             LibraryTab::SiteRules => "Site rules",
+            LibraryTab::Bookmarks => "Bookmarks",
         }
     }
 

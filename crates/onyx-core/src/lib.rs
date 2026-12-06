@@ -1,6 +1,7 @@
 //! onyx-core
 pub mod app_icon;
 pub mod archive;
+pub mod bookmarks;
 pub mod changes;
 pub mod device;
 pub mod fonts;
@@ -21,6 +22,7 @@ pub mod swift_codable;
 pub mod theme;
 pub mod theme_extras;
 pub mod tree;
+pub mod url_command;
 pub mod url_input;
 
 #[cfg(test)]

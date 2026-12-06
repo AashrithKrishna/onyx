@@ -185,6 +185,7 @@ pub fn all() -> Vec<Step> {
     v.extend(x::extras());
     v.extend(super::hover::steps());
     v.extend(x::library_reopen());
+    v.extend(super::stream_c::steps());
     v
 }
 

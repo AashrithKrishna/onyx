@@ -7,6 +7,9 @@
 
 mod card;
 mod glue;
+mod keys;
+mod login;
+pub(crate) mod url_command;
 mod panel;
 
 use std::cell::{OnceCell, RefCell};
@@ -56,6 +59,38 @@ use crate::features::window::{Browser, browser};
 use card::{Card, CardTile};
 use glue::*;
 use panel::{Hint, Panel, Row};
+
+/// The address field's right-click "Paste and go" item sends this action.
+pub(crate) const PASTE_AND_GO: &str = "bar.paste_and_go";
+
+/// Adds "Paste and go" (or "Paste and search") to the address field's context menu.
+pub(crate) fn add_paste_and_go(menu: &objc2_app_kit::NSMenu) {
+    let (Some(title), Some(b)) = (keys::paste_title(), browser()) else {
+        return;
+    };
+    let item = menu_item(title, b.actions());
+    menu.insertItem_atIndex(&item, 0);
+    menu.insertItem_atIndex(&objc2_app_kit::NSMenuItem::separatorItem(b.cx.mtm), 1);
+}
+
+fn menu_item(title: &str, target: &crate::features::window::Actions) -> Retained<objc2_app_kit::NSMenuItem> {
+    use objc2::{MainThreadOnly, sel};
+    let mtm = target.mtm();
+    // SAFETY: `featureAction:` reads the represented object back as an NSString; the browser
+    // window's `Actions` outlives its menus.
+    unsafe {
+        let item = objc2_app_kit::NSMenuItem::initWithTitle_action_keyEquivalent(
+            objc2_app_kit::NSMenuItem::alloc(mtm),
+            &NSString::from_str(title),
+            Some(sel!(featureAction:)),
+            &NSString::from_str(""),
+        );
+        item.setTarget(Some(target as &AnyObject));
+        let action = NSString::from_str(PASTE_AND_GO);
+        item.setRepresentedObject(Some(&action as &AnyObject));
+        item
+    }
+}
 
 pub struct CommandBar;
 
@@ -114,6 +149,12 @@ thread_local! {
 
 fn keys<T>(f: impl FnOnce(&BarKeys) -> T) -> Option<T> {
     KEYS.with(|k| k.get().map(f))
+}
+
+/// Reads the bar's settings keys with the settings of the app context.
+fn keys_get<T>(f: impl FnOnce(&BarKeys, &Settings) -> T) -> Option<T> {
+    let cx = app_cx()?;
+    keys(|k| f(k, &cx.settings.borrow()))
 }
 
 fn app_cx() -> Option<&'static AppContext> {
@@ -964,6 +1005,45 @@ fn run_command(b: &Browser, id: &'static str) {
             let appearance = name.and_then(|n| NSAppearance::appearanceNamed(&NSString::from_str(n)));
             NSApplication::sharedApplication(b.cx.mtm).setAppearance(appearance.as_deref());
         }
+        Some(UiCommand::Key(action)) => {
+            if !keys::perform(b, action) {
+                crate::features::options::beep();
+            }
+        }
+        Some(UiCommand::Action(action)) => {
+            crate::features::dispatch_action(&b.cx, action);
+        }
+        Some(UiCommand::OpenLibrary(tab)) => {
+            // After the bar has closed, so the Library takes the keyboard.
+            DispatchQueue::main().exec_async(move || crate::features::library::open(tab));
+        }
+        Some(UiCommand::ResetPinned) => {
+            let selected = b.controller.borrow().selected();
+            if let Some(id) = selected {
+                let outcomes = b.controller.borrow_mut().reset_pinned(id);
+                b.perform_close_outcomes(outcomes);
+            }
+        }
+        Some(UiCommand::SleepAll) => b.sleep_others(),
+        Some(UiCommand::UnloadOtherSpaces) => {
+            let ids = {
+                let c = b.controller.borrow();
+                let here = c.current_space();
+                let live = b.pages.borrow().sleepable();
+                live.into_iter()
+                    .filter(|&t| c.tree().space_id_of(t).is_some_and(|s| s != here))
+                    .collect::<Vec<_>>()
+            };
+            b.sleep(ids);
+        }
+        Some(UiCommand::ToggleTabsOnRight) => {
+            if crate::features::settings_ui::toggle("layout.sidebar_right").is_none() {
+                crate::features::options::beep();
+            }
+        }
+        Some(UiCommand::ManageExtensions) => {
+            crate::features::settings_ui::window::open_on(onyx_settings::Tab::Extensions);
+        }
         // Handled while the bar is still open.
         Some(UiCommand::MemoryHungry) => {}
         // Commands other features own (split view, compact mode, the tour).
@@ -1017,6 +1097,22 @@ fn bar_event(event: &NSEvent, b: &Browser) -> bool {
     }
     let m = mods(event.modifierFlags());
     let plain = m == onyx_core::shortcuts::Mods::default();
+    // Paste and go: the clipboard becomes the query and Return follows.
+    if keys::event_is(&b.cx, event, onyx_core::shortcuts::Action::PasteAndGo) {
+        let text = keys::clipboard_line();
+        let after = with_bar(|bar, b| {
+            let text = text?;
+            bar.panel.show(&b.window, &text, false);
+            bar.query(b, &text);
+            Some(bar.accept(b, false))
+        })
+        .flatten();
+        match after {
+            Some(a) => finish(b, a),
+            None => crate::features::options::beep(),
+        }
+        return true;
+    }
     let after = with_bar(|bar, b| match event.keyCode() {
         KEY_ESC => {
             bar.back(b);
@@ -1087,7 +1183,39 @@ fn switcher_options(cx: &AppContext) -> (SwitcherOptions, bool) {
     .unwrap_or((SwitcherOptions::default(), true))
 }
 
-fn ctrl_tab(b: &Browser, backwards: bool) {
+/// The modifier whose release ends the switcher: the binding's own (Control for Ctrl+Tab).
+fn hold_of(b: &onyx_core::shortcuts::Binding) -> NSEventModifierFlags {
+    if b.ctrl {
+        NSEventModifierFlags::Control
+    } else if b.opt {
+        NSEventModifierFlags::Option
+    } else {
+        NSEventModifierFlags::Command
+    }
+}
+
+/// Whether the key press is the switcher's next or previous key, as the user bound them:
+/// `Some((backwards, held modifier))`.
+fn switcher_key(
+    cx: &AppContext,
+    event: &NSEvent,
+) -> Option<(bool, NSEventModifierFlags)> {
+    use onyx_core::shortcuts::{Action, matches};
+    let base = crate::features::settings_ui::shortcuts::base_chars(event)?;
+    let m = mods(event.modifierFlags());
+    crate::features::settings_ui::shortcuts::current(cx)
+        .into_iter()
+        .find_map(|(a, bind)| {
+            let back = match a {
+                Action::SwitcherNext => false,
+                Action::SwitcherPrevious => true,
+                _ => return None,
+            };
+            matches(&bind, event.keyCode(), &base, m).then(|| (back, hold_of(&bind)))
+        })
+}
+
+fn ctrl_tab(b: &Browser, backwards: bool, hold: NSEventModifierFlags) {
     let step = if backwards { -1 } else { 1 };
     let advanced = SWITCH.with(|s| {
         let mut s = s.borrow_mut();
@@ -1117,7 +1245,7 @@ fn ctrl_tab(b: &Browser, backwards: bool) {
     let Some(state) = SwitcherState::start(items, step) else {
         return;
     };
-    if !NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Control) {
+    if !NSEvent::modifierFlags_class().contains(hold) {
         let _ = b.controller.borrow_mut().select(state.highlighted());
         return;
     }
@@ -1125,12 +1253,11 @@ fn ctrl_tab(b: &Browser, backwards: bool) {
         g.set(g.get() + 1);
         g.get()
     });
-    let block = RcBlock::new(|e: NonNull<NSEvent>| -> *mut NSEvent {
+    let block = RcBlock::new(move |e: NonNull<NSEvent>| -> *mut NSEvent {
         // SAFETY: AppKit hands the monitor a valid event.
         let event = unsafe { e.as_ref() };
         match event.r#type() {
-            NSEventType::FlagsChanged
-                if !event.modifierFlags().contains(NSEventModifierFlags::Control) =>
+            NSEventType::FlagsChanged if !event.modifierFlags().contains(hold) =>
             {
                 DispatchQueue::main().exec_async(|| end_switch(true));
             }
@@ -1286,27 +1413,74 @@ fn handle_event(event: &NSEvent, b: &Browser) -> bool {
     if space_switch(event, b) {
         return true;
     }
+    if keys::on_key(&b.cx, event) {
+        return true;
+    }
     let m = mods(event.modifierFlags());
-    if event.keyCode() == KEY_TAB && m.ctrl && !m.cmd && !m.opt {
-        ctrl_tab(b, m.shift);
+    if let Some((back, hold)) = switcher_key(&b.cx, event) {
+        ctrl_tab(b, back, hold);
         return true;
     }
     if bar_open() && bar_event(event, b) {
         return true;
     }
-    let is_t = event
-        .charactersIgnoringModifiers()
-        .is_some_and(|c| c.to_string().eq_ignore_ascii_case("t"));
-    if is_t
-        && m == (onyx_core::shortcuts::Mods {
-            cmd: true,
-            ..Default::default()
-        })
-    {
+    // Cmd-T by default: the user's New tab binding, so a rebind moves the bar's key too.
+    let new_tab = crate::features::settings_ui::shortcuts::base_chars(event).is_some_and(|base| {
+        crate::features::settings_ui::shortcuts::current(&b.cx)
+            .iter()
+            .any(|(a, bind)| {
+                *a == onyx_core::shortcuts::Action::NewTab
+                    && onyx_core::shortcuts::matches(bind, event.keyCode(), &base, m)
+            })
+    });
+    if new_tab {
         open_bar();
         return true;
     }
     false
+}
+
+/// The page window `b` shows, as (title, address).
+pub(crate) fn current_page(b: &Browser) -> Option<(String, Url)> {
+    let (t, u) = keys::current_link(b)?;
+    Some((t, Url::parse(&u).ok()?))
+}
+
+/// Self-test hook: the tabs "Go to tab N" counts.
+pub(crate) fn test_tab_order() -> Vec<Uuid> {
+    browser().map(|b| keys::tab_order(&b)).unwrap_or_default()
+}
+
+/// Self-test hook: does a key action on the front window.
+pub(crate) fn test_key(a: onyx_core::shortcuts::Action) -> bool {
+    browser().is_some_and(|b| keys::perform(&b, a))
+}
+
+/// Whether the bar offers command `id`.
+pub(crate) fn offered(id: &str) -> bool {
+    SUPPORTED.contains(id)
+}
+
+/// Self-test hook: opens an `onyx://` link in the front window.
+pub(crate) fn test_onyx_url(link: &str) -> url_command::Outcome {
+    match browser() {
+        Some(b) => url_command::handle(&b, link),
+        None => url_command::Outcome::Refused("no window".into()),
+    }
+}
+
+/// Self-test hook: what the login-item setting asked the system for.
+pub(crate) fn test_login_log() -> Vec<bool> {
+    login::test_log()
+}
+
+/// Self-test hook: runs palette command `id` as if chosen in the bar.
+pub(crate) fn test_run(id: &str) -> bool {
+    let (Some(b), Some(c)) = (browser(), COMMANDS.get(id)) else {
+        return false;
+    };
+    run_command(&b, c.id);
+    true
 }
 
 /// Self-test hook: opens the bar with `text` typed and queried.
@@ -1412,6 +1586,29 @@ impl Feature for CommandBar {
 
     fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
         browser().is_some_and(|b| handle_event(event, &b))
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if action == PASTE_AND_GO {
+            return crate::features::window::for_context(cx)
+                .is_some_and(|b| keys::perform(&b, onyx_core::shortcuts::Action::PasteAndGo));
+        }
+        if action == "settings.changed:general.open_at_login" {
+            let on = keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false);
+            if let Some(why) = login::apply(on)
+                && let Some(b) = crate::features::window::for_context(cx)
+            {
+                b.toast(&format!("Couldn't change the login item: {why}"));
+            }
+        }
+        false
+    }
+
+    fn on_launched(&self, cx: &AppContext, _opened_urls: bool) {
+        // The setting is on but the system lost the item (a moved app, a reset): put it back.
+        if keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false) {
+            let _ = login::apply(true);
+        }
     }
 
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {

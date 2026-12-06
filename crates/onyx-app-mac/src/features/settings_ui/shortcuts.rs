@@ -71,6 +71,41 @@ pub fn label(a: Action) -> &'static str {
         NewUnsyncedWindow => "New unsynced window",
         NewLittleWindow => "New Little window",
         PromoteLittleWindow => "Promote to tab",
+        GoToTab1 => "Go to tab 1",
+        GoToTab2 => "Go to tab 2",
+        GoToTab3 => "Go to tab 3",
+        GoToTab4 => "Go to tab 4",
+        GoToTab5 => "Go to tab 5",
+        GoToTab6 => "Go to tab 6",
+        GoToTab7 => "Go to tab 7",
+        GoToTab8 => "Go to tab 8",
+        GoToLastTab => "Go to the last tab",
+        NextTab => "Next tab",
+        PreviousTab => "Previous tab",
+        DuplicateTab => "Duplicate tab",
+        TogglePin => "Pin or unpin tab",
+        CopyUrl => "Copy page address",
+        CopyUrlMarkdown => "Copy page address as Markdown",
+        HardReload => "Reload without cache",
+        StopLoading => "Stop loading",
+        ResetPinned => "Reset pinned tab",
+        CloseAllUnpinned => "Close all unpinned tabs",
+        PasteAndGo => "Paste and go",
+        AddBookmark => "Bookmark this page",
+        ShowBookmarks => "Show bookmarks",
+        Find => "Find in page",
+        FindNext => "Find next",
+        FindPrevious => "Find previous",
+        ZoomIn => "Zoom in",
+        ZoomOut => "Zoom out",
+        ZoomReset => "Actual size",
+        Print => "Print",
+        DeveloperTools => "Show developer tools",
+        PictureInPicture => "Picture in picture",
+        ToggleAssistant => "Show or hide the assistant",
+        Home => "Go to the home page",
+        NewBoost => "New Boost for this site",
+        OpenSettings => "Settings",
     }
 }
 
@@ -156,8 +191,15 @@ pub fn decode(s: &str) -> Option<Binding> {
         return Some(NONE);
     }
     let mut b = NONE;
-    let mut parts: Vec<&str> = s.split('+').collect();
-    let key = parts.pop()?;
+    // "cmd++" is Cmd and the plus key.
+    let (mods, key) = match s.strip_suffix('+') {
+        Some(rest) => (rest.strip_suffix('+').unwrap_or(rest), "+"),
+        None => match s.rsplit_once('+') {
+            Some((m, k)) => (m, k),
+            None => ("", s),
+        },
+    };
+    let parts: Vec<&str> = mods.split('+').filter(|p| !p.is_empty()).collect();
     for p in parts {
         match p {
             "ctrl" => b.ctrl = true,
@@ -253,6 +295,11 @@ thread_local! {
     static ITEMS: RefCell<Vec<(Action, Retained<NSMenuItem>)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Every action's binding as it is now (the defaults and the user's changes).
+pub fn current(cx: &AppContext) -> Vec<(Action, Binding)> {
+    with_reg(cx, |reg| reg.bindings().to_vec())
+}
+
 fn with_reg<R>(cx: &AppContext, f: impl FnOnce(&mut Registry) -> R) -> R {
     REG.with(|r| {
         let mut r = r.borrow_mut();
@@ -334,6 +381,23 @@ fn set_binding(cx: &AppContext, action: Action, new: Binding) {
     }
 }
 
+/// Binds `b` to `action` without asking (the Settings recorder asks first). False when `b` is
+/// refused (reserved, no modifier, or another action has it).
+pub fn rebind(cx: &AppContext, action: Action, b: Binding) -> bool {
+    if with_reg(cx, |reg| check(reg, action, b)).is_err() {
+        return false;
+    }
+    with_reg(cx, |reg| replace(reg, action, b));
+    saved(cx);
+    true
+}
+
+/// Every shortcut back to its default.
+pub fn reset_all(cx: &AppContext) {
+    REG.with(|r| *r.borrow_mut() = Some(Registry::defaults()));
+    saved(cx);
+}
+
 /// After a change: menus, file and buttons.
 fn saved(cx: &AppContext) {
     apply(cx);
@@ -406,8 +470,7 @@ define_class!(
         #[unsafe(method(resetAll:))]
         fn reset_all(&self, _sender: Option<&AnyObject>) {
             let Some(cx) = crate::context::context() else { return };
-            REG.with(|r| *r.borrow_mut() = Some(Registry::defaults()));
-            saved(&cx);
+            reset_all(&cx);
         }
     }
 );
@@ -422,9 +485,17 @@ fn target(mtm: MainThreadMarker) -> Retained<Target> {
     })
 }
 
+/// What the key types with no modifier at all (`]` for Shift-]), lower case.
+pub fn base_chars(e: &NSEvent) -> Option<String> {
+    let plain = e.charactersByApplyingModifiers(NSEventModifierFlags::empty());
+    let chars = plain.or_else(|| e.charactersIgnoringModifiers())?;
+    Some(chars.to_string().to_lowercase())
+}
+
 /// The binding a key press makes.
 fn binding_of(e: &NSEvent) -> Option<Binding> {
-    let chars = e.charactersIgnoringModifiers()?.to_string().to_lowercase();
+    // The key with Shift undone, so Cmd-Shift-] records "]", as a menu item's key equivalent has it.
+    let chars = base_chars(e)?;
     let key = chars.chars().next()?;
     let f = e.modifierFlags();
     Some(Binding {

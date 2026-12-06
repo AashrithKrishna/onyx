@@ -13,6 +13,7 @@ mod snap;
 mod steps;
 mod steps2;
 mod stream_a;
+mod stream_c;
 mod swipe;
 mod theme_editor;
 mod ui;

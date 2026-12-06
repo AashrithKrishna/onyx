@@ -38,7 +38,58 @@ pub enum Action {
     NewLittleWindow,
     /// Enabled only while a Little window is key.
     PromoteLittleWindow,
+    /// Cmd+1 to Cmd+8: the tab at that place in the sidebar (see `GO_TO_TAB`).
+    GoToTab1,
+    GoToTab2,
+    GoToTab3,
+    GoToTab4,
+    GoToTab5,
+    GoToTab6,
+    GoToTab7,
+    GoToTab8,
+    /// Cmd+9: the last tab, as in every Mac browser.
+    GoToLastTab,
+    NextTab,
+    PreviousTab,
+    DuplicateTab,
+    /// Pins the tab, or unpins it when it is pinned.
+    TogglePin,
+    CopyUrl,
+    CopyUrlMarkdown,
+    HardReload,
+    StopLoading,
+    ResetPinned,
+    CloseAllUnpinned,
+    PasteAndGo,
+    AddBookmark,
+    ShowBookmarks,
+    // The keys below were fixed menu key equivalents; now they are rebindable too.
+    Find,
+    FindNext,
+    FindPrevious,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Print,
+    DeveloperTools,
+    PictureInPicture,
+    ToggleAssistant,
+    Home,
+    NewBoost,
+    OpenSettings,
 }
+
+/// The actions Cmd+1 to Cmd+8 run, in order.
+pub const GO_TO_TAB: [Action; 8] = [
+    Action::GoToTab1,
+    Action::GoToTab2,
+    Action::GoToTab3,
+    Action::GoToTab4,
+    Action::GoToTab5,
+    Action::GoToTab6,
+    Action::GoToTab7,
+    Action::GoToTab8,
+];
 
 /// AppKit's key-equivalent characters for the arrow keys.
 pub const LEFT_ARROW: char = '\u{F702}';
@@ -144,6 +195,27 @@ pub fn space_index(
     (mods == exact && digit <= space_count).then_some(digit - 1)
 }
 
+/// Whether a key press is `b`: exactly `b`'s modifiers, and its key. `base` is what the key types
+/// with no modifier but Shift undone (`charactersByApplyingModifiers(0)`). A digit matches by key
+/// code, so a layout that types something else on the digit row still works.
+pub fn matches(b: &Binding, code: u16, base: &str, mods: Mods) -> bool {
+    let want = Mods {
+        cmd: b.cmd,
+        opt: b.opt,
+        ctrl: b.ctrl,
+        shift: b.shift,
+    };
+    if b.key == '\0' || mods != want {
+        return false;
+    }
+    if let Some(d) = b.key.to_digit(10).filter(|d| (1..=9).contains(d)) {
+        return digit_for_key_code(code) == Some(d as u8);
+    }
+    base.chars()
+        .next()
+        .is_some_and(|c| c.to_lowercase().eq(b.key.to_lowercase()))
+}
+
 pub struct Registry {
     bindings: Vec<(Action, Binding)>,
 }
@@ -194,6 +266,59 @@ impl Registry {
                 (NewWindow, Binding::cmd('n')),
                 (NewUnsyncedWindow, Binding::cmd_opt('n')),
                 (PromoteLittleWindow, Binding::cmd_shift('p')),
+                (GoToTab1, Binding::cmd('1')),
+                (GoToTab2, Binding::cmd('2')),
+                (GoToTab3, Binding::cmd('3')),
+                (GoToTab4, Binding::cmd('4')),
+                (GoToTab5, Binding::cmd('5')),
+                (GoToTab6, Binding::cmd('6')),
+                (GoToTab7, Binding::cmd('7')),
+                (GoToTab8, Binding::cmd('8')),
+                (GoToLastTab, Binding::cmd('9')),
+                (NextTab, Binding::cmd_shift(']')),
+                (PreviousTab, Binding::cmd_shift('[')),
+                (DuplicateTab, Binding::cmd_shift('d')),
+                (
+                    TogglePin,
+                    Binding {
+                        ctrl: true,
+                        ..Binding::cmd('p')
+                    },
+                ),
+                (CopyUrl, Binding::cmd_shift('c')),
+                (
+                    CopyUrlMarkdown,
+                    Binding {
+                        opt: true,
+                        ..Binding::cmd_shift('c')
+                    },
+                ),
+                (HardReload, Binding::cmd_shift('r')),
+                (StopLoading, Binding::cmd('.')),
+                (ResetPinned, Binding::cmd_opt('r')),
+                (
+                    CloseAllUnpinned,
+                    Binding {
+                        opt: true,
+                        ..Binding::cmd_shift('w')
+                    },
+                ),
+                (PasteAndGo, Binding::cmd_shift('v')),
+                (AddBookmark, Binding::cmd('d')),
+                (ShowBookmarks, Binding::cmd_shift('b')),
+                (Find, Binding::cmd('f')),
+                (FindNext, Binding::cmd('g')),
+                (FindPrevious, Binding::cmd_shift('g')),
+                (ZoomIn, Binding::cmd('+')),
+                (ZoomOut, Binding::cmd('-')),
+                (ZoomReset, Binding::cmd('0')),
+                (Print, Binding::cmd('p')),
+                (DeveloperTools, Binding::cmd_opt('i')),
+                (PictureInPicture, Binding::cmd_opt('p')),
+                (ToggleAssistant, Binding::cmd_shift('a')),
+                (Home, Binding::cmd_shift('h')),
+                (NewBoost, Binding::cmd_opt('b')),
+                (OpenSettings, Binding::cmd(',')),
             ],
         }
     }
@@ -343,6 +468,43 @@ mod tests {
         };
         assert_eq!(space_index(19, OPT, SpaceModifier::Control, 3), None);
         assert_eq!(space_index(19, ctrl, SpaceModifier::Control, 3), Some(1));
+    }
+
+    #[test]
+    fn tab_keys_have_defaults_and_do_not_conflict() {
+        let r = Registry::defaults();
+        assert!(r.conflicts().is_empty(), "{:?}", r.conflicts());
+        let key = |a| r.bindings().iter().find(|(x, _)| *x == a).unwrap().1;
+        assert_eq!(key(Action::GoToTab1), Binding::cmd('1'));
+        assert_eq!(key(Action::GoToLastTab), Binding::cmd('9'));
+        assert_eq!(key(Action::StopLoading), Binding::cmd('.'));
+        assert_eq!(GO_TO_TAB.len(), 8);
+    }
+
+    #[test]
+    fn a_key_press_matches_only_its_binding() {
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        // Cmd+2 by key code, whatever the layout types.
+        assert!(matches(&Binding::cmd('2'), 19, "\u{e9}", cmd));
+        assert!(!matches(&Binding::cmd('2'), 18, "1", cmd));
+        // A letter by its character; extra or missing modifiers never match.
+        assert!(matches(&Binding::cmd('d'), 2, "D", cmd));
+        assert!(!matches(&Binding::cmd('d'), 2, "d", Mods::default()));
+        let shifted = Mods { shift: true, ..cmd };
+        assert!(!matches(&Binding::cmd('d'), 2, "d", shifted));
+        assert!(matches(&Binding::cmd_shift(']'), 30, "]", shifted));
+        assert!(!matches(
+            &Binding {
+                key: '\0',
+                ..Binding::cmd('x')
+            },
+            0,
+            "",
+            cmd
+        ));
     }
 
     #[test]
