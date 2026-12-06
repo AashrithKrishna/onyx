@@ -396,6 +396,13 @@ const COMMANDS: &[Command] = &[
     ),
     cmd("new-tab", "New tab", &[], Some(Action::NewTab), Nothing),
     cmd(
+        "check-for-updates",
+        "Check for updates…",
+        &["update", "upgrade", "new version", "sparkle"],
+        None,
+        Nothing,
+    ),
+    cmd(
         "edit-address",
         "Edit address",
         &["url", "location"],

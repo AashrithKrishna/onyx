@@ -574,7 +574,8 @@ impl Bar {
                                     when(c.last_visit, now),
                                 ),
                                 Source::PageText => {
-                                    let snippet = live.session.subtitle_for(&c.id).unwrap_or("");
+                                    // Page text keeps its line breaks ("Reply\nForward…"): one line here.
+                                    let snippet = one_line(live.session.subtitle_for(&c.id).unwrap_or(""));
                                     let title = if snippet.is_empty() {
                                         c.title.clone()
                                     } else {
@@ -965,6 +966,11 @@ fn copy(b: &Browser, text: &str) {
     // SAFETY: an immutable extern static naming the plain-text type.
     pb.setString_forType(&NSString::from_str(text), unsafe { NSPasteboardTypeString });
     b.toast("Copied link");
+}
+
+/// Collapses runs of whitespace, newlines included, so a result row stays one line.
+fn one_line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn run_command(b: &Browser, id: &'static str) {

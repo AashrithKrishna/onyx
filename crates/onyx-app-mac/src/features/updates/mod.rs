@@ -26,7 +26,7 @@ pub struct Updates;
 pub static FEATURE: Updates = Updates;
 
 /// The updater starts this long after the first window is key. Never zero: no work at launch.
-pub const START_DELAY: Duration = Duration::from_secs(10);
+pub const START_DELAY: Duration = Duration::from_secs(2);
 const AUTO_KEY: &str = "updates.auto_check";
 const CHECK_ACTION: &str = "updates.check";
 
@@ -41,6 +41,8 @@ struct Updater {
 }
 
 thread_local! {
+    /// A downloaded update waiting for a restart: (version, Sparkle's install-now block).
+    static READY: RefCell<Option<(String, sparkle::InstallNow)>> = const { RefCell::new(None) };
     static UPDATER: RefCell<Option<Updater>> = const { RefCell::new(None) };
     static SCHEDULED: Cell<bool> = const { Cell::new(false) };
 }
@@ -74,6 +76,7 @@ impl Updater {
 
 /// A downloaded update is ready: ask whether to restart into it now.
 pub(super) fn ready_to_install(mtm: MainThreadMarker, version: &str, install_now: sparkle::InstallNow) {
+    READY.with(|r| *r.borrow_mut() = Some((version.to_owned(), install_now.clone())));
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
     use objc2_foundation::NSString;
     let a = NSAlert::new(mtm);
@@ -141,6 +144,15 @@ impl Feature for Updates {
             s.0.start(auto);
             if s.1.can_check() {
                 s.1.check_now();
+            } else if let Some((version, install_now)) = READY.with(|r| r.borrow().clone()) {
+                // Sparkle refuses a second check while an update waits: ask about that one.
+                ready_to_install(cx.mtm, &version, install_now);
+            } else {
+                crate::features::window::sheet::notice(
+                    cx.mtm,
+                    "Onyx is getting an update",
+                    Some("It's downloading in the background. You'll be asked to restart when it's ready."),
+                );
             }
             true
         });
@@ -187,8 +199,8 @@ mod tests {
     }
 
     #[test]
-    fn schedule_delay_is_10_seconds_and_never_zero() {
-        assert_eq!(START_DELAY, Duration::from_secs(10));
+    fn schedule_delay_is_2_seconds_and_never_zero() {
+        assert_eq!(START_DELAY, Duration::from_secs(2));
         assert!(!START_DELAY.is_zero());
     }
 
