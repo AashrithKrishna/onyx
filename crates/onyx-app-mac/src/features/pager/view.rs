@@ -86,6 +86,8 @@ pub struct SpacePager {
     committing: Cell<u32>,
     /// A pull past the last space asked for a new one, which opens when the strip lands.
     add_space: Cell<bool>,
+    /// A gesture's events kept back while its axis is open (see `Command::Hold`).
+    held: RefCell<Vec<Retained<objc2_app_kit::NSEvent>>>,
 }
 
 impl SpacePager {
@@ -142,6 +144,7 @@ impl SpacePager {
             idle: Cell::new(0),
             committing: Cell::new(0),
             add_space: Cell::new(false),
+            held: RefCell::new(Vec::new()),
         })
     }
 
@@ -392,8 +395,8 @@ impl SpacePager {
     /// Does what the gesture asked. Returns false for `Pass`.
     pub(super) fn apply(&self, cx: &AppContext, command: Command) -> bool {
         match command {
-            Command::Pass => return false,
-            Command::Swallow => {}
+            Command::Pass | Command::Replay => return false,
+            Command::Swallow | Command::Hold => {}
             Command::Begin { .. } => {
                 self.add_space.set(false);
                 self.adopt();
@@ -599,25 +602,14 @@ impl SpacePager {
         self.images.borrow_mut().insert(space, image);
     }
 
-    /// The first events of the swipe (too small to tell its axis) went to the sidebar's scroll
-    /// view, which is now never told the gesture ended: give it an `Ended` so its scroller does
-    /// not wait for one.
-    pub(super) fn end_passed_scroll(&self) {
-        use objc2_core_graphics::{CGEvent, CGEventField, CGScrollEventUnit};
-        super::frame_test::on_handoff();
-        let Some(scroll) = super::frame_test::probe_scroll().or_else(|| find_scroll_view(&self.sidebar)) else {
-            return;
-        };
-        let Some(event) = CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, 0, 0, 0)
-        else {
-            return;
-        };
-        CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventIsContinuous, 1);
-        // kCGScrollPhaseEnded.
-        CGEvent::set_integer_value_field(Some(&event), CGEventField::ScrollWheelEventScrollPhase, 4);
-        if let Some(ns) = objc2_app_kit::NSEvent::eventWithCGEvent(&event) {
-            scroll.scrollWheel(&ns);
-        }
+    /// Keeps a gesture's event back while its axis is open.
+    pub(super) fn hold(&self, event: &objc2_app_kit::NSEvent) {
+        self.held.borrow_mut().push(objc2::Message::retain(event));
+    }
+
+    /// The held events, taken (the swipe is the pager's, or they are about to be replayed).
+    pub(super) fn take_held(&self) -> Vec<Retained<objc2_app_kit::NSEvent>> {
+        std::mem::take(&mut *self.held.borrow_mut())
     }
 
     /// The middle slot is the selected space (the strip is at rest).
@@ -757,19 +749,6 @@ fn build_stand_in(id: Uuid, ms: u64, tries: u32) {
             },
         );
     });
-}
-
-/// The scroll view inside `view`, if any.
-fn find_scroll_view(view: &NSView) -> Option<Retained<objc2_app_kit::NSScrollView>> {
-    for sub in view.subviews().iter() {
-        if let Ok(scroll) = sub.clone().downcast::<objc2_app_kit::NSScrollView>() {
-            return Some(scroll);
-        }
-        if let Some(found) = find_scroll_view(&sub) {
-            return Some(found);
-        }
-    }
-    None
 }
 
 /// The spaces in sidebar order.

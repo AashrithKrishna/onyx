@@ -372,7 +372,7 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
             built.push(BottomEntry { id: s.id, name: s.name.clone(), chip, button: b });
         }
         strip.addView_inGravity(&bar_button("chevron.right", "next", "Next space"), NSStackViewGravity::Leading);
-        let scroll = NSScrollView::new(mtm);
+        let scroll = crate::features::sidebar::PlainScroll::new(mtm);
         scroll.setHasHorizontalScroller(false);
         scroll.setHasVerticalScroller(false);
         scroll.setDrawsBackground(false);

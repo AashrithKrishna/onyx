@@ -275,7 +275,20 @@ impl Feature for Pager {
                 return false;
             }
         }
-        run_gesture(cx, &p, input_of(event))
+        let ours = run_gesture(cx, &p, input_of(event));
+        // AppKit never sees a gesture whose axis is open: a scroll view that got its `Began`
+        // would latch the gesture and the rest would skip `sendEvent`. A vertical one is
+        // handed over, from its start, once it shows itself.
+        if p.gesture.borrow().is_holding() {
+            p.hold(event);
+        } else if p.gesture.borrow_mut().take_replay() {
+            for held in p.take_held() {
+                cx.window.sendEvent(&held);
+            }
+        } else {
+            p.take_held();
+        }
+        ours
     }
 
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {
@@ -311,9 +324,6 @@ pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInpu
             .flatten();
         let command = p.gesture.borrow_mut().handle(&input, settling_at);
         let ours = p.apply(cx, command);
-        if p.gesture.borrow_mut().take_handoff() {
-            p.end_passed_scroll();
-        }
         let followup = p.gesture.borrow_mut().take_followup();
         if let Some(next) = followup {
             p.apply(cx, next);

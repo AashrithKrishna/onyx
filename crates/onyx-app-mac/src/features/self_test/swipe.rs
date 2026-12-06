@@ -142,8 +142,40 @@ fn outline() -> Option<Retained<NSView>> {
     walk(&b().sidebar.view())
 }
 
+/// Every scroll view in the sidebar refuses responsive scrolling, so AppKit cannot latch a
+/// swipe onto one and skip the pager's `sendEvent` hook.
+fn no_responsive_scrolling() -> Step {
+    step("swipe", "the sidebar's scroll views refuse responsive scrolling", 0, || {
+        fn walk(v: &NSView, bad: &mut Vec<String>, seen: &mut usize) {
+            if let Some(s) = v.downcast_ref::<objc2_app_kit::NSScrollView>() {
+                *seen += 1;
+                let class = objc2::runtime::AnyObject::class(s.as_ref());
+                // SAFETY: a class method of NSScrollView that takes nothing and returns BOOL.
+                let responsive: objc2::runtime::Bool =
+                    unsafe { msg_send![class, isCompatibleWithResponsiveScrolling] };
+                if responsive.as_bool() {
+                    bad.push(format!("{:?}", s.class()));
+                }
+            }
+            for sub in v.subviews().iter() {
+                walk(&sub, bad, seen);
+            }
+        }
+        let (mut bad, mut seen) = (Vec::new(), 0);
+        walk(&b().sidebar.view(), &mut bad, &mut seen);
+        if seen == 0 {
+            fail("no scroll view in the sidebar")
+        } else if bad.is_empty() {
+            pass(format!("{seen} scroll views, none responsive"))
+        } else {
+            fail(format!("still responsive: {bad:?}"))
+        }
+    })
+}
+
 pub fn steps() -> Vec<Step> {
     vec![
+        no_responsive_scrolling(),
         region("the tab rows", outline),
         region("the favourites grid", || Some(b().sidebar.favorites_view())),
         region("the header", || Some(b().sidebar.header_view())),

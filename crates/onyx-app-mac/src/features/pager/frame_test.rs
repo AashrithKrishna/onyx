@@ -57,20 +57,6 @@ define_class!(
 thread_local! {
     static PROBE: RefCell<Option<Retained<ProbeScroll>>> = const { RefCell::new(None) };
     static HANDOFF_ENDED: Cell<u32> = const { Cell::new(0) };
-    static HANDOFFS: Cell<u32> = const { Cell::new(0) };
-}
-
-/// The frame test's stand-in scroll view, which gets the synthetic `Ended` in place of the
-/// sidebar's own while the test runs.
-pub(super) fn probe_scroll() -> Option<Retained<NSScrollView>> {
-    PROBE.with(|p| p.borrow().as_ref().map(|p| Retained::into_super(p.clone())))
-}
-
-/// The pager took over a swipe whose first events had gone to the page under it.
-pub(super) fn on_handoff() {
-    if state().is_some() {
-        HANDOFFS.with(|c| c.set(c.get() + 1));
-    }
 }
 
 #[derive(Serialize)]
@@ -698,7 +684,6 @@ fn finish() {
         let mut log = s.log.borrow_mut();
         log.pager_in_remaining_window = crate::features::window::normal()
             .is_some_and(|b| super::owned_by(&b.cx));
-        log.handoffs = HANDOFFS.with(Cell::get);
         log.handoff_ended = HANDOFF_ENDED.with(Cell::get);
     }
     let json = serde_json::to_string_pretty(&*s.log.borrow()).unwrap_or_default();
