@@ -1,11 +1,67 @@
 # Onyx: notes for agents
 
-- Crates: `onyx-core`, `onyx-engine`, `onyx-settings` are pure Rust (no objc2) and must `cargo check --target x86_64-pc-windows-msvc`. `onyx-engine-webkit` wraps WKWebView; `onyx-app-mac` is the AppKit binary; `xtask` bundles (`cargo xtask run`) and benchmarks.
-- App code layout: `crates/onyx-app-mac/src/features/<name>/`, one folder per feature, plus `src/context.rs` (`AppContext`, what every feature gets). Features plug in through the `Feature` trait in `features/mod.rs`. To build a feature, touch only its own folder (steps 4–13 already have stub folders registered in `features!`); a brand-new feature adds exactly one line to `features!`. A missing hook goes in its own commit as a no-op default method plus its one call site.
-- Plans live in `docs/superpowers/plans/`. Work one task at a time; TDD; commit per task.
-- Pins: objc2 `=0.6.5`; objc2-foundation / objc2-app-kit / objc2-web-kit `=0.3.2`. Hold a `MainThreadMarker` for every objc2 call.
-- Private selectors only in `crates/onyx-engine-webkit/src/private.rs`, each guarded by `respondsToSelector:`, every `unsafe` with a `// SAFETY:` comment.
-- Bundle ID `io.github.aashrithkrishna.onyx`; data in `~/Library/Application Support/Onyx`. Never write to anything under `com.gstudios.nook`.
-- Never disable `isFraudulentWebsiteWarningEnabled`. UI copy in sentence case; every control has a VoiceOver label.
-- Before marking a task done: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, tests, then review your own diff. No CodeRabbit (the user's decision, 2026-12-05); the orchestrator reviews every branch at merge.
-- Never override `HOME` when running Onyx or tests: macOS then shows the user a "Keychain Not Found" dialog. To keep the user's data untouched, point Onyx at another data directory (`ONYX_DATA_DIR`, added in step 3) instead. Never send input to, or screenshot, anything but Onyx's own windows.
+Onyx is a free, open-source (GPL-3.0) Mac browser that combines the best of Nook and Zen, rewritten in Rust. Pages are drawn by Apple's WebKit (WKWebView). Everything around the page (sidebar, spaces, tabs, settings, command bar, Library and the rest) is native AppKit written in Rust through objc2. The goals are a polished UI, much less memory than Nook (sleeping tabs, lazy loading) and an instant launch. Windows is planned for after the Mac version is final, so the core crates stay free of objc2.
+
+Repo: https://github.com/AashrithKrishna/onyx. Releases: GitHub Releases. Update feed: `appcast.xml` on the `gh-pages` branch, served at https://aashrithkrishna.github.io/onyx/appcast.xml.
+
+## Working together (two people, several agents)
+
+- **Other people use Onyx on their own Macs.** Never assume the owner's setup. Fonts, the Safari version, the macOS version (minimum 15.5), the size and spacing of the window buttons, display scale, text size, language, light or dark mode, Increase Contrast and Reduce Transparency all vary. Behaviour that depends on the machine must adapt at runtime. Test the way a fresh Mac would: bundled resources only, a fresh data folder.
+- **No known flaws.** Any limitation you would write in a report is an open bug: fix it before calling the work done. A setting that is shown but does nothing is a bug: build it or remove it.
+- **Branches.** Each person and each agent works on their own branch in their own git worktree (`git worktree add ../onyx-wt/<branch> <branch>`). Never run `git checkout` or `git switch` in someone else's checkout. Merge through pull requests or the person orchestrating. Two writers never touch the same files at once.
+- **Commits.** No `Co-Authored-By` or "Generated with" lines (the owner's rule). One commit per feature or fix, with a message that says what changed for the user. Nothing secret, nothing from anyone's real browsing data.
+- **Pushing and releases.** Push only tested work. Publish a release only after the gate passes (see Releasing).
+
+## Layout
+
+- `crates/onyx-core`, `onyx-engine`, `onyx-settings`, `onyx-browser`, `onyx-store` and the other `onyx-*` crates without `-mac` or `-webkit` are pure Rust with no objc2. They must pass `cargo check --target x86_64-pc-windows-msvc` (the Windows seam).
+- `crates/onyx-engine-webkit` wraps WKWebView: data stores, page scripts, delegates, private selectors (`src/private.rs`) and the user agent (`view.rs`, `safari_ua_suffix()`).
+- `crates/onyx-app-mac` is the AppKit binary. App code lives in `src/features/<name>/`, one folder per feature, plus `src/context.rs` (`AppContext`, what every feature gets, including typography). Features plug in through the `Feature` trait and the `features!` registry in `features/mod.rs`. A new feature adds one line to `features!`. A missing hook goes in its own commit as a no-op default method plus its one call site.
+- `xtask` holds the build tools: `cargo xtask run | bundle | selftest | frames | bench | gate | release | sparkle | keys | sign | signing-identity | verify-dr | secrets | notices`.
+- `scripts/`: `make-signing-identity.sh` and `make-update-key.sh` (one-time owner setup, run by a person, never by an agent).
+- Plans and specs: `docs/superpowers/plans/`, `docs/release.md`, `docs/INSTALL.md`, `docs/spikes.md`.
+
+## Rules for the code
+
+- Pins: objc2 `=0.6.5`; objc2-foundation, objc2-app-kit and objc2-web-kit `=0.3.2`. Hold a `MainThreadMarker` for every AppKit call.
+- Private WebKit selectors go only in `crates/onyx-engine-webkit/src/private.rs`. Guard each with `respondsToSelector:`, and give every `unsafe` a `// SAFETY:` comment.
+- Bundle ID `io.github.aashrithkrishna.onyx`. Data lives in `~/Library/Application Support/Onyx`. Never write anything under `com.gstudios.nook`. Imports read Nook's and Zen's data read-only; passwords and logins are never imported.
+- Never disable `isFraudulentWebsiteWarningEnabled`. UI copy is in sentence case, and every control has a VoiceOver label. No pink in the UI.
+- Fonts and sizes: every native label takes its font from the typography roles and the one type scale in `context.rs` and `onyx-core::fonts`. Never hard-code `systemFontOfSize`, `fontWithName` or a literal size in a view. A fresh install uses the system font everywhere.
+- Window chrome: lay out anything near the window buttons from the real `standardWindowButton` frames, never from fixed offsets.
+- Private windows never write to disk: no history, no site choices in `settings.json`, no downloads list.
+- Before a task is done: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, the relevant self-test sections, and a review of your own diff. No CodeRabbit (the owner's decision).
+
+## Running and testing (never touch real user data, never show windows)
+
+- **Never override `HOME`.** macOS then shows a "Keychain Not Found" dialog. To keep real data untouched, point Onyx at a scratch folder with `ONYX_DATA_DIR=/some/tmp/dir`.
+- **Test windows never appear on screen, never take focus and make no sound.** The self-test runs hidden: Prohibited activation policy, windows parked off screen and transparent, never made key, muted, with a window-server guard. A final "focus" check fails the run if the hidden instance ever became active or got a key window, because that once stole the owner's keystrokes. Never synthesise system-wide input or screenshot anything but Onyx's own test windows.
+- `cargo xtask selftest --out <dir>` is the full in-app self-test (~540 checks, ~15–20 min). `ONYX_SELFTEST_ONLY="section,section"` runs selected sections. Steps live in `features/self_test/` (`steps.rs`, `stream_a.rs`, `stream_b.rs`, `stream_c.rs`, `d_tools.rs`, `hover.rs`, `swipe.rs`); a step can `retry(n)` when it waits on real async work.
+- `cargo xtask frames --release --allow-60hz` is the swipe frame test (part a: no frame over 25 ms while tracking, neighbours ready; part b: hitches via xctrace, needs full Xcode). **It needs a quiet Mac.** Other builds or self-tests running at the same time make it fail.
+- `cargo xtask bench` is the memory and first-frame bench. It runs hidden and needs `ONYX_DATA_DIR`.
+- Builds on a shared Mac: `RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0 CARGO_BUILD_JOBS=2` (or 3). Free disk space is tight on the owner's Mac. Don't create extra `target` folders, and clean up temp output (frames traces, test data stores).
+
+## Releasing (see `docs/release.md`)
+
+1. Bump `[workspace.package].version` in `Cargo.toml`, commit, and tag `v<version>` at HEAD.
+2. `cargo xtask release` (dry run: builds, signs with the "Onyx Signing" identity, packs the dmg and zip, signs the update with the Sparkle EdDSA key, writes the appcast).
+3. `cargo xtask gate --allow-60hz` on a quiet Mac. It records the frame test and bench per commit in `dist/gates/<commit>.json`, and `--publish` refuses without a passing record for HEAD. Never edit a gate record by hand.
+4. Push main and the tag, then `cargo xtask release --publish` (creates the GitHub release and pushes `gh-pages`). The working tree must be clean.
+5. Fill in the release notes summary (`gh release edit`).
+
+The signing identity and the update key live only in the owner's login Keychain, with offline backups. Never put a private key, password or token in the repo, a commit, an issue or a release asset. `cargo xtask secrets` scans for them.
+
+## History (what has been built, 4–6 Dec 2026)
+
+- **4–5 Dec: 1.0 built from the plan** (steps 0–13): the workspace; WebKit pages; the sidebar and tab tree; sleeping tabs and fast start; spaces with separate logins, essentials (favourites), pinned tabs and nested folders; the command bar with history search by page text; site routing rules; the built-in ad blocker; split view (up to 4) and Glance; compact mode; themes (gradients, grain, Zen's preset pages, a colour wheel, and a theme editor with Simple, Advanced and Developer modes, schedules and `.onyxtheme` files); Chrome Web Store extensions; the Little window; links from other apps; synced windows; importing from Nook and Zen; Boosts and Zap; live folders (GitHub, Asana, RSS); site tweaks; downloads; find; zoom; PiP; Settings at Vivaldi's level of options; the welcome tour; the Sparkle updater. Swiping between spaces follows Zen and Firefox's swipe rules and switches the moment you lift your fingers, with spare pages so it never stalls.
+- **6 Dec: 1.0 shipped** (GitHub release v1.0), followed by a fix build: the downloads list with a progress ring, swipe right to close the Library, swipe anywhere on the sidebar, New tab at the top with Nook's Clear, hover-card fixes, and the teal onyx stone icon (with Dark and other stone finishes).
+- **6 Dec: 1.0.1** (first signed release, auto-updates on): Onyx identifies as this Mac's Safari version, which fixes Google Docs' "browser not supported" banner and Google AI search. It also brought media cards, loading and sound icons on rows, the link status bar, custom icons, bookmarks, many rebindable shortcuts, all 48 commands in the bar, and window and tab settings.
+- **6 Dec: 1.1 in progress**, built in five streams from the gap analysis (only the necessary rows):
+  - A, window and media: content gap, vibrancy, haptics, grey inactive windows, expand on hover, media cards.
+  - B, tabs and spaces: multi-select with bulk actions, tab tear-off to a new window, folder tools, routing, Ctrl+scroll space switch.
+  - C, command bar and Library: one search across the Library, bookmarks, global shortcuts, onyx:// links, open at login, the site info padlock.
+  - D, page tools and privacy: swipe back and forward in the page, pinch zoom, reader view, save page as, view source, region screenshots, pop-up blocking, ad blocker list controls.
+  - E, extensions and onboarding: the extensions manager, a search-engine step in the welcome tour, live folder options, backup settings.
+
+  An independent review's findings were all fixed. Still open before the 1.1 release: one consistent type system (a fresh install on a friend's Mac showed serif fonts and mixed sizes), toolbar layout from the real window-button frames (the buttons overlapped back and forward on that Mac), and an audit for other assumptions about the owner's Mac.
+- **Later:** the themes store (1.2), sync between Macs, Windows, the AI sidebar and tab organizer, and the `cargo-about` licence notices.
