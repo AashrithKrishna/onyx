@@ -426,16 +426,6 @@ pub fn register_unowned(reg: &mut Registry) {
     // Shortcuts (Zen) and developer.
     add(
         r,
-        "shortcuts.override_page",
-        false,
-        "Onyx shortcuts win over a page's own",
-        &["shortcuts", "keyboard", "override"],
-        None,
-        "",
-        false,
-    );
-    add(
-        r,
         "shortcuts.global_enabled",
         false,
         "Global shortcuts",
