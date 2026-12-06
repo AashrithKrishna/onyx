@@ -171,6 +171,7 @@ pub fn all() -> Vec<Step> {
     v.extend(rename_checks());
     v.extend(super::theme_editor::steps());
     v.extend(spaces());
+    v.extend(super::swipe::steps());
     v.extend(tabs());
     v.extend(x::pages());
     v.extend(https_checks());

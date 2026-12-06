@@ -173,7 +173,7 @@ impl Sidebar {
             outline.setDataSource(Some(ProtocolObject::from_ref(&*source)));
             outline.setDelegate(Some(ProtocolObject::from_ref(&*source)));
         }
-        let scroll = NSScrollView::new(mtm);
+        let scroll = PlainScroll::new(mtm);
         scroll.setDocumentView(Some(&outline));
         scroll.setHasVerticalScroller(true);
         scroll.setAutohidesScrollers(true);
@@ -1816,5 +1816,30 @@ impl Outline {
     fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: NSOutlineView's `init`.
         unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+define_class!(
+    /// A scroll view that is not "compatible with responsive scrolling". With it AppKit hands a
+    /// gesture its `Began` to the view and then drives the rest off the main thread's event
+    /// path, so the pager's `sendEvent` hook never sees a swipe that began over the tab list.
+    // SAFETY: NSScrollView has no subclassing requirements; only a class method is overridden.
+    #[unsafe(super(NSScrollView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxPlainScrollView"]
+    pub(crate) struct PlainScroll;
+
+    impl PlainScroll {
+        #[unsafe(method(isCompatibleWithResponsiveScrolling))]
+        fn responsive() -> objc2::runtime::Bool {
+            objc2::runtime::Bool::NO
+        }
+    }
+);
+
+impl PlainScroll {
+    pub(crate) fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        // SAFETY: NSScrollView's designated `init`, on a freshly allocated instance.
+        unsafe { msg_send![mtm.alloc::<Self>(), init] }
     }
 }

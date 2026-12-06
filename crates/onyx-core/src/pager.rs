@@ -267,6 +267,12 @@ pub enum Command {
     Pass,
     /// Ours, nothing to draw.
     Swallow,
+    /// The gesture's axis is not known yet: keep this event back (and swallow it), so AppKit
+    /// never sees a gesture that might be the pager's (a scroll view would latch onto it).
+    Hold,
+    /// The held events were a vertical scroll after all: give them to AppKit in order (this
+    /// event follows them on its own).
+    Replay,
     /// A swipe starts at raw offset `from`.
     Begin { from: f64 },
     /// Show the strip at `shown`; `progress` (0–1) toward page `neighbour`.
@@ -325,8 +331,7 @@ pub struct PagerGesture {
     /// A command to run right after the one `handle` returned (the move that decided a swipe).
     followup: Option<Command>,
     /// Events of the gesture went to the app (undecided) before the pager took it over.
-    passed: bool,
-    handoff: bool,
+    replay: bool,
 }
 
 impl PagerGesture {
@@ -344,8 +349,7 @@ impl PagerGesture {
             pulling: false,
             last_wheel: f64::NEG_INFINITY,
             followup: None,
-            passed: false,
-            handoff: false,
+            replay: false,
         }
     }
 
@@ -384,8 +388,13 @@ impl PagerGesture {
     /// Whether the swipe just begun had already shown its first events to the app (it was
     /// undecided): the app then ends the scroll sequence it was given, so nothing under the
     /// pointer waits for an `Ended` that the pager swallows.
-    pub fn take_handoff(&mut self) -> bool {
-        std::mem::take(&mut self.handoff)
+    pub fn take_replay(&mut self) -> bool {
+        std::mem::take(&mut self.replay)
+    }
+
+    /// Whether the gesture's axis is still open and its events are being held back.
+    pub fn is_holding(&self) -> bool {
+        matches!(self.state, State::Undecided { .. })
     }
 
     /// Whether the next sideways movement can still start a swipe (no gesture owns it).
@@ -448,13 +457,15 @@ impl PagerGesture {
         match input.phase {
             Phase::Began => {
                 self.followup = None;
-                self.passed = false;
-                self.handoff = false;
+                self.replay = false;
                 if self.width <= 0.0 || (self.count <= 1 && !self.leading) {
                     self.state = State::Passing;
                     return Command::Pass;
                 }
-                self.lock(input, 0.0, 0.0, settling_at, false)
+                let command = self.lock(input, 0.0, 0.0, settling_at, false);
+                // Nothing was held before a `Began`.
+                self.replay = false;
+                command
             }
             Phase::Changed => match self.state {
                 State::Dragging { .. } => self.changed(dx, input.time),
@@ -470,12 +481,14 @@ impl PagerGesture {
                 }
             },
             Phase::Ended if matches!(self.state, State::Passing | State::Undecided { .. }) => {
+                self.replay = matches!(self.state, State::Undecided { .. });
                 self.state = State::Idle;
                 Command::Pass
             }
             Phase::Ended => self.ended(),
             Phase::Cancelled => {
                 if !self.is_dragging() {
+                    self.replay = matches!(self.state, State::Undecided { .. });
                     self.state = State::Idle;
                     return Command::Pass;
                 }
@@ -514,15 +527,13 @@ impl PagerGesture {
         let (tx, ty) = (ax + input.dx, ay + input.dy);
         if tx.abs() + ty.abs() < LOCK_DISTANCE {
             self.state = State::Undecided { dx: tx, dy: ty };
-            self.passed = true;
-            return Command::Pass;
+            return Command::Hold;
         }
         if tx.abs() <= ty.abs() {
+            self.replay = matches!(self.state, State::Undecided { .. });
             self.state = State::Passing;
-            self.passed = false;
             return Command::Pass;
         }
-        self.handoff = std::mem::take(&mut self.passed);
         let adopted = settling_at.is_some();
         let reach = GRAB_REACH;
         self.raw = match settling_at {
@@ -936,7 +947,7 @@ mod tests {
     fn began_without_movement_waits_for_the_axis() {
         // Many trackpad swipes open with an event that has no delta yet.
         let mut g = PagerGesture::new(3, 1, W, false);
-        assert_eq!(g.handle(&ev(Phase::Began, 0.0, 0.0), None), Command::Pass);
+        assert_eq!(g.handle(&ev(Phase::Began, 0.0, 0.0), None), Command::Hold);
         assert!(g.can_start());
         assert_eq!(
             g.handle(&ev(Phase::Changed, -30.0, 0.008), None),
@@ -961,7 +972,7 @@ mod tests {
         g.handle(&ev(Phase::Began, -1.0, 0.0), None);
         assert_eq!(
             g.handle(&ev(Phase::Changed, -1.0, 0.008), None),
-            Command::Pass
+            Command::Hold
         );
         assert!(matches!(
             g.handle(&ev(Phase::Changed, -2.5, 0.016), None),
@@ -980,7 +991,7 @@ mod tests {
         let mut g = PagerGesture::new(3, 1, W, false);
         let mut jitter = ev(Phase::Began, -1.0, 0.0);
         jitter.dy = 2.0;
-        assert_eq!(g.handle(&jitter, None), Command::Pass);
+        assert_eq!(g.handle(&jitter, None), Command::Hold);
         assert!(g.can_start(), "still undecided");
         let mut more = ev(Phase::Changed, -5.0, 0.008);
         more.dy = 1.0;
@@ -989,25 +1000,28 @@ mod tests {
     }
 
     #[test]
-    fn passed_events_are_reported_when_the_pager_takes_over() {
-        // The page under the pointer saw the gesture's first events; the app must close its
-        // scroll sequence once the pager has the swipe.
+    fn undecided_then_sideways_forwards_nothing() {
+        // AppKit never sees a gesture that turns out to be the pager's: nothing to replay.
         let mut g = PagerGesture::new(3, 1, W, false);
-        g.handle(&ev(Phase::Began, 0.0, 0.0), None);
-        g.handle(&ev(Phase::Changed, -1.0, 0.004), None);
+        assert_eq!(g.handle(&ev(Phase::Began, 0.0, 0.0), None), Command::Hold);
+        assert!(g.is_holding());
+        assert_eq!(
+            g.handle(&ev(Phase::Changed, -1.0, 0.004), None),
+            Command::Hold
+        );
         assert!(matches!(
             g.handle(&ev(Phase::Changed, -6.0, 0.008), None),
             Command::Begin { .. }
         ));
-        assert!(g.take_handoff());
-        assert!(!g.take_handoff());
-        // A swipe that starts at once hands nothing off.
+        assert!(!g.is_holding());
+        assert!(!g.take_replay());
+        // A swipe that starts at once holds nothing either.
         let mut g = PagerGesture::new(3, 1, W, false);
         assert!(matches!(
             g.handle(&ev(Phase::Began, -8.0, 0.0), None),
             Command::Begin { .. }
         ));
-        assert!(!g.take_handoff());
+        assert!(!g.take_replay());
     }
 
     #[test]
@@ -1017,11 +1031,24 @@ mod tests {
         let mut down = ev(Phase::Changed, 1.0, 0.008);
         down.dy = 12.0;
         assert_eq!(g.handle(&down, None), Command::Pass);
+        // The held Began and Changed events go to AppKit first, in order.
+        assert!(g.take_replay());
+        assert!(!g.take_replay());
         assert_eq!(
             g.handle(&ev(Phase::Changed, -50.0, 0.016), None),
             Command::Pass
         );
+        assert!(!g.take_replay());
         assert!(!g.is_dragging());
+    }
+
+    #[test]
+    fn undecided_gesture_that_ends_replays_its_events() {
+        // A tap: a Began and an Ended with no movement. The page or list still sees both.
+        let mut g = PagerGesture::new(3, 1, W, false);
+        assert_eq!(g.handle(&ev(Phase::Began, 0.0, 0.0), None), Command::Hold);
+        assert_eq!(g.handle(&ev(Phase::Ended, 0.0, 0.01), None), Command::Pass);
+        assert!(g.take_replay());
     }
 
     #[test]
