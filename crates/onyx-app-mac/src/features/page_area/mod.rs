@@ -620,8 +620,9 @@ impl Browser {
                     });
                 }
             }
-            // The link status bar (`features/layout`) shows it.
+            // The link status bar (`features/layout`) shows it; the command bar records reading.
             PageEvent::LinkHover(_)
+            | PageEvent::ReadPassages { .. }
             | PageEvent::CanGoBackChanged(_)
             | PageEvent::CanGoForwardChanged(_) => {}
             // Pages may only open ordinary web links in new tabs, never file:, data:, javascript: or app schemes.
