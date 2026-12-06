@@ -21,7 +21,8 @@ use crate::features::window::Browser;
 
 thread_local! {
     static STORE: RefCell<Option<Bookmarks>> = const { RefCell::new(None) };
-    static BODY: RefCell<Option<Body>> = const { RefCell::new(None) };
+    /// One per window's Library: a change redraws every one.
+    static BODIES: RefCell<Vec<Body>> = const { RefCell::new(Vec::new()) };
 }
 
 struct Body {
@@ -151,8 +152,8 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     empty.setHidden(true);
     view.addSubview(&empty);
     style::pin(&empty, &view, 0.0);
-    BODY.with(|b| {
-        *b.borrow_mut() = Some(Body {
+    BODIES.with(|b| {
+        b.borrow_mut().push(Body {
             list,
             empty,
             search,
@@ -164,10 +165,24 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     view
 }
 
+/// Drops the closed window's body, so nothing keeps drawing into its dead views.
+pub fn forget(window: &objc2_app_kit::NSWindow) {
+    BODIES.with(|b| {
+        b.borrow_mut()
+            .retain(|body| !body.list.window().is_some_and(|w| std::ptr::eq(&*w, window)));
+    });
+}
+
 pub fn reload(cx: &AppContext) {
-    BODY.with(|b| {
-        let b = b.borrow();
-        let Some(body) = b.as_ref() else { return };
+    BODIES.with(|b| {
+        for body in b.borrow().iter() {
+            reload_body(cx, body);
+        }
+    });
+}
+
+fn reload_body(cx: &AppContext, body: &Body) {
+    {
         let mtm = cx.mtm;
         body.rows.reset();
         for v in body.list.arrangedSubviews().iter() {
@@ -226,7 +241,7 @@ pub fn reload(cx: &AppContext) {
             }
             body.list.addArrangedSubview(&line);
         }
-    });
+    }
 }
 
 /// Shows the page: a tab already on it, else a new tab; then the Library closes.

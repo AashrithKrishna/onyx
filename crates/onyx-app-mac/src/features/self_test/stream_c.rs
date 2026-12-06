@@ -402,11 +402,13 @@ fn links() -> Vec<Step> {
         }),
         step("links", "Open at login asks the system to add and remove the login item", 200, || {
             let c = cx();
+            let before = test_login_log().len();
             crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(true));
             crate::features::settings_ui::set(&c, "general.open_at_login", serde_json::json!(false));
             crate::features::settings_ui::set(&c, "links.onyx_urls", serde_json::json!(false));
             let log = test_login_log();
-            expect(log == vec![true, false], "register then unregister", format!("{log:?}"))
+            let new = &log[before.min(log.len())..];
+            expect(new == [true, false], "register then unregister", format!("{log:?} (from {before})"))
         }),
     ]
 }
