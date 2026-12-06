@@ -153,7 +153,7 @@ pub fn make(dir: &Path, day: &str) -> io::Result<()> {
     if !backups_dir(dir).join(day).exists() && dir.join(FILES[0]).exists() {
         copy_into(dir, day)?;
     }
-    prune(dir, BACKUP_DAYS);
+    prune(dir, BACKUP_DAYS, i64::MAX);
     Ok(())
 }
 
@@ -161,20 +161,25 @@ pub fn make(dir: &Path, day: &str) -> io::Result<()> {
 /// newest `keep` backups (at least one).
 pub fn make_every(dir: &Path, now: Date, keep: usize, hours: u32) -> io::Result<()> {
     let now_unix = to_unix(now) as i64;
+    // A backup dated after `now` (the clock was set back) says nothing about when the last
+    // real one was made, so it is ignored here and pruned first below.
     let newest = folders(dir)
         .iter()
         .filter_map(|p| p.file_name()?.to_str().and_then(stamp_unix))
+        .filter(|t| *t <= now_unix)
         .max();
     let due = newest.is_none_or(|t| now_unix - t >= i64::from(hours.max(1)) * 3600);
     if due && dir.join(FILES[0]).exists() {
         copy_into(dir, &time_stamp(now))?;
     }
-    prune(dir, keep.max(1));
+    // At least two, so one bad write can never replace the only good backup.
+    prune(dir, keep.max(2), now_unix);
     Ok(())
 }
 
-fn prune(dir: &Path, keep: usize) {
-    let dated: Vec<PathBuf> = folders(dir)
+/// Keeps the newest `keep` dated backups. Ones dated after `now_unix` count as the oldest.
+fn prune(dir: &Path, keep: usize, now_unix: i64) {
+    let mut dated: Vec<PathBuf> = folders(dir)
         .into_iter()
         .filter(|p| {
             p.file_name()
@@ -182,6 +187,13 @@ fn prune(dir: &Path, keep: usize) {
                 .is_some_and(is_day_name)
         })
         .collect();
+    // `folders` is newest name first; a stable sort moves the future-dated ones to the end.
+    dated.sort_by_key(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .and_then(stamp_unix)
+            .is_some_and(|t| t > now_unix)
+    });
     for old in dated.into_iter().skip(keep) {
         let _ = fs::remove_dir_all(old);
     }
@@ -253,6 +265,40 @@ mod tests {
             stamp_unix("2026-11-24-0913"),
             Some(1_795_478_400 + 9 * 3600 + 13 * 60)
         );
+    }
+
+    #[test]
+    fn keep_has_a_floor_of_two() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("structure.json"), b"{}").unwrap();
+        let t0 = 817_204_415.0;
+        for h in 0..4 {
+            make_every(dir.path(), t0 + f64::from(h) * 7200.0, 1, 1).unwrap();
+        }
+        assert_eq!(names(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn a_future_dated_newest_backup_does_not_stop_new_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("structure.json"), b"{}").unwrap();
+        let now = 817_204_415.0;
+        // The clock was set back: the only backup is ten days ahead of "now".
+        let future = time_stamp(now + 10.0 * 86_400.0);
+        copy_into(dir.path(), &future).unwrap();
+        make_every(dir.path(), now, 7, 24).unwrap();
+        assert!(
+            names(dir.path()).contains(&time_stamp(now)),
+            "{:?}",
+            names(dir.path())
+        );
+        // Within the interval a second write makes no third backup.
+        make_every(dir.path(), now + 60.0, 7, 24).unwrap();
+        assert_eq!(names(dir.path()).len(), 2);
+        // Pruning drops the future-dated one first.
+        make_every(dir.path(), now + 25.0 * 3600.0, 2, 24).unwrap();
+        let n = names(dir.path());
+        assert!(!n.contains(&future) && n.len() == 2, "{n:?}");
     }
 
     fn names(dir: &Path) -> Vec<String> {
