@@ -61,10 +61,6 @@ pub struct Keys {
     pub warn_http: Key<bool>,
     pub fingerprint: Key<bool>,
     pub remember_basic_auth: Key<bool>,
-    // shortcut: WebKit's find API has no highlight-all switch, so nothing reads this yet; it
-    // is registered (Advanced page only) so a saved choice survives until it can apply.
-    #[allow(dead_code, reason = "WebKit has no highlight-all switch")]
-    pub find_highlight_all: Key<bool>,
     pub zoom_default: Key<f64>,
 }
 
@@ -96,12 +92,6 @@ pub fn register(r: &mut Settings) -> Keys {
             "Tick \"Remember in Keychain\" by default",
             &["password", "keychain", "basic auth", "sign in"],
         ),
-        find_highlight_all: r.register(
-            "find.highlight_all",
-            true,
-            "Highlight every match when finding in a page",
-            &["find", "search page", "highlight"],
-        ),
         zoom_default: r.register(
             "zoom.default",
             1.0,
@@ -121,7 +111,6 @@ pub fn register(r: &mut Settings) -> Keys {
         },
     );
     r.describe("privacy.remember_basic_auth", switch(Tab::Privacy, "Sign-in sheets for sites that ask for a user name and password start with Remember ticked."));
-    r.describe("find.highlight_all", Info { applied: false, ..switch(Tab::Privacy, "") });
     r.describe("zoom.default", Info { tab: Tab::Privacy, widget: Widget::Stepper { min: 0.5, max: 2.0, step: 0.1 }, help: "", applied: true });
     keys
 }
@@ -762,10 +751,10 @@ mod tests {
         onyx_security::keys::register(&mut r);
         let k = register(&mut r);
         assert!(r.get(&k.https_first) && !r.get(&k.warn_http) && r.get(&k.fingerprint));
-        assert!(!r.get(&k.remember_basic_auth) && r.get(&k.find_highlight_all));
+        assert!(!r.get(&k.remember_basic_auth));
         assert_eq!(r.get(&k.zoom_default), 1.0);
-        assert_eq!(r.entries().len(), 4 + 3 + 6);
-        for key in ["privacy.https_first", "privacy.warn_http", "privacy.remember_basic_auth", "find.highlight_all", "zoom.default"] {
+        assert_eq!(r.entries().len(), 4 + 3 + 5);
+        for key in ["privacy.https_first", "privacy.warn_http", "privacy.remember_basic_auth", "zoom.default"] {
             assert_eq!(r.info(key).tab, Tab::Privacy, "{key}");
         }
     }
