@@ -226,8 +226,20 @@ const COMMANDS: &[Command] = &[
         None,
         Nothing,
     ),
-    cmd("pin-tab", "Pin Tab", &[], Some(Action::TogglePin), UnpinnedTab),
-    cmd("unpin-tab", "Unpin Tab", &[], Some(Action::TogglePin), PinnedTab),
+    cmd(
+        "pin-tab",
+        "Pin Tab",
+        &[],
+        Some(Action::TogglePin),
+        UnpinnedTab,
+    ),
+    cmd(
+        "unpin-tab",
+        "Unpin Tab",
+        &[],
+        Some(Action::TogglePin),
+        PinnedTab,
+    ),
     cmd(
         "open-space-routing",
         "Open Space Routing",
@@ -281,7 +293,13 @@ const COMMANDS: &[Command] = &[
         Tab,
     ),
     cmd("next-tab", "Next Tab", &[], Some(Action::NextTab), Nothing),
-    cmd("previous-tab", "Previous Tab", &[], Some(Action::PreviousTab), Nothing),
+    cmd(
+        "previous-tab",
+        "Previous Tab",
+        &[],
+        Some(Action::PreviousTab),
+        Nothing,
+    ),
     cmd(
         "capture-screenshot",
         "Capture Screenshot",
@@ -310,7 +328,13 @@ const COMMANDS: &[Command] = &[
         None,
         FavouriteTab,
     ),
-    cmd("find-in-page", "Find in Page", &["search page"], Some(Action::Find), Tab),
+    cmd(
+        "find-in-page",
+        "Find in Page",
+        &["search page"],
+        Some(Action::Find),
+        Tab,
+    ),
     cmd(
         "manage-extensions",
         "Manage Extensions",

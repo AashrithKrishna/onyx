@@ -496,7 +496,15 @@ mod tests {
         let shifted = Mods { shift: true, ..cmd };
         assert!(!matches(&Binding::cmd('d'), 2, "d", shifted));
         assert!(matches(&Binding::cmd_shift(']'), 30, "]", shifted));
-        assert!(!matches(&Binding { key: '\0', ..Binding::cmd('x') }, 0, "", cmd));
+        assert!(!matches(
+            &Binding {
+                key: '\0',
+                ..Binding::cmd('x')
+            },
+            0,
+            "",
+            cmd
+        ));
     }
 
     #[test]

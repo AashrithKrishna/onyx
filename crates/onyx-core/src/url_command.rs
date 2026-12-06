@@ -9,7 +9,10 @@ const MAX_LEN: usize = 8192;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     /// `reuse`: select a tab already on this page instead of opening another.
-    Open { url: Url, reuse: bool },
+    Open {
+        url: Url,
+        reuse: bool,
+    },
     Search(String),
     SwitchSpace,
 }
@@ -39,7 +42,9 @@ pub fn parse(link: &Url) -> Option<UrlCommand> {
     }
     let mut params = std::collections::HashMap::new();
     for (k, v) in link.query_pairs() {
-        params.entry(k.into_owned()).or_insert_with(|| v.into_owned());
+        params
+            .entry(k.into_owned())
+            .or_insert_with(|| v.into_owned());
     }
     // A space key that is empty or oversized rejects the command rather than widening it.
     if params.get("space").is_some_and(|s| clean(s).is_none()) {
@@ -102,7 +107,8 @@ mod tests {
 
     #[test]
     fn open_search_and_space_parse() {
-        let c = p("onyx://open?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&reuse=1&space=Work").unwrap();
+        let c =
+            p("onyx://open?url=https%3A%2F%2Fexample.com%2Fa%3Fb%3D1&reuse=1&space=Work").unwrap();
         assert_eq!(
             c.action,
             Action::Open {
@@ -116,7 +122,10 @@ mod tests {
             Action::Search("rust lang".into())
         );
         let s = p("onyx://space?name=Home").unwrap();
-        assert_eq!((s.action, s.space.as_deref()), (Action::SwitchSpace, Some("Home")));
+        assert_eq!(
+            (s.action, s.space.as_deref()),
+            (Action::SwitchSpace, Some("Home"))
+        );
     }
 
     #[test]
@@ -149,7 +158,13 @@ mod tests {
     #[test]
     fn same_page_ignores_fragment_and_trailing_slash() {
         let u = |s: &str| Url::parse(s).unwrap();
-        assert!(is_same_page(&u("https://A.test/x/#top"), &u("https://a.test/x")));
-        assert!(!is_same_page(&u("https://a.test/x?q=1"), &u("https://a.test/x")));
+        assert!(is_same_page(
+            &u("https://A.test/x/#top"),
+            &u("https://a.test/x")
+        ));
+        assert!(!is_same_page(
+            &u("https://a.test/x?q=1"),
+            &u("https://a.test/x")
+        ));
     }
 }

@@ -94,7 +94,14 @@ pub fn register(r: &mut Registry) -> BarKeys {
             "links.onyx_urls",
             false,
             "Allow onyx:// links",
-            &["raycast", "alfred", "url scheme", "automation", "open", "search"],
+            &[
+                "raycast",
+                "alfred",
+                "url scheme",
+                "automation",
+                "open",
+                "search",
+            ],
         ),
         open_at_login: r.register(
             "general.open_at_login",
