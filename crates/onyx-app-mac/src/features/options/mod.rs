@@ -51,11 +51,16 @@ fn bench_headless() -> bool {
 /// Headless runs: makes every way of putting a window on screen a no-op, so no window is ever
 /// shown, not even for a frame before the hide timer runs. Windows still lay out and draw
 /// (`cacheDisplayInRect` works), they just are never ordered in.
+///
+/// Not under `--self-test`: its checks put sheets on windows, ask whether a window is visible and
+/// close sheets, and none of that works on a window that was never ordered in. The self-test's
+/// own hiding (`self_test::hide`) parks every window far off screen, makes it transparent, puts
+/// it back after each ordering and stops the run if one ever shows on a screen.
 pub fn block_window_ordering() {
     use objc2::runtime::{AnyObject, Imp, Sel};
     use objc2::sel;
     extern "C" fn nothing(_this: *mut AnyObject, _cmd: Sel) {}
-    if !headless() {
+    if !headless() || std::env::args().any(|a| a == "--self-test") {
         return;
     }
     for s in [
