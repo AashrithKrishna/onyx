@@ -331,7 +331,7 @@ pub fn register_unowned(reg: &mut Registry) {
         &["status", "hover link", "url"],
         None,
         "",
-        false,
+        true,
     );
 
     // Session.

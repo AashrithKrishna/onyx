@@ -98,7 +98,8 @@ impl Source {
         if !shown("layout.show_scroll_to_selected_button") {
             return false;
         }
-        let (Some(outline), Some(row)) = (self.ivars().outline.borrow().clone(), self.selected_row())
+        let (Some(outline), Some(row)) =
+            (self.ivars().outline.borrow().clone(), self.selected_row())
         else {
             return false;
         };
@@ -120,7 +121,8 @@ impl Source {
     }
 
     pub(super) fn scroll_to_selected(&self) {
-        if let (Some(outline), Some(row)) = (self.ivars().outline.borrow().clone(), self.selected_row())
+        if let (Some(outline), Some(row)) =
+            (self.ivars().outline.borrow().clone(), self.selected_row())
         {
             outline.scrollRowToVisible(row);
         }
@@ -131,7 +133,12 @@ impl Source {
 impl super::Sidebar {
     /// Test hooks: whether the scroll button is hidden, whether it should show, and a press.
     pub(crate) fn scroll_button_hidden(&self) -> Option<bool> {
-        self.source.ivars().scroll_button.borrow().as_ref().map(|b| b.isHidden())
+        self.source
+            .ivars()
+            .scroll_button
+            .borrow()
+            .as_ref()
+            .map(|b| b.isHidden())
     }
     pub(crate) fn scroll_button_is_wanted(&self) -> bool {
         self.source.scroll_button_wanted()
@@ -146,7 +153,10 @@ impl super::Sidebar {
         self.source.update_scroll_button();
     }
     /// Test hook: the cell drawn for tab `id`'s row.
-    pub(crate) fn row_cell(&self, id: uuid::Uuid) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+    pub(crate) fn row_cell(
+        &self,
+        id: uuid::Uuid,
+    ) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
         let outline = self.outline_view()?;
         let key = self.source.key(&id.to_string());
         // SAFETY: an item this data source returned.
@@ -158,7 +168,12 @@ impl super::Sidebar {
     }
     /// Whether the divider row shows its "Clear" button.
     pub(crate) fn clear_button_present(&self) -> bool {
-        self.source.ivars().outline.borrow().as_ref().inspect(|o| o.layoutSubtreeIfNeeded());
+        self.source
+            .ivars()
+            .outline
+            .borrow()
+            .as_ref()
+            .inspect(|o| o.layoutSubtreeIfNeeded());
         self.source.ivars().clear_button.borrow().is_some()
     }
 }

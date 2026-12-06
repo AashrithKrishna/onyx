@@ -19,6 +19,14 @@ pub(crate) const SOURCE: &str = r#"(() => {
   const typed = (el) => el && (el.isContentEditable ||
     (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !/^(search|button|submit|reset|hidden)$/i.test(el.type || "")));
   addEventListener("input", (e) => { if (typed(e.target)) setDirty(true); }, true);
+  // The link under the pointer, for the link status bar.
+  let hovered = null;
+  const hover = (h) => { if (h !== hovered) { hovered = h; post({ t: "hover", v: h }); } };
+  addEventListener("mouseover", (e) => {
+    const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    hover(a ? a.href : null);
+  }, true);
+  addEventListener("mouseout", (e) => { if (!e.relatedTarget) hover(null); }, true);
   const icons = () => post({ t: "icons", v: [...document.querySelectorAll("link[rel*='icon' i]")].map((l) => ({
     href: l.href, rel: l.rel || "", sizes: l.getAttribute("sizes"), type: l.getAttribute("type"),
   })) });

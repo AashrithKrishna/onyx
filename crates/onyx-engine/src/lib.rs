@@ -32,6 +32,8 @@ pub enum PageEvent {
     FormDirty(bool),
     /// The page's `<link rel=icon>` elements, as a JSON array of `{href, rel, sizes, type}`.
     IconLinks(String),
+    /// The pointer is over a link (its address) or left it (`None`): for the link status bar.
+    LinkHover(Option<String>),
     /// A link with `target=_blank` or `window.open` asked for a new tab. The host opens it.
     OpenRequested {
         url: url::Url,

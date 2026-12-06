@@ -2,6 +2,7 @@
 //! launch itself, in `Browser::open`).
 
 pub(crate) mod hover;
+pub(crate) mod link_status;
 pub(crate) mod tab_status;
 
 use crate::context::AppContext;
@@ -24,8 +25,21 @@ impl Feature for Layout {
         hover::on_event(cx, event)
     }
 
-    fn on_page_event(&self, _cx: &AppContext, tab: Uuid, event: &PageEvent) {
+    fn overlays(&self, cx: &AppContext) -> Vec<objc2::rc::Retained<objc2_app_kit::NSView>> {
+        link_status::overlay(cx).into_iter().collect()
+    }
+
+    fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
         tab_status::page_event(tab, event);
+        link_status::page_event(cx, tab, event);
+    }
+
+    fn on_controller_event(&self, cx: &AppContext, event: &onyx_browser::Event) {
+        if matches!(event, onyx_browser::Event::SelectionChanged(_))
+            && let Some(b) = crate::features::window::for_context(cx)
+        {
+            link_status::hide(b.id);
+        }
     }
 
     fn on_tab_closed(&self, _cx: &AppContext, tab: Uuid) {
@@ -49,6 +63,11 @@ impl Feature for Layout {
         ) {
             for b in windows() {
                 b.apply_layout(&cx.settings.borrow());
+            }
+        }
+        if key == "layout.link_status_bar" {
+            for b in windows() {
+                link_status::hide(b.id);
             }
         }
         if matches!(

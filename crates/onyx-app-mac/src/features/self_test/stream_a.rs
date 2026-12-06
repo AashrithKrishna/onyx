@@ -14,6 +14,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(drag_close());
     v.extend(row_marks());
     v.extend(hover_expand());
+    v.extend(link_bar());
     v
 }
 
@@ -213,7 +214,7 @@ fn row_marks() -> Vec<Step> {
             ts::test_set(t, false, Some(false));
             b().sidebar.reload();
             let want = format!("mute:{t}");
-            let has = ids(t).iter().any(|i| *i == want);
+            let has = ids(t).contains(&want);
             let press = |t: uuid::Uuid| {
                 let Some(c) = b().sidebar.row_cell(t) else { return };
                 for v in c.subviews().iter() {
@@ -280,6 +281,60 @@ fn hover_expand() -> Vec<Step> {
             let still = hidden();
             set("layout.mode", "only_sidebar".into());
             expect(still, "setting off: stays hidden", "sidebar opened with the setting off")
+        }),
+    ]
+}
+
+fn link_bar() -> Vec<Step> {
+    use crate::features::layout::link_status as ls;
+    use onyx_engine::PageEvent;
+    vec![
+        step("stream-a", "hovering a link shows its address in the status bar", 200, || {
+            let br = b();
+            let Some(tab) = br.shown() else { return fail("no shown tab") };
+            set("layout.link_status_bar", true.into());
+            crate::features::dispatch_page_event_for_test(&br.cx, tab, &PageEvent::LinkHover(Some("https://example.org/a/b?c=1".into())));
+            let s = ls::state(br.id);
+            expect(
+                s.as_ref().is_some_and(|(shown, t)| *shown && t == "example.org/a/b?c=1"),
+                format!("bar shows {s:?}"),
+                format!("bar state {s:?}"),
+            )
+        }),
+        step("stream-a", "the pointer leaving the link hides the bar", 100, || {
+            let br = b();
+            let Some(tab) = br.shown() else { return fail("no shown tab") };
+            crate::features::dispatch_page_event_for_test(&br.cx, tab, &PageEvent::LinkHover(None));
+            let s = ls::state(br.id);
+            expect(s.as_ref().is_some_and(|(shown, _)| !*shown), "hidden", format!("state {s:?}"))
+        }),
+        step("stream-a", "with the switch off no link shows", 100, || {
+            let br = b();
+            let Some(tab) = br.shown() else { return fail("no shown tab") };
+            set("layout.link_status_bar", false.into());
+            crate::features::dispatch_page_event_for_test(&br.cx, tab, &PageEvent::LinkHover(Some("https://example.org/".into())));
+            let s = ls::state(br.id);
+            set("layout.link_status_bar", true.into());
+            expect(s.as_ref().is_some_and(|(shown, _)| !*shown), "bar stays hidden", format!("state {s:?}"))
+        }),
+        step("stream-a", "a real page reports its links through the script", 100, || {
+            let br = b();
+            super::steps::open("/page-a", "Link page");
+            let _ = br;
+            pass("opened")
+        }),
+        step("stream-a", "page script posts hover for a link (mouseover dispatched in the page)", 1500, || {
+            super::steps::eval("hoverjs", "(() => { const a = document.createElement('a'); a.href = 'https://hover.test/p'; a.textContent = 'x'; document.body.appendChild(a); a.dispatchEvent(new MouseEvent('mouseover', {bubbles: true})); return 'dispatched'; })()");
+            pass("dispatched")
+        }),
+        step("stream-a", "the status bar shows the link the page script reported", 800, || {
+            let br = b();
+            let s = ls::state(br.id);
+            expect(
+                s.as_ref().is_some_and(|(shown, t)| *shown && t == "hover.test/p"),
+                format!("bar shows {s:?}"),
+                format!("bar state {s:?} (script result {})", super::steps::got("hoverjs")),
+            )
         }),
     ]
 }

@@ -5,8 +5,8 @@
 
 mod actions;
 mod address;
-pub(crate) mod handoff;
 pub(crate) mod chrome;
+pub(crate) mod handoff;
 pub(crate) mod layout;
 pub(crate) mod look;
 pub(crate) mod sheet;

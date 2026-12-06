@@ -25,8 +25,7 @@ use crate::features::themes::background::{Paint, fit_rect};
 
 pub(crate) const GAP: f64 = 8.0;
 
-static GAP_BITS: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(GAP.to_bits());
+static GAP_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(GAP.to_bits());
 
 /// The gap around the page now (`layout.content_gap`; the divider between sidebar and page too).
 pub(crate) fn gap() -> f64 {
@@ -34,7 +33,10 @@ pub(crate) fn gap() -> f64 {
 }
 
 pub(crate) fn set_gap(v: f64) {
-    GAP_BITS.store(v.clamp(0.0, 24.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
+    GAP_BITS.store(
+        v.clamp(0.0, 24.0).to_bits(),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 pub(crate) const PAGE_RADIUS: f64 = onyx_core::theme::overrides::BASE_RADIUS;
 

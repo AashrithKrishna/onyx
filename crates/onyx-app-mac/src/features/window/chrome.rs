@@ -12,7 +12,9 @@ use super::{Browser, layout::DragObserver, look};
 const INACTIVE_ALPHA: f64 = 0.55;
 
 fn flag(s: &Registry, key: &str, default: bool) -> bool {
-    s.value_json(key).and_then(|v| v.as_bool()).unwrap_or(default)
+    s.value_json(key)
+        .and_then(|v| v.as_bool())
+        .unwrap_or(default)
 }
 
 /// The blur material a `ui.window_material` value names.
@@ -26,8 +28,7 @@ pub(crate) fn material(name: &str) -> NSVisualEffectMaterial {
 
 /// Whether haptic taps are on (`ui.haptics`).
 pub(crate) fn haptics_on() -> bool {
-    crate::context::context()
-        .is_none_or(|cx| flag(&cx.settings.borrow(), "ui.haptics", true))
+    crate::context::context().is_none_or(|cx| flag(&cx.settings.borrow(), "ui.haptics", true))
 }
 
 /// One alignment tap on the trackpad, unless the user turned haptics off.
@@ -103,7 +104,12 @@ impl Browser {
             },
         );
         // SAFETY: immutable extern statics.
-        let names = unsafe { [NSWindowDidBecomeKeyNotification, NSWindowDidResignKeyNotification] };
+        let names = unsafe {
+            [
+                NSWindowDidBecomeKeyNotification,
+                NSWindowDidResignKeyNotification,
+            ]
+        };
         for name in names {
             // SAFETY: the block is retained by the centre until the
             // `DragObserver` (dropped with this window) removes the observer.
@@ -130,7 +136,10 @@ mod tests {
     #[test]
     fn material_names_map_and_unknown_is_sidebar() {
         assert_eq!(material("hud"), NSVisualEffectMaterial::HUDWindow);
-        assert_eq!(material("under_window"), NSVisualEffectMaterial::UnderWindowBackground);
+        assert_eq!(
+            material("under_window"),
+            NSVisualEffectMaterial::UnderWindowBackground
+        );
         assert_eq!(material("zzz"), NSVisualEffectMaterial::Sidebar);
     }
 }
