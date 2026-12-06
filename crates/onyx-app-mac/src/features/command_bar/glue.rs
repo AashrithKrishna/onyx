@@ -252,11 +252,8 @@ pub fn when(last_visit: i64, now: i64) -> String {
     if last_visit <= 0 {
         return String::new();
     }
-    match (now.div_euclid(DAY) - last_visit.div_euclid(DAY)).max(0) {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
-        n => format!("{n} days ago"),
-    }
+    let days = (now.div_euclid(DAY) - last_visit.div_euclid(DAY)).max(0);
+    crate::dates::days_ago(u32::try_from(days).unwrap_or(u32::MAX), None)
 }
 
 /// Each tab's newest page-text timer, so a navigation cancels the one before it.
@@ -417,9 +414,11 @@ mod tests {
     #[test]
     fn when_reads_in_days() {
         let now = 10 * 86_400 + 100;
-        assert_eq!(when(now - 50, now), "Today");
-        assert_eq!(when(now - 86_400, now), "Yesterday");
-        assert_eq!(when(now - 3 * 86_400, now), "3 days ago");
+        // In the Mac's own language: the same words the locale-pinned helper gives.
+        use crate::dates::days_ago;
+        assert_eq!(when(now - 50, now), days_ago(0, None));
+        assert_eq!(when(now - 86_400, now), days_ago(1, None));
+        assert_eq!(when(now - 3 * 86_400, now), days_ago(3, None));
         assert_eq!(when(0, now), "");
     }
 
