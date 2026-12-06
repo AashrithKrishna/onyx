@@ -386,7 +386,7 @@ fn media_cards() -> Vec<Step> {
             let tabs = mt::tabs(win());
             let snap = mt::snapshot(win(), a);
             expect(
-                tabs.len() == 2
+                tabs.len() >= 2
                     && tabs.contains(&a)
                     && tabs.contains(&c)
                     && snap.as_ref().is_some_and(|s| {
@@ -403,7 +403,9 @@ fn media_cards() -> Vec<Step> {
         step("stream-a", "media: the playing tab's card comes first", 100, || {
             let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
             let tabs = mt::tabs(win());
-            expect(tabs.first() == Some(&a) && tabs.contains(&c), "playing card leads", format!("order {tabs:?}"))
+            let pos = |t| tabs.iter().position(|x| *x == t);
+            // Earlier steps' pages may play too; judge the two this step fed.
+            expect(pos(a) < pos(c) && pos(a).is_some(), "the playing card sits above the paused one", format!("order {tabs:?}"))
         }),
         step("stream-a", "media: a call's microphone and camera buttons show while capturing", 100, || {
             let a = super::id("media_a").unwrap();
@@ -452,7 +454,8 @@ fn media_cards() -> Vec<Step> {
             mt::feed(win(), None, c);
             mt::hold(false);
             let _ = ctl();
-            expect(mt::tabs(win()).is_empty(), "no cards left", format!("{:?}", mt::tabs(win())))
+            let tabs = mt::tabs(win());
+            expect(!tabs.contains(&a) && !tabs.contains(&c), "the fed cards are gone", format!("{tabs:?}"))
         }),
         step("stream-a", "media: set up a real audio page that is not on a media site", 100, || {
             let t = open("/media", "Audio page");

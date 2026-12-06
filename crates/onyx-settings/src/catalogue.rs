@@ -82,7 +82,6 @@ pub static REQUIRED: &[Required] = &[
     r("Nest tabs from links", "tabs.nest_from_links", PREFS, "4", true),
     // Layout
     r("Layout", "layout.mode", UNOWNED, "10", false),
-    r("Tabs on top", "layout.tabs_on_top", UNOWNED, "10", false),
     r("Sidebar on the right", "layout.sidebar_right", UNOWNED, "10", false),
     r("Sidebar width", "layout.sidebar_width", UNOWNED, "10", false),
     r("Expand sidebar on hover", "layout.sidebar_expand_on_hover", UNOWNED, "10", false),
@@ -90,11 +89,7 @@ pub static REQUIRED: &[Required] = &[
     r("New tab button", "layout.show_new_tab_button", UNOWNED, "10", false),
     r("Clear tabs button", "layout.show_clear_tabs_button", UNOWNED, "10", false),
     r("Scroll to selected tab button", "layout.show_scroll_to_selected_button", UNOWNED, "10", false),
-    r("Window controls", "layout.window_controls", UNOWNED, "10", false),
     r("Grey out inactive windows", "layout.grey_inactive_windows", UNOWNED, "10", false),
-    r("Drag the window from content", "layout.drag_from_content", UNOWNED, "10", false),
-    r("Drag area height", "layout.drag_from_content_percent", UNOWNED, "10", false),
-    r("Hide the content border", "layout.hide_content_border", UNOWNED, "10", false),
     r("Link status bar", "layout.link_status_bar", UNOWNED, "10", false),
     r("Compact mode", "compact.enabled", COMPACT, "9", true),
     // Session
@@ -124,7 +119,6 @@ pub static REQUIRED: &[Required] = &[
     r("Downloads popup position", "downloads.popup_position", STEP13, "13", true),
     // Feel
     r("Haptics", "ui.haptics", UNOWNED, "10", false),
-    r("Smooth scrolling in the tab list", "ui.smooth_tab_scroll", UNOWNED, "10", false),
     r("Window vibrancy", "ui.window_vibrancy", UNOWNED, "10", false),
     r("Window material", "ui.window_material", UNOWNED, "10", false),
     // Appearance

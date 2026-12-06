@@ -227,11 +227,10 @@ impl Card {
         stack.setCustomSpacing_afterView(6.0, &sub);
         stack.setCustomSpacing_afterView(8.0, &seek_row);
         // The rows fill the card.
-        for v in [&seek_row] {
-            v.widthAnchor()
-                .constraintEqualToAnchor_constant(&stack.widthAnchor(), -24.0)
-                .setActive(true);
-        }
+        seek_row
+            .widthAnchor()
+            .constraintEqualToAnchor_constant(&stack.widthAnchor(), -24.0)
+            .setActive(true);
         let bx = NSBox::new(mtm);
         bx.setBoxType(NSBoxType::Custom);
         bx.setTitlePosition(NSTitlePosition::NoTitle);
