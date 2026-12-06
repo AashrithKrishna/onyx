@@ -176,6 +176,15 @@ impl Pages {
         Some(live.page)
     }
 
+    /// Waits for the history writes of pages released a moment ago (one that is read straight
+    /// after, such as a restore, must see them).
+    pub fn finish_writes(&self) {
+        let writes: Vec<_> = self.writes.borrow_mut().drain(..).collect();
+        for w in writes {
+            let _ = w.join();
+        }
+    }
+
     fn save_state(&self, id: Uuid, page: &WebKitPage, background: bool) {
         let Some(state) = page.interaction_state() else {
             return;

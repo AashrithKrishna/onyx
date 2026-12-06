@@ -40,6 +40,9 @@ impl Browser {
                 }
             }
             Navigation::Go(u) | Navigation::Search(u) => {
+                if crate::features::pdf::navigate_away(self, &u) {
+                    return;
+                }
                 if let Some(page) = self.shown_page() {
                     page.load(&u);
                     self.window.makeFirstResponder(Some(&page.ns_view()));
