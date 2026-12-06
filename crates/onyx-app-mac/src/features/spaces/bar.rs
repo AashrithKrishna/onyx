@@ -571,6 +571,14 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
     item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
+    if c.tree().ordered_spaces().len() > 1 {
+        item(mtm, &m, "Unload other spaces", &format!("unload-others:{space}"));
+        let sub = submenu(mtm, &m, "Move all tabs to");
+        for s in c.tree().ordered_spaces().into_iter().filter(|s| s.id != space) {
+            let i = item(mtm, &sub, &s.name, &format!("move-all:{space}:{}", s.id));
+            i.setImage(Some(&icons::image(&s.icon_value(), 16.0, &icons_dir(), true)));
+        }
+    }
     // Items other features add (the theme editor's "Edit theme…").
     if let Some(cx) = crate::context::context() {
         for f in crate::features::FEATURES {
@@ -581,6 +589,13 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     let delete = item(mtm, &m, "Delete space", &format!("delete-space:{space}"));
     delete.setEnabled(c.tree().ordered_spaces().len() > 1);
     m
+}
+
+/// The space menu, for the self-test's check of its items.
+pub fn space_menu_for_test(mtm: MainThreadMarker, space: Uuid) -> Retained<NSMenu> {
+    let b = browser().expect("window");
+    let c = b.controller.borrow();
+    space_menu(mtm, &c, space)
 }
 
 fn profile_menu(mtm: MainThreadMarker, store: Uuid) -> Retained<NSMenu> {
@@ -827,6 +842,25 @@ pub fn run(cmd: &str) {
                 tabs_to_unload(c.tree(), id, c.selected())
             };
             b.sleep(ids);
+        }
+        ("unload-others", Some(keep)) => {
+            let ids = {
+                let c = ctl.borrow();
+                let shown = c.selected();
+                c.tree().ordered_spaces().into_iter().filter(|s| s.id != keep).flat_map(|s| tabs_to_unload(c.tree(), s.id, shown)).collect()
+            };
+            b.sleep(ids);
+        }
+        ("move-all", Some(from)) => {
+            if let Some(to) = second {
+                let name = ctl.borrow().tree().space(to).map(|s| s.name.clone()).unwrap_or_default();
+                let moved = ctl.borrow_mut().move_all_tabs_to_space(from, to);
+                match moved {
+                    Ok(0) => b.toast("There are no tabs to move."),
+                    Ok(n) => b.toast(&format!("Moved {n} {} to {name}.", if n == 1 { "item" } else { "items" })),
+                    Err(e) => report("move the tabs", Err::<(), _>(e)),
+                }
+            }
         }
         ("delete-space", Some(id)) => report("delete the space", ctl.borrow_mut().delete_space(id)),
         ("rename-profile", Some(store)) => {

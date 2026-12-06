@@ -8,10 +8,12 @@
 pub mod bar;
 pub(crate) mod bulk;
 pub(crate) mod edge;
+pub(crate) mod haptic;
 pub(crate) mod icons;
 mod picker;
 pub mod profiles;
 mod rows;
+pub(crate) mod scroll;
 pub(crate) mod search;
 mod tiles;
 
@@ -103,6 +105,7 @@ fn clean_up(cx: &AppContext) {
 
 impl Feature for Spaces {
     fn register_settings(&self, settings: &mut Settings) {
+        scroll::register(settings);
         let keys = prefs::register(settings);
         KEYS.with(|k| *k.borrow_mut() = Some(keys));
     }
@@ -151,9 +154,9 @@ impl Feature for Spaces {
         .collect()
     }
 
-    fn on_event(&self, _cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+    fn on_event(&self, cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
         search::on_event(event);
-        rows::on_event(event)
+        scroll::on_event(cx, event) || rows::on_event(event)
     }
 
     fn on_controller_event(&self, _cx: &AppContext, event: &onyx_browser::Event) {

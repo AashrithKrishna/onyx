@@ -203,8 +203,8 @@ pub fn register_unowned(reg: &mut Registry) {
         "Haptics",
         &["trackpad", "feedback", "vibration"],
         None,
-        "",
-        false,
+        "A small tick when you switch space by swiping, or drag a split divider past the middle.",
+        true,
     );
     add(
         r,

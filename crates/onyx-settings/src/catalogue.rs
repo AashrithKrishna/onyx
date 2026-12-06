@@ -123,7 +123,7 @@ pub static REQUIRED: &[Required] = &[
     r("Download animation length", "downloads.animation_ms", STEP13, "13", true),
     r("Downloads popup position", "downloads.popup_position", STEP13, "13", true),
     // Feel
-    r("Haptics", "ui.haptics", UNOWNED, "10", false),
+    r("Haptics", "ui.haptics", UNOWNED, "10", true),
     r("Smooth scrolling in the tab list", "ui.smooth_tab_scroll", UNOWNED, "10", false),
     r("Window vibrancy", "ui.window_vibrancy", UNOWNED, "10", false),
     r("Window material", "ui.window_material", UNOWNED, "10", false),

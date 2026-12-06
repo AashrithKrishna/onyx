@@ -122,9 +122,96 @@ fn bulk_steps() -> Vec<Step> {
     ]
 }
 
+fn setting(key: &str, v: serde_json::Value) {
+    super::steps::cx().settings.borrow_mut().set_json(key, v).expect("setting");
+}
+
+fn space_steps() -> Vec<Step> {
+    vec![
+        step("space switch", "the modifier-scroll step moves to the next space", 100, || {
+            let first = space();
+            let Ok(second) = ctl().borrow_mut().new_space("B scroll", "", "#334455", false) else {
+                return fail("no new space");
+            };
+            set_id("b_second", second);
+            let _ = ctl().borrow_mut().switch_space(first);
+            let _ = crate::features::spaces::scroll::switch(&b(), true);
+            let moved = space() == second;
+            let _ = crate::features::spaces::scroll::switch(&b(), false);
+            expect(moved && space() == first, "next then previous", format!("moved {moved}"))
+        }),
+        step("space switch", "swipe length and sensitivity settings reach the pager", 100, || {
+            let cx = super::steps::cx();
+            setting("spaces.switch_duration_ms", serde_json::json!(500));
+            setting("spaces.swipe_sensitivity", serde_json::json!(2.0));
+            crate::features::spaces::scroll::apply_tuning(&cx);
+            let long = (onyx_core::pager::spring_response(), onyx_core::pager::finger_scale());
+            setting("spaces.switch_duration_ms", serde_json::json!(250));
+            setting("spaces.swipe_sensitivity", serde_json::json!(1.0));
+            crate::features::spaces::scroll::apply_tuning(&cx);
+            let back = (onyx_core::pager::spring_response(), onyx_core::pager::finger_scale());
+            expect(
+                (long.0 - 0.4).abs() < 1e-9
+                    && (long.1 - 1.0).abs() < 1e-9
+                    && (back.0 - 0.2).abs() < 1e-9
+                    && (back.1 - 0.5).abs() < 1e-9,
+                format!("slow {long:?}, default {back:?}"),
+                format!("slow {long:?}, default {back:?}"),
+            )
+        }),
+        step("space switch", "the haptics setting turns the tick off", 100, || {
+            let on = crate::features::spaces::haptic::enabled();
+            setting("ui.haptics", serde_json::json!(false));
+            let off = !crate::features::spaces::haptic::enabled();
+            setting("ui.haptics", serde_json::json!(true));
+            expect(on && off, "on by default, off when switched off", format!("on {on}, off {off}"))
+        }),
+        step("space switch", "space menu offers unload others and move all tabs", 100, || {
+            let first = space();
+            let t = titles(&crate::features::spaces::bar::space_menu_for_test(b().window.mtm(), first));
+            let want = ["Unload other spaces", "Move all tabs to > B scroll"];
+            let missing: Vec<_> = want.iter().filter(|w| !t.iter().any(|x| x == **w)).collect();
+            expect(missing.is_empty(), "both items there", format!("missing {missing:?} in {t:?}"))
+        }),
+        step("space switch", "Move all tabs to a space moves the loose tabs", 300, || {
+            let (first, second) = (space(), id("b_second").unwrap());
+            let a = tab("mv1");
+            let before = ctl().borrow().tree().children(&Parent::Tabs { space_id: first }).len();
+            cmd(&format!("move-all:{first}:{second}"));
+            let c = ctl();
+            let c = c.borrow();
+            let left = c.tree().children(&Parent::Tabs { space_id: first }).len();
+            let there = c.tree().children(&Parent::Tabs { space_id: second }).len();
+            let _ = a;
+            expect(before >= 1 && left == 0 && there == before, format!("{before} moved"), format!("before {before}, left {left}, there {there}"))
+        }),
+        step("space switch", "Unload other spaces sleeps the tabs of the other spaces", 300, || {
+            let (first, second) = (space(), id("b_second").unwrap());
+            let (a, shown) = (tab("ua"), tab("ub"));
+            let _ = b().page_for(a);
+            let awake = b().pages.borrow().get(a).is_some();
+            // From the second space's menu: everything but it unloads (the shown tab stays).
+            cmd(&format!("unload-others:{second}"));
+            let asleep = b().pages.borrow().get(a).is_none();
+            expect(
+                awake && asleep && ctl().borrow().selected() == Some(shown) && space() == first,
+                "the other tab's page went away",
+                format!("awake {awake}, asleep {asleep}"),
+            )
+        }),
+        step("space switch", "clean up", 100, || {
+            if let Some(s) = id("b_second") {
+                let _ = ctl().borrow_mut().delete_space(s);
+            }
+            pass("removed the test space")
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
     let mut v = folder_steps();
     v.extend(bulk_steps());
+    v.extend(space_steps());
     v
 }
 
