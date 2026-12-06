@@ -359,11 +359,96 @@ fn icon_steps() -> Vec<Step> {
     ]
 }
 
+fn pick_steps() -> Vec<Step> {
+    fn picked() -> Vec<Uuid> {
+        ["b_p1", "b_p2", "b_p3"].iter().filter_map(|k| id(k)).collect()
+    }
+    fn loose(t: Uuid) -> bool {
+        let c = ctl();
+        let c = c.borrow();
+        matches!(c.tree().section_of(t), Some(Parent::Tabs { .. }))
+    }
+    vec![
+        step("multi-select", "several rows can be picked without changing the shown tab", 200, || {
+            let ids = [tab("m1"), tab("m2"), tab("m3")];
+            for (k, i) in ["b_p1", "b_p2", "b_p3"].into_iter().zip(ids) {
+                set_id(k, i);
+            }
+            let shown = tab("m-shown");
+            set_id("b_pshown", shown);
+            b().sidebar.reload();
+            b().sidebar.pick(&ids);
+            let got = b().sidebar.picked_ids();
+            let mut want = ids.to_vec();
+            let mut sorted = got.clone();
+            want.sort();
+            sorted.sort();
+            expect(
+                sorted == want && ctl().borrow().selected() == Some(shown),
+                "3 rows picked, the shown tab kept",
+                format!("picked {} rows, selected {:?}", got.len(), ctl().borrow().selected()),
+            )
+        }),
+        step("multi-select", "the right-click menu offers bulk actions", 100, || {
+            let ids = picked();
+            let t = titles(&crate::features::spaces::bar::multi_menu(b().window.mtm(), &ids));
+            let want = ["Copy 3 links", "Copy links as Markdown", "Pin 3 tabs", "New folder with these tabs", "Put 3 tabs to sleep", "Close 3 items"];
+            let missing: Vec<_> = want.iter().filter(|w| !t.iter().any(|x| x == **w)).collect();
+            expect(missing.is_empty(), "all bulk items there", format!("missing {missing:?} in {t:?}"))
+        }),
+        step("multi-select", "copy links puts one link per line on the pasteboard", 100, || {
+            let ids = picked();
+            cmd(&format!("copy-links:{}", ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",")));
+            let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+            // SAFETY: a static AppKit constant.
+            let got = pb.stringForType(unsafe { objc2_app_kit::NSPasteboardTypeString }).map(|s| s.to_string()).unwrap_or_default();
+            expect(got.lines().count() == 3 && got.lines().all(|l| l.starts_with("http")), "3 lines", format!("{got:?}"))
+        }),
+        step("multi-select", "pin and unpin work on all picked tabs", 200, || {
+            let ids = picked();
+            let joined = ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
+            cmd(&format!("pin-many:{joined}"));
+            let pinned = ids.iter().all(|t| !loose(*t));
+            cmd(&format!("unpin-many:{joined}"));
+            let back = ids.iter().all(|t| loose(*t));
+            expect(pinned && back, "pinned all three, then unpinned them", format!("pinned {pinned}, back {back}"))
+        }),
+        step("multi-select", "move to a space takes all picked tabs", 300, || {
+            let ids = picked();
+            let first = space();
+            let Ok(other) = ctl().borrow_mut().new_space("B pick", "", "#445566", false) else {
+                return fail("no space");
+            };
+            let _ = ctl().borrow_mut().switch_space(first);
+            set_id("b_pick_space", other);
+            let joined = ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
+            cmd(&format!("move-many:{other}:{joined}"));
+            let moved = ids.iter().all(|t| ctl().borrow().tree().space_id_of(*t) == Some(other));
+            expect(moved, "all three are in the other space", "some stayed behind")
+        }),
+        step("multi-select", "close many closes them all (3 tabs: no question)", 300, || {
+            let ids = picked();
+            let joined = ids.iter().map(Uuid::to_string).collect::<Vec<_>>().join(",");
+            cmd(&format!("close-many:{joined}"));
+            let sheet = b().window.attachedSheet().is_some();
+            let gone = ids.iter().all(|t| !exists(*t));
+            if let Some(s) = id("b_pick_space") {
+                let _ = ctl().borrow_mut().delete_space(s);
+            }
+            if let Some(t) = id("b_pshown") {
+                let _ = ctl().borrow_mut().close(t);
+            }
+            expect(gone && !sheet, "all closed", format!("gone {gone}, sheet {sheet}"))
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
     let mut v = folder_steps();
     v.extend(bulk_steps());
     v.extend(space_steps());
     v.extend(icon_steps());
+    v.extend(pick_steps());
     v
 }
 
