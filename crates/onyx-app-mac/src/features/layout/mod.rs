@@ -1,7 +1,11 @@
 //! Applies the `layout.*` settings to every window when one changes (the window applies them at
 //! launch itself, in `Browser::open`).
 
+pub(crate) mod tab_status;
+
 use crate::context::AppContext;
+use onyx_engine::PageEvent;
+use uuid::Uuid;
 use crate::features::Feature;
 use crate::features::window::windows;
 
@@ -10,6 +14,18 @@ pub struct Layout;
 pub static FEATURE: Layout = Layout;
 
 impl Feature for Layout {
+    fn install(&self, _cx: &AppContext) {
+        tab_status::start_polling();
+    }
+
+    fn on_page_event(&self, _cx: &AppContext, tab: Uuid, event: &PageEvent) {
+        tab_status::page_event(tab, event);
+    }
+
+    fn on_tab_closed(&self, _cx: &AppContext, tab: Uuid) {
+        tab_status::tab_closed(tab);
+    }
+
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
         let Some(key) = action.strip_prefix("settings.changed:") else {
             return false;

@@ -12,6 +12,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(chrome());
     v.extend(sidebar_toggles());
     v.extend(drag_close());
+    v.extend(row_marks());
     v
 }
 
@@ -173,6 +174,73 @@ fn drag_close() -> Vec<Step> {
             br.note_collapse(false);
             br.update_insets();
             expect(said == "cleared", "no toast without a drag", format!("toast {said:?}"))
+        }),
+    ]
+}
+
+fn row_marks() -> Vec<Step> {
+    use super::steps::ctl;
+    use crate::features::layout::tab_status as ts;
+    use objc2_app_kit::NSUserInterfaceItemIdentification as _;
+    fn selected() -> uuid::Uuid {
+        ctl().borrow().selected().expect("a selected tab")
+    }
+    fn ids(id: uuid::Uuid) -> Vec<String> {
+        b().sidebar
+            .row_cell(id)
+            .map(|c| {
+                c.subviews()
+                    .iter()
+                    .filter_map(|v| v.identifier().map(|i| i.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    vec![
+        step("stream-a", "a loading tab's row shows a spinner in place of its icon", 100, || {
+            let t = selected();
+            ts::page_event(t, &onyx_engine::PageEvent::LoadStarted);
+            b().sidebar.reload();
+            let during = ids(t).iter().any(|i| i == "tab-loading");
+            ts::page_event(t, &onyx_engine::PageEvent::LoadFinished);
+            b().sidebar.reload();
+            let after = ids(t).iter().any(|i| i == "tab-loading");
+            expect(during && !after, "spinner while loading, gone at LoadFinished", format!("during={during} after={after}"))
+        }),
+        step("stream-a", "a tab making sound gets a speaker; a click flips the mute, another flips it back", 100, || {
+            let t = selected();
+            ts::test_set(t, false, Some(false));
+            b().sidebar.reload();
+            let want = format!("mute:{t}");
+            let has = ids(t).iter().any(|i| *i == want);
+            let press = |t: uuid::Uuid| {
+                let Some(c) = b().sidebar.row_cell(t) else { return };
+                for v in c.subviews().iter() {
+                    if v.identifier().is_some_and(|i| i.to_string().starts_with("mute:"))
+                        && let Some(ctl) = v.downcast_ref::<objc2_app_kit::NSControl>()
+                    {
+                        super::ui::press(ctl);
+                    }
+                }
+            };
+            let state = || {
+                let page = b().pages.borrow().get(t);
+                crate::features::options::tab_muted(t, page.as_ref().map(|p| p.web_view()))
+            };
+            // The harness mutes every page, so judge by the flip, not the absolute state.
+            let start = state();
+            press(t);
+            let muted = state() != start;
+            press(t);
+            let back = state() == start;
+            ts::tab_closed(t);
+            expect(has && muted && back, "speaker present; click mutes, click again unmutes", format!("has={has} muted={muted} unmuted={back}"))
+        }),
+        step("stream-a", "a row with no sound and no mute has no speaker", 100, || {
+            let t = selected();
+            ts::tab_closed(t);
+            b().sidebar.reload();
+            expect(!ids(t).iter().any(|i| i.starts_with("mute:")), "no speaker", "a speaker showed on a silent tab")
         }),
     ]
 }

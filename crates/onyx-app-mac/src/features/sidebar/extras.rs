@@ -145,6 +145,17 @@ impl super::Sidebar {
     pub(crate) fn refresh_scroll_button(&self) {
         self.source.update_scroll_button();
     }
+    /// Test hook: the cell drawn for tab `id`'s row.
+    pub(crate) fn row_cell(&self, id: uuid::Uuid) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+        let outline = self.outline_view()?;
+        let key = self.source.key(&id.to_string());
+        // SAFETY: an item this data source returned.
+        let row = unsafe { outline.rowForItem(Some(&key)) };
+        if row < 0 {
+            return None;
+        }
+        outline.viewAtColumn_row_makeIfNecessary(0, row, true)
+    }
     /// Whether the divider row shows its "Clear" button.
     pub(crate) fn clear_button_present(&self) -> bool {
         self.source.ivars().outline.borrow().as_ref().inspect(|o| o.layoutSubtreeIfNeeded());

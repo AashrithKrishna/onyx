@@ -1125,6 +1125,22 @@ define_class!(
             }
         }
 
+        /// The speaker mark on a row: mutes or unmutes that tab's page.
+        #[unsafe(method(muteTab:))]
+        fn mute_tab(&self, sender: Option<&AnyObject>) {
+            let id = sender
+                .and_then(|s| s.downcast_ref::<NSButton>())
+                .and_then(|b| b.identifier())
+                .and_then(|i| i.to_string().strip_prefix("mute:").map(str::to_owned))
+                .and_then(|s| Uuid::parse_str(&s).ok());
+            if let (Some(id), Some(b)) = (id, self.browser()) {
+                let page = b.pages.borrow().get(id);
+                crate::features::options::toggle_tab_mute(id, page.as_ref().map(|p| p.web_view()));
+                crate::features::layout::tab_status::poll();
+                reload_soon();
+            }
+        }
+
         #[unsafe(method(scrollToSelected:))]
         fn scroll_selected_action(&self, _sender: Option<&AnyObject>) {
             self.scroll_to_selected();
@@ -1570,6 +1586,9 @@ impl Source {
         }
         cell.addSubview(&image);
         cell.addSubview(&text);
+        if !item.is_folder() {
+            crate::features::layout::tab_status::decorate(mtm, &cell, id, &image, self, y());
+        }
         // An awake tab other than the selected one gets a moon button, shown on hover.
         // The sidebar reloads before the page area updates `shown` on a selection change, so the
         // shown tab is not checked here (the selected-tab test covers it); the click re-checks.
