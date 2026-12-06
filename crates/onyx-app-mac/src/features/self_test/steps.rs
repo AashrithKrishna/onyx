@@ -175,6 +175,7 @@ pub fn all() -> Vec<Step> {
     v.extend(x::pages());
     v.extend(https_checks());
     v.extend(space_strip_checks());
+    v.extend(new_tab_row_checks());
     v.extend(x::settings());
     v.extend(x::windows());
     v.extend(x::library_bar());
@@ -1959,6 +1960,90 @@ fn space_strip_checks() -> Vec<Step> {
             }
             let n = ctl().borrow().tree().ordered_spaces().len();
             expect(n <= 2, format!("{n} spaces left"), format!("{n} spaces left"))
+        }),
+    ]
+}
+
+/// Nook's order in the tab list: the divider with "Clear", the "Tabs" heading, the "New tab"
+/// row, then the tabs; Clear closes the loose tabs but the shown one, into the archive.
+fn new_tab_row_checks() -> Vec<Step> {
+    vec![
+        step("new tab row", "a space with a pinned tab, the shown tab and two loose ones", 100, || {
+            let r = ctl().borrow_mut().new_space("Clear test", "", "#808080", false);
+            let Ok(sp) = r else { return fail("new_space failed") };
+            set_id("clear_space", sp);
+            let a = open("/p?t=NTA", "NTA");
+            let b1 = open("/p?t=NTB", "NTB");
+            let b2 = open("/p?t=NTC", "NTC");
+            let shown = open("/p?t=NTD", "NTD");
+            cmd(&format!("pin:{a}"));
+            set_id("nt_pinned", a);
+            set_id("nt_b1", b1);
+            set_id("nt_b2", b2);
+            set_id("nt_shown", shown);
+            pass("opened")
+        }),
+        step("new tab row", "rows are Pinned, divider, Tabs, New tab, then the tabs", 1800, || {
+            let keys = b().sidebar.outline_keys();
+            let at = |k: &str| keys.iter().position(|x| x == k);
+            let first_tab = keys.iter().position(|k| uuid::Uuid::parse_str(k).is_ok() && at("new-tab").is_some_and(|n| keys.iter().position(|x| x == k) > Some(n)));
+            let order = [at("pinned"), at("clear"), at("tabs-label"), at("new-tab")];
+            shot("sidebar-new-tab-top");
+            // Not a button of the sidebar's own stack any more (the bottom one is gone).
+            let stray = b().sidebar.view().subviews().iter().any(|v| {
+                v.downcast_ref::<objc2_app_kit::NSButton>().is_some_and(|b| {
+                    objc2_app_kit::NSAccessibility::accessibilityLabel(b).is_some_and(|l| l.to_string() == "New tab")
+                })
+            });
+            expect(
+                order.iter().all(Option::is_some)
+                    && order.windows(2).all(|w| w[0] < w[1])
+                    && first_tab.is_some_and(|t| t > order[3].unwrap())
+                    && !stray,
+                format!("rows {keys:?}"),
+                format!("rows {keys:?}; stray bottom button {stray}"),
+            )
+        }),
+        step("new tab row", "the New tab row is a button and Clear is on the divider", 100, || {
+            let view = b().sidebar.view();
+            let new_tab = ui::find(&view, "New tab").is_some();
+            let clear = ui::find(&view, "Clear tabs").is_some();
+            expect(new_tab && clear, "New tab row and Clear button found", format!("New tab {new_tab}, Clear {clear}"))
+        }),
+        step("new tab row", "Clear closes the loose tabs but the shown one and the pinned one", 100, || {
+            let view = b().sidebar.view();
+            let Some(clear) = ui::find(&view, "Clear tabs") else {
+                return fail("no Clear button");
+            };
+            ui::press(&clear);
+            pass("pressed Clear")
+        }),
+        step("new tab row", "the loose tabs are closed and archived; the others stay", 800, || {
+            let (a, b1, b2, shown) = (
+                id("nt_pinned").unwrap(),
+                id("nt_b1").unwrap(),
+                id("nt_b2").unwrap(),
+                id("nt_shown").unwrap(),
+            );
+            let c = ctl();
+            let c = c.borrow();
+            let live = |t| c.tree().item(t).is_some_and(|i| i.deleted_at.is_none());
+            let archived = |t| c.archive().entries.iter().any(|e| e.id == t);
+            expect(
+                live(a) && live(shown) && !live(b1) && !live(b2) && archived(b1) && archived(b2),
+                "pinned and shown tabs stay; the two loose ones are closed and in the archive",
+                format!(
+                    "pinned live {}, shown live {}, b1 live {} archived {}, b2 live {} archived {}",
+                    live(a), live(shown), live(b1), archived(b1), live(b2), archived(b2)
+                ),
+            )
+        }),
+        step("new tab row", "remove the test space", 100, || {
+            if let Some(sp) = id("clear_space") {
+                cmd(&format!("delete-space:{sp}"));
+            }
+            switch_to(id1());
+            pass("removed")
         }),
     ]
 }

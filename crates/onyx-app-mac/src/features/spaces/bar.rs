@@ -729,6 +729,11 @@ pub fn run(cmd: &str) {
         ("next", _) => report("switch space", ctl.borrow_mut().next_space(true)),
         ("new-space", _) => new_space(&b),
         ("profiles", _) => super::profiles::show(&b),
+        // Nook's "Clear": the loose tabs go to the archive, where they can be reopened.
+        ("clear-tabs", _) => {
+            let ids = crate::features::sidebar::clearable_tabs(&ctl.borrow());
+            close_all(ctl, ids);
+        }
         ("more", _) => b.sidebar.show_more(),
         ("more-item", _) => {
             if let Some(n) = cmd.strip_prefix("more-item:").and_then(|n| n.parse::<usize>().ok()) {

@@ -39,6 +39,16 @@ use crate::features::window::theme_look::Tone;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
+/// Rows of the outline that are not tabs, in Nook's order: the divider with "Clear", the
+/// "Tabs" heading, the "New tab" row, then the tabs themselves (under [`TABS`], whose own
+/// heading row is a hairline).
+const CLEAR: &str = "clear";
+const TABS_LABEL: &str = "tabs-label";
+const NEW_TAB: &str = "new-tab";
+
+fn is_pseudo(key: &str) -> bool {
+    matches!(key, CLEAR | TABS_LABEL | NEW_TAB)
+}
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
 const ROW_SIZE: f64 = 13.0;
 const LABEL_SIZE: f64 = 12.0;
@@ -69,8 +79,6 @@ pub struct Sidebar {
     favorites: Retained<NSStackView>,
     outline: Retained<Outline>,
     source: Retained<Source>,
-    /// The "New tab" button's height, which follows the theme's row height.
-    new_tab_height: Retained<objc2_app_kit::NSLayoutConstraint>,
     /// The "More" (…) button that holds what the narrow top row had to drop.
     more: Retained<NSButton>,
     refreshing: Cell<bool>,
@@ -97,12 +105,9 @@ impl Sidebar {
         let source = Source::new(
             mtm,
             controller,
-            typography.font(ROW_SIZE, false),
             typography.font(LABEL_SIZE, false),
             favicons,
         );
-        let target: &AnyObject = &source;
-
         let top = NSStackView::new(mtm);
         top.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         top.setSpacing(2.0);
@@ -183,20 +188,6 @@ impl Sidebar {
             .constraintGreaterThanOrEqualToConstant(96.0)
             .setActive(true);
 
-        // SAFETY: `Source` implements `newTab:` and lives as long as the sidebar.
-        let new_tab = unsafe {
-            NSButton::buttonWithTitle_image_target_action(
-                ns_string!("New tab"),
-                &symbol("plus"),
-                Some(target),
-                Some(sel!(newTab:)),
-                mtm,
-            )
-        };
-        let new_tab_height =
-            style_row_button(&new_tab, "New tab", &source.ivars().font, Tone::Ink2);
-        new_tab.setAccessibilityLabel(Some(ns_string!("New tab")));
-
         let spaces = NSStackView::new(mtm);
         spaces.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         spaces.setSpacing(2.0);
@@ -219,23 +210,20 @@ impl Sidebar {
             bottom: 0.0,
             right: 6.0,
         });
-        let order: [(&NSView, f64); 7] = [
+        let order: [(&NSView, f64); 6] = [
             (&top, 8.0),
             (pill, 14.0),
             (&favorites, 12.0),
             (&header, 6.0),
-            (&scroll, 2.0),
-            (&new_tab, 10.0),
+            (&scroll, 10.0),
             (&spaces, 0.0),
         ];
         for (v, after) in order {
             view.addView_inGravity(v, NSStackViewGravity::Top);
             view.setCustomSpacing_afterView(after, v);
-            if !std::ptr::eq(v, &*new_tab as &NSView) {
-                v.widthAnchor()
-                    .constraintEqualToAnchor_constant(&view.widthAnchor(), -16.0)
-                    .setActive(true);
-            }
+            v.widthAnchor()
+                .constraintEqualToAnchor_constant(&view.widthAnchor(), -16.0)
+                .setActive(true);
         }
         view.setFrame(NSRect::new(
             NSPoint::new(0.0, 0.0),
@@ -255,7 +243,6 @@ impl Sidebar {
             favorites,
             outline,
             source,
-            new_tab_height,
             more,
             refreshing: Cell::new(false),
             promoted: RefCell::new(None),
@@ -445,6 +432,14 @@ impl Sidebar {
         unsafe { button.performClick(None) };
     }
 
+    /// Test hook: the outline's rows, top to bottom, by key (a tab's id, or a heading's name).
+    pub(crate) fn outline_keys(&self) -> Vec<String> {
+        (0..self.outline.numberOfRows())
+            .filter_map(|r| self.outline.itemAtRow(r))
+            .map(|i| key_of(&i))
+            .collect()
+    }
+
     /// Test hook: whether "More" shows.
     pub(crate) fn more_shown(&self) -> bool {
         !self.more.isHidden()
@@ -553,12 +548,12 @@ impl Sidebar {
         self.refresh_overflow();
     }
 
-    /// A feature's section, below the tabs and above the "New tab" row.
+    /// A feature's section, below the tabs and above the space buttons.
     pub fn add_section(&self, section: &NSView) {
         // A frame-based section would pin the sidebar's width to the one it had when added.
         section.setTranslatesAutoresizingMaskIntoConstraints(false);
-        // The last two views are "New tab" and the space buttons.
-        let before_new_tab = self.view.views().count() - 2;
+        // The last view is the space buttons.
+        let before_new_tab = self.view.views().count() - 1;
         self.view
             .insertView_atIndex_inGravity(section, before_new_tab, NSStackViewGravity::Top);
         // Same inset as the rows (12 pt left, and the right gap), and room below it, so the
@@ -641,7 +636,6 @@ impl Sidebar {
         let editing = self.source.ivars().renaming.get().is_some();
         let outline = outline && !editing;
         let mtm = self.source.mtm();
-        self.new_tab_height.setConstant(row_height());
         let ivars = self.source.ivars();
         let controller = ivars.controller.borrow();
         let tree = controller.tree();
@@ -699,31 +693,6 @@ impl Sidebar {
             }
         }
     }
-}
-
-/// A borderless, left-aligned row button: title in `tone`, template icons in the secondary ink.
-fn style_row_button(
-    b: &NSButton,
-    title: &str,
-    font: &NSFont,
-    tone: Tone,
-) -> Retained<objc2_app_kit::NSLayoutConstraint> {
-    b.setBordered(false);
-    b.setImagePosition(NSCellImagePosition::ImageLeading);
-    b.setAlignment(objc2_app_kit::NSTextAlignment::Left);
-    b.setContentTintColor(Some(&color(Tone::Ink2)));
-    b.setAttributedTitle(&colored(&format!("  {title}"), font, &color(tone)));
-    // A button's title sets its minimum width at 750, which outranks the split's divider:
-    // the longest title would pin the sidebar wide. Truncate instead.
-    b.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    b.setContentCompressionResistancePriority_forOrientation(
-        250.0,
-        objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-    );
-    // Kept, so a theme's row height reaches this button too.
-    let height = b.heightAnchor().constraintEqualToConstant(row_height());
-    height.setActive(true);
-    height
 }
 
 fn symbol(name: &str) -> Retained<NSImage> {
@@ -895,11 +864,14 @@ pub struct SourceIvars {
     controller: Rc<RefCell<Controller>>,
     favicons: Rc<Favicons>,
     outline: RefCell<Option<Retained<NSOutlineView>>>,
-    font: Retained<NSFont>,
     /// Section labels.
     small: Retained<NSFont>,
     /// The row under the mouse, -1 for none.
     hovered: Cell<NSInteger>,
+    /// The divider's "Clear" button (when something can be cleared), shown while the pointer is
+    /// over the tab list.
+    clear_button: RefCell<Option<Retained<NSButton>>>,
+    pointer_inside: Cell<bool>,
     /// One NSString per key, so items keep their identity across reloads.
     // shortcut: never shrinks (one short string per item ever shown); prune on reload if it matters.
     keys: RefCell<HashMap<String, Retained<NSString>>>,
@@ -958,7 +930,7 @@ define_class!(
         #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
         fn number_of_children(&self, _o: &NSOutlineView, item: Option<&AnyObject>) -> NSInteger {
             match item {
-                None => 2,
+                None => 5,
                 Some(item) => self.children(&key_of(item)).len() as NSInteger,
             }
         }
@@ -971,7 +943,7 @@ define_class!(
             item: Option<&AnyObject>,
         ) -> Retained<AnyObject> {
             let key = match item {
-                None => [PINNED, TABS][index as usize].to_string(),
+                None => [PINNED, CLEAR, TABS_LABEL, NEW_TAB, TABS][index as usize].to_string(),
                 Some(item) => self
                     .children(&key_of(item))
                     .get(index as usize)
@@ -984,7 +956,7 @@ define_class!(
         #[unsafe(method(outlineView:isItemExpandable:))]
         fn is_expandable(&self, _o: &NSOutlineView, item: &AnyObject) -> bool {
             match uuid_of(item) {
-                None => true,
+                None => !is_pseudo(&key_of(item)),
                 Some(id) => {
                     let c = self.ivars().controller.borrow();
                     c.tree().item(id).is_some_and(Item::is_folder) || c.tree().has_children(id)
@@ -1048,12 +1020,19 @@ define_class!(
 
         #[unsafe(method(outlineView:heightOfRowByItem:))]
         fn row_height(&self, _o: &NSOutlineView, item: &AnyObject) -> f64 {
-            if uuid_of(item).is_some() { row_height() } else { GROUP_HEIGHT }
+            match key_of(item).as_str() {
+                // The tabs' own heading row is only the anchor of their children.
+                TABS => 1.0,
+                NEW_TAB => row_height(),
+                _ if uuid_of(item).is_some() => row_height(),
+                _ => GROUP_HEIGHT,
+            }
         }
 
         #[unsafe(method(outlineView:isGroupItem:))]
         fn is_group(&self, _o: &NSOutlineView, item: &AnyObject) -> bool {
-            uuid_of(item).is_none()
+            // "New tab" is a plain row (its hover fill is a tab row's), not a heading.
+            uuid_of(item).is_none() && key_of(item) != NEW_TAB
         }
 
         #[unsafe(method(outlineView:shouldShowOutlineCellForItem:))]
@@ -1121,11 +1100,15 @@ define_class!(
 
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, event: &NSEvent) {
+            self.ivars().pointer_inside.set(true);
+            self.show_clear();
             self.hover(event);
         }
 
         #[unsafe(method(mouseExited:))]
         fn mouse_exited(&self, _event: &NSEvent) {
+            self.ivars().pointer_inside.set(false);
+            self.show_clear();
             if let Some(outline) = self.ivars().outline.borrow().clone() {
                 self.highlight(&outline, -1);
             }
@@ -1147,7 +1130,6 @@ impl Source {
     fn new(
         mtm: MainThreadMarker,
         controller: Rc<RefCell<Controller>>,
-        font: Retained<NSFont>,
         small: Retained<NSFont>,
         favicons: Rc<Favicons>,
     ) -> Retained<Self> {
@@ -1155,9 +1137,10 @@ impl Source {
             controller,
             favicons,
             outline: RefCell::default(),
-            font,
             small,
             hovered: Cell::new(-1),
+            clear_button: RefCell::new(None),
+            pointer_inside: Cell::new(false),
             keys: RefCell::default(),
             reloading: Cell::new(false),
             renaming: Cell::new(None),
@@ -1177,7 +1160,7 @@ impl Source {
         let is_item = row >= 0
             && outline
                 .itemAtRow(row)
-                .is_some_and(|i| uuid_of(&i).is_some());
+                .is_some_and(|i| uuid_of(&i).is_some() || key_of(&i) == NEW_TAB);
         self.highlight(&outline, if is_item { row } else { -1 });
         let id = (row >= 0)
             .then(|| outline.itemAtRow(row))
@@ -1317,6 +1300,9 @@ impl Source {
     }
 
     fn children(&self, key: &str) -> Vec<Uuid> {
+        if is_pseudo(key) {
+            return Vec::new();
+        }
         let c = self.ivars().controller.borrow();
         let parent = self.parent_of(key, c.current_space());
         let ids = c.tree().children(&parent).iter().map(|i| i.id).collect();
@@ -1357,14 +1343,144 @@ impl Source {
         result.is_ok()
     }
 
+    /// The hairline between the pinned tabs and the rest, with "Clear" at its right end.
+    fn clear_cell(&self) -> Retained<NSView> {
+        let mtm = self.mtm();
+        let width = 200.0;
+        let cell = NSView::initWithFrame(
+            NSView::alloc(mtm),
+            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(width, GROUP_HEIGHT)),
+        );
+        cell.setAccessibilityElement(false);
+        let clearable = !clearable_tabs(&self.ivars().controller.borrow()).is_empty();
+        let button_width = if clearable { 64.0 } else { 0.0 };
+        let line = objc2_app_kit::NSBox::new(mtm);
+        line.setBoxType(objc2_app_kit::NSBoxType::Separator);
+        line.setFrame(NSRect::new(
+            NSPoint::new(5.0, (GROUP_HEIGHT - 1.0) / 2.0),
+            // Full width while "Clear" is hidden; it makes room when it shows.
+            NSSize::new(width - 10.0, 1.0),
+        ));
+        line.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        cell.addSubview(&line);
+        *self.ivars().clear_button.borrow_mut() = None;
+        if clearable {
+            // SAFETY: the sidebar Target implements `run:` and lives for the whole app.
+            let b = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    ns_string!(""),
+                    Some(crate::features::spaces::bar::target(mtm).as_ref()),
+                    Some(sel!(run:)),
+                    mtm,
+                )
+            };
+            b.setBordered(false);
+            b.setImage(Some(&symbol("arrow.down")));
+            b.setImagePosition(NSCellImagePosition::ImageLeading);
+            b.setContentTintColor(Some(&color(Tone::Ink3)));
+            b.setAttributedTitle(&colored(" Clear", &self.ivars().small, &color(Tone::Ink3)));
+            b.setIdentifier(Some(ns_string!("clear-tabs")));
+            b.setAccessibilityLabel(Some(ns_string!("Clear tabs")));
+            b.setToolTip(Some(ns_string!(
+                "Close the tabs in this space that are not pinned"
+            )));
+            b.setFrame(NSRect::new(
+                NSPoint::new(width - 5.0 - button_width, 2.0),
+                NSSize::new(button_width, GROUP_HEIGHT - 4.0),
+            ));
+            b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            b.setHidden(!self.ivars().pointer_inside.get());
+            cell.addSubview(&b);
+            *self.ivars().clear_button.borrow_mut() = Some(b);
+        }
+        cell
+    }
+
+    /// Shows "Clear" while the pointer is over the list.
+    fn show_clear(&self) {
+        if let Some(b) = self.ivars().clear_button.borrow().as_ref() {
+            let shown = self.ivars().pointer_inside.get();
+            b.setHidden(!shown);
+            // SAFETY: a property getter, on the main thread.
+            if let Some(cell) = unsafe { b.superview() }
+                && let Some(line) = cell.subviews().iter().find_map(|v| {
+                    v.downcast_ref::<objc2_app_kit::NSBox>()
+                        .map(objc2::Message::retain)
+                })
+            {
+                let mut f = line.frame();
+                let room = if shown { b.frame().size.width } else { 0.0 };
+                f.size.width = (cell.bounds().size.width - 10.0 - room).max(0.0);
+                line.setFrame(f);
+            }
+        }
+    }
+
+    /// "+ New tab" as the first row of the tabs, laid out like a tab row.
+    fn new_tab_cell(&self) -> Retained<NSView> {
+        let mtm = self.mtm();
+        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(200.0, row_height()));
+        let cell = NSTableCellView::initWithFrame(NSTableCellView::alloc(mtm), frame);
+        let image = NSImageView::imageViewWithImage(&symbol("plus"), mtm);
+        image.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyUpOrDown);
+        image.setContentTintColor(Some(&color(Tone::Ink2)));
+        image.setFrame(NSRect::new(NSPoint::new(4.0, y()), NSSize::new(16.0, 16.0)));
+        let text = NSTextField::labelWithString(ns_string!("New tab"), mtm);
+        crate::context::Typography.set_role_font(
+            &text,
+            onyx_core::fonts::Role::TabTitle,
+            ROW_SIZE,
+            false,
+        );
+        text.setTextColor(Some(&color(Tone::Ink2)));
+        text.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        text.setContentCompressionResistancePriority_forOrientation(
+            250.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        text.setFrame(NSRect::new(
+            NSPoint::new(29.0, y()),
+            NSSize::new(170.0, 16.0),
+        ));
+        text.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
+        cell.addSubview(&image);
+        cell.addSubview(&text);
+        // The whole row is the button.
+        let target: &AnyObject = self;
+        // SAFETY: `Source` implements `newTab:` and lives as long as the sidebar.
+        let button = unsafe {
+            NSButton::buttonWithTitle_target_action(
+                ns_string!(""),
+                Some(target),
+                Some(sel!(newTab:)),
+                mtm,
+            )
+        };
+        button.setBordered(false);
+        button.setTransparent(true);
+        button.setFrame(frame);
+        button.setAutoresizingMask(
+            NSAutoresizingMaskOptions::ViewWidthSizable
+                | NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        button.setAccessibilityLabel(Some(ns_string!("New tab")));
+        cell.addSubview(&button);
+        cell.setAccessibilityElement(false);
+        Retained::into_super(cell)
+    }
+
     fn cell(&self, item: &AnyObject) -> Option<Retained<NSView>> {
         let mtm = self.mtm();
+        let key = key_of(item);
+        match key.as_str() {
+            // The tabs' own heading row is only the anchor of their children.
+            TABS => return Some(NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO)),
+            CLEAR => return Some(self.clear_cell()),
+            NEW_TAB => return Some(self.new_tab_cell()),
+            _ => {}
+        }
         let Some(id) = uuid_of(item) else {
-            let title = if key_of(item) == PINNED {
-                "Pinned"
-            } else {
-                "Tabs"
-            };
+            let title = if key == PINNED { "Pinned" } else { "Tabs" };
             let label = NSTextField::labelWithString(&NSString::from_str(title), mtm);
             label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             // Long titles truncate instead of widening the sidebar.
@@ -1542,6 +1658,9 @@ impl Source {
             .stringForType(&NSString::from_str(DRAG_TYPE))
             .and_then(|s| Uuid::parse_str(&s.to_string()).ok())?;
         let key = key_of(item?);
+        if is_pseudo(&key) {
+            return None;
+        }
         let c = self.ivars().controller.borrow();
         let tree = c.tree();
         if index < 0 {
@@ -1559,6 +1678,36 @@ impl Source {
             .find(|&id| id != dragged);
         Some((dragged, parent, after))
     }
+}
+
+/// The tabs "Clear" closes, as in Nook: the loose tabs of this space's Tabs section (never
+/// pinned tabs, favourites or folders and what they hold), except the shown tab, the other
+/// panes of its split, and the trail of tabs holding any of them.
+pub(crate) fn clearable_tabs(c: &onyx_browser::Controller) -> Vec<Uuid> {
+    let tree = c.tree();
+    let keep: Vec<Uuid> = c.selected().into_iter().collect();
+    let mut kept: HashSet<Uuid> = HashSet::new();
+    for id in &keep {
+        let mut top = *id;
+        // A tab opened from another tab sits under it: the whole trail stays.
+        while let Some(Parent::Folder { item_id }) = tree.item(top).map(|i| i.parent.clone()) {
+            if tree.item(item_id).is_some_and(|h| !h.is_folder()) {
+                top = item_id;
+            } else {
+                break;
+            }
+        }
+        kept.insert(top);
+    }
+    let split = c.selected().and_then(|s| c.device().group_of(s).cloned());
+    tree.children(&Parent::Tabs {
+        space_id: c.current_space(),
+    })
+    .iter()
+    .filter(|i| !i.is_folder() && !kept.contains(&i.id))
+    .filter(|i| !split.as_ref().is_some_and(|g| g.contains(i.id)))
+    .map(|i| i.id)
+    .collect()
 }
 
 fn key_of(item: &AnyObject) -> String {
