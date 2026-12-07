@@ -234,6 +234,25 @@ pub fn pages() -> Vec<Step> {
                 format!("{a} currentTime={t}"),
             )
         }),
+        step("pages", "a local page from another app opens as a page", 100, || {
+            let dir = std::env::temp_dir().join(format!("onyx-file-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("board.html");
+            if std::fs::write(&path, "<html><head><title>Local board</title></head><body>ok</body></html>").is_err() {
+                return fail("couldn't write the test page");
+            }
+            let u = url::Url::from_file_path(&path).expect("file url").to_string();
+            b().open_urls(&[u]);
+            pass("asked")
+        }),
+        step("pages", "the local page loaded, not a web search", 2500, || {
+            eval("filetitle", "document.title + ' | ' + location.protocol");
+            pass("asked")
+        }),
+        step("pages", "local page verdict", 300, || {
+            let t = got("filetitle");
+            expect(t.contains("Local board") && t.contains("file:"), t.clone(), t)
+        }),
         step("pages", "zoom page", 100, || {
             open("/zoom", "Zoom");
             pass("opened")

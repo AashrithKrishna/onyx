@@ -785,6 +785,17 @@ impl Browser {
                 self.open_tab(u);
                 continue;
             }
+            // A local page another app opens (a dashboard's "board.html"): open the file itself.
+            // Typing a file address in the bar still only searches (see bar.rs).
+            if let Ok(u) = Url::parse(s)
+                && u.scheme() == "file"
+                && u.to_file_path().is_ok_and(|p| p.is_file())
+            {
+                if !crate::features::new_tab_request(&self.cx, &u) {
+                    self.open_tab(u);
+                }
+                continue;
+            }
             if Url::parse(s).is_ok_and(|u| u.scheme() == "onyx") {
                 crate::features::command_bar::url_command::handle(self, s);
                 continue;

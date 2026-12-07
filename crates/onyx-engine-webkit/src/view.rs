@@ -323,6 +323,20 @@ impl PageView for WebKitPage {
             });
             return;
         };
+        // A local file (another app's "open this page"): WebKit loads it only with read access
+        // granted, here to the file's own folder so its pictures and styles load too.
+        if url.scheme() == "file"
+            && let Some(dir) = url
+                .to_file_path()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                .and_then(|d| url::Url::from_directory_path(d).ok())
+                .and_then(|d| NSURL::URLWithString(&NSString::from_str(d.as_str())))
+        {
+            // SAFETY: loadFileURL on the main thread with valid file URLs.
+            unsafe { self.view.loadFileURL_allowingReadAccessToURL(&ns_url, &dir) };
+            return;
+        }
         let request = NSURLRequest::requestWithURL(&ns_url);
         // SAFETY: loadRequest on the main thread with a valid request.
         unsafe { self.view.loadRequest(&request) };
