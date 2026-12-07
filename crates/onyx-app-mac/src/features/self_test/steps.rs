@@ -190,6 +190,8 @@ pub fn all() -> Vec<Step> {
     v.extend(super::typography::steps());
     v.extend(super::stream_a::steps());
     v.extend(super::d_tools::steps());
+    v.extend(super::mem::steps());
+    v.extend(super::pdf::steps());
     v.extend(super::lights::steps());
     v.extend(super::other_macs::steps());
     v.extend(super::memory::steps());
@@ -1634,11 +1636,20 @@ fn layout_checks() -> Vec<Step> {
         }),
         step("layout", "without the extra items More goes away", 300, || {
             let sb = &b().sidebar;
+            // The test's buttons sit inside their hover boxes inside the item wrappers.
+            fn find(v: &NSView, out: &mut Vec<objc2::rc::Retained<NSView>>) {
+                if v.identifier().is_some_and(|i| i.to_string() == "selftest-overflow") {
+                    out.push(v.retain());
+                }
+                for s in v.subviews().iter() {
+                    find(&s, out);
+                }
+            }
             for wrap in sb.nav_wrappers() {
-                for v in wrap.arrangedSubviews().iter() {
-                    if v.identifier().is_some_and(|i| i.to_string() == "selftest-overflow") {
-                        sb.remove_nav_item(&v);
-                    }
+                let mut found = Vec::new();
+                find(&wrap, &mut found);
+                for v in found {
+                    sb.remove_nav_item(&v);
                 }
             }
             sb.refresh_overflow();
@@ -1956,7 +1967,8 @@ fn space_strip_checks() -> Vec<Step> {
                 .collect();
             shot("space-strip");
             expect(
-                (width - 260.0).abs() < 1.5 && strip_w > clip + 1.0 && outside.is_empty(),
+                // 260 pt, or the least width when the window buttons and the top row need more.
+                (width - 260f64.max(b().min_sidebar_width())).abs() < 1.5 && strip_w > clip + 1.0 && outside.is_empty(),
                 format!("sidebar {width} pt, strip {strip_w} pt scrolls in {clip} pt, buttons inside"),
                 format!("sidebar {width} pt, strip {strip_w}, visible {clip}, outside the row: {outside:?}"),
             )

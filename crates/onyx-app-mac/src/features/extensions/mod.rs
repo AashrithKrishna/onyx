@@ -10,7 +10,7 @@
 mod install;
 pub(crate) mod manager;
 mod tabs;
-mod toolbar;
+pub(crate) mod toolbar;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -45,6 +45,11 @@ thread_local! {
     static CONTROLLERS: RefCell<Option<Controllers>> = const { RefCell::new(None) };
     /// Private windows that got a controller, to drop it when the window goes.
     static PRIVATE: RefCell<HashSet<u64>> = RefCell::default();
+}
+
+/// Installs the Web Store extensions `ids` (id, name) after one confirmation; see `install`.
+pub(crate) fn install_many(ids: Vec<(String, String)>, done: Rc<dyn Fn(Vec<String>, usize)>) {
+    install::install_many(ids, done);
 }
 
 /// The app's controllers, made on first use from `data_dir`.

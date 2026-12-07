@@ -39,6 +39,7 @@ use crate::features::window::look::color;
 use crate::features::window::theme_look::Tone;
 
 mod extras;
+pub(crate) mod hover_box;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
@@ -74,6 +75,8 @@ const TOP_ROW: f64 = 30.0;
 pub struct Sidebar {
     view: Retained<NSStackView>,
     top: Retained<NSStackView>,
+    /// Width of the room at the top row's left kept for the window buttons.
+    lights_room: Retained<objc2_app_kit::NSLayoutConstraint>,
     header: Retained<NSStackView>,
     spaces: Retained<NSStackView>,
     favorites: Retained<NSStackView>,
@@ -106,10 +109,20 @@ impl Sidebar {
         let top = NSStackView::new(mtm);
         top.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         top.setSpacing(2.0);
+        // A real item, not an edge inset: the row's insets did not hold once its items no longer
+        // fit, and Back slid under the window buttons.
+        let room = NSView::new(mtm);
+        room.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let lights_room = room.widthAnchor().constraintEqualToConstant(0.0);
+        lights_room.setActive(true);
+        top.addView_inGravity(&room, NSStackViewGravity::Leading);
+        top.setVisibilityPriority_forView(1000.0, &room);
         for v in nav {
-            top.addView_inGravity(v, NSStackViewGravity::Trailing);
+            // Nook's size, with a hover highlight behind each.
+            let boxed = hover_box::HoverBox::wrap(mtm, v);
+            top.addView_inGravity(&boxed, NSStackViewGravity::Trailing);
             // Back, forward and reload stay however narrow the sidebar is.
-            top.setVisibilityPriority_forView(1000.0, v);
+            top.setVisibilityPriority_forView(1000.0, &boxed);
         }
         // The "More" button ends the row: shown only when something dropped out of it.
         let more = crate::features::spaces::bar::more_button(mtm);
@@ -235,6 +248,7 @@ impl Sidebar {
         Sidebar {
             view,
             top,
+            lights_room,
             header,
             spaces,
             favorites,
@@ -280,18 +294,16 @@ impl Sidebar {
             return;
         }
         let spacing = self.top.spacing();
-        // Room the window buttons take at the row's left is not available to the items.
-        let inset = self.top.edgeInsets();
-        let avail = self.top.frame().size.width - inset.left - inset.right;
-        // Back, forward and reload (always there), and the "More" button's slot.
+        let avail = self.top.frame().size.width;
+        // The window buttons' room, then back, forward and reload (always there).
         let fixed: f64 = self
             .top
             .arrangedSubviews()
             .iter()
-            .take(3)
+            .take(4)
             .map(|v| v.frame().size.width + spacing)
             .sum();
-        let more_slot = self.more.frame().size.width.max(26.0) + spacing;
+        let more_slot = self.more.frame().size.width.max(hover_box::BUTTON) + spacing;
         let items = self.items.borrow();
         let promoted = self.promoted.borrow().clone();
         // An item the feature shows takes its natural width; one it hides takes none.
@@ -496,15 +508,12 @@ impl Sidebar {
 
     /// Room kept at the top row's left for the window buttons (0 when they are not over it).
     pub(crate) fn set_lights_inset(&self, inset: f64) {
-        if (self.top.edgeInsets().left - inset).abs() < 0.5 {
+        // The stack's own spacing follows the room, so the room is the gap less one spacing.
+        let width = (inset - self.top.spacing()).max(0.0);
+        if (self.lights_room.constant() - width).abs() < 0.5 {
             return;
         }
-        self.top.setEdgeInsets(objc2_foundation::NSEdgeInsets {
-            top: 0.0,
-            left: inset,
-            bottom: 0.0,
-            right: 0.0,
-        });
+        self.lights_room.setConstant(width);
         // What fits beside the buttons changed.
         self.refresh_overflow();
     }
@@ -559,7 +568,7 @@ impl Sidebar {
         wrap.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         wrap.setSpacing(0.0);
         wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
-        wrap.addArrangedSubview(item);
+        wrap.addArrangedSubview(&hover_box::HoverBox::wrap(self.source.mtm(), item));
         wrap.setPostsFrameChangedNotifications(true);
         let at = self.top.arrangedSubviews().count().saturating_sub(1);
         self.top

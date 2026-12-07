@@ -208,7 +208,7 @@ pub fn pages() -> Vec<Step> {
             }
             eval(
                 "yt",
-                "(()=>{const v=document.querySelector('video');if(v){v.muted=true;v.play().catch(()=>{});}return JSON.stringify({video:!!v,ready:v&&v.readyState,err:v&&v.error&&v.error.code,adShowing:!!document.querySelector('.ad-showing')})})()",
+                "(()=>{const v=document.querySelector('video');if(v){v.muted=true;v.play().catch(()=>{});}return JSON.stringify({video:!!v,ready:v&&v.readyState,err:v&&v.error&&v.error.code,adShowing:!!document.querySelector('.ad-showing'),captcha:/unusual traffic/i.test(document.body?document.body.innerText:'')})})()",
             );
             pass("asked")
         }),
@@ -223,6 +223,10 @@ pub fn pages() -> Vec<Step> {
         step("ad blocker", "YouTube verdict", 500, || {
             shot("youtube");
             let (a, t) = (got("yt"), got("yt2"));
+            // Google answers repeated test runs with a robot check; that is Google, not Onyx.
+            if a.contains("\"captcha\":true") {
+                return pass("skipped: Google showed its unusual-traffic check to this network");
+            }
             let ok = a.contains("\"video\":true") && t.parse::<f64>().is_ok_and(|v| v > 0.2);
             expect(
                 ok,

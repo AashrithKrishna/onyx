@@ -122,6 +122,13 @@ pub fn swap(
     to: WindowId,
     current: (Option<Uuid>, Uuid),
 ) -> Option<(Uuid, Option<Uuid>)> {
+    // The same window coming back (after another app was in front) keeps what it shows now: its
+    // stored state is older and pulled up a different tab (YouTube -> Cmd-Tab -> back -> Gmail).
+    if from == Some(to) {
+        set.set_selected(to, current.0);
+        set.set_space(to, current.1);
+        return None;
+    }
     if let Some(f) = from.filter(|&f| f != to) {
         set.set_selected(f, current.0);
         set.set_space(f, current.1);
@@ -203,6 +210,17 @@ mod tests {
         let a = set.open(WindowKind::Synced, Uuid::nil());
         let b = set.open(WindowKind::Synced, Uuid::nil());
         (set, a, b)
+    }
+
+    #[test]
+    fn the_same_window_coming_back_keeps_its_tab() {
+        let (mut set, a, _) = two_synced();
+        let space = Uuid::nil();
+        // A once showed tab 1 (Gmail); now it shows tab 2 (YouTube) when another app takes over.
+        set.set_selected(a, Some(tab(1)));
+        let back = swap(&mut set, Some(a), a, (Some(tab(2)), space));
+        assert_eq!(back, None, "nothing to restore");
+        assert_eq!(set.state(a).map(|s| s.selected), Some(Some(tab(2))));
     }
 
     #[test]

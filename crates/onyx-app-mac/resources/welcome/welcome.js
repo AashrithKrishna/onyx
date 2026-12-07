@@ -254,7 +254,7 @@ requestAnimationFrame(frame);
 const SC = $$(".scene");
 let cur = 0;
 const ORDER = SC.map((s) => s.dataset.name);
-const caps = { bitwarden: false };
+const caps = { bitwarden: false, extensions: false };
 let replay = false;
 const dots = $("#dots");
 SC.slice(1, -1).forEach(() => dots.appendChild(document.createElement("i")));
@@ -266,6 +266,7 @@ function visits(i) {
   const n = ORDER[i];
   if (n === "extras" && !caps.bitwarden) return false;
   if (n === "import" && replay) return false;
+  if (n === "extensions" && !caps.extensions) return false;
   return true;
 }
 function step(from, dir) {
@@ -412,6 +413,26 @@ function card(b, k) {
   setCardState(el, b.alreadyImported ? "imported" : b.state);
   return el;
 }
+function extCard(e, k) {
+  const el = document.createElement("label");
+  el.className = "bcard"; el.dataset.id = e.id;
+  el.style.animationDelay = (0.25 + k * 0.12).toFixed(2) + "s";
+  const box = document.createElement("input");
+  box.type = "checkbox"; box.value = e.id; box.checked = true;
+  box.setAttribute("aria-label", `Add ${e.name}`);
+  box.addEventListener("change", syncExt);
+  el.appendChild(box);
+  const l = document.createElement("span"); l.className = "letter"; l.setAttribute("aria-hidden", "true"); l.textContent = e.name.slice(0, 1); el.appendChild(l);
+  const name = document.createElement("span"); name.textContent = e.name; el.appendChild(name);
+  const small = document.createElement("small"); small.textContent = `From ${e.from}`; el.appendChild(small);
+  return el;
+}
+function syncExt() { $("#extBtn").disabled = !$$("#extList input:checked").length; }
+$("#extBtn").addEventListener("click", () => {
+  const ids = [...$$("#extList input:checked")].map((i) => i.value);
+  $("#extBtn").disabled = true; $("#extNote").textContent = "Waiting for your OK…";
+  send({ type: "installExtensions", ids });
+});
 function setCardState(el, state) {
   el.dataset.state = state;
   const small = el.querySelector(".info");
@@ -555,6 +576,20 @@ window.onyxNative = {
           $("#scene-import .lede").textContent = "There's no other browser on this Mac to bring over. You can import later from the File menu.";
         }
         syncImportButton();
+        break;
+      }
+      case "extensions": {
+        caps.extensions = true;
+        const box = $("#extList"); box.innerHTML = "";
+        m.items.forEach((e, k) => box.appendChild(extCard(e, k)));
+        syncExt(); updateNext();
+        break;
+      }
+      case "extensionsDone": {
+        const n = m.installed.length;
+        $("#extNote").textContent = n ? `${n} added.${m.failed ? ` ${m.failed} weren't.` : ""}` : "Nothing was added.";
+        $$("#extList .bcard").forEach((c) => { if (m.installed.includes(c.dataset.id)) { c.querySelector("input").checked = false; c.querySelector("input").disabled = true; c.querySelector("small").textContent = "Added"; } });
+        syncExt();
         break;
       }
       case "importProgress": {

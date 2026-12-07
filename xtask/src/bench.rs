@@ -403,6 +403,8 @@ fn today() -> String {
 /// Entry point. Exit code 2 if the app isn't found.
 pub fn run(args: &[String]) -> Result<()> {
     let o = parse(args)?;
+    crate::disk::check_start()?;
+    let mut disk = crate::disk::Watch::new();
     if o.app.as_os_str().is_empty() || !o.app.exists() {
         eprintln!("app not found: {}", o.app.display());
         std::process::exit(2);
@@ -429,6 +431,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut runs = vec![];
     for n in 0..o.runs {
         eprintln!("run {}/{}", n + 1, o.runs);
+        disk.poll().context("benchmark stopped between runs")?;
         if sandbox.is_none() {
             quit(&bundle_id, &exe)?;
         }
@@ -481,6 +484,7 @@ pub fn run(args: &[String]) -> Result<()> {
             if start.elapsed() > Duration::from_secs(60) {
                 bail!("no window appeared within 60 s");
             }
+            disk.poll().context("benchmark stopped")?;
             std::thread::sleep(Duration::from_millis(10));
         };
         let pid = pid_of(&exe).context("app exited after launch")?;

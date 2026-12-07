@@ -1,6 +1,7 @@
 //! Onyx for macOS.
 
 mod context;
+mod dates;
 mod features;
 
 use std::path::PathBuf;

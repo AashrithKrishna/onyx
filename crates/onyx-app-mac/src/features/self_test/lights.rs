@@ -196,7 +196,7 @@ fn scenario(mode: &'static str, right: bool, size: (f64, f64), spread: f64, name
                 br.min_sidebar_width(),
                 rr.origin.x,
                 rr.origin.x + rr.size.width,
-                row.edgeInsets().left,
+                b().lights_inset_in(&row),
                 describe(&lights),
                 describe(&controls)
             );
@@ -281,8 +281,114 @@ fn little_steps() -> Vec<Step> {
     ]
 }
 
+/// The top row's buttons are Nook's 30 pt and light up under the pointer (not when disabled).
+fn top_button_steps() -> Vec<Step> {
+    use crate::features::sidebar::hover_box::{BUTTON, HoverBox};
+    fn boxes() -> Vec<objc2::rc::Retained<HoverBox>> {
+        fn walk(v: &NSView, out: &mut Vec<objc2::rc::Retained<HoverBox>>) {
+            if let Some(h) = v.downcast_ref::<HoverBox>() {
+                out.push(h.retain());
+            }
+            for s in v.subviews().iter() {
+                walk(&s, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&b().sidebar.top_row(), &mut out);
+        out
+    }
+    /// The colour of one pixel just inside the box's left edge (outside the button's own drawing).
+    fn corner(h: &HoverBox) -> Option<objc2::rc::Retained<objc2_app_kit::NSColor>> {
+        let r = h.bounds();
+        let rep = h.bitmapImageRepForCachingDisplayInRect(r)?;
+        h.cacheDisplayInRect_toBitmapImageRep(r, &rep);
+        rep.colorAtX_y(4, rep.pixelsHigh() / 2)
+    }
+    vec![
+        step("window buttons", "top row buttons are Nook's size, at least 30 pt", 200, || {
+            let all = boxes();
+            let small: Vec<String> = all
+                .iter()
+                .map(|h| h.frame().size)
+                .filter(|s| s.width < BUTTON - 0.5 || s.height < BUTTON - 0.5)
+                .map(|s| format!("{:.0}x{:.0}", s.width, s.height))
+                .collect();
+            expect(
+                all.len() >= 3 && small.is_empty(),
+                format!("{} buttons, none under {BUTTON} pt", all.len()),
+                format!("{} buttons; too small: {small:?}", all.len()),
+            )
+        }),
+        step("window buttons", "a hovered top row button gets a highlight; leaving removes it", 200, || {
+            let all = boxes();
+            // Back is disabled in this window, reload is not.
+            let Some(live) = all.iter().find(|h| h.highlighted_if_hovered()) else {
+                return fail("no enabled button in the row");
+            };
+            live.set_hovered(false);
+            let before = corner(live);
+            live.set_hovered(true);
+            let during = corner(live);
+            live.set_hovered(false);
+            let after = corner(live);
+            let dead = all.iter().find(|h| !h.highlighted_if_hovered());
+            let dead_ok = dead.is_none_or(|h| {
+                let a = corner(h);
+                h.set_hovered(true);
+                let b2 = corner(h);
+                h.set_hovered(false);
+                a == b2
+            });
+            expect(
+                before.is_some() && before != during && before == after && dead_ok,
+                "the highlight appears on hover and goes away; a disabled button shows none",
+                format!("before {before:?}, during {during:?}, after {after:?}, disabled ok {dead_ok}"),
+            )
+        }),
+    ]
+}
+
+/// The launch case: the room is measured before the buttons are placed (it comes out 0) and no
+/// resize follows. The window coming to the front must measure it again, with no manual call.
+fn launch_steps() -> Vec<Step> {
+    vec![
+        step("window buttons", "a bad first measure is fixed when the window comes to the front", 100, || {
+            set("layout.mode", "only_sidebar".into());
+            set("layout.sidebar_right", false.into());
+            let br = b();
+            br.apply_layout(&cx().settings.borrow());
+            br.sidebar.set_lights_inset(0.0);
+            // SAFETY: posting a standard AppKit notification for our own window.
+            unsafe {
+                objc2_foundation::NSNotificationCenter::defaultCenter().postNotificationName_object(
+                    objc2_app_kit::NSWindowDidBecomeMainNotification,
+                    Some(&br.window),
+                )
+            };
+            pass("posted")
+        }),
+        step("window buttons", "no control sits under the window buttons after that", 500, || {
+            if let Some(v) = b().window.contentView() {
+                v.layoutSubtreeIfNeeded();
+            }
+            let (lights, controls) = (lights_now(), top_controls());
+            let hits: Vec<_> = controls
+                .iter()
+                .filter(|(_, c)| lights.iter().any(|(_, l)| overlaps(*c, *l)))
+                .map(|(n, _)| n.clone())
+                .collect();
+            let row = b().sidebar.top_row();
+            let rf = rect_in_window(&row);
+            let info = format!("inset now {:.0}, measured {:.0}, row x {:.0} w {:.0}, lights {}, controls {}", b().lights_inset_in(&row), b().lights_inset_in(&row), rf.origin.x, rf.size.width, describe(&lights), describe(&controls));
+            expect(hits.is_empty(), format!("the top row clears the buttons ({info})"), format!("under the buttons: {hits:?} ({info})"))
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
-    let mut v = hide_show_steps();
+    let mut v = launch_steps();
+    v.extend(hide_show_steps());
+    v.extend(top_button_steps());
     v.extend(little_steps());
     for mode in MODES {
         for right in [false, true] {

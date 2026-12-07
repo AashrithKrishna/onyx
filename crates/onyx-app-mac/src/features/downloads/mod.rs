@@ -390,7 +390,9 @@ pub fn perform(action: Action, id: Uuid) {
             onyx_engine_webkit::cancel_download(id);
         }
         Action::Open => {
-            if let Some(p) = &path {
+            if let Some(p) = &path
+                && !crate::features::pdf::open_file(p)
+            {
                 NSWorkspace::sharedWorkspace().openURL(&file_url(p));
             }
         }

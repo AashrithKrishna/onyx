@@ -625,9 +625,11 @@ define_class!(
     }
 );
 
-/// A drag over the window: copy when it carries a `.theme` file.
+/// A drag over the window: copy when it carries a `.theme` file or a PDF.
 pub(crate) fn drag_entered(info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-    if store::theme_path(&dropped_paths(info)).is_some() {
+    let paths = dropped_paths(info);
+    let pdf = |p: &std::path::PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
+    if store::theme_path(&paths).is_some() || paths.iter().any(pdf) {
         NSDragOperation::Copy
     } else {
         NSDragOperation::None
@@ -637,6 +639,11 @@ pub(crate) fn drag_entered(info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragO
 /// A drop on the window: a `.theme` file opens in the editor for the current space.
 pub(crate) fn perform_drop(mtm: MainThreadMarker, info: &ProtocolObject<dyn NSDraggingInfo>) -> bool {
     let paths = dropped_paths(info);
+    // PDFs dropped on the window open in the viewer, a tab each.
+    let opened = paths.iter().filter(|p| crate::features::pdf::open_file(p)).count();
+    if opened > 0 {
+        return true;
+    }
     let found = store::theme_path(&paths).zip(crate::context::context());
     if let Some((path, cx)) = &found {
         let space = cx.controller.borrow().current_space();

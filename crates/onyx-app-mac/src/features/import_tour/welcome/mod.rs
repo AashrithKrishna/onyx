@@ -45,6 +45,8 @@ pub struct Welcome {
     /// A replay asks once before a preset changes settings again.
     preset_confirmed: Cell<bool>,
     detector: RefCell<LessonDetector>,
+    /// The extensions the extensions step offered (the only ids an install may name).
+    offered: RefCell<Vec<msg::ExtensionCard>>,
 }
 
 thread_local! {
@@ -89,6 +91,7 @@ pub fn show(cx: Rc<AppContext>, replay: bool) {
         replay,
         preset_confirmed: Cell::new(!replay),
         detector: RefCell::new(LessonDetector::new(want)),
+        offered: RefCell::default(),
     });
     WELCOME.with(|s| *s.borrow_mut() = Some(w));
 }
@@ -170,12 +173,39 @@ impl Welcome {
                     crate::features::settings_ui::commit(&self.cx, &["bar.search_engine"], &[]);
                 }
             }
+            Inbound::InstallExtensions(ids) => {
+                let names: std::collections::HashMap<String, String> = self
+                    .offered
+                    .borrow()
+                    .iter()
+                    .map(|c| (c.id.clone(), c.name.clone()))
+                    .collect();
+                // Only what was offered: a message can't make Onyx install anything else.
+                let ids: Vec<(String, String)> = ids
+                    .iter()
+                    .filter_map(|id| Some((id.clone(), names.get(id)?.clone())))
+                    .collect();
+                crate::features::extensions::install_many(
+                    ids,
+                    Rc::new(|installed, failed| post(&Outbound::ExtensionsDone { installed, failed })),
+                );
+            }
             Inbound::DetectBrowsers => post(&Outbound::Browsers {
                 browsers: import::flow(&self.cx).cards(),
             }),
             Inbound::StartImport(ids) => {
                 let sources: Vec<Source> = ids.iter().filter_map(|i| Source::from_id(i)).collect();
-                import::flow(&self.cx).start(sources, Rc::new(|m| post(&m)));
+                import::flow(&self.cx).start(
+                    sources,
+                    Rc::new(|m| {
+                        if let Outbound::Extensions { items } = &m
+                            && let Some(w) = current()
+                        {
+                            *w.offered.borrow_mut() = items.clone();
+                        }
+                        post(&m)
+                    }),
+                );
             }
             Inbound::InstallBitwarden => post(&Outbound::Unavailable {
                 what: "bitwarden".into(),

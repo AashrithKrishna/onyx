@@ -40,10 +40,10 @@ pub(crate) struct Spare {
 
 /// The most spares kept at once: one empty web content process each (memory matters more than
 /// a reserve for a third place).
-const MAX_SPARES: usize = 2;
+const MAX_SPARES: usize = 1;
 
 /// Snapshot width in pixels (spec §3: about 700 px).
-pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
+pub(crate) const SNAPSHOT_PIXELS: f64 = 480.0;
 
 impl Browser {
     /// The URL a tab opens at: its live page for pinned tabs and favourites, else its own.
@@ -422,7 +422,7 @@ impl Browser {
         let cache = self.pages.borrow().cache().clone();
         let (me, me2) = (self.id, self.id);
         page.snapshot_jpeg(
-            SNAPSHOT_PIXELS,
+            0.0, // full size: this is the picture a sleeping tab wakes up behind
             Box::new(move |jpeg| {
                 if let Some(jpeg) = jpeg {
                     std::thread::spawn(move || {
@@ -469,7 +469,7 @@ impl Browser {
     }
 
     /// Removes the snapshot cover, if it covers `id` (or anything, for `None`).
-    fn cover_off(&self, id: Option<Uuid>) {
+    pub(crate) fn cover_off(&self, id: Option<Uuid>) {
         if id.is_none() || self.covering.get() == id {
             self.cover.setHidden(true);
             self.cover.set_picture(None);
@@ -526,6 +526,7 @@ impl Browser {
             let page = self.pages.borrow_mut().drop_closed(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
+                private::clear_web_process_cache(page.web_view());
             }
             for f in FEATURES {
                 f.on_tab_closed(&self.cx, id);
@@ -609,6 +610,8 @@ impl Browser {
             PageEvent::CanGoBackChanged(b) if shown => self.back.setEnabled(b),
             PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
             PageEvent::FirstPaint => self.cover_off(Some(id)),
+            // The pdf feature takes the tab over (its `on_page_event` ran first).
+            PageEvent::OpenPdf { .. } => {}
             PageEvent::FormDirty(dirty) => self.pages.borrow_mut().set_dirty(id, dirty),
             PageEvent::IconLinks(json) => {
                 let url = self.pages.borrow().page_info(id).and_then(|(u, _)| u);

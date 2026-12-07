@@ -14,11 +14,11 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility,
-    NSButton, NSPopover, NSPopoverBehavior, NSPopoverDelegate, NSStackView, NSStackViewGravity,
+    NSButton, NSImage, NSMenu, NSMenuItem, NSPopover, NSPopoverBehavior, NSPopoverDelegate, NSStackView, NSStackViewGravity,
     NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 
-use objc2_foundation::{NSNotification, NSRectEdge, NSSize, NSString};
+use objc2_foundation::{NSNotification, NSPoint, NSRectEdge, NSSize, NSString};
 use objc2_web_kit::WKWebExtensionAction;
 
 use super::{controller_for_window, existing, install, runs_extensions, tabs};
@@ -65,6 +65,31 @@ define_class!(
             let Some(id) = button.identifier().map(|i| i.to_string()) else { return };
             ANCHOR.with(|a| *a.borrow_mut() = Some(Weak::from(button)));
             perform(&id);
+        }
+
+        #[unsafe(method(overflowClicked:))]
+        fn overflow_clicked(&self, sender: Option<&AnyObject>) {
+            let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
+            ANCHOR.with(|a| *a.borrow_mut() = Some(Weak::from(button)));
+            if let Some(menu) = overflow_menu(button.mtm()) {
+                menu.popUpMenuPositioningItem_atLocation_inView(
+                    None,
+                    NSPoint::new(0.0, button.bounds().size.height),
+                    Some(button),
+                );
+            }
+        }
+
+        #[unsafe(method(overflowPick:))]
+        fn overflow_pick(&self, sender: Option<&AnyObject>) {
+            let id = sender
+                .and_then(|s| s.downcast_ref::<NSMenuItem>())
+                .and_then(|i| i.representedObject())
+                .and_then(|o| o.downcast::<NSString>().ok())
+                .map(|s| s.to_string());
+            if let Some(id) = id {
+                perform(&id);
+            }
         }
 
         #[unsafe(method(addToOnyx:))]
@@ -171,7 +196,63 @@ fn fill(mtm: MainThreadMarker, stack: &NSStackView) {
         button.setAccessibilityLabel(Some(&NSString::from_str(&format!("{name} extension"))));
         stack.addView_inGravity(&button, NSStackViewGravity::Trailing);
     }
+    if !hidden_extensions().is_empty() {
+        // SAFETY: `Target` implements `overflowClicked:` and lives for the app's lifetime.
+        let more = unsafe {
+            NSButton::buttonWithImage_target_action(
+                &NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    &NSString::from_str("ellipsis.circle"),
+                    None,
+                )
+                .expect("SF Symbol exists"),
+                Some(&target),
+                Some(sel!(overflowClicked:)),
+                mtm,
+            )
+        };
+        more.setBordered(false);
+        more.setToolTip(Some(&NSString::from_str("Hidden extensions")));
+        more.setAccessibilityLabel(Some(&NSString::from_str("Hidden extensions")));
+        stack.addView_inGravity(&more, NSStackViewGravity::Trailing);
+    }
     stack.addView_inGravity(&install::button(mtm, &target), NSStackViewGravity::Trailing);
+}
+
+/// The extensions kept off the toolbar, as (id, name), by name.
+pub(crate) fn hidden_extensions() -> Vec<(String, String)> {
+    let Some(c) = existing() else { return Vec::new() };
+    c.installed()
+        .into_iter()
+        .filter(|i| i.hidden)
+        .map(|i| (i.id, i.name))
+        .collect()
+}
+
+/// The overflow button's menu: one item per hidden extension; choosing one runs its action
+/// like its toolbar button would. `None` when nothing is hidden.
+pub(crate) fn overflow_menu(mtm: MainThreadMarker) -> Option<Retained<NSMenu>> {
+    let hidden = hidden_extensions();
+    if hidden.is_empty() {
+        return None;
+    }
+    let target = target(mtm);
+    let menu = NSMenu::new(mtm);
+    for (id, name) in hidden {
+        // SAFETY: `Target` implements `overflowPick:`; the represented id is read back as an NSString.
+        let item = unsafe {
+            let item = NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(mtm),
+                &NSString::from_str(&name),
+                Some(sel!(overflowPick:)),
+                &NSString::from_str(""),
+            );
+            item.setTarget(Some(&*target as &AnyObject));
+            item.setRepresentedObject(Some(&*NSString::from_str(&id) as &AnyObject));
+            item
+        };
+        menu.addItem(&item);
+    }
+    Some(menu)
 }
 
 /// Shows `action`'s popup under its button (or the front window's extension row).

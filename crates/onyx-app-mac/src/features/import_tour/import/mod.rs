@@ -263,6 +263,13 @@ impl ImportFlow {
             return;
         };
         sink(Outbound::ImportDone(view));
+        // Only a written import offers its extensions: nothing found means no step.
+        if report.is_some() {
+            let items = onyx_onboarding::extensions::suggest(prepared);
+            if !items.is_empty() {
+                sink(Outbound::Extensions { items });
+            }
+        }
         if needs_access {
             self.guide(sink);
         }

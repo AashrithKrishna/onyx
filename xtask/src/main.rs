@@ -7,6 +7,7 @@
 mod appcast;
 mod bench;
 mod bundle;
+mod disk;
 mod frames;
 mod gate;
 mod keys;

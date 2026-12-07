@@ -73,8 +73,12 @@ impl WebKitPage {
         let (view, prefs) = unsafe {
             let prefs = WKPreferences::new(mtm);
             prefs.setFraudulentWebsiteWarningEnabled(true);
+            // Off by default in WKWebView: without it sites say "your browser doesn't support
+            // full screen" (YouTube's full-screen button, video players, games).
+            prefs.setElementFullscreenEnabled(true);
             prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
             crate::fonts::apply(&prefs, &crate::fonts::current());
+            private::throttle_hidden_pages(&prefs);
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
@@ -193,9 +197,11 @@ impl WebKitPage {
         }
     }
 
-    /// A JPEG of the visible page, `pixels` wide, delivered to `done` (`None` on failure). Take
-    /// it while the view is in a window: a detached view can draw blank.
+    /// A JPEG of the visible page, `pixels` wide (0: the page's own full sharp size, for the
+    /// picture a sleeping tab shows), delivered to `done` (`None` on failure). Take it while the
+    /// view is in a window: a detached view can draw blank.
     pub fn snapshot_jpeg(&self, pixels: f64, done: Box<dyn FnOnce(Option<Vec<u8>>)>) {
+        let full = pixels <= 0.0;
         let scale = self
             .view
             .window()
@@ -205,14 +211,17 @@ impl WebKitPage {
         // SAFETY: WebKit initialiser and setters on the main thread.
         let config = unsafe {
             let c = WKSnapshotConfiguration::new(MainThreadMarker::from(&*self.view));
-            c.setSnapshotWidth(Some(&NSNumber::new_f64(pixels / scale)));
+            let points = if full { self.view.frame().size.width } else { pixels / scale };
+            c.setSnapshotWidth(Some(&NSNumber::new_f64(points)));
             c.setAfterScreenUpdates(false);
             c
         };
         let done = Cell::new(Some(done));
         let block = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
             // SAFETY: WebKit passes a valid NSImage or null.
-            let jpeg = unsafe { img.as_ref() }.and_then(|i| image::jpeg(i, 0.7));
+            // A sleeping tab's picture must look like the page: high quality when full size.
+            let quality = if full { 0.85 } else { 0.5 };
+            let jpeg = unsafe { img.as_ref() }.and_then(|i| image::jpeg(i, quality));
             if let Some(done) = done.take() {
                 done(jpeg);
             }
@@ -239,6 +248,12 @@ impl WebKitPage {
             audio: private::is_playing_audio(&self.view).unwrap_or(false),
             capture,
         }
+    }
+
+    /// Main-frame PDFs are handed to the host as `PageEvent::OpenPdf` (the navigation is
+    /// cancelled) instead of opening in this web view.
+    pub fn set_pdf_handoff(&self, on: bool) {
+        self.delegate.pdf_handoff().set(on);
     }
 
     /// Puts this page under `lists`: they apply to every navigation it makes.

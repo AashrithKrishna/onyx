@@ -4,20 +4,6 @@ use onyx_history::{ClearRange, local_midnight};
 use uuid::Uuid;
 
 const DAY: i64 = 86_400;
-const MONTHS: [&str; 12] = [
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
-];
 
 /// The row a drop at `index` lands after, skipping the dragged row itself.
 pub fn drop_after(rows: &[Uuid], index: usize, dragged: Uuid) -> Option<Uuid> {
@@ -33,36 +19,35 @@ pub fn column_label(index: usize, count: usize, name: &str) -> String {
     format!("Space {} of {count}, {name}", index + 1)
 }
 
-/// (year, month 1–12, day) of a Unix day number (Howard Hinnant's civil-from-days).
-fn civil(days: i64) -> (i64, usize, i64) {
-    let z = days + 719_468;
+/// "Today", "Yesterday", else the day and month ("5 December", with the year when it isn't this
+/// year), in the Mac's language and region.
+pub fn day_title(day_start: i64, now: i64, utc_offset: i32) -> String {
+    day_title_in(day_start, now, utc_offset, None)
+}
+
+/// [`day_title`] in a named locale (`None` is the Mac's).
+fn day_title_in(day_start: i64, now: i64, utc_offset: i32, locale: Option<&str>) -> String {
+    let today = local_midnight(now, utc_offset);
+    if day_start >= today {
+        return crate::dates::days_ago(0, locale);
+    }
+    if day_start >= today - DAY {
+        return crate::dates::days_ago(1, locale);
+    }
+    let year_of = |t: i64| t_year(t, utc_offset);
+    crate::dates::day_and_month(day_start, utc_offset, year_of(day_start) != year_of(now), locale)
+}
+
+/// The calendar year of unix time `t` in the zone `utc_offset` seconds from UTC.
+fn t_year(t: i64, utc_offset: i32) -> i64 {
+    // Howard Hinnant's civil-from-days, for the year only.
+    let z = (t + i64::from(utc_offset)).div_euclid(DAY) + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + i64::from(m <= 2), m as usize, d)
-}
-
-/// "Today", "Yesterday", else "5 December" (with the year when it isn't this year).
-pub fn day_title(day_start: i64, now: i64, utc_offset: i32) -> String {
-    let today = local_midnight(now, utc_offset);
-    if day_start >= today {
-        return "Today".into();
-    }
-    if day_start >= today - DAY {
-        return "Yesterday".into();
-    }
-    let off = i64::from(utc_offset);
-    let (y, m, d) = civil((day_start + off).div_euclid(DAY));
-    let (this_year, _, _) = civil((now + off).div_euclid(DAY));
-    if y == this_year {
-        format!("{d} {}", MONTHS[m - 1])
-    } else {
-        format!("{d} {} {y}", MONTHS[m - 1])
-    }
+    yoe + era * 400 + i64::from(mp >= 10)
 }
 
 /// Local 24-hour time, "09:05".
@@ -102,10 +87,18 @@ mod tests {
     fn day_titles() {
         let now = 1_800_000_000; // 2027-01-15 08:00 UTC
         let today = local_midnight(now, 0);
-        assert_eq!(day_title(today, now, 0), "Today");
-        assert_eq!(day_title(today - DAY, now, 0), "Yesterday");
-        assert_eq!(day_title(today - 3 * DAY, now, 0), "12 January");
-        assert_eq!(day_title(today - 20 * DAY, now, 0), "26 December 2026");
+        let en = Some("en_GB");
+        assert_eq!(day_title_in(today, now, 0, en), "Today");
+        assert_eq!(day_title_in(today - DAY, now, 0, en), "Yesterday");
+        assert_eq!(day_title_in(today - 3 * DAY, now, 0, en), "12 January");
+        assert_eq!(day_title_in(today - 20 * DAY, now, 0, en), "26 December 2026");
+        // The same days in a German and an American Mac.
+        let de = Some("de_DE");
+        assert_eq!(day_title_in(today, now, 0, de), "Heute");
+        assert_eq!(day_title_in(today - 3 * DAY, now, 0, de), "12. Januar");
+        assert_eq!(day_title_in(today - 3 * DAY, now, 0, Some("en_US")), "January 12");
+        assert_eq!(t_year(now, 0), 2027);
+        assert_eq!(t_year(today - 20 * DAY, 0), 2026);
         assert_eq!(clock(now, 19_800), "13:30");
     }
 

@@ -6,6 +6,7 @@ pub mod auth;
 pub mod capture;
 pub mod data;
 pub mod download_progress;
+pub mod fetch;
 pub mod find;
 pub mod history;
 pub mod media;
