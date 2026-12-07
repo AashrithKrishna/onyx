@@ -296,6 +296,62 @@ pub fn set_continuous_spell_checking(view: &WKWebView, on: bool) -> bool {
     true
 }
 
+// ---- Memory ---------------------------------------------------------------------------
+
+/// Whether the experiment named `name` is switched off by `ONYX_MEM_OFF` (a comma list). A
+/// development aid for measuring one memory setting at a time; unset in normal use.
+pub fn mem_off(name: &str) -> bool {
+    std::env::var("ONYX_MEM_OFF").is_ok_and(|v| v.split(',').any(|n| n == name))
+}
+
+/// Throws away what WebKit keeps cached of released web processes. A no-op where the selector is
+/// missing.
+pub fn clear_web_process_cache(view: &WKWebView) {
+    if mem_off("clear") {
+        return;
+    }
+    // SAFETY: property getter on a live view; the pool selector is guarded below.
+    #[allow(deprecated)]
+    let pool = unsafe { view.configuration().processPool() };
+    if pool.respondsToSelector(sel!(_clearWebProcessCache)) {
+        // SAFETY: guarded by respondsToSelector; takes no arguments and returns void.
+        let () = unsafe { msg_send![&*pool, _clearWebProcessCache] };
+    }
+}
+
+/// How many released web processes the pool is holding cached (`None` if WebKit cannot say).
+pub fn web_process_cache_size(view: &WKWebView) -> Option<usize> {
+    // SAFETY: as above.
+    #[allow(deprecated)]
+    let pool = unsafe { view.configuration().processPool() };
+    if !pool.respondsToSelector(sel!(_processCacheSize)) {
+        return None;
+    }
+    // SAFETY: guarded by respondsToSelector; returns an NSUInteger.
+    Some(unsafe { msg_send![&*pool, _processCacheSize] })
+}
+
+/// Hidden pages' timers run at most once a second at first and ever less often after that, and a
+/// hidden page's process may be suspended: WebKit's page-visibility throttling, on for every
+/// page. Each setter is guarded.
+pub fn throttle_hidden_pages(prefs: &WKPreferences) {
+    if mem_off("throttle") {
+        return;
+    }
+    // SAFETY: each private BOOL setter is guarded by respondsToSelector and returns void.
+    unsafe {
+        if prefs.respondsToSelector(sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {
+            let () = msg_send![prefs, _setHiddenPageDOMTimerThrottlingEnabled: true];
+        }
+        if prefs.respondsToSelector(sel!(_setHiddenPageDOMTimerThrottlingAutoIncreases:)) {
+            let () = msg_send![prefs, _setHiddenPageDOMTimerThrottlingAutoIncreases: true];
+        }
+        if prefs.respondsToSelector(sel!(_setPageVisibilityBasedProcessSuppressionEnabled:)) {
+            let () = msg_send![prefs, _setPageVisibilityBasedProcessSuppressionEnabled: true];
+        }
+    }
+}
+
 // ---- Navigation gestures --------------------------------------------------------------
 
 type WheelImp = extern "C-unwind" fn(&NSObject, Sel, &WKWebView, &NSEvent);

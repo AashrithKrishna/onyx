@@ -40,10 +40,10 @@ pub(crate) struct Spare {
 
 /// The most spares kept at once: one empty web content process each (memory matters more than
 /// a reserve for a third place).
-const MAX_SPARES: usize = 2;
+const MAX_SPARES: usize = 1;
 
 /// Snapshot width in pixels (spec §3: about 700 px).
-pub(crate) const SNAPSHOT_PIXELS: f64 = 700.0;
+pub(crate) const SNAPSHOT_PIXELS: f64 = 480.0;
 
 impl Browser {
     /// The URL a tab opens at: its live page for pinned tabs and favourites, else its own.
@@ -526,6 +526,7 @@ impl Browser {
             let page = self.pages.borrow_mut().drop_closed(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
+                private::clear_web_process_cache(page.web_view());
             }
             for f in FEATURES {
                 f.on_tab_closed(&self.cx, id);

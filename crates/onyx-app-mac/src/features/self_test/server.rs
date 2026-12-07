@@ -132,6 +132,29 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
         }
         "/doc.pdf" => ("application/pdf", String::new(), sample_pdf(5, 1)),
         "/big.pdf" => ("application/pdf", String::new(), sample_pdf(150, 45)),
+        // The mix a real set of tabs has: long text, many large pictures, a script that holds
+        // memory and keeps timers running.
+        "/text" => {
+            let para = "Memory tests need pages with real weight, so this one is a long article with plenty of words in plenty of paragraphs. ";
+            let body: String = (0..1500).map(|i| format!("<p>{i} {para}{para}</p>")).collect();
+            (html, String::new(), page("Long text", &body))
+        }
+        "/imgs" => (
+            html,
+            String::new(),
+            page(
+                "Pictures",
+                "<script>for(let i=0;i<10;i++){const c=document.createElement('canvas');c.width=1600;c.height=1000;c.style.width='320px';const g=c.getContext('2d');for(let y=0;y<1000;y+=20)for(let x=0;x<1600;x+=20){g.fillStyle='hsl('+((x+y+i*40)%360)+',60%,50%)';g.fillRect(x,y,20,20)}const im=new Image();im.src=c.toDataURL('image/png');document.body.appendChild(im)}</script>",
+            ),
+        ),
+        "/heavy" => (
+            html,
+            String::new(),
+            page(
+                "Heavy script",
+                "<script>window.big=[];for(let i=0;i<6;i++)big.push(new Float64Array(2_000_000).fill(i));window.o=[];for(let i=0;i<150000;i++)o.push({i,s:'item'+i});setInterval(()=>{let t=0;for(let i=0;i<big.length;i++)t+=big[i][i];document.title='Heavy '+t},200);requestAnimationFrame(function f(){document.body.dataset.t=performance.now();requestAnimationFrame(f)})</script>",
+            ),
+        ),
         "/okscript.js" => ("text/javascript", String::new(), "/* ok */".into()),
         "/dl" => (
             "application/octet-stream",
