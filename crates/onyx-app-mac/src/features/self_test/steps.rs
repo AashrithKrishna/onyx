@@ -1634,11 +1634,20 @@ fn layout_checks() -> Vec<Step> {
         }),
         step("layout", "without the extra items More goes away", 300, || {
             let sb = &b().sidebar;
+            // The test's buttons sit inside their hover boxes inside the item wrappers.
+            fn find(v: &NSView, out: &mut Vec<objc2::rc::Retained<NSView>>) {
+                if v.identifier().is_some_and(|i| i.to_string() == "selftest-overflow") {
+                    out.push(v.retain());
+                }
+                for s in v.subviews().iter() {
+                    find(&s, out);
+                }
+            }
             for wrap in sb.nav_wrappers() {
-                for v in wrap.arrangedSubviews().iter() {
-                    if v.identifier().is_some_and(|i| i.to_string() == "selftest-overflow") {
-                        sb.remove_nav_item(&v);
-                    }
+                let mut found = Vec::new();
+                find(&wrap, &mut found);
+                for v in found {
+                    sb.remove_nav_item(&v);
                 }
             }
             sb.refresh_overflow();

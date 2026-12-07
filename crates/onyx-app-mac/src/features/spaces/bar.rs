@@ -261,7 +261,7 @@ pub(crate) fn more_button(mtm: MainThreadMarker) -> Retained<NSButton> {
     let b = command_button(mtm, &symbol("ellipsis", "More"), "more", "More");
     b.setContentTintColor(Some(&color(Tone::Ink2)));
     for a in [b.widthAnchor(), b.heightAnchor()] {
-        a.constraintEqualToConstant(26.0).setActive(true);
+        a.constraintEqualToConstant(crate::features::sidebar::hover_box::BUTTON).setActive(true);
     }
     b.setHidden(true);
     b
