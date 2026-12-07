@@ -79,10 +79,6 @@ impl WebKitPage {
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
-            if let Some(pool) = private::lean_process_pool() {
-                #[allow(deprecated)]
-                config.setProcessPool(&pool);
-            }
             // Without "Version/… Safari/…" sites such as Google treat Onyx as an old, unknown browser.
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_ua_suffix())));
             configure(&config);

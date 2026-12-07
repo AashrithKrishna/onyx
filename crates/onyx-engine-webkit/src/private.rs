@@ -304,56 +304,12 @@ pub fn mem_off(name: &str) -> bool {
     std::env::var("ONYX_MEM_OFF").is_ok_and(|v| v.split(',').any(|n| n == name))
 }
 
-thread_local! {
-    static POOL: std::cell::RefCell<Option<Retained<objc2_web_kit::WKProcessPool>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// The one process pool every web view shares, made lean: WebKit keeps the process of a released
-/// page cached for a while (100 to 280 MB each) to make its next navigation faster, and a tab
-/// that sleeps does not need that; a spare process is not started ahead (Onyx makes its own
-/// spare page); and processes are suspended hard under memory pressure. `None` where this macOS
-/// lacks the private configuration (the default pool is used then).
-pub fn lean_process_pool() -> Option<Retained<objc2_web_kit::WKProcessPool>> {
-    if let Some(p) = POOL.with(|p| p.borrow().clone()) {
-        return Some(p);
-    }
-    let config_class = objc2::runtime::AnyClass::get(c"_WKProcessPoolConfiguration")?;
-    let pool_class = objc2::runtime::AnyClass::get(c"WKProcessPool")?;
-    // SAFETY: private `_WKProcessPoolConfiguration` BOOL setters, each guarded by
-    // `respondsToSelector:`, and `-[WKProcessPool _initWithConfiguration:]` (checked with
-    // `respondsToSelector:` on a pool made the public way).
-    let pool = unsafe {
-        let config: Retained<AnyObject> = msg_send![config_class, new];
-        if !mem_off("cache") && config.respondsToSelector(sel!(setUsesWebProcessCache:)) {
-            let () = msg_send![&*config, setUsesWebProcessCache: false];
-        }
-        if !mem_off("prewarm") && config.respondsToSelector(sel!(setPrewarmsProcessesAutomatically:)) {
-            let () = msg_send![&*config, setPrewarmsProcessesAutomatically: false];
-        }
-        if !mem_off("bfcache") && config.respondsToSelector(sel!(setPageCacheEnabled:)) {
-            let () = msg_send![&*config, setPageCacheEnabled: false];
-        }
-        if !mem_off("aggressive")
-            && config.respondsToSelector(sel!(setSuspendsWebProcessesAggressivelyOnMemoryPressure:))
-        {
-            let () = msg_send![&*config, setSuspendsWebProcessesAggressivelyOnMemoryPressure: true];
-        }
-        if !objc2_web_kit::WKProcessPool::new().respondsToSelector(sel!(_initWithConfiguration:)) {
-            return None;
-        }
-        let alloc: objc2::rc::Allocated<objc2_web_kit::WKProcessPool> = msg_send![pool_class, alloc];
-        let pool: Option<Retained<objc2_web_kit::WKProcessPool>> =
-            msg_send![alloc, _initWithConfiguration: &*config];
-        pool?
-    };
-    POOL.with(|p| *p.borrow_mut() = Some(pool.clone()));
-    Some(pool)
-}
-
 /// Throws away what WebKit keeps cached of released web processes. A no-op where the selector is
 /// missing.
 pub fn clear_web_process_cache(view: &WKWebView) {
+    if mem_off("clear") {
+        return;
+    }
     // SAFETY: property getter on a live view; the pool selector is guarded below.
     #[allow(deprecated)]
     let pool = unsafe { view.configuration().processPool() };

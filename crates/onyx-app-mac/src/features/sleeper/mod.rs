@@ -30,6 +30,8 @@ impl Browser {
             let page = self.pages.borrow_mut().take(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
+                // WebKit would keep this page's process cached for a while.
+                onyx_engine_webkit::private::clear_web_process_cache(page.web_view());
                 slept = true;
             }
         }

@@ -5,37 +5,35 @@
 use super::steps::{b, ctl, open};
 use super::*;
 
-unsafe extern "C" {
-    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+
+/// The footprints (bytes) of the web content processes of this app's live pages and its spare
+/// pages: exactly the processes the app is using, whatever else the Mac is running.
+fn mine() -> Vec<u64> {
+    let mut pids = Vec::new();
+    for w in crate::features::window::windows() {
+        let pages = w.pages.borrow();
+        for id in pages.ids() {
+            pids.extend(pages.get(id).and_then(|p| p.web_process_id()));
+        }
+        pids.extend(w.spare_process_ids());
+    }
+    pids.sort_unstable();
+    pids.dedup();
+    pids.into_iter().filter_map(onyx_engine_webkit::memory::footprint).collect()
 }
 
-/// (name, footprint in bytes) of every process the app is responsible for, itself excluded.
-fn helpers() -> Vec<(String, u64)> {
-    // SAFETY: a null buffer with size 0 asks for the number of pids.
-    let count = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    let mut pids = vec![0 as libc::c_int; count.max(0) as usize + 64];
-    // SAFETY: the buffer is writable for the byte size passed.
-    let got = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), (pids.len() * size_of::<libc::c_int>()) as libc::c_int) };
-    pids.truncate(got.max(0) as usize);
-    let me = std::process::id() as i32;
-    // A binary started from a shell is its own responsible process, unless the system says
-    // otherwise; its helpers share whatever it answers.
-    // SAFETY: plain pid_t in, pid_t out.
-    let owner = unsafe { responsibility_get_pid_responsible_for_pid(me) };
-    eprintln!("self-test: mem pid {me} responsible {owner}");
-    pids.into_iter()
-        .filter(|&p| p > 0 && p != me)
-        // SAFETY: plain pid_t in, pid_t out.
-        .filter(|&p| unsafe { responsibility_get_pid_responsible_for_pid(p) } == owner)
-        .filter_map(|p| {
-            let mut buf = [0u8; 256];
-            // SAFETY: buf is writable for its full length.
-            let n = unsafe { libc::proc_name(p, buf.as_mut_ptr().cast(), buf.len() as u32) };
-            let name = String::from_utf8_lossy(&buf[..n.max(0) as usize]).into_owned();
-            Some((name, onyx_engine_webkit::memory::footprint(p)?))
-        })
-        .collect()
+/// How many released web processes WebKit is holding cached for the shown page's pool.
+fn cached() -> Option<usize> {
+    let b = b();
+    let page = b.shown_page()?;
+    onyx_engine_webkit::private::web_process_cache_size(page.web_view())
 }
+
+fn helpers() -> Vec<(String, u64)> {
+    mine().into_iter().map(|b| ("WebContent".to_owned(), b)).collect()
+}
+
+fn mark_before() {}
 
 /// "9 WebContent (410 MB), 1 Networking (30 MB), …" for the helpers now.
 fn report() -> (usize, String) {
@@ -83,8 +81,9 @@ fn total() -> (f64, usize, f64) {
 fn totals(key: &'static str) -> Outcome {
     let (all, web, app) = total();
     let (_, text) = report();
-    eprintln!("self-test: mem {key}: total {all:.0} MB, app {app:.0} MB, {web} web content; {text}");
-    pass(format!("total {all:.0} MB, app {app:.0} MB, {web} web content processes; {text}"))
+    let cache = cached().map_or("?".to_owned(), |n| n.to_string());
+    eprintln!("self-test: mem {key}: total {all:.0} MB, app {app:.0} MB, {web} live web content, {cache} cached; {text}");
+    pass(format!("total {all:.0} MB, app {app:.0} MB, {web} live web content, {cache} cached; {text}"))
 }
 
 const MIX: [&str; 15] = [
@@ -95,6 +94,7 @@ const MIX: [&str; 15] = [
 pub fn steps() -> Vec<Step> {
     let mut v = vec![step("mem", "no sleeping while measuring awake tabs", 1500, || {
         crate::features::settings_ui::set(&super::steps::cx(), "tabs.sleep.mode", serde_json::json!("performance"));
+        mark_before();
         totals("baseline")
     })];
     for (i, path) in MIX.iter().enumerate() {

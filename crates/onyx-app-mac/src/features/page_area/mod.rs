@@ -526,6 +526,7 @@ impl Browser {
             let page = self.pages.borrow_mut().drop_closed(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
+                private::clear_web_process_cache(page.web_view());
             }
             for f in FEATURES {
                 f.on_tab_closed(&self.cx, id);

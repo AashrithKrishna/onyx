@@ -47,6 +47,11 @@ impl Pages {
         }
     }
 
+    /// New sleep rules (the setting changed while the app runs).
+    pub fn set_rules(&mut self, rules: Rules) {
+        self.sleeper.set_rules(rules);
+    }
+
     /// Seconds since launch: the sleeper's clock.
     pub fn now(&self) -> f64 {
         self.clock.elapsed().as_secs_f64()
