@@ -298,18 +298,9 @@ pub fn set_continuous_spell_checking(view: &WKWebView, on: bool) -> bool {
 
 // ---- Memory ---------------------------------------------------------------------------
 
-/// Whether the experiment named `name` is switched off by `ONYX_MEM_OFF` (a comma list). A
-/// development aid for measuring one memory setting at a time; unset in normal use.
-pub fn mem_off(name: &str) -> bool {
-    std::env::var("ONYX_MEM_OFF").is_ok_and(|v| v.split(',').any(|n| n == name))
-}
-
 /// Throws away what WebKit keeps cached of released web processes. A no-op where the selector is
 /// missing.
 pub fn clear_web_process_cache(view: &WKWebView) {
-    if mem_off("clear") {
-        return;
-    }
     // SAFETY: property getter on a live view; the pool selector is guarded below.
     #[allow(deprecated)]
     let pool = unsafe { view.configuration().processPool() };
@@ -335,9 +326,6 @@ pub fn web_process_cache_size(view: &WKWebView) -> Option<usize> {
 /// hidden page's process may be suspended: WebKit's page-visibility throttling, on for every
 /// page. Each setter is guarded.
 pub fn throttle_hidden_pages(prefs: &WKPreferences) {
-    if mem_off("throttle") {
-        return;
-    }
     // SAFETY: each private BOOL setter is guarded by respondsToSelector and returns void.
     unsafe {
         if prefs.respondsToSelector(sel!(_setHiddenPageDOMTimerThrottlingEnabled:)) {

@@ -1966,7 +1966,8 @@ fn space_strip_checks() -> Vec<Step> {
                 .collect();
             shot("space-strip");
             expect(
-                (width - 260.0).abs() < 1.5 && strip_w > clip + 1.0 && outside.is_empty(),
+                // 260 pt, or the least width when the window buttons and the top row need more.
+                (width - 260f64.max(b().min_sidebar_width())).abs() < 1.5 && strip_w > clip + 1.0 && outside.is_empty(),
                 format!("sidebar {width} pt, strip {strip_w} pt scrolls in {clip} pt, buttons inside"),
                 format!("sidebar {width} pt, strip {strip_w}, visible {clip}, outside the row: {outside:?}"),
             )

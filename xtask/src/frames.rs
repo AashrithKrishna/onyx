@@ -558,7 +558,9 @@ impl Drop for Scratch {
         // xctrace ignores TMPDIR for its raw recording: the system's ktrace writes
         // `instruments*.ktrace` (several GB) into the user's own temp folder. Remove them.
         for dir in user_temp_dirs() {
-            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
                 if is_instruments_trace(&name) {
