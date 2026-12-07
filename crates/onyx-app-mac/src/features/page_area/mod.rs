@@ -422,7 +422,7 @@ impl Browser {
         let cache = self.pages.borrow().cache().clone();
         let (me, me2) = (self.id, self.id);
         page.snapshot_jpeg(
-            SNAPSHOT_PIXELS,
+            0.0, // full size: this is the picture a sleeping tab wakes up behind
             Box::new(move |jpeg| {
                 if let Some(jpeg) = jpeg {
                     std::thread::spawn(move || {
