@@ -111,6 +111,8 @@ pub struct Page {
 struct Turn {
     /// What the transcript shows for the question.
     shown: String,
+    /// What went with it, shown under it ("with 2 passages you read").
+    note: Option<String>,
     sent: Message,
     reply: Option<String>,
     /// Passages the user read that went with the question, numbered from 1.
@@ -125,7 +127,8 @@ struct Turn {
 pub struct Chat {
     turns: Vec<Turn>,
     streaming: Option<String>,
-    error: Option<String>,
+    /// The failed question and why.
+    error: Option<(String, String)>,
     /// Settings > About you, sent in the system prompt.
     pub about_user: String,
 }
@@ -142,14 +145,17 @@ impl Chat {
                 let text: String = p.text.chars().take(PAGE_CHARS).collect();
                 let title = if p.title.is_empty() { &p.url } else { &p.title };
                 (
-                    format!("{question}\n(with the page \u{201c}{title}\u{201d})"),
+                    (
+                        question.to_string(),
+                        Some(format!("with the page \u{201c}{title}\u{201d}")),
+                    ),
                     format!(
                         "{question}\n\nThe page I am looking at:\nTitle: {}\nURL: {}\n\n{text}",
                         p.title, p.url
                     ),
                 )
             }
-            None => (question.to_string(), question.to_string()),
+            None => ((question.to_string(), None), question.to_string()),
         };
         self.push(shown, sent, vec![], false)
     }
@@ -157,11 +163,12 @@ impl Chat {
     /// A question sent with passages the user read (none is fine: it goes alone).
     pub fn ask_with_sources(&mut self, question: &str, sources: Vec<Source>) -> Vec<Message> {
         let (sent, n) = library::question_with_sources(question, &sources);
-        let shown = match n {
-            0 => question.to_string(),
-            1 => format!("{question}\n(with 1 passage you read)"),
-            n => format!("{question}\n(with {n} passages you read)"),
+        let note = match n {
+            0 => None,
+            1 => Some("with 1 passage you read".to_string()),
+            n => Some(format!("with {n} passages you read")),
         };
+        let shown = (question.to_string(), note);
         let mut sources = sources;
         sources.truncate(n);
         self.push(shown, sent, sources, false)
@@ -175,22 +182,19 @@ impl Chat {
         } else {
             format!("Organize my tabs: {}", request.trim())
         };
-        let _ = self.push(shown.clone(), shown, vec![], true);
+        let _ = self.push((shown.clone(), None), shown, vec![], true);
     }
 
-    /// The last turn's sources that its reply cites, in citation order.
-    pub fn cited_sources(&self) -> Vec<Source> {
-        let Some(t) = self.turns.last() else { return vec![] };
-        let Some(r) = &t.reply else { return vec![] };
-        library::cited(r, t.sources.len())
-            .into_iter()
-            .map(|k| t.sources[k - 1].clone())
-            .collect()
-    }
-
-    fn push(&mut self, shown: String, sent: String, sources: Vec<Source>, plan: bool) -> Vec<Message> {
+    fn push(
+        &mut self,
+        (shown, note): (String, Option<String>),
+        sent: String,
+        sources: Vec<Source>,
+        plan: bool,
+    ) -> Vec<Message> {
         self.turns.push(Turn {
             shown,
+            note,
             sent: Message::user(sent),
             reply: None,
             sources,
@@ -226,7 +230,7 @@ impl Chat {
             }
             Err(e) => {
                 if let Some(t) = self.turns.pop() {
-                    self.error = Some(format!("{}\n\n{e}", t.shown));
+                    self.error = Some((t.shown, e));
                 }
             }
         }
@@ -240,33 +244,206 @@ impl Chat {
         };
     }
 
-    pub fn transcript(&self) -> String {
-        let mut s = String::new();
+    /// The conversation as the panel lays it out, in order.
+    pub fn blocks(&self) -> Vec<Block> {
+        let mut out = vec![];
         for (i, t) in self.turns.iter().enumerate() {
-            s.push_str(&format!("You\n{}\n\n", t.shown));
-            let reply = match (&t.reply, &self.streaming) {
-                (Some(r), _) => r.as_str(),
+            out.push(Block::Question(t.shown.clone()));
+            if let Some(n) = &t.note {
+                out.push(Block::Note(n.clone()));
+            }
+            match (&t.reply, &self.streaming) {
+                (Some(r), _) => out.push(Block::Answer(r.clone())),
                 (None, Some(partial)) if i + 1 == self.turns.len() => {
-                    if partial.is_empty() { "\u{2026}" } else { partial }
+                    out.push(Block::Thinking(partial.clone()));
                 }
-                _ => "",
-            };
-            s.push_str(&format!("Assistant\n{reply}\n\n"));
+                _ => {}
+            }
             if let Some(r) = &t.reply {
-                let cited = library::cited(r, t.sources.len());
+                let cited: Vec<SourceLine> = library::cited(r, t.sources.len())
+                    .into_iter()
+                    .map(|k| SourceLine {
+                        label: format!("[{k}] {}", t.sources[k - 1].label()),
+                        title: t.sources[k - 1].title.clone(),
+                        open_url: t.sources[k - 1].open_url.clone(),
+                    })
+                    .collect();
                 if !cited.is_empty() {
-                    s.push_str("Sources\n");
-                    for k in cited {
-                        s.push_str(&format!("[{k}] {}\n", t.sources[k - 1].label()));
-                    }
-                    s.push('\n');
+                    out.push(Block::Sources(cited));
                 }
             }
         }
-        if let Some(e) = &self.error {
-            s.push_str(&format!("Couldn\u{2019}t answer\n{e}\n"));
+        if let Some((q, e)) = &self.error {
+            out.push(Block::Question(q.clone()));
+            out.push(Block::Error(e.clone()));
+        }
+        out
+    }
+
+    /// The conversation as plain text (VoiceOver's summary and the tests).
+    pub fn transcript(&self) -> String {
+        let mut s = String::new();
+        for b in self.blocks() {
+            match b {
+                Block::Question(q) => s.push_str(&format!("You\n{q}\n")),
+                Block::Note(n) => s.push_str(&format!("({n})\n")),
+                Block::Answer(a) => s.push_str(&format!("\nAssistant\n{a}\n\n")),
+                Block::Thinking(p) => {
+                    let p = if p.is_empty() { "\u{2026}".to_string() } else { p };
+                    s.push_str(&format!("\nAssistant\n{p}\n\n"));
+                }
+                Block::Sources(list) => {
+                    s.push_str("Sources\n");
+                    for l in list {
+                        s.push_str(&format!("{}\n", l.label));
+                    }
+                    s.push('\n');
+                }
+                Block::Error(e) => s.push_str(&format!("\nCouldn\u{2019}t answer\n{e}\n")),
+            }
         }
         s
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.turns.is_empty() && self.error.is_none()
+    }
+}
+
+/// One piece of the conversation as the panel shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Block {
+    Question(String),
+    /// What went with the question.
+    Note(String),
+    Answer(String),
+    /// A reply still arriving (empty before its first words).
+    Thinking(String),
+    /// The cited passages.
+    Sources(Vec<SourceLine>),
+    Error(String),
+}
+
+/// A cited passage: "[2] Title (host)", and the link that opens it at the passage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceLine {
+    pub label: String,
+    pub title: String,
+    pub open_url: String,
+}
+
+/// How a run of an answer's text is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    Plain,
+    Bold,
+    Italic,
+    Code,
+    /// A "#"-style heading line.
+    Heading,
+}
+
+/// The light Markdown models write, as styled runs: headings, bullets ("• "), numbered lists,
+/// **bold**, *italic* and `code`. Anything else stays as written.
+pub fn markdown_runs(text: &str) -> Vec<(String, Style)> {
+    let mut out: Vec<(String, Style)> = vec![];
+    let mut push = |s: &str, st: Style| {
+        if s.is_empty() {
+            return;
+        }
+        match out.last_mut() {
+            Some((last, l)) if *l == st => last.push_str(s),
+            _ => out.push((s.to_string(), st)),
+        }
+    };
+    let lines: Vec<&str> = text.split('\n').collect();
+    for (i, line) in lines.iter().enumerate() {
+        let trimmed = line.trim_start();
+        let indent = &line[..line.len() - trimmed.len()];
+        let hashes = trimmed.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+            let body = trimmed[hashes..].trim().trim_matches('*');
+            push(body, Style::Heading);
+        } else {
+            let body = match trimmed.get(..2) {
+                Some("- " | "* " | "+ ") => {
+                    push(indent, Style::Plain);
+                    push("\u{2022} ", Style::Plain);
+                    &trimmed[2..]
+                }
+                _ => line,
+            };
+            inline_runs(body, &mut push);
+        }
+        if i + 1 < lines.len() {
+            push("\n", Style::Plain);
+        }
+    }
+    out
+}
+
+fn inline_runs(s: &str, push: &mut impl FnMut(&str, Style)) {
+    let mut rest = s;
+    while !rest.is_empty() {
+        let next = [("**", Style::Bold), ("__", Style::Bold), ("`", Style::Code), ("*", Style::Italic)]
+            .into_iter()
+            .filter_map(|(m, st)| {
+                let at = rest.find(m)?;
+                let close = rest[at + m.len()..].find(m)?;
+                // "* " is not emphasis, and empty spans are left alone.
+                let inner = &rest[at + m.len()..at + m.len() + close];
+                (!inner.is_empty() && !inner.starts_with(' ')).then_some((at, m, st, inner))
+            })
+            .min_by_key(|(at, m, _, _)| (*at, usize::MAX - m.len()));
+        match next {
+            Some((at, m, st, inner)) => {
+                push(&rest[..at], Style::Plain);
+                push(inner, st);
+                rest = &rest[at + 2 * m.len() + inner.len()..];
+            }
+            None => {
+                push(rest, Style::Plain);
+                break;
+            }
+        }
+    }
+}
+
+/// When the panel opens: if the assistant still has its untouched defaults (Anthropic with no
+/// key saved) and Ollama on this Mac has models, use Ollama's first one. With Ollama already
+/// chosen but no usable model, pick its first. `None`: keep what is set.
+pub fn auto_ollama(p: &Prefs, has_key: bool, ollama_models: &[String]) -> Option<Prefs> {
+    let first = ollama_models.iter().find(|m| allowed_model(m))?;
+    let untouched = *p == Prefs::default() && !has_key;
+    let ollama_without_model =
+        p.kind == ProviderKind::Ollama && !ollama_models.iter().any(|m| *m == p.model.trim());
+    (untouched || ollama_without_model).then(|| Prefs {
+        kind: ProviderKind::Ollama,
+        model: first.clone(),
+        base_url: if p.kind == ProviderKind::Ollama { p.base_url.clone() } else { String::new() },
+    })
+}
+
+/// A request's error in plain words, for the provider it went to.
+pub fn error_text(kind: ProviderKind, e: &onyx_ai::Error) -> String {
+    use onyx_ai::Error;
+    match e {
+        Error::MissingApiKey => format!(
+            "{} needs an API key. Add one in the assistant's settings, or choose Ollama to use a model on this Mac.",
+            provider_name(kind)
+        ),
+        Error::Transport(_) if kind == ProviderKind::Ollama => {
+            "Ollama isn't running. Open the Ollama app, then ask again.".into()
+        }
+        Error::Http { status: 404, .. } if kind == ProviderKind::Ollama => {
+            "Ollama doesn't have that model. Choose one in the assistant's settings.".into()
+        }
+        Error::Http { status: 401 | 403, .. } => {
+            format!("{} didn't accept the API key. Check it in the assistant's settings.", provider_name(kind))
+        }
+        Error::Transport(_) => "Couldn't reach the provider. Check your connection.".into(),
+        Error::Cancelled => "Stopped.".into(),
+        e => e.to_string(),
     }
 }
 
@@ -354,7 +531,11 @@ mod tests {
             [Role::System, Role::User, Role::Assistant, Role::User]
         );
         c.finish(Err("network error".into()));
-        assert!(c.transcript().contains("Couldn\u{2019}t answer\nagain"));
+        assert!(c.transcript().contains("You\nagain\n\nCouldn\u{2019}t answer\nnetwork error"));
+        assert_eq!(
+            c.blocks().last(),
+            Some(&Block::Error("network error".into()))
+        );
         assert_eq!(c.ask("third", None).len(), 4);
         c.clear();
         assert_eq!(c.transcript(), "");
@@ -377,7 +558,7 @@ mod tests {
         assert!(sent[1].content.contains("[2] Paper 2"));
         assert!(c.transcript().contains("what breaks it?\n(with 2 passages you read)"));
         c.finish(Ok("An enzyme [2].".into()));
-        assert_eq!(c.cited_sources(), vec![src(2)]);
+        assert!(matches!(c.blocks().last(), Some(Block::Sources(s)) if s[0].open_url == src(2).open_url));
         assert!(c.transcript().contains("Sources\n[2] Paper 2 (p2.test)\n"));
         c.clear();
         assert_eq!(c.about_user, "IB student");
@@ -408,5 +589,82 @@ mod tests {
         let t = c.transcript();
         assert!(t.contains("(with the page \u{201c}Rust\u{201d})"));
         assert!(!t.contains("éé"));
+    }
+
+    #[test]
+    fn blocks_lay_out_question_note_answer_and_sources() {
+        let mut c = Chat::default();
+        assert!(c.is_empty());
+        let src = Source {
+            title: "Paper".into(),
+            url: "https://p.test/".into(),
+            open_url: "https://p.test/".into(),
+            text: "x".into(),
+        };
+        c.ask_with_sources("why?", vec![src]);
+        assert_eq!(c.blocks().last(), Some(&Block::Thinking(String::new())));
+        c.finish(Ok("Because [1].".into()));
+        assert_eq!(
+            c.blocks(),
+            vec![
+                Block::Question("why?".into()),
+                Block::Note("with 1 passage you read".into()),
+                Block::Answer("Because [1].".into()),
+                Block::Sources(vec![SourceLine {
+                    label: "[1] Paper (p.test)".into(),
+                    title: "Paper".into(),
+                    open_url: "https://p.test/".into(),
+                }]),
+            ]
+        );
+    }
+
+    #[test]
+    fn markdown_becomes_styled_runs() {
+        use Style::*;
+        assert_eq!(
+            markdown_runs("## Plan\n- **Work**: `cargo` and *more*\n2 * 3 is 6"),
+            vec![
+                ("Plan".into(), Heading),
+                ("\n\u{2022} ".into(), Plain),
+                ("Work".into(), Bold),
+                (": ".into(), Plain),
+                ("cargo".into(), Code),
+                (" and ".into(), Plain),
+                ("more".into(), Italic),
+                ("\n2 * 3 is 6".into(), Plain),
+            ]
+        );
+        assert_eq!(markdown_runs("plain"), vec![("plain".into(), Plain)]);
+        assert_eq!(markdown_runs("**unclosed"), vec![("**unclosed".into(), Plain)]);
+    }
+
+    #[test]
+    fn ollama_is_picked_only_for_untouched_defaults_or_a_missing_model() {
+        let models = vec!["llama3.2:latest".to_string()];
+        let picked = auto_ollama(&Prefs::default(), false, &models).unwrap();
+        assert_eq!((picked.kind, picked.model.as_str()), (ProviderKind::Ollama, "llama3.2:latest"));
+        // A saved key or a changed choice is the person's: left alone.
+        assert_eq!(auto_ollama(&Prefs::default(), true, &models), None);
+        let sonnet = Prefs { model: "claude-sonnet-5-5".into(), ..Prefs::default() };
+        assert_eq!(auto_ollama(&sonnet, false, &models), None);
+        // Ollama chosen with a model it doesn't have: its first, keeping the server.
+        let stale = Prefs {
+            kind: ProviderKind::Ollama,
+            model: "gone".into(),
+            base_url: "http://localhost:9999".into(),
+        };
+        let fixed = auto_ollama(&stale, false, &models).unwrap();
+        assert_eq!((fixed.model.as_str(), fixed.base_url.as_str()), ("llama3.2:latest", "http://localhost:9999"));
+        let ok = Prefs { model: "llama3.2:latest".into(), ..stale };
+        assert_eq!(auto_ollama(&ok, false, &models), None);
+        assert_eq!(auto_ollama(&Prefs::default(), false, &[]), None);
+    }
+
+    #[test]
+    fn errors_read_as_plain_words() {
+        use onyx_ai::Error;
+        assert!(error_text(ProviderKind::Ollama, &Error::Transport("refused".into())).starts_with("Ollama isn't running"));
+        assert!(error_text(ProviderKind::Anthropic, &Error::MissingApiKey).starts_with("Anthropic needs an API key"));
     }
 }

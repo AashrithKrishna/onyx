@@ -13,6 +13,10 @@ use super::{Browser, ChromeMode, look, set_chrome};
 
 /// Height of the top toolbar in `SidebarToolbar` mode (the 34 pt address pill and its margins).
 pub(crate) const TOOLBAR_HEIGHT: f64 = 46.0;
+/// The identifier of a column beside the page (the assistant): the page makes room for it.
+pub(crate) const SIDE_PANEL: &str = "onyx.side-panel";
+/// A side panel's width when the window has room for it.
+pub(crate) const SIDE_PANEL_WIDTH: f64 = 340.0;
 /// Height of the strip the traffic lights occupy over the page.
 const LIGHTS_HEIGHT: f64 = 30.0;
 /// Clear space kept between the zoom button's right edge and the first control beside it.
@@ -210,11 +214,50 @@ impl Browser {
         } else {
             0.0
         };
-        let w = b.size.width - gap;
+        // A side panel (the assistant) is a column on the backdrop like the sidebar, on the side
+        // away from it and flush with the window's edge; the gap sits between it and the page.
+        use objc2_app_kit::NSUserInterfaceItemIdentification as _;
+        let panel = holder
+            .subviews()
+            .iter()
+            .find(|v| !v.isHidden() && v.identifier().is_some_and(|i| i.to_string() == SIDE_PANEL));
+        // Never more than 45% of the room: the page keeps most of a narrow window.
+        let pw = SIDE_PANEL_WIDTH
+            .min(((b.size.width - gap) * 0.45).floor())
+            .max(0.0);
+        let panel_left = edge == Edge::Right && !hidden;
+        let (x, w) = match (&panel, panel_left) {
+            (None, _) => (x, b.size.width - gap),
+            (Some(_), true) => (pw + gap, b.size.width - pw - gap),
+            (Some(_), false) => (x, b.size.width - x - pw - gap),
+        };
         self.content.setFrame(NSRect::new(
             NSPoint::new(x, gap),
             NSSize::new(w.max(0.0), (b.size.height - gap - top).max(0.0)),
         ));
+        if let Some(p) = panel {
+            // Below the toolbar, and clear of the traffic lights when they sit over it.
+            let panel_top = if toolbar {
+                TOOLBAR_HEIGHT
+            } else if panel_left {
+                LIGHTS_HEIGHT
+            } else {
+                0.0
+            };
+            let px = if panel_left { 0.0 } else { b.size.width - pw };
+            p.setFrame(NSRect::new(
+                NSPoint::new(px, 0.0),
+                NSSize::new(pw, (b.size.height - panel_top).max(0.0)),
+            ));
+            p.setAutoresizingMask(
+                objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable
+                    | if panel_left {
+                        objc2_app_kit::NSAutoresizingMaskOptions::ViewMaxXMargin
+                    } else {
+                        objc2_app_kit::NSAutoresizingMaskOptions::ViewMinXMargin
+                    },
+            );
+        }
         // Wherever the traffic lights really are (not where one Mac put them): the toolbar's
         // controls start after the zoom button when it sits over the toolbar, else 8 pt in.
         let left = if toolbar {

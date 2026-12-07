@@ -101,6 +101,18 @@ pub(crate) fn prefs(cx: &AppContext) -> model::Prefs {
     }
 }
 
+/// The View menu's toggle, for the self-test.
+pub(crate) fn test_toggle() {
+    panel::toggle();
+}
+
+pub(crate) use panel::{test_frames, test_seed};
+
+/// The theme changed: the assistant's column follows the sidebar's look.
+pub(crate) fn follow_theme() {
+    panel::follow_theme();
+}
+
 /// Settings > Assistant > About you: what the assistant keeps in mind about the person.
 pub(crate) fn about_user(cx: &AppContext) -> String {
     KEYS.get()

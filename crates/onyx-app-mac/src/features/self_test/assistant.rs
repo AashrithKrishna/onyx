@@ -1,0 +1,85 @@
+//! The assistant (feature name "assistant"): its column opens beside the page, on the side
+//! away from the sidebar, the page makes room for it and takes it back, and a conversation
+//! lays out (pictures `assistant-empty` and `assistant-chat`).
+
+use super::steps::{b, open};
+use super::*;
+
+/// A picture of the browser window itself (a fresh profile's welcome tour may be in front).
+fn picture(name: &str) -> Outcome {
+    let dir = with(|r| r.dir.clone());
+    let path = dir.join(format!("{name}.png"));
+    let Some(v) = crate::features::window::normal().and_then(|b| b.window.contentView()) else {
+        return fail("no browser window");
+    };
+    expect(
+        super::snap::view(&v, &path),
+        format!("{name}.png"),
+        "couldn't save the picture",
+    )
+}
+
+pub fn steps() -> Vec<Step> {
+    vec![
+        step("assistant", "start: a page is shown and the assistant is closed", 0, || {
+            // A fresh profile's welcome tour covers the window: skip it, as the person can.
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(r#"{"type":"finish","skipped":true}"#);
+            }
+            open("/p?t=Assistant", "Assistant");
+            let full = b().cx.content.frame().size.width;
+            expect(
+                crate::features::ai::test_frames().is_none() && full > 0.0,
+                format!("page {full:.0} pt wide"),
+                "the assistant was already open",
+            )
+        }),
+        step("assistant", "it opens as a column beside the page", 300, || {
+            let before = b().cx.content.frame().size.width;
+            crate::features::ai::test_toggle();
+            match crate::features::ai::test_frames() {
+                Some((col, page)) => {
+                    let gap = crate::features::window::look::gap();
+                    let right = page.origin.x + page.size.width;
+                    expect(
+                        col.size.width >= 200.0
+                            && (col.origin.x - (right + gap)).abs() < 1.0
+                            && page.size.width < before,
+                        format!(
+                            "column {:.0} pt at x {:.0}, page {:.0} → {:.0} pt",
+                            col.size.width, col.origin.x, before, page.size.width
+                        ),
+                        format!("column {col:?}, page {page:?}, page was {before:.0}"),
+                    )
+                }
+                None => fail("no column after opening"),
+            }
+        }),
+        step("assistant", "picture: empty", 300, || {
+            picture("assistant-empty")
+        }),
+        step("assistant", "a conversation lays out", 0, || {
+            expect(
+                crate::features::ai::test_seed(),
+                "question, answer with a source link, and an error",
+                "the transcript didn't show the answer",
+            )
+        }),
+        step("assistant", "picture: chat", 300, || {
+            picture("assistant-chat")
+        }),
+        step("assistant", "closing gives the page its room back", 300, || {
+            crate::features::ai::test_toggle();
+            let gap = crate::features::window::look::gap();
+            // SAFETY: a plain property getter on the main thread.
+            let holder = unsafe { b().cx.content.superview() }.map(|h| h.bounds().size.width);
+            let w = b().cx.content.frame().size.width;
+            expect(
+                crate::features::ai::test_frames().is_none()
+                    && holder.is_some_and(|h| (h - gap - w).abs() < 1.0),
+                format!("page {w:.0} pt again"),
+                format!("page {w:.0} pt, holder {holder:?}"),
+            )
+        }),
+    ]
+}

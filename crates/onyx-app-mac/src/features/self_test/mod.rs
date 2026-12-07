@@ -5,6 +5,7 @@
 //! synthesised or posted to the system, so it runs the same with the window off the visible
 //! Space and cannot reach any other app. It refuses to run unless `ONYX_DATA_DIR` is set.
 
+mod assistant;
 mod d_tools;
 mod mem;
 mod other_macs;
