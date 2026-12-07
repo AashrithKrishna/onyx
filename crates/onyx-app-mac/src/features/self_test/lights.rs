@@ -196,7 +196,7 @@ fn scenario(mode: &'static str, right: bool, size: (f64, f64), spread: f64, name
                 br.min_sidebar_width(),
                 rr.origin.x,
                 rr.origin.x + rr.size.width,
-                row.edgeInsets().left,
+                b().lights_inset_in(&row),
                 describe(&lights),
                 describe(&controls)
             );
@@ -348,8 +348,46 @@ fn top_button_steps() -> Vec<Step> {
     ]
 }
 
+/// The launch case: the room is measured before the buttons are placed (it comes out 0) and no
+/// resize follows. The window coming to the front must measure it again, with no manual call.
+fn launch_steps() -> Vec<Step> {
+    vec![
+        step("window buttons", "a bad first measure is fixed when the window comes to the front", 100, || {
+            set("layout.mode", "only_sidebar".into());
+            set("layout.sidebar_right", false.into());
+            let br = b();
+            br.apply_layout(&cx().settings.borrow());
+            br.sidebar.set_lights_inset(0.0);
+            // SAFETY: posting a standard AppKit notification for our own window.
+            unsafe {
+                objc2_foundation::NSNotificationCenter::defaultCenter().postNotificationName_object(
+                    objc2_app_kit::NSWindowDidBecomeMainNotification,
+                    Some(&br.window),
+                )
+            };
+            pass("posted")
+        }),
+        step("window buttons", "no control sits under the window buttons after that", 500, || {
+            if let Some(v) = b().window.contentView() {
+                v.layoutSubtreeIfNeeded();
+            }
+            let (lights, controls) = (lights_now(), top_controls());
+            let hits: Vec<_> = controls
+                .iter()
+                .filter(|(_, c)| lights.iter().any(|(_, l)| overlaps(*c, *l)))
+                .map(|(n, _)| n.clone())
+                .collect();
+            let row = b().sidebar.top_row();
+            let rf = rect_in_window(&row);
+            let info = format!("inset now {:.0}, measured {:.0}, row x {:.0} w {:.0}, lights {}, controls {}", b().lights_inset_in(&row), b().lights_inset_in(&row), rf.origin.x, rf.size.width, describe(&lights), describe(&controls));
+            expect(hits.is_empty(), format!("the top row clears the buttons ({info})"), format!("under the buttons: {hits:?} ({info})"))
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
-    let mut v = hide_show_steps();
+    let mut v = launch_steps();
+    v.extend(hide_show_steps());
     v.extend(top_button_steps());
     v.extend(little_steps());
     for mode in MODES {

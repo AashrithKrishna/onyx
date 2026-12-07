@@ -301,9 +301,9 @@ impl Browser {
     /// (in or out), another display or scaling.
     pub(crate) fn watch_lights(&self) {
         use objc2_app_kit::{
-            NSWindowDidChangeBackingPropertiesNotification, NSWindowDidChangeScreenNotification,
-            NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
-            NSWindowDidResizeNotification,
+            NSWindowDidBecomeMainNotification, NSWindowDidChangeBackingPropertiesNotification,
+            NSWindowDidChangeScreenNotification, NSWindowDidEnterFullScreenNotification,
+            NSWindowDidExitFullScreenNotification, NSWindowDidResizeNotification,
         };
         let me = self.id;
         let block = block2::RcBlock::new(
@@ -326,6 +326,9 @@ impl Browser {
                 NSWindowDidExitFullScreenNotification,
                 NSWindowDidChangeScreenNotification,
                 NSWindowDidChangeBackingPropertiesNotification,
+                // At launch nothing resizes, and the first measure can come before the buttons
+                // are placed (the room came out 0 and Back sat under them).
+                NSWindowDidBecomeMainNotification,
             ]
         };
         for name in names {
@@ -343,6 +346,14 @@ impl Browser {
             self.top_row_observers
                 .borrow_mut()
                 .push(DragObserver::new(observer));
+        }
+        // Measure again once the window is up (test windows never become main).
+        for ms in [0, 300] {
+            crate::later(ms, move || {
+                if let Some(b) = super::find(me) {
+                    b.update_insets();
+                }
+            });
         }
     }
 

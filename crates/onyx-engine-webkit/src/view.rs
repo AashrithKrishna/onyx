@@ -73,6 +73,9 @@ impl WebKitPage {
         let (view, prefs) = unsafe {
             let prefs = WKPreferences::new(mtm);
             prefs.setFraudulentWebsiteWarningEnabled(true);
+            // Off by default in WKWebView: without it sites say "your browser doesn't support
+            // full screen" (YouTube's full-screen button, video players, games).
+            prefs.setElementFullscreenEnabled(true);
             prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
             crate::fonts::apply(&prefs, &crate::fonts::current());
             private::throttle_hidden_pages(&prefs);
