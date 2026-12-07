@@ -1283,8 +1283,15 @@ define_class!(
                 return stop();
             }
             let q = with(|p| p.input.stringValue().to_string().trim().to_string()).unwrap_or_default();
-            if !q.is_empty() {
-                ask_question(q);
+            match model::intent(&q) {
+                _ if q.is_empty() => {}
+                model::Intent::Organize(request) => {
+                    with(|p| p.input.setStringValue(&NSString::from_str(&request)));
+                    organize_tabs();
+                }
+                model::Intent::Page => ask_page(),
+                model::Intent::Chat => ask(q, None, vec![]),
+                model::Intent::Ask => ask_question(q),
             }
         }
 

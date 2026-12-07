@@ -84,9 +84,14 @@ impl Prefs {
     }
 }
 
-const SYSTEM: &str = "You are the assistant in the Onyx web browser. You see only what the user \
-sends you, including page text they share. You cannot click, type, open pages or change \
-anything. Answer concisely.";
+const SYSTEM: &str = "You are the assistant in the Onyx web browser, talking with the person who \
+uses it. Reply to them directly as \"you\", like a helpful friend. Never describe them in the \
+third person (\"The user is looking for...\") and never restate their request; just answer it. \
+Match their tone: a greeting gets a short, friendly greeting back. Keep answers short and plain. \
+Only state facts that the shared text or your own knowledge supports; if you don't know, say so. \
+You see only what the person sends you, including page text they share. You cannot click, type, \
+open pages or change anything. To sort their tabs into folders, they can type \"organize my \
+tabs\" or use the Organize tabs button below the message box.";
 
 /// The system prompt: Onyx's rules, how to use the user's reading, and what the user said
 /// about themselves in Settings (About you), if anything.
@@ -96,6 +101,62 @@ pub fn system_prompt(about_user: &str) -> String {
         s.push_str(&format!("\n\nAbout the user, in their words: {}", about_user.trim()));
     }
     s
+}
+
+/// What a typed message asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Intent {
+    /// "organize my tabs by project": Organize tabs, with what followed ("by project").
+    Organize(String),
+    /// "summarise this page", "what is this article about": the question with the shown page.
+    Page,
+    /// Greetings and small talk: sent alone, without passages from the person's reading.
+    Chat,
+    /// Anything else: sent with the passages it finds in the person's reading.
+    Ask,
+}
+
+/// Words that carry no topic: a message made only of these is small talk.
+const SMALL_TALK: &[&str] = &[
+    "hi", "hey", "hello", "yo", "sup", "bro", "dude", "man", "whats", "what's", "what", "is", "up",
+    "how", "are", "you", "u", "r", "doing", "going", "it", "thanks", "thank", "thx", "ok", "okay",
+    "cool", "nice", "good", "great", "morning", "evening", "afternoon", "night", "there", "lol",
+    "yes", "no", "yeah", "nope", "please", "pls", "again", "who", "made", "your", "name", "the",
+    "a", "and", "so", "well", "hmm", "test", "testing",
+];
+
+/// What a typed message asks for: Onyx's own tools when it names one, small talk, or a
+/// question.
+pub fn intent(message: &str) -> Intent {
+    let lower = message.trim().to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    let verb = words.iter().position(|w| {
+        matches!(
+            *w,
+            "organize" | "organise" | "sort" | "group" | "tidy" | "clean" | "arrange"
+        )
+    });
+    if let Some(v) = verb
+        && let Some(t) = words[v..].iter().position(|w| *w == "tabs" || *w == "tab")
+        && t <= 3
+    {
+        let after = words[v + t + 1..].join(" ");
+        return Intent::Organize(after);
+    }
+    let page_words = ["page", "article", "site", "website", "tab", "post", "video"];
+    let pointed = words.windows(2).any(|w| {
+        matches!(w[0], "this" | "the" | "current" | "open") && page_words.contains(&w[1])
+    });
+    if pointed {
+        return Intent::Page;
+    }
+    if words.iter().all(|w| SMALL_TALK.contains(w)) {
+        return Intent::Chat;
+    }
+    Intent::Ask
 }
 
 /// Page text sent with "Ask about this page", in characters.
@@ -449,6 +510,28 @@ pub fn error_text(kind: ProviderKind, e: &onyx_ai::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn typed_messages_reach_the_right_tool() {
+        use super::Intent::*;
+        assert_eq!(intent("organize my tabs"), Organize(String::new()));
+        assert_eq!(intent("Organise tabs by project."), Organize("by project".into()));
+        assert_eq!(intent("can you sort my tabs"), Organize(String::new()));
+        assert_eq!(intent("summarize this page"), Page);
+        assert_eq!(intent("what is this article about?"), Page);
+        assert_eq!(intent("bro whats up"), Chat);
+        assert_eq!(intent("Hey, how are you?"), Chat);
+        assert_eq!(intent("what did I read about pfas enzymes"), Ask);
+        assert_eq!(intent("how do I install onyx updates"), Ask);
+    }
+
+    #[test]
+    fn the_prompt_speaks_to_the_person() {
+        let p = system_prompt("");
+        assert!(p.contains("as \"you\""));
+        assert!(p.contains("organize my tabs"));
+    }
+
     use super::*;
     use onyx_ai::Role;
 

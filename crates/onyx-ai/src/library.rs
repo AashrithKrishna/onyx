@@ -42,10 +42,12 @@ impl Source {
 }
 
 /// What the system prompt adds when the user's reading may be attached.
-pub const LIBRARY_RULES: &str = "Sometimes the user's message ends with passages they read \
-earlier in this browser, numbered [1], [2] and so on. When they are there, answer from them \
-first and cite each claim that comes from one with its number, like [2]. If they don't cover \
-the question, say so in one sentence and answer from what you know, without citing.";
+pub const LIBRARY_RULES: &str = "Sometimes the person's message ends with passages they read \
+earlier in this browser, numbered [1], [2] and so on. They were found by matching words, so \
+some may be unrelated: use only the ones that actually answer the question and ignore the rest \
+without mentioning them. Cite each claim taken from a passage with its number, like [2]. Never \
+combine passages into claims they don't make. If none of them answer the question, answer \
+from what you know, without citing.";
 
 fn cut(s: &str, max: usize) -> &str {
     match s.char_indices().nth(max) {
