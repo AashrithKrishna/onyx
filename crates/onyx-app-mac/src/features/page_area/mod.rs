@@ -3,7 +3,6 @@
 
 pub(crate) mod external;
 pub mod pages;
-pub(crate) mod popup;
 pub mod sheets;
 
 use std::rc::Rc;
@@ -657,9 +656,8 @@ impl Browser {
                 let Some(popup) = onyx_engine_webkit::take_popup(token) else {
                     return;
                 };
-                if popup.size.is_some() {
-                    return popup::open(self, id, popup);
-                }
+                // shortcut: sized pop-ups (sign-in, payment) open as a tab too, keeping
+                // `window.opener`; a small window of their own is planned for 1.2.8.
                 let url = url::Url::parse("about:blank").expect("a valid url");
                 let opened = self.controller.borrow_mut().open_from_link(id, url.clone());
                 match opened {
