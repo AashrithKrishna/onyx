@@ -18,12 +18,13 @@ pub fn steps() -> Vec<Step> {
             pass("opened")
         }),
         step(F, "window.open with a size (a sign-in pop-up)", 100, || {
-            // The script has no real click to ride on: let this page open windows by itself.
+            // The script has no real click to ride on: let this page open windows by itself
+            // (after its load, which re-applies the pop-up blocker), then click.
             let opener = with(|r| r.ids.get("popup-opener").copied());
             if let Some(p) = opener.and_then(|id| b().pages.borrow().get(id)) {
                 p.set_automatic_popups(true);
             }
-            eval("popup-click", "document.getElementById('b').click(); 'ok'");
+            eval("popup-click", "(function c(){var e=document.getElementById('b'); if(e) e.click(); else setTimeout(c,100)})(); 'ok'");
             pass("clicked")
         }),
         step(F, "the sign-in page opens as a tab with an opener and talks back", 2500, || {

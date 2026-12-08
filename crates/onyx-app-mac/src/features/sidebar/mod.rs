@@ -406,8 +406,10 @@ impl Sidebar {
                 .navs
                 .borrow()
                 .iter()
-                .filter(|(_, v)| !v.isHidden())
-                .map(|(_, v)| v.frame().size.width + spacing)
+                // A button hidden in Customize takes no room, whichever view of it is hidden.
+                .filter(|(id, v)| !v.isHidden() && !hidden_ids.contains(id))
+                // Its natural width: the stack may stretch a button over the row's spare room.
+                .map(|(_, v)| v.fittingSize().width + spacing)
                 .sum::<f64>();
         let item_ids = self.item_ids.borrow().clone();
         let user_hidden = |i: usize| {

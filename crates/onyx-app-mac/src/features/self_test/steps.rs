@@ -1741,7 +1741,11 @@ fn layout_checks() -> Vec<Step> {
             expect(
                 (w - 300.0).abs() < 1.0 && !more,
                 format!("{w} pt, More hidden"),
-                format!("{w} pt after setting 300; More shown {more}"),
+                format!(
+                    "{w} pt after setting 300; More shown {more}: {:?}; row {:?}",
+                    b().sidebar.overflow_entries().iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
+                    b().sidebar.toolbar_ids()
+                ),
             )
         }),
         step("layout", "layout.sidebar_right puts the sidebar on the right", 100, || {

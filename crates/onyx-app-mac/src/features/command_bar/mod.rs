@@ -1784,6 +1784,10 @@ impl Feature for CommandBar {
 pub(crate) fn offer_to_delete_page_text(cx: &AppContext) {
     use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
     use objc2_foundation::ns_string;
+    // The self-test flips settings in bulk; a question nobody answers would block every sheet after it.
+    if crate::features::self_test::instant() {
+        return;
+    }
     let alert = NSAlert::new(cx.mtm);
     alert.setMessageText(ns_string!("Delete the page text already saved?"));
     alert.setInformativeText(ns_string!(
