@@ -1,6 +1,7 @@
 //! Applies the `layout.*` settings to every window when one changes (the window applies them at
 //! launch itself, in `Browser::open`).
 
+pub(crate) mod hold_quit;
 pub(crate) mod hover;
 pub(crate) mod link_status;
 pub(crate) mod tab_status;
@@ -22,7 +23,7 @@ impl Feature for Layout {
     }
 
     fn on_event(&self, cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
-        hover::on_event(cx, event)
+        hold_quit::on_event(cx, event) || mouse_buttons(cx, event) || hover::on_event(cx, event)
     }
 
     fn overlays(&self, cx: &AppContext) -> Vec<objc2::rc::Retained<objc2_app_kit::NSView>> {
@@ -81,6 +82,7 @@ impl Feature for Layout {
         if matches!(
             key,
             "layout.show_new_tab_button"
+                | "layout.new_tab_position"
                 | "layout.show_clear_tabs_button"
                 | "layout.show_scroll_to_selected_button"
         ) {
@@ -95,4 +97,27 @@ impl Feature for Layout {
 /// The saved layout mode.
 pub(crate) fn mode_of(settings: &onyx_settings::Registry) -> onyx_core::layout::LayoutMode {
     crate::features::window::layout::read(settings).mode
+}
+
+/// `window.mouse_buttons`: the extra mouse buttons 4 and 5 go back and forward.
+fn mouse_buttons(cx: &AppContext, event: &objc2_app_kit::NSEvent) -> bool {
+    use objc2_app_kit::NSEventType;
+    if event.r#type() != NSEventType::OtherMouseDown {
+        return false;
+    }
+    let on = cx.settings.borrow().value_json("window.mouse_buttons").and_then(|v| v.as_bool()) != Some(false);
+    let Some(b) = crate::features::window::for_context(cx) else { return false };
+    let ours = event.window(cx.mtm).is_some_and(|w| w == b.window);
+    if !on || !ours {
+        return false;
+    }
+    // SAFETY: a click on our own button, on the main thread.
+    unsafe {
+        match event.buttonNumber() {
+            3 => b.back.performClick(None),
+            4 => b.forward.performClick(None),
+            _ => return false,
+        }
+    }
+    true
 }

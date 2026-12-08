@@ -167,6 +167,19 @@ fn with_zoom<T>(f: impl FnOnce(&mut ZoomStore) -> T) -> Option<T> {
     ZOOM.with(|z| z.borrow_mut().as_mut().map(f))
 }
 
+/// The sites with a saved page zoom, for Settings > Websites.
+pub(crate) fn saved_zoom_sites() -> Vec<(String, f64)> {
+    with_zoom(|z| z.sites()).unwrap_or_default()
+}
+
+/// Forgets one site's saved zoom; open tabs keep their level until they load again.
+pub(crate) fn forget_zoom_site(host: &str) {
+    with_zoom(|z| {
+        z.forget(host);
+        let _ = z.flush();
+    });
+}
+
 fn is_private(cx: &AppContext) -> bool {
     cx.controller.borrow().is_private()
 }
@@ -733,6 +746,7 @@ impl Feature for Privacy {
                     .and_then(|u| u.host_str().map(str::to_owned));
                 if let Some(h) = host {
                     https().borrow_mut().upgrade_ok(&h);
+                    reader::auto_open(cx, tab, &h);
                 }
             }
             _ => {}

@@ -456,6 +456,13 @@ const COMMANDS: &[Command] = &[
         None,
         Nothing,
     ),
+    cmd(
+        "customize",
+        "Customize Onyx",
+        &["accent", "density", "toolbar", "sidebar", "theme", "tabs"],
+        None,
+        Nothing,
+    ),
     cmd("open-history", "Open history", &["visited"], None, Nothing),
     cmd(
         "show-tour",

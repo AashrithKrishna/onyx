@@ -25,6 +25,8 @@ pub const AUTOPLAY_DEFAULT: &[(&str, &str)] = &[
     ("no_sound", "Stop media with sound"),
     ("never", "Never"),
 ];
+pub const NEW_TAB_POSITION: &[(&str, &str)] =
+    &[("top", "Top of the list"), ("bottom", "Bottom of the list")];
 pub const TAB_DENSITY: &[(&str, &str)] = &[
     ("compact", "Compact"),
     ("default", "Default"),
@@ -424,6 +426,103 @@ pub fn register_unowned(reg: &mut Registry) {
             ],
             None,
             help,
+            true,
+        );
+    }
+    add(
+        r,
+        "window.mouse_buttons",
+        true,
+        "Mouse buttons 4 and 5 go back and forward",
+        &["mouse", "side buttons", "back", "forward", "navigation"],
+        None,
+        "The two buttons at the side of many mice.",
+        true,
+    );
+    add(
+        r,
+        "privacy.index_page_text",
+        true,
+        "Save page text so the address bar can search it",
+        &[
+            "history",
+            "page text",
+            "index",
+            "search",
+            "privacy",
+            "words",
+        ],
+        None,
+        "Off stops saving the words of pages you visit (visits are still in history). You are asked whether to delete the text already saved.",
+        true,
+    );
+    for (key, label, help) in [
+        (
+            "tabs.preview.enabled",
+            "Show a card when hovering a tab",
+            "Off hides the card. The delay below is how long to hover first.",
+        ),
+        (
+            "tabs.preview.picture",
+            "Card shows a picture of the page",
+            "A small snapshot of the tab.",
+        ),
+        (
+            "tabs.preview.address",
+            "Card shows the site name",
+            "The site under the title.",
+        ),
+    ] {
+        add(
+            r,
+            key,
+            true,
+            label,
+            &["hover", "card", "preview", "tab", "tooltip"],
+            None,
+            help,
+            true,
+        );
+    }
+    add(
+        r,
+        "layout.new_tab_position",
+        "top".to_string(),
+        "New tab button position",
+        &["new tab", "plus", "button", "top", "bottom"],
+        Some(Widget::Popup(NEW_TAB_POSITION)),
+        "Above the tab list, or below the last tab.",
+        true,
+    );
+    add(
+        r,
+        "window.hold_to_quit",
+        false,
+        "Hold Cmd-Q to quit",
+        &["quit", "cmd q", "hold", "accidental", "close"],
+        None,
+        "Cmd-Q only quits when you hold it for a second, so a slip does not close Onyx. The warning for open downloads and many tabs still applies.",
+        true,
+    );
+    add(
+        r,
+        "websites.reader_sites",
+        Vec::<String>::new(),
+        "Always open these sites in Reader",
+        &["reader", "article", "sites", "websites", "always"],
+        None,
+        "One site per line, such as example.com. Pages there open in Reader when they have an article; the Reader command in the View menu brings back the original.",
+        true,
+    );
+    for key in ["layout.toolbar_order", "layout.toolbar_hidden"] {
+        add(
+            r,
+            key,
+            Vec::<String>::new(),
+            "Toolbar buttons",
+            &["toolbar", "buttons", "customize", "home", "share"],
+            Some(Widget::Custom),
+            "Which toolbar buttons show and their order, set in Customize (View menu).",
             true,
         );
     }

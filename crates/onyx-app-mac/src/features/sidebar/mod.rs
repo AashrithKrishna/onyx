@@ -40,6 +40,7 @@ use crate::features::window::theme_look::Tone;
 
 mod extras;
 pub(crate) mod hover_box;
+pub(crate) mod toolbar_order;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
@@ -91,6 +92,12 @@ pub struct Sidebar {
     /// The features' items in the top row, each in a wrapper this sidebar hides when the row is
     /// too narrow (the item itself stays the feature's to hide and show).
     items: RefCell<Vec<(Retained<NSStackView>, Retained<NSView>)>>,
+    /// The feature id each of `items` was added under (`""` for a test's).
+    item_ids: RefCell<Vec<&'static str>>,
+    /// Back, forward and reload, each in its hover box.
+    navs: RefCell<Vec<(&'static str, Retained<NSView>)>>,
+    /// Toolbar buttons the user hid in Customize (`toolbar_order::EDITABLE` ids).
+    user_hidden: RefCell<Vec<&'static str>>,
     /// The horizontal tab strip (shown by the window in the horizontal and "both" layouts).
     strip: crate::features::tab_strip::TabStrip,
 }
@@ -119,9 +126,13 @@ impl Sidebar {
         lights_room.setActive(true);
         top.addView_inGravity(&room, NSStackViewGravity::Leading);
         top.setVisibilityPriority_forView(1000.0, &room);
-        for v in nav {
+        let mut navs: Vec<(&'static str, Retained<NSView>)> = Vec::new();
+        for (n, v) in nav.iter().enumerate() {
             // Nook's size, with a hover highlight behind each.
             let boxed = hover_box::HoverBox::wrap(mtm, v);
+            if let Some(id) = ["back", "forward", "reload"].get(n) {
+                navs.push((id, Retained::into_super(boxed.clone())));
+            }
             top.addView_inGravity(&boxed, NSStackViewGravity::Trailing);
             // Back, forward and reload stay however narrow the sidebar is.
             top.setVisibilityPriority_forView(1000.0, &boxed);
@@ -265,6 +276,9 @@ impl Sidebar {
             promoted: RefCell::new(None),
             dropped: RefCell::new(Vec::new()),
             items: RefCell::new(Vec::new()),
+            item_ids: RefCell::new(Vec::new()),
+            navs: RefCell::new(navs),
+            user_hidden: RefCell::new(Vec::new()),
             strip,
         }
     }
@@ -314,21 +328,36 @@ impl Sidebar {
         let spacing = self.top.spacing();
         let avail = self.top.frame().size.width;
         // The window buttons' room, then back, forward and reload (always there).
+        let hidden_ids = self.user_hidden.borrow().clone();
         let fixed: f64 = self
             .top
             .arrangedSubviews()
             .iter()
-            .take(4)
+            .take(1)
             .map(|v| v.frame().size.width + spacing)
-            .sum();
+            .sum::<f64>()
+            + self
+                .navs
+                .borrow()
+                .iter()
+                .filter(|(_, v)| !v.isHidden())
+                .map(|(_, v)| v.frame().size.width + spacing)
+                .sum::<f64>();
+        let item_ids = self.item_ids.borrow().clone();
+        let user_hidden = |i: usize| {
+            item_ids.get(i).is_some_and(|id| {
+                toolbar_order::editable_id(id).is_some_and(|e| hidden_ids.contains(&e))
+            })
+        };
         let more_slot = self.more.frame().size.width.max(hover_box::BUTTON) + spacing;
         let items = self.items.borrow();
         let promoted = self.promoted.borrow().clone();
         // An item the feature shows takes its natural width; one it hides takes none.
         let widths: Vec<f64> = items
             .iter()
-            .map(|(wrap, item)| {
-                if item.isHidden() {
+            .enumerate()
+            .map(|(i, (wrap, item))| {
+                if item.isHidden() || user_hidden(i) {
                     0.0
                 } else {
                     wrap.fittingSize().width + spacing
@@ -368,8 +397,9 @@ impl Sidebar {
             show = fits(avail - fixed - more_slot);
         }
         let dropped = any_dropped(&show);
-        for ((wrap, _), show) in items.iter().zip(&show) {
-            if wrap.isHidden() == *show {
+        for (i, ((wrap, _), show)) in items.iter().zip(&show).enumerate() {
+            let show = *show && !user_hidden(i);
+            if wrap.isHidden() == show {
                 wrap.setHidden(!show);
             }
         }
@@ -398,8 +428,12 @@ impl Sidebar {
             }
         }
         let mut out = Vec::new();
-        for (wrap, item) in self.items.borrow().iter() {
-            if wrap.isHidden() {
+        let hidden_ids = self.user_hidden.borrow().clone();
+        for (i, (wrap, item)) in self.items.borrow().iter().enumerate() {
+            let kept_off = self.item_ids.borrow().get(i).is_some_and(|id| {
+                toolbar_order::editable_id(id).is_some_and(|e| hidden_ids.contains(&e))
+            });
+            if wrap.isHidden() && !kept_off {
                 let owner: Retained<NSView> = Retained::into_super(wrap.clone());
                 buttons(&owner, item, &mut out);
             }
@@ -580,6 +614,11 @@ impl Sidebar {
     /// A feature's toolbar item, in the top row after reload (before "More"). It sits in a
     /// wrapper so a narrow row can hide it without touching the feature's own hidden state.
     pub fn add_nav_item(&self, item: &NSView) {
+        self.add_nav_item_as("", item);
+    }
+
+    /// [`Self::add_nav_item`] for the feature item `id` (what Customize can show, hide and move).
+    pub fn add_nav_item_as(&self, id: &'static str, item: &NSView) {
         let mtm = self.source.mtm();
         item.setTranslatesAutoresizingMaskIntoConstraints(false);
         let wrap = NSStackView::new(mtm);
@@ -588,12 +627,15 @@ impl Sidebar {
         wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
         wrap.addArrangedSubview(&hover_box::HoverBox::wrap(self.source.mtm(), item));
         wrap.setPostsFrameChangedNotifications(true);
-        let at = self.top.arrangedSubviews().count().saturating_sub(1);
+        // The trailing gravity's index, before "More": the window-button room is in the leading
+        // gravity, so it does not count.
+        let at = self.top.arrangedSubviews().count().saturating_sub(2);
         self.top
             .insertView_atIndex_inGravity(&wrap, at, NSStackViewGravity::Trailing);
         self.items
             .borrow_mut()
             .push((wrap, objc2::Message::retain(item)));
+        self.item_ids.borrow_mut().push(id);
     }
 
     /// The wrappers of the features' items, so the window can watch them change size.
@@ -608,7 +650,10 @@ impl Sidebar {
             items
                 .iter()
                 .position(|(_, i)| std::ptr::eq(&**i, item))
-                .map(|n| items.remove(n))
+                .map(|n| {
+                    self.item_ids.borrow_mut().remove(n);
+                    items.remove(n)
+                })
         };
         if let Some((wrap, _)) = found {
             self.top.removeView(&wrap);

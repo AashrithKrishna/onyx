@@ -193,6 +193,7 @@ impl Preview {
     pub fn show(&self, title: &str, host: &str, snapshot: Option<Vec<u8>>, memory: &Memory) {
         self.title.setStringValue(&NSString::from_str(title));
         self.host.setStringValue(&NSString::from_str(host));
+        self.host.setHidden(host.is_empty());
         self.set_snapshot(snapshot);
         self.set_memory(memory);
         self.content.layoutSubtreeIfNeeded();
@@ -244,11 +245,21 @@ impl Preview {
 impl Browser {
     /// The mouse moved onto sidebar row `id` (or off the tabs), at `rect` in `view`.
     pub fn hover_row(&self, id: Option<Uuid>, view: &NSView, rect: NSRect) {
-        if crate::features::library::is_open() {
+        if crate::features::library::is_open() || !self.preview_flag("tabs.preview.enabled") {
             self.preview.end();
             return;
         }
         self.preview.hover(id, view, rect);
+    }
+
+    /// A `tabs.preview.*` switch (on unless saved off).
+    fn preview_flag(&self, key: &str) -> bool {
+        self.cx
+            .settings
+            .borrow()
+            .value_json(key)
+            .and_then(|v| v.as_bool())
+            != Some(false)
     }
 
     /// Closes the card if its tab is no longer in the tree.
@@ -284,10 +295,15 @@ impl Browser {
         let host = url
             .as_ref()
             .and_then(|u| u.host_str().map(str::to_string))
+            .filter(|_| self.preview_flag("tabs.preview.address"))
             .unwrap_or_default();
-        let shown_page = self.shown_page().filter(|_| self.shown() == Some(id));
+        let picture = self.preview_flag("tabs.preview.picture");
+        let shown_page = self
+            .shown_page()
+            .filter(|_| self.shown() == Some(id) && picture);
         let snapshot = match shown_page {
             Some(_) => None,
+            None if !picture => None,
             None => self.pages.borrow().cache().snapshot(id),
         };
         self.preview

@@ -401,6 +401,7 @@ pub fn contribute_all() {
             super::window::titled_card(cx.mtm, "Default browser", &[row])
         }),
     );
+    super::contribute(Tab::Websites, Box::new(super::websites::body));
     super::contribute(Tab::Shortcuts, Box::new(super::shortcuts::body));
     super::contribute(Tab::Layout, Box::new(crate::features::tab_strip::settings_body));
     super::contribute(

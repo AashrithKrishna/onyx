@@ -25,6 +25,7 @@ pub enum Tab {
     PinnedTabs,
     AdBlocker,
     Privacy,
+    Websites,
     Tweaks,
     Boosts,
     Links,
@@ -35,7 +36,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 16] = [
+    pub const ALL: [Tab; 17] = [
         Tab::General,
         Tab::Appearance,
         Tab::Layout,
@@ -45,6 +46,7 @@ impl Tab {
         Tab::PinnedTabs,
         Tab::AdBlocker,
         Tab::Privacy,
+        Tab::Websites,
         Tab::Tweaks,
         Tab::Boosts,
         Tab::Links,
@@ -65,6 +67,7 @@ impl Tab {
             Tab::PinnedTabs => "Pinned tabs",
             Tab::AdBlocker => "Ad blocker",
             Tab::Privacy => "Privacy",
+            Tab::Websites => "Websites",
             Tab::Tweaks => "Tweaks",
             Tab::Boosts => "Boosts",
             Tab::Links => "Links",
@@ -115,6 +118,7 @@ pub fn tab_for(key: &str) -> Tab {
     const TABLE: &[(&str, Tab)] = &[
         ("adblock.", Tab::AdBlocker),
         ("privacy.", Tab::Privacy),
+        ("websites.", Tab::Websites),
         ("fonts.", Tab::Fonts),
         ("ui.font", Tab::Fonts),
         ("theme.", Tab::Appearance),
@@ -645,7 +649,8 @@ mod tests {
         ] {
             assert_eq!(tab_for(k), t, "{k}");
         }
-        assert_eq!(Tab::ALL.len(), 16);
+        assert_eq!(Tab::ALL.len(), 17);
+        assert_eq!(tab_for("websites.x"), Tab::Websites);
         assert_eq!(Tab::PinnedTabs.title(), "Pinned tabs");
     }
 

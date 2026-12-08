@@ -13,6 +13,8 @@ fn set(key: &str, v: serde_json::Value) {
 pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(appearance());
+    v.extend(customize_panel());
+    v.extend(everyday());
     v
 }
 
@@ -47,6 +49,90 @@ fn appearance() -> Vec<Step> {
                 format!("full {full:?}, short {short:?}"),
                 format!("full {full:?}, short {short:?}"),
             )
+        }),
+    ]
+}
+
+/// A picture of the Customize panel's content on a window-coloured backing, in `appearance`.
+fn panel_shot(name: &str, appearance: &str) {
+    use objc2_app_kit::{NSAppearance, NSBox, NSBoxType, NSColor};
+    use objc2_foundation::{NSPoint, NSRect, NSString};
+    let br = b();
+    let (view, _target) = crate::features::customize::build_content(&br);
+    let size = view.frame().size;
+    let backing = NSBox::new(cx().mtm);
+    backing.setBoxType(NSBoxType::Custom);
+    backing.setBorderWidth(0.0);
+    backing.setFillColor(&NSColor::windowBackgroundColor());
+    backing.setFrame(NSRect::new(NSPoint::ZERO, size));
+    backing.setContentViewMargins(objc2_foundation::NSSize::new(0.0, 0.0));
+    backing.setContentView(Some(&view));
+    objc2_app_kit::NSAppearanceCustomization::setAppearance(&*backing, NSAppearance::appearanceNamed(&NSString::from_str(appearance)).as_deref());
+    backing.layoutSubtreeIfNeeded();
+    let dir = super::with(|r| r.dir.clone());
+    super::snap::view(&backing, &dir.join(format!("{name}.png")));
+}
+
+fn customize_panel() -> Vec<Step> {
+    vec![
+        step(F, "customize panel builds and draws (light)", 100, || {
+            set("ui.accent", "teal".into());
+            panel_shot("customize-light", "NSAppearanceNameAqua");
+            pass("picture taken")
+        }),
+        step(F, "customize panel draws (dark)", 100, || {
+            panel_shot("customize-dark", "NSAppearanceNameDarkAqua");
+            set("ui.accent", "system".into());
+            pass("picture taken")
+        }),
+        step(F, "toolbar order and hidden buttons apply to the top row", 300, || {
+            let br = b();
+            set("layout.toolbar_hidden", serde_json::json!(["home"]));
+            set("layout.toolbar_order", serde_json::json!(["customize", "share"]));
+            br.sidebar.top_row().layoutSubtreeIfNeeded();
+            let ids = br.sidebar.toolbar_ids();
+            let editable: Vec<&str> = ids.iter().map(|(i, _)| *i).collect();
+            let home_shown = ids.iter().find(|(i, _)| *i == "home").is_some_and(|(_, s)| *s);
+            let first_two = editable.iter().take(2).copied().collect::<Vec<_>>();
+            set("layout.toolbar_hidden", serde_json::json!([]));
+            set("layout.toolbar_order", serde_json::json!([]));
+            expect(
+                first_two == ["customize", "share"] && !home_shown,
+                format!("row {editable:?}"),
+                format!("row {editable:?}, home shown {home_shown}"),
+            )
+        }),
+    ]
+}
+
+fn everyday() -> Vec<Step> {
+    vec![
+        step(F, "auto-play default reaches sites with no answer of their own", 100, || {
+            use onyx_engine::Autoplay;
+            let Some(shield) = crate::features::security::shield() else {
+                return pass("no shield in this run");
+            };
+            set("privacy.autoplay_default", "never".into());
+            let never = shield.perms.borrow().autoplay("anything.test");
+            set("privacy.autoplay_default", "allow".into());
+            let allow = shield.perms.borrow().autoplay("anything.test");
+            expect(never == Autoplay::Never && allow == Autoplay::AllowAll, "default follows the setting", format!("{never:?} / {allow:?}"))
+        }),
+        step(F, "new tab button can sit below the tab list", 100, || {
+            set("layout.new_tab_position", "bottom".into());
+            let rows = b().sidebar.outline_keys();
+            set("layout.new_tab_position", "top".into());
+            let top = b().sidebar.outline_keys();
+            let at = |r: &[String], k: &str| r.iter().position(|x| x == k);
+            expect(
+                at(&rows, "new-tab") > at(&rows, "tabs") && at(&top, "new-tab") < at(&top, "tabs"),
+                "new tab after the tabs, then before them",
+                format!("{rows:?} / {top:?}"),
+            )
+        }),
+        step(F, "Websites page body builds", 100, || {
+            let v = crate::features::settings_ui::websites::body(&cx());
+            expect(v.fittingSize().height > 0.0, "body has content", "empty body")
         }),
     ]
 }

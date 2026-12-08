@@ -756,10 +756,11 @@ impl Browser {
             for view in f.sidebar_sections(cx) {
                 self.sidebar.add_section(&view);
             }
-            for (_, view) in f.toolbar_items(cx) {
-                self.sidebar.add_nav_item(&view);
+            for (id, view) in f.toolbar_items(cx) {
+                self.sidebar.add_nav_item_as(id, &view);
             }
         }
+        crate::features::customize::apply_toolbar(self);
         self.sidebar.drop_frame_constraints();
     }
 

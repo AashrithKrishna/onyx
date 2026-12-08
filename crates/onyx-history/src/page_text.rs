@@ -60,6 +60,13 @@ impl HistoryDb {
         Ok(n > 0)
     }
 
+    /// Forgets every saved page text (history rows stay). Returns the pages removed.
+    pub fn clear_page_text(&mut self) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM pages WHERE profile=?1", params![self.profile])?)
+    }
+
     /// Pages whose title or text holds every word as a prefix, best bm25 first (title weighted), then newest.
     pub fn search_page_text(&self, query: &str, limit: usize) -> Result<Vec<PageMatch>> {
         let Some(m) = match_expression(query) else {
@@ -101,6 +108,17 @@ mod tests {
             .unwrap();
         }
         d
+    }
+
+    #[test]
+    fn clearing_page_text_keeps_history() {
+        let mut d = db_with(&["https://a.test/"]);
+        d.record_page_text("https://a.test/", "t", "findable words", 200, false)
+            .unwrap();
+        assert_eq!(d.search_page_text("findable", 5).unwrap().len(), 1);
+        assert_eq!(d.clear_page_text().unwrap(), 1);
+        assert!(d.search_page_text("findable", 5).unwrap().is_empty());
+        assert_eq!(d.count("history"), 1);
     }
 
     #[test]

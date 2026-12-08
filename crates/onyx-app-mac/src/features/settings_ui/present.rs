@@ -52,6 +52,7 @@ pub fn tile(tab: Tab) -> Tile {
         Tab::PinnedTabs => ("pin.fill", 0xffa666),
         Tab::AdBlocker => ("shield.lefthalf.filled", 0x73d98c),
         Tab::Privacy => ("hand.raised.fill", 0x73b3ff),
+        Tab::Websites => ("globe", 0x66bfe6),
         Tab::Tweaks => ("wand.and.stars", 0xbf8cf2),
         Tab::Boosts => ("flame.fill", 0xff994d),
         Tab::Links => ("link.circle.fill", 0x80bfff),

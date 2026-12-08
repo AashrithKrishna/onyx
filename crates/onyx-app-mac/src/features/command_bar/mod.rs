@@ -224,6 +224,7 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
         return;
     };
     let private = is_private(b);
+    let index_text = b.cx.settings.borrow().value_json("privacy.index_page_text").and_then(|v| v.as_bool()) != Some(false);
     let timer = HISTORY.with(|h| {
         let (_, recorder) = h.get()?;
         TIMERS.with(|t| {
@@ -232,6 +233,10 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
         })
     });
     let Some(timer) = timer else { return };
+    // `privacy.index_page_text` off: the visit is still recorded, the page's words are not.
+    if !index_text {
+        return;
+    }
     after(PAGE_TEXT_DELAY, move || {
         if !TIMERS.with(|t| t.borrow_mut().fire(tab, timer)) {
             return;
@@ -1689,6 +1694,11 @@ impl Feature for CommandBar {
             return crate::features::window::for_context(cx)
                 .is_some_and(|b| keys::perform(&b, onyx_core::shortcuts::Action::PasteAndGo));
         }
+        if action == "settings.changed:privacy.index_page_text"
+            && cx.settings.borrow().value_json("privacy.index_page_text").and_then(|v| v.as_bool()) == Some(false)
+        {
+            offer_to_delete_page_text(cx);
+        }
         if action == "settings.changed:general.open_at_login" {
             let on = keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false);
             if let Some(why) = login::apply(on)
@@ -1765,4 +1775,25 @@ impl Feature for CommandBar {
             }
         });
     }
+}
+
+/// `privacy.index_page_text` was just turned off: offers to forget the page text already saved.
+pub(crate) fn offer_to_delete_page_text(cx: &AppContext) {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
+    use objc2_foundation::ns_string;
+    let alert = NSAlert::new(cx.mtm);
+    alert.setMessageText(ns_string!("Delete the page text already saved?"));
+    alert.setInformativeText(ns_string!(
+        "Onyx no longer saves the words of pages you visit. The text it saved earlier still lets the address bar find pages by what they say. Your history list is not touched."
+    ));
+    alert.addButtonWithTitle(ns_string!("Delete page text"));
+    alert.addButtonWithTitle(ns_string!("Keep it"));
+    crate::features::window::sheet::alert(&alert, cx.mtm, |response| {
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        if let Some(h) = history() {
+            let _ = h.db().borrow_mut().clear_page_text();
+        }
+    });
 }

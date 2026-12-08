@@ -237,11 +237,11 @@ mod tests {
     }
 
     #[test]
-    fn tab_list_has_sixteen_titles_in_order() {
+    fn tab_list_has_seventeen_titles_in_order() {
         let titles: Vec<_> = Tab::ALL.iter().map(Tab::title).collect();
-        assert_eq!(titles.len(), 16);
+        assert_eq!(titles.len(), 17);
         assert_eq!(titles[0], "General");
-        assert_eq!(titles[15], "Advanced");
+        assert_eq!(titles[16], "Advanced");
         assert!(titles.iter().all(|t| !t.ends_with('.')));
     }
 

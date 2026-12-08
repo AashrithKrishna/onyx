@@ -6,6 +6,7 @@ pub mod pages;
 pub mod present;
 pub mod shortcuts;
 pub mod style;
+pub mod websites;
 pub mod window;
 
 use std::path::PathBuf;

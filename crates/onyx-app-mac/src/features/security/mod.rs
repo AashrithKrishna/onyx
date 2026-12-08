@@ -63,7 +63,7 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<u64, Rc<WindowState>>> = RefCell::default();
 }
 
-fn shield() -> Option<Rc<Shield>> {
+pub(crate) fn shield() -> Option<Rc<Shield>> {
     SHIELD.with(|s| s.borrow().clone())
 }
 
