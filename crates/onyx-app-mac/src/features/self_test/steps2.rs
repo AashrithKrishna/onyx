@@ -253,6 +253,14 @@ pub fn pages() -> Vec<Step> {
             let t = got("filetitle");
             expect(t.contains("Local board") && t.contains("file:"), t.clone(), t)
         }),
+        step("pages", "full screen is available to pages", 100, || {
+            eval("fsok", "String(document.fullscreenEnabled) + ' ' + String(!!document.documentElement.requestFullscreen) + ' ' + String(document.webkitFullscreenEnabled)");
+            pass("asked")
+        }),
+        step("pages", "full screen verdict", 400, || {
+            let t = got("fsok");
+            expect(t.starts_with("true true"), t.clone(), t)
+        }),
         step("pages", "zoom page", 100, || {
             open("/zoom", "Zoom");
             pass("opened")

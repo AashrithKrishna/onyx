@@ -1177,7 +1177,20 @@ define_class!(
             }
             if let Some(id) = id {
                 // Folders aren't selectable tabs; `select` refuses them.
-                let _ = self.ivars().controller.borrow_mut().select(id);
+                let picked = self.ivars().controller.borrow_mut().select(id).is_ok();
+                // The keyboard goes to the page, as in Safari and Chrome: otherwise F, Space or
+                // the arrows go to the sidebar (YouTube's F did nothing). After the click ends.
+                if picked && let Some(b) = self.browser() {
+                    let me = b.id;
+                    crate::later(0, move || {
+                        if let Some(b) = crate::features::window::find(me)
+                            && b.field.currentEditor().is_none()
+                            && let Some(page) = b.shown_page()
+                        {
+                            b.window.makeFirstResponder(Some(&page.ns_view()));
+                        }
+                    });
+                }
             }
         }
     }
