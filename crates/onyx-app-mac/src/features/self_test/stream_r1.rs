@@ -95,7 +95,7 @@ fn customize_panel() -> Vec<Step> {
             let editable: Vec<&str> = ids.iter().map(|(i, _)| *i).collect();
             let home_shown = ids.iter().find(|(i, _)| *i == "home").is_some_and(|(_, s)| *s);
             let first_two = editable.iter().take(2).copied().collect::<Vec<_>>();
-            set("layout.toolbar_hidden", serde_json::json!([]));
+            set("layout.toolbar_hidden", serde_json::json!(["home", "customize"]));
             set("layout.toolbar_order", serde_json::json!([]));
             expect(
                 first_two == ["customize", "share"] && !home_shown,

@@ -676,9 +676,12 @@ impl Browser {
         let me = self.id;
         let block = block2::RcBlock::new(
             move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
-                if let Some(b) = super::find(me) {
-                    b.sidebar.refresh_overflow();
-                }
+                // Not inside AppKit's layout pass: hiding a stack view's item there throws.
+                crate::later(0, move || {
+                    if let Some(b) = super::find(me) {
+                        b.sidebar.refresh_overflow();
+                    }
+                });
             },
         );
         let row = self.sidebar.top_row();

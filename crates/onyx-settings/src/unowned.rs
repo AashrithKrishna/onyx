@@ -514,11 +514,19 @@ pub fn register_unowned(reg: &mut Registry) {
         "One site per line, such as example.com. Pages there open in Reader when they have an article; the Reader command in the View menu brings back the original.",
         true,
     );
-    for key in ["layout.toolbar_order", "layout.toolbar_hidden"] {
+    // Home and Customize start hidden so the sidebar's toolbar isn't crowded (Customize turns
+    // them on; the panel is also in the View menu and the command bar).
+    for (key, default) in [
+        ("layout.toolbar_order", Vec::<String>::new()),
+        (
+            "layout.toolbar_hidden",
+            vec!["home".to_owned(), "customize".to_owned()],
+        ),
+    ] {
         add(
             r,
             key,
-            Vec::<String>::new(),
+            default,
             "Toolbar buttons",
             &["toolbar", "buttons", "customize", "home", "share"],
             Some(Widget::Custom),
