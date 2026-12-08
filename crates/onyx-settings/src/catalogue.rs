@@ -118,6 +118,9 @@ pub static REQUIRED: &[Required] = &[
     r("Download animation", "downloads.animation", STEP13, "13", true),
     r("Download animation length", "downloads.animation_ms", STEP13, "13", true),
     r("Downloads popup position", "downloads.popup_position", STEP13, "13", true),
+    r("Notify when a download finishes", "downloads.notify", STEP13, "13", true),
+    r("Open safe files after downloading", "downloads.open_safe", STEP13, "13", true),
+    r("Remove finished downloads from the list", "downloads.remove_after", STEP13, "13", true),
     // Feel
     r("Haptics", "ui.haptics", UNOWNED, "10", false),
     r("Opening animation", "ui.launch_intro", UNOWNED, "1.2.3", true),

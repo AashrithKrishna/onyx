@@ -71,6 +71,7 @@ pub fn label(a: Action) -> &'static str {
         NewSpace => "New space",
         NewPrivateWindow => "New private window",
         ToggleLibrary => "Show or hide the Library",
+        ShowDownloads => "Show or hide downloads",
         SplitGrid => "Split view: grid",
         SplitVertical => "Split view: side by side",
         SplitHorizontal => "Split view: stacked",

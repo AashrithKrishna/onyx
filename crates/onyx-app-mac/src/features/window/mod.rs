@@ -4,7 +4,7 @@
 //! banners in `toasts`; each adds its own `impl Browser` block.
 
 mod actions;
-mod address;
+pub(crate) mod address;
 pub(crate) mod chrome;
 pub(crate) mod handoff;
 pub(crate) mod layout;

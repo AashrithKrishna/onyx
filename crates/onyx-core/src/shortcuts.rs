@@ -34,6 +34,8 @@ pub enum Action {
     NewPrivateWindow,
     /// Opens or closes the Library overlay.
     ToggleLibrary,
+    /// Cmd-Shift-J: opens or closes the downloads list.
+    ShowDownloads,
     SplitGrid,
     SplitVertical,
     SplitHorizontal,
@@ -288,6 +290,7 @@ impl Registry {
                 ),
                 (NewPrivateWindow, Binding::cmd_shift('n')),
                 (ToggleLibrary, Binding::cmd_shift('l')),
+                (ShowDownloads, Binding::cmd_shift('j')),
                 (SplitGrid, Binding::cmd_opt('g')),
                 (SplitVertical, Binding::cmd_opt('v')),
                 // Cmd-Opt-H is macOS "Hide others".
@@ -451,6 +454,7 @@ mod tests {
             NewSpace,
             NewPrivateWindow,
             ToggleLibrary,
+            ShowDownloads,
             SplitGrid,
             SplitVertical,
             SplitHorizontal,

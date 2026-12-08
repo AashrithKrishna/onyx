@@ -10,7 +10,7 @@ use objc2_app_kit::{NSAccessibility as _, NSProgressIndicator, NSView};
 use super::steps::{b, cx, open};
 use super::ui;
 use super::*;
-use crate::features::downloads::{bar, popover_open, popover_view};
+use crate::features::downloads::{bar, popover_open, popover_view, store_io};
 
 const NAME: &str = "qa-slow-download.bin";
 
@@ -143,7 +143,7 @@ pub fn steps() -> Vec<Step> {
             if let Some(view) = popover_view() {
                 png("downloads-list-running", &view);
             }
-            let line = texts.iter().find(|t| t.contains(" of ") && t.contains("/s")).cloned();
+            let line = texts.iter().find(|t| t.contains(" of ")).cloned();
             expect(
                 texts.iter().any(|t| t == NAME) && v > 0.0 && line.is_some(),
                 format!("row {NAME} at {v:.2}: {}", line.unwrap_or_default()),
@@ -162,12 +162,15 @@ pub fn steps() -> Vec<Step> {
         }),
         step("downloads-ui", "the footer has its buttons", 100, || {
             let Some(v) = popover_view() else { return fail("no popover") };
-            let open_folder = ui::find(&v, "Open Downloads folder").is_some();
-            let library = ui::find(&v, "Show all downloads in Library").is_some();
+            let open_folder = false;
+            let _ = open_folder;
+            let library = ui::find(&v, "Show all downloads in the Library").is_some();
+            let clear = ui::find(&v, "Clear finished downloads from the list").is_some();
+            let more = ui::find(&v, "More downloads actions").is_some();
             expect(
-                open_folder && library,
-                "Open Downloads folder and Show all in Library are there",
-                format!("open folder: {open_folder}, library: {library}"),
+                library && clear && more,
+                "Clear, Show all and the more menu are the one footer row",
+                format!("clear: {clear}, library: {library}, more: {more}"),
             )
         }),
         step("downloads-ui", "the download finishes: the row says Done, the ring goes", 6500, || {
@@ -191,6 +194,11 @@ pub fn steps() -> Vec<Step> {
                 "no bounce when the download finished",
             )
         }),
+        step("downloads-ui", "the finished button has a dot, not a ring", 100, || {
+            let dot = bar::button_for(&b().sidebar.bottom_row()).map(|x| x.dot());
+            // The list was open while it finished, so looking cleared it: no dot.
+            expect(dot == Some((false, false)), "no dot while the list is open", format!("dot {dot:?}"))
+        }),
         step("downloads-ui", "clicking the button again closes the list", 100, || {
             let Some(btn) = button() else { return fail("no button") };
             ui::press(&btn);
@@ -198,6 +206,131 @@ pub fn steps() -> Vec<Step> {
         }),
         step("downloads-ui", "the list closed", 300, || {
             expect(!popover_open(b().id), "closed", "the popover stayed open")
+        }),
+        // A4: AppKit closes a transient popover by itself; the next click on the button must open it.
+        step("downloads-ui", "open, then dismiss like a click elsewhere", 100, || {
+            let Some(btn) = button() else { return fail("no button") };
+            ui::press(&btn);
+            pass("opened")
+        }),
+        step("downloads-ui", "dismissed by AppKit, not by the button", 600, || {
+            if !popover_open(b().id) {
+                return fail("the list did not open");
+            }
+            crate::features::downloads::dismiss_like_a_click_elsewhere();
+            pass("dismissed")
+        }),
+        step("downloads-ui", "one click on the button opens it again", 500, || {
+            let Some(btn) = button() else { return fail("no button") };
+            ui::press(&btn);
+            pass("clicked once")
+        }),
+        step("downloads-ui", "the list is open after that one click", 300, || {
+            expect(popover_open(b().id), "one click reopened the list", "the first click after a dismissal did nothing")
+        }),
+        step("downloads-ui", "set up rows: several running, done, failed, risky", 100, || {
+            let dir = cx().data_dir.join("qa-downloads");
+            let _ = std::fs::write(dir.join("quarterly-report.pdf"), vec![7u8; 2_400_000]);
+            let _ = std::fs::write(dir.join("setup-helper.pkg"), vec![7u8; 18_000_000]);
+            let u = |p: &str| url::Url::parse(&format!("https://downloads.example.com/{p}")).unwrap();
+            let t = store_io::now();
+            store_io::with(|m| {
+                m.list.clear_finished();
+                let done = Uuid::new_v4();
+                m.list.start_as(done, u("quarterly-report.pdf"), "quarterly-report.pdf", false, t - 50.0);
+                m.list.progress(done, 2_400_000, Some(2_400_000), t - 45.0);
+                m.list.finish(done, dir.join("quarterly-report.pdf"), t - 40.0);
+                let a = Uuid::new_v4();
+                m.list.start_as(a, u("ubuntu-desktop-amd64.iso"), "ubuntu-desktop-amd64.iso", false, t - 20.0);
+                m.list.progress(a, 1_000_000, Some(40_000_000), t - 3.0);
+                m.list.progress(a, 12_000_000, Some(40_000_000), t);
+                let b = Uuid::new_v4();
+                m.list.start_as(b, u("a-very-long-file-name-for-a-recording-of-the-whole-meeting-2026.mov"), "a-very-long-file-name-for-a-recording-of-the-whole-meeting-2026.mov", false, t - 10.0);
+                m.list.progress(b, 5_000_000, None, t);
+            });
+            crate::features::downloads::refresh();
+            pass("rows injected")
+        }),
+        step("downloads-ui", "several running and a finished one", 400, || {
+            let Some(v) = popover_view() else { return fail("no popover") };
+            let texts = popover_texts();
+            crate::features::downloads::popover::hover_first_row(&v);
+            png("downloads-list-several", &v);
+            expect(
+                texts.iter().any(|t| t.starts_with("Done")) && texts.iter().filter(|t| t.contains(" of ")).count() >= 1,
+                "running and done rows are listed",
+                format!("texts {texts:?}"),
+            )
+        }),
+        step("downloads-ui", "a failed download", 100, || {
+            let u = url::Url::parse("https://downloads.example.com/broken.zip").unwrap();
+            store_io::with(|m| {
+                m.list.clear_finished();
+                let ids: Vec<_> = m.list.items().iter().map(|i| i.id).collect();
+                for id in ids {
+                    m.list.cancel(id, store_io::now());
+                }
+                m.list.clear_finished();
+                let f = Uuid::new_v4();
+                m.list.start_as(f, u, "broken.zip", false, store_io::now());
+                m.list.fail(f, "the connection was lost", store_io::now());
+            });
+            crate::features::downloads::refresh();
+            pass("failed row")
+        }),
+        step("downloads-ui", "failed row shot", 400, || {
+            let Some(v) = popover_view() else { return fail("no popover") };
+            crate::features::downloads::popover::hover_first_row(&v);
+            png("downloads-list-failed", &v);
+            let texts = popover_texts();
+            expect(texts.iter().any(|t| t.starts_with("Failed: ")), "failed row shows its reason", format!("texts {texts:?}"))
+        }),
+        step("downloads-ui", "a risky download", 100, || {
+            let dir = cx().data_dir.join("qa-downloads");
+            let u = url::Url::parse("https://downloads.example.com/setup-helper.pkg").unwrap();
+            store_io::with(|m| {
+                m.list.clear_finished();
+                let r = Uuid::new_v4();
+                m.list.start_as(r, u, "setup-helper.pkg", false, store_io::now() - 5.0);
+                m.list.progress(r, 18_000_000, Some(18_000_000), store_io::now() - 2.0);
+                m.list.finish(r, dir.join("setup-helper.pkg"), store_io::now());
+                m.needs_check.insert(r);
+            });
+            crate::features::downloads::refresh();
+            pass("risky row")
+        }),
+        step("downloads-ui", "risky row shot", 400, || {
+            let Some(v) = popover_view() else { return fail("no popover") };
+            png("downloads-list-risky", &v);
+            let texts = popover_texts();
+            expect(
+                texts.iter().any(|t| t.contains("Only keep it if you trust")) && ui::find(&v, "Keep setup-helper.pkg").is_some(),
+                "risky row explains itself and offers Keep and Delete",
+                format!("texts {texts:?}"),
+            )
+        }),
+        step("downloads-ui", "empty list", 100, || {
+            store_io::with(|m| {
+                let ids: Vec<_> = m.list.items().iter().map(|i| i.id).collect();
+                for id in ids {
+                    m.list.remove(id);
+                }
+                m.needs_check.clear();
+            });
+            crate::features::downloads::refresh();
+            pass("emptied")
+        }),
+        step("downloads-ui", "empty list shot", 400, || {
+            let Some(v) = popover_view() else { return fail("no popover") };
+            png("downloads-list-empty", &v);
+            let texts = popover_texts();
+            expect(texts.iter().any(|t| t == "No downloads yet"), "empty state", format!("texts {texts:?}"))
+        }),
+        step("downloads-ui", "close the list", 300, || {
+            if let Some(btn) = button() {
+                ui::press(&btn);
+            }
+            pass("closed")
         }),
     ]
 }

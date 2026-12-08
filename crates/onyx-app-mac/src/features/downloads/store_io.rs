@@ -25,6 +25,8 @@ pub struct Model {
     pub trashed: HashSet<Uuid>,
     /// Finished while nobody looked: the indicator stays until the list is opened.
     pub unseen: HashSet<Uuid>,
+    /// Whether each finished download's file is on disk, asked once (not on every redraw).
+    exists: std::collections::HashMap<Uuid, bool>,
     save_pending: bool,
 }
 
@@ -47,6 +49,7 @@ pub fn init(data_dir: &std::path::Path, keep: usize) {
             needs_check: HashSet::new(),
             trashed: HashSet::new(),
             unseen: HashSet::new(),
+            exists: std::collections::HashMap::new(),
             save_pending: false,
         });
     });
@@ -111,6 +114,8 @@ pub struct Observer {
     pub changed: Rc<dyn Fn()>,
     /// Told when a download starts, for the flight animation.
     pub started: Rc<dyn Fn()>,
+    /// Told when only the numbers moved: the caller coalesces, and the list is not rebuilt.
+    pub ticked: Rc<dyn Fn()>,
 }
 
 impl DownloadObserver for Observer {
@@ -122,11 +127,13 @@ impl DownloadObserver for Observer {
 
     fn progress(&self, id: Uuid, received: u64, total: Option<u64>) {
         with(|m| m.list.progress(id, received, total, now()));
-        (self.changed)();
+        (self.ticked)();
     }
 
     fn finished(&self, id: Uuid, result: Result<PathBuf, String>) {
+        let ok = result.is_ok();
         with(|m| {
+            m.exists.remove(&id);
             match result {
                 // A cancel the person asked for is already recorded; this ends nothing new.
                 Ok(path) => {
@@ -145,20 +152,40 @@ impl DownloadObserver for Observer {
         });
         schedule_save();
         (self.changed)();
+        if ok {
+            super::on_finished(id);
+        }
     }
 }
 
-/// What a row needs to know about `item` besides the item.
+/// What a row needs to know about `item` besides the item. The file stat is made once and kept
+/// (see [`forget_exists`]), so a progress tick costs no disk access.
 pub fn row_ctx(item: &Item) -> super::popover::RowCtx {
     let t = now();
-    with(|m| super::popover::RowCtx {
-        exists: item.path.as_deref().is_some_and(std::path::Path::exists),
-        trashed: m.trashed.contains(&item.id),
-        needs_check: m.needs_check.contains(&item.id),
-        eta: m.list.eta(item.id, t),
-        speed: m.list.speed(item.id, t),
+    with(|m| {
+        let exists = match item.path.as_deref() {
+            None => false,
+            Some(p) if item.state.is_active() => p.exists(),
+            Some(p) => *m.exists.entry(item.id).or_insert_with(|| p.exists()),
+        };
+        super::popover::RowCtx {
+            exists,
+            trashed: m.trashed.contains(&item.id),
+            needs_check: m.needs_check.contains(&item.id),
+            eta: m.list.eta(item.id, t),
+        }
     })
     .unwrap_or_default()
+}
+
+/// Asks the disk again about `id`'s file (or every file, with `None`) the next time a row is drawn.
+pub fn forget_exists(id: Option<Uuid>) {
+    with(|m| match id {
+        Some(id) => {
+            m.exists.remove(&id);
+        }
+        None => m.exists.clear(),
+    });
 }
 
 /// The items a window may show, newest first: private downloads only in a private window.
@@ -182,6 +209,7 @@ mod tests {
         let obs = Observer {
             changed: Rc::new(|| {}),
             started: Rc::new(|| {}),
+            ticked: Rc::new(|| {}),
         };
         let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
         let url = Url::parse("https://example.com/f.zip?token=SECRET").unwrap();
@@ -202,6 +230,7 @@ mod tests {
         let obs = Observer {
             changed: Rc::new(|| {}),
             started: Rc::new(|| {}),
+            ticked: Rc::new(|| {}),
         };
         let id = Uuid::new_v4();
         obs.started(id, &Url::parse("https://example.com/q.zip").unwrap(), "q.zip", false);
@@ -220,6 +249,7 @@ mod tests {
         let obs = Observer {
             changed: Rc::new(|| {}),
             started: Rc::new(|| {}),
+            ticked: Rc::new(|| {}),
         };
         for n in 0..6 {
             let id = Uuid::new_v4();
@@ -233,7 +263,7 @@ mod tests {
     fn private_downloads_show_only_in_a_private_window() {
         let dir = tempfile::tempdir().unwrap();
         init(dir.path(), 200);
-        let obs = Observer { changed: Rc::new(|| {}), started: Rc::new(|| {}) };
+        let obs = Observer { changed: Rc::new(|| {}), started: Rc::new(|| {}), ticked: Rc::new(|| {}) };
         let url = Url::parse("https://example.com/x").unwrap();
         obs.started(Uuid::new_v4(), &url, "open.zip", false);
         obs.started(Uuid::new_v4(), &url, "hidden.zip", true);
@@ -255,6 +285,7 @@ mod tests {
         let obs = Observer {
             changed: Rc::new(|| {}),
             started: Rc::new(|| {}),
+            ticked: Rc::new(|| {}),
         };
         let id = Uuid::new_v4();
         obs.started(id, &Url::parse("https://example.com/c.zip").unwrap(), "c.zip", false);
