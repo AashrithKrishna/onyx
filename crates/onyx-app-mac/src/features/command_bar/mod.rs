@@ -906,6 +906,9 @@ fn on_text_changed() {
     with_bar(|bar, b| {
         let text = bar.panel.text();
         bar.query(b, &text);
+        if let Some(full) = bar.live.as_ref().and_then(|l| l.session.completion()) {
+            bar.panel.complete(&full, text.encode_utf16().count());
+        }
     });
 }
 
@@ -1488,6 +1491,18 @@ pub(crate) fn test_bar_top() -> String {
         None => String::new(),
     })
     .unwrap_or_default()
+}
+
+/// Self-test hook: the field's whole text and the length of its selection.
+pub(crate) fn test_bar_field() -> (String, usize) {
+    with_bar(|bar, _| bar.panel.raw()).unwrap_or_default()
+}
+
+/// Self-test hook: a key press in the field: `text` typed, or Backspace for an empty string.
+pub(crate) fn test_bar_key(text: &str) {
+    if let Some(editor) = with_bar(|bar, _| bar.panel.editor()).flatten() {
+        panel::send_key(&editor, text);
+    }
 }
 
 /// Self-test hook: the field's and its editor's contents.

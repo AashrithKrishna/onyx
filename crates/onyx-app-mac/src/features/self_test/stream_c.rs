@@ -9,6 +9,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(palette());
     v.extend(bar_text());
     v.extend(top_hit());
+    v.extend(inline_completion());
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
@@ -671,6 +672,61 @@ fn top_hit() -> Vec<Step> {
             let top = test_bar_top();
             test_close();
             expect(top == "search", format!("top {top}"), format!("top row was {top:?}"))
+        }),
+    ]
+}
+
+/// Typing completes the top hit's host in the field, the rest selected; deleting, a space or a
+/// key over the selection never fights the user.
+fn inline_completion() -> Vec<Step> {
+    use crate::features::command_bar::{
+        test_bar_field as field, test_bar_key as key, test_bar_text, test_bar_top, test_close, test_open_with,
+        test_visit,
+    };
+    vec![
+        step("command bar", "completion: typing 'zq' fills in the host with the rest selected", 50, || {
+            test_visit("https://zqxample.test/", "Zqxample", 3);
+            test_open_with("");
+            key("z");
+            key("q");
+            let (full, sel) = field();
+            expect(
+                full == "zqxample.test" && sel == 11 && test_bar_text().as_deref() == Some("zq"),
+                format!("field {full:?}, {sel} selected"),
+                format!("field {full:?}, {sel} selected, typed {:?}", test_bar_text()),
+            )
+        }),
+        step("command bar", "completion: Return opens the completed host as the top hit", 50, || {
+            let top = test_bar_top();
+            expect(top == "autofill:zqxample.test", format!("top {top}"), format!("top {top:?}"))
+        }),
+        step("command bar", "completion: Backspace removes the completion, not a letter", 50, || {
+            key("");
+            let (full, sel) = field();
+            let first = (full.clone(), sel);
+            key("");
+            let (full2, _) = field();
+            expect(
+                first == ("zq".to_owned(), 0) && full2 == "z",
+                format!("after one {first:?}, after two {full2:?}"),
+                format!("after one {first:?}, after two {full2:?}"),
+            )
+        }),
+        step("command bar", "completion: typing on after a deletion completes again", 50, || {
+            key("q");
+            let (full, sel) = field();
+            expect(full == "zqxample.test" && sel == 11, format!("{full:?}"), format!("{full:?} {sel}"))
+        }),
+        step("command bar", "completion: typing over the selection continues normally", 50, || {
+            key("x");
+            let (full, sel) = field();
+            expect(full == "zqxample.test" && sel == 10, format!("{full:?}"), format!("{full:?} {sel}"))
+        }),
+        step("command bar", "completion: a space ends it", 50, || {
+            key(" ");
+            let (full, sel) = field();
+            test_close();
+            expect(full == "zqx " && sel == 0, format!("{full:?}"), format!("{full:?} {sel}"))
         }),
     ]
 }
