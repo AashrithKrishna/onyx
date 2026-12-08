@@ -55,6 +55,22 @@ fn is_pseudo(key: &str) -> bool {
     matches!(key, CLEAR | TABS_LABEL | NEW_TAB)
 }
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
+const URL_TYPE: &str = "public.url";
+const URL_NAME_TYPE: &str = "public.url-name";
+const TEXT_TYPE: &str = "public.utf8-plain-text";
+
+/// The web address on a pasteboard that is not one of our own tab drags: a dragged link, or
+/// text that is just an address.
+pub(crate) fn dropped_url(pb: &objc2_app_kit::NSPasteboard) -> Option<url::Url> {
+    if pb.stringForType(&NSString::from_str(DRAG_TYPE)).is_some() {
+        return None;
+    }
+    [URL_TYPE, TEXT_TYPE]
+        .iter()
+        .filter_map(|t| pb.stringForType(&NSString::from_str(t)))
+        .find_map(|s| url::Url::parse(s.to_string().trim()).ok())
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+}
 /// Whether a toolbar item takes no room: hidden, or a stack with nothing showing in it.
 fn collapsed(item: &NSView) -> bool {
     item.isHidden()
@@ -200,8 +216,18 @@ impl Sidebar {
         outline.setAllowsMultipleSelection(true);
         outline.setAccessibilityLabel(Some(ns_string!("Tabs")));
         let drag_type = NSString::from_str(DRAG_TYPE);
-        outline.registerForDraggedTypes(&NSArray::from_retained_slice(&[drag_type]));
+        // A link or URL text dropped from elsewhere opens as a tab.
+        outline.registerForDraggedTypes(&NSArray::from_retained_slice(&[
+            drag_type,
+            NSString::from_str(URL_TYPE),
+            NSString::from_str(TEXT_TYPE),
+        ]));
         outline.setDraggingSourceOperationMask_forLocal(NSDragOperation::Move, true);
+        // Out in other apps a tab is a link.
+        outline.setDraggingSourceOperationMask_forLocal(
+            NSDragOperation::Copy | NSDragOperation::Link,
+            false,
+        );
         // Hover cards: the source hears mouse moves over the rows.
         // SAFETY: tracking areas hold their owner weakly; the sidebar keeps `source` alive as
         // long as the outline view.
@@ -868,6 +894,37 @@ impl Sidebar {
     }
 }
 
+/// The small accent dot of a tab that opened in the background and was not selected yet.
+pub(crate) fn unread_dot(mtm: MainThreadMarker, x: f64, y: f64) -> Retained<NSImageView> {
+    let dot = NSImageView::imageViewWithImage(&symbol("circle.fill"), mtm);
+    dot.setContentTintColor(Some(&crate::features::window::look::accent()));
+    dot.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(8.0, 8.0)));
+    dot.setAccessibilityElement(false);
+    dot
+}
+
+/// What dragging tab `id` carries: its id (for reordering), and, out in other apps (the
+/// Desktop, Mail, Notes), its link with its title.
+pub(crate) fn tab_pasteboard_item(c: &Controller, id: Uuid) -> Retained<NSPasteboardItem> {
+    let p = NSPasteboardItem::new();
+    p.setString_forType(
+        &NSString::from_str(&id.to_string()),
+        &NSString::from_str(DRAG_TYPE),
+    );
+    if let Some(it) = c.tree().item(id).filter(|i| !i.is_folder())
+        && let Some(url) = it.url()
+    {
+        for (ty, v) in [
+            (URL_TYPE, url.as_str()),
+            (TEXT_TYPE, url.as_str()),
+            (URL_NAME_TYPE, &row_title(c, it)),
+        ] {
+            p.setString_forType(&NSString::from_str(v), &NSString::from_str(ty));
+        }
+    }
+    p
+}
+
 fn symbol(name: &str) -> Retained<NSImage> {
     NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
         .expect("SF Symbol exists")
@@ -1164,9 +1221,12 @@ define_class!(
         ) -> NSDragOperation {
             // Resting at the sidebar's edge switches space (step 4).
             crate::features::spaces::edge::drag_over(info.draggingLocation());
-            match self.drop_target(info, item, index) {
-                Some(_) => NSDragOperation::Move,
-                None => NSDragOperation::None,
+            if self.drop_target(info, item, index).is_some() {
+                NSDragOperation::Move
+            } else if self.url_target(info, item, index).is_some() {
+                NSDragOperation::Copy
+            } else {
+                NSDragOperation::None
             }
         }
 
@@ -1590,11 +1650,7 @@ impl Source {
         item: &AnyObject,
     ) -> Option<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
         let id = uuid_of(item)?;
-        let p = NSPasteboardItem::new();
-        p.setString_forType(
-            &NSString::from_str(&id.to_string()),
-            &NSString::from_str(DRAG_TYPE),
-        );
+        let p = tab_pasteboard_item(&self.ivars().controller.borrow(), id);
         Some(ProtocolObject::from_retained(p))
     }
 
@@ -1605,7 +1661,15 @@ impl Source {
         index: NSInteger,
     ) -> bool {
         let Some((dragged, parent, after)) = self.drop_target(info, item, index) else {
-            return false;
+            let Some((url, parent, after)) = self.url_target(info, item, index) else {
+                return false;
+            };
+            return self
+                .ivars()
+                .controller
+                .borrow_mut()
+                .open_url_at(url, parent, after)
+                .is_ok();
         };
         let result = self
             .ivars()
@@ -1929,7 +1993,23 @@ impl Source {
             cell.addSubview(&mark);
             label.push_str(&extra);
         }
+        if !item.is_folder() && c.is_unread(id) {
+            cell.addSubview(&unread_dot(mtm, 15.0, y() + 9.0));
+            label.push_str(", unread");
+        }
         cell.setAccessibilityLabel(Some(&NSString::from_str(&label)));
+        // A long title shows in full on hover, unless the hover card already tells it.
+        let room = self
+            .ivars()
+            .outline
+            .borrow()
+            .as_ref()
+            .map_or(170.0, |o| o.bounds().size.width)
+            - 29.0
+            - TRAILING;
+        if !self.browser().is_some_and(|b| b.card_on()) && text.fittingSize().width > room {
+            cell.setToolTip(Some(&NSString::from_str(&title)));
+        }
         if slim() {
             // Icons only: the title, badges and buttons go, the icon is centred.
             for v in cell.subviews().iter() {
@@ -1965,6 +2045,44 @@ impl Source {
         if c.device().open_folders.contains(&id) != open {
             let _ = c.toggle_folder(id);
         }
+    }
+
+    /// A dropped link, and where its tab goes: (url, parent, after). Dropped on a folder it
+    /// goes in; on another row it goes after it; below the rows it goes last.
+    fn url_target(
+        &self,
+        info: &ProtocolObject<dyn NSDraggingInfo>,
+        item: Option<&AnyObject>,
+        index: NSInteger,
+    ) -> Option<(url::Url, Parent, Option<Uuid>)> {
+        let url = dropped_url(&info.draggingPasteboard())?;
+        let c = self.ivars().controller.borrow();
+        let tree = c.tree();
+        let space = c.current_space();
+        let tabs = Parent::Tabs { space_id: space };
+        let last = |p: &Parent| tree.children(p).last().map(|i| i.id);
+        let key = item.map(key_of);
+        let (parent, after) = match key.as_deref() {
+            None => (tabs.clone(), last(&tabs)),
+            Some(k) if is_pseudo(k) => (tabs, None),
+            Some(k) if index < 0 => {
+                let row = tree.item(Uuid::parse_str(k).ok()?)?;
+                if row.is_folder() {
+                    (Parent::Folder { item_id: row.id }, None)
+                } else {
+                    (row.parent.clone(), Some(row.id))
+                }
+            }
+            Some(k) => {
+                let parent = self.parent_of(k, space);
+                let siblings = tree.children(&parent);
+                let after = siblings[..(index as usize).min(siblings.len())]
+                    .last()
+                    .map(|i| i.id);
+                (parent, after)
+            }
+        };
+        Some((url, parent, after))
     }
 
     /// The dragged item, and where it lands: (item, parent, after).
@@ -2118,6 +2236,18 @@ define_class!(
             let mut frame: NSRect = unsafe { msg_send![super(self), frameOfOutlineCellAtRow: row] };
             frame.origin.x = self.bounds().size.width - TRAILING;
             frame
+        }
+
+        /// A double click on empty space below the rows opens a new tab.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            if event.clickCount() == 2 && self.rowAtPoint(at) < 0 {
+                open_new_tab_bar();
+                return;
+            }
+            // SAFETY: forwards to NSOutlineView's implementation.
+            let () = unsafe { msg_send![super(self), mouseDown: event] };
         }
 
         /// Right-click on a row: its tab, pinned, favourite or folder menu (step 4).

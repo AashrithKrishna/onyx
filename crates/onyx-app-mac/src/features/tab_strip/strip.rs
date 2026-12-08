@@ -7,8 +7,9 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
+use objc2::runtime::ProtocolObject;
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSEventModifierFlags, NSImage, NSLayoutAttribute,
+    NSAccessibility, NSButton, NSDraggingInfo, NSEventModifierFlags, NSImage, NSLayoutAttribute,
     NSLayoutConstraint, NSLayoutConstraintOrientation, NSStackView, NSStackViewDistribution, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSEdgeInsets, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
@@ -32,13 +33,22 @@ fn parent(v: &NSView) -> Option<Retained<NSView>> {
     unsafe { v.superview() }
 }
 
-/// Height of the strip.
+/// Height of the strip at the default tab density.
 pub const STRIP_HEIGHT: f64 = 40.0;
+
+/// Height of the strip now: scaled by the tab density (and a theme's row height) like the
+/// sidebar's rows.
+pub fn strip_height() -> f64 {
+    (STRIP_HEIGHT * crate::features::window::theme_look::look().row_height
+        / onyx_core::theme::overrides::BASE_ROW_HEIGHT)
+        .round()
+}
 /// Space above the tabs.
 const TOP_MARGIN: f64 = 6.0;
 
 struct Entry {
     id: Uuid,
+    parent: Parent,
     pinned: bool,
     view: Retained<StripTab>,
 }
@@ -56,6 +66,7 @@ pub(super) struct Inner {
     scroll: Retained<StripScroll>,
     doc: Retained<StripSheet>,
     height: Retained<NSLayoutConstraint>,
+    scroll_h: Retained<NSLayoutConstraint>,
     entries: RefCell<Vec<Entry>>,
     /// Pinned tabs, the space switcher and the favourites: only in the horizontal layout (in
     /// "both" the sidebar has them).
@@ -110,7 +121,7 @@ impl TabStrip {
         let favs = NSStackView::new(mtm);
         favs.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         favs.setSpacing(2.0);
-        let spacer = NSView::new(mtm);
+        let spacer = StripSheet::new(mtm, std::rc::Weak::new(), true);
         spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
         spacer.setContentCompressionResistancePriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
         let scroll = StripScroll::new(mtm);
@@ -120,9 +131,10 @@ impl TabStrip {
         scroll.setAutomaticallyAdjustsContentInsets(false);
         scroll.setPostsFrameChangedNotifications(true);
         scroll.setAccessibilityLabel(Some(ns_string!("Tabs")));
-        let doc = StripSheet::new(mtm);
+        let doc = StripSheet::new(mtm, std::rc::Weak::new(), false);
         scroll.setDocumentView(Some(&doc));
-        scroll.heightAnchor().constraintEqualToConstant(STRIP_HEIGHT).setActive(true);
+        let scroll_h = scroll.heightAnchor().constraintEqualToConstant(strip_height());
+        scroll_h.setActive(true);
         // The tabs are as wide as they need (set when they are placed), so "+" follows the last.
         let scroll_w = scroll.widthAnchor().constraintEqualToConstant(0.0);
         scroll_w.setActive(true);
@@ -132,7 +144,7 @@ impl TabStrip {
             root.addArrangedSubview(v);
         }
         root.setPostsFrameChangedNotifications(true);
-        let height = root.heightAnchor().constraintEqualToConstant(STRIP_HEIGHT);
+        let height = root.heightAnchor().constraintEqualToConstant(strip_height());
         let inner = Rc::new(Inner {
             mtm,
             controller,
@@ -146,11 +158,18 @@ impl TabStrip {
             scroll,
             doc,
             height,
+            scroll_h,
             entries: RefCell::new(Vec::new()),
             extras: Cell::new(false),
             last_selected: Cell::new(None),
             observers: RefCell::new(Vec::new()),
         });
+        inner.doc.set_strip(Rc::downgrade(&inner));
+        for v in inner.root.arrangedSubviews().iter() {
+            if let Ok(gap) = v.downcast::<StripSheet>() {
+                gap.set_strip(Rc::downgrade(&inner));
+            }
+        }
         inner.set_lights_inset(0.0);
         // The tabs lay out again when the strip is resized.
         let weak = Rc::downgrade(&inner);
@@ -214,6 +233,14 @@ impl TabStrip {
 
     pub fn reload(&self) {
         self.inner.reload();
+    }
+
+    /// The strip's height follows the tab density: sets it and lays the tabs out again.
+    pub fn refresh_height(&self) {
+        let (i, h) = (&self.inner, strip_height());
+        i.height.setConstant(h);
+        i.scroll_h.setConstant(h);
+        i.tile();
     }
 
     /// The space switcher (a menu opens from it).
@@ -292,6 +319,50 @@ impl Inner {
         });
     }
 
+    /// What a drag of tab `id` carries: its own id, and its link for other apps.
+    pub(super) fn pasteboard_item(&self, id: Uuid) -> Option<Retained<objc2_app_kit::NSPasteboardItem>> {
+        let c = self.controller.borrow();
+        c.tree().item(id)?;
+        Some(crate::features::sidebar::tab_pasteboard_item(&c, id))
+    }
+
+    /// A tab or link let go at `x` (in the tabs' own coordinates): the tab moves there, the link
+    /// opens there.
+    pub(super) fn accept_drop(&self, info: &ProtocolObject<dyn NSDraggingInfo>, x: f64) -> bool {
+        let entries = self.entries.borrow();
+        let pinned = entries.iter().filter(|e| e.pinned).count();
+        let k = entries.iter().filter(|e| e.view.frame().origin.x + e.view.frame().size.width / 2.0 < x).count();
+        let dragged = crate::features::spaces::bar::dragged_ids(info);
+        let space = self.controller.borrow().current_space();
+        let section = if self.extras.get() && k < pinned && x != f64::MAX {
+            Parent::Pinned { space_id: space }
+        } else {
+            Parent::Tabs { space_id: space }
+        };
+        let after = |skip: &[Uuid]| {
+            entries[..k]
+                .iter()
+                .rev()
+                .find(|e| e.parent == section && !skip.contains(&e.id))
+                .map(|e| e.id)
+        };
+        if !dragged.is_empty() {
+            let mut last = after(&dragged);
+            let mut ok = false;
+            for id in dragged {
+                ok |= self.controller.borrow_mut().move_item(id, section.clone(), last).is_ok();
+                last = Some(id);
+            }
+            return ok;
+        }
+        let Some(url) = crate::features::sidebar::dropped_url(&info.draggingPasteboard()) else {
+            return false;
+        };
+        let after = after(&[]);
+        drop(entries);
+        self.controller.borrow_mut().open_url_at(url, section, after).is_ok()
+    }
+
     /// The window this strip belongs to.
     fn browser(&self) -> Option<Rc<crate::features::window::Browser>> {
         crate::features::window::windows()
@@ -331,7 +402,7 @@ impl Inner {
             .collect();
         let selected = c.selected();
         let mut entries = Vec::new();
-        for (id, _, pinned) in list {
+        for (id, parent, pinned) in list {
             let Some(item) = c.tree().item(id) else { continue };
             let view = old.remove(&id).unwrap_or_else(|| {
                 let v = StripTab::new(self.mtm, id, Rc::downgrade(self));
@@ -351,8 +422,10 @@ impl Inner {
             let on = selected == Some(id);
             let asleep = !on && self.browser().is_some_and(|b| !b.is_awake(id));
             let label = if asleep { format!("{title}, tab, asleep") } else { format!("{title}, tab") };
-            view.configure(&title, &icon, on, pinned, asleep, &label);
-            entries.push(Entry { id, pinned, view });
+            let unread = c.is_unread(id);
+            let label = if unread { format!("{label}, unread") } else { label };
+            view.configure(&title, &icon, on, pinned, (asleep, unread), &label);
+            entries.push(Entry { id, parent, pinned, view });
         }
         for (_, gone) in old {
             gone.removeFromSuperview();
@@ -432,12 +505,13 @@ impl Inner {
         let loose_w = geo::loose_width(avail, pinned, loose);
         let all: Vec<f64> = entries.iter().map(|e| if e.pinned { geo::PINNED_W } else { loose_w }).collect();
         let total = geo::total(&all);
-        let clip = NSSize::new(total.min(avail.max(0.0)), STRIP_HEIGHT);
+        let height = strip_height();
+        let clip = NSSize::new(total.min(avail.max(0.0)), height);
         if (self.scroll_w.constant() - clip.width).abs() > 0.5 {
             self.scroll_w.setConstant(clip.width);
         }
         for ((e, left), w) in entries.iter().zip(geo::lefts(&all)).zip(&all) {
-            e.view.place(NSRect::new(NSPoint::new(left, 0.0), NSSize::new(*w, STRIP_HEIGHT - TOP_MARGIN)));
+            e.view.place(NSRect::new(NSPoint::new(left, 0.0), NSSize::new(*w, height - TOP_MARGIN)));
         }
         self.size_doc(total, clip);
     }

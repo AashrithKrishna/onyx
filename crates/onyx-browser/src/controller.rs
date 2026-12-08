@@ -59,6 +59,10 @@ pub struct Controller {
     prefs: Prefs,
     /// Who opened a link-opened tab; memory only.
     openers: HashMap<Uuid, Uuid>,
+    /// Tabs opened in the background and not selected yet (this session only).
+    unread: std::collections::HashSet<Uuid>,
+    /// The tabs run along the top (the strip), so a new tab goes at the right end, not the first.
+    tabs_on_strip: bool,
     /// The space shown before the current one, for landing back after an undo.
     last_space: Option<Uuid>,
     tree: TabTree,
@@ -157,6 +161,8 @@ impl Controller {
             store,
             prefs: Prefs::default(),
             openers: HashMap::new(),
+            unread: Default::default(),
+            tabs_on_strip: false,
             last_space: None,
             tree,
             device,
@@ -214,6 +220,15 @@ impl Controller {
         self.window().space_id.unwrap_or_default()
     }
 
+    pub fn set_tabs_on_strip(&mut self, on: bool) {
+        self.tabs_on_strip = on;
+    }
+
+    /// Whether a tab opened in the background has not been selected yet.
+    pub fn is_unread(&self, item: Uuid) -> bool {
+        self.unread.contains(&item)
+    }
+
     pub fn selected(&self) -> Option<Uuid> {
         self.window()
             .selected_item_by_space
@@ -245,7 +260,11 @@ impl Controller {
             return (parent, None);
         }
         match self.prefs.new_tab_position {
-            NewTabPosition::Top => (parent, None),
+            NewTabPosition::Top if !self.tabs_on_strip => (parent, None),
+            NewTabPosition::Top => {
+                let last = self.tree.children(&parent).last().map(|i| i.id);
+                (parent, last)
+            }
             NewTabPosition::Bottom => {
                 let last = self.tree.children(&parent).last().map(|i| i.id);
                 (parent, last)
@@ -264,6 +283,17 @@ impl Controller {
                 }
             }
         }
+    }
+
+    /// Opens `url` in `parent` after `after` (a link dropped on the tab list or strip), selected.
+    pub fn open_url_at(
+        &mut self,
+        url: Url,
+        parent: Parent,
+        after: Option<Uuid>,
+    ) -> Result<Uuid, TreeError> {
+        let title = url.host_str().unwrap_or("New Tab").to_owned();
+        self.add_tab(url, &title, parent, after)
     }
 
     /// Creates a tab, stamps when it opened and selects it.
@@ -490,6 +520,7 @@ impl Controller {
         let stamps = self.device.last_active.get_or_insert_default();
         stamps.extend(previous.into_iter().chain([item]).map(|id| (id, t)));
         self.window_mut().selected_item_by_space.insert(space, item);
+        self.unread.remove(&item);
         self.save();
         if previous != Some(item) {
             self.emit(&Event::SelectionChanged(Some(item)));
@@ -1306,6 +1337,23 @@ mod tests {
         Parent::Tabs {
             space_id: c.current_space(),
         }
+    }
+
+    #[test]
+    fn new_tabs_go_last_on_the_strip() {
+        let mut c = Controller::new_private(now());
+        c.set_tabs_on_strip(true);
+        let url = |n: u8| Url::parse(&format!("https://example.com/{n}")).unwrap();
+        c.new_tab(url(1), "a", SidebarSection::Tabs).unwrap();
+        c.new_tab(url(2), "b", SidebarSection::Tabs).unwrap();
+        let tabs = Parent::Tabs {
+            space_id: c.current_space(),
+        };
+        let last = c.tree().children(&tabs).last().map(|i| i.id);
+        assert_eq!(last, c.selected());
+        c.set_tabs_on_strip(false);
+        c.new_tab(url(3), "c", SidebarSection::Tabs).unwrap();
+        assert_eq!(c.tree().children(&tabs).first().map(|i| i.id), c.selected());
     }
 
     #[test]

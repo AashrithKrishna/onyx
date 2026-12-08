@@ -482,6 +482,7 @@ fn apply_look(
     crate::context::set_theme_font(theme.overrides.font.clone());
     crate::features::fonts::apply(cx);
     if changed {
+        b.refresh_strip_height();
         b.sidebar.reload();
         redraw(&b.sidebar.view());
     }

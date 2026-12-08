@@ -2,7 +2,7 @@
 //! (address field in the sidebar, in a top toolbar, or the sidebar starting hidden).
 //! `onyx_core::layout::plan` decides; this moves the views.
 
-use crate::features::tab_strip::STRIP_HEIGHT;
+use crate::features::tab_strip::strip_height;
 use objc2::rc::Retained;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use onyx_core::layout::{
@@ -176,9 +176,22 @@ impl Browser {
             strip.detach();
         }
         strip.set_extras(extras);
+        self.controller.borrow_mut().set_tabs_on_strip(on);
         if let Some(c) = self.toolbar_top.borrow().as_ref() {
-            c.setConstant(if on { STRIP_HEIGHT } else { 0.0 });
+            c.setConstant(if on { strip_height() } else { 0.0 });
         }
+    }
+
+    /// The strip's height follows the tab density: sets it and the room the page leaves for it.
+    pub(crate) fn refresh_strip_height(&self) {
+        let strip = self.sidebar.strip();
+        strip.refresh_height();
+        if strip.is_shown()
+            && let Some(c) = self.toolbar_top.borrow().as_ref()
+        {
+            c.setConstant(strip_height());
+        }
+        self.update_insets();
     }
 
     /// The address field and navigation buttons in a toolbar over the page (`on`), or in the
@@ -199,7 +212,7 @@ impl Browser {
             let top = self.toolbar.topAnchor().constraintEqualToAnchor_constant(
                 &holder.topAnchor(),
                 if self.sidebar.strip().is_shown() {
-                    STRIP_HEIGHT
+                    strip_height()
                 } else {
                     0.0
                 },
@@ -384,7 +397,7 @@ impl Browser {
         let toolbar = parent_of(&self.toolbar).is_some();
         let strip = self.sidebar.strip().is_shown();
         let top = if strip {
-            STRIP_HEIGHT + CHROME_TOOLBAR
+            strip_height() + CHROME_TOOLBAR
         } else if toolbar {
             TOOLBAR_HEIGHT
         } else if lights_over_page {

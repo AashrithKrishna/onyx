@@ -358,6 +358,7 @@ impl Controller {
             match self.edit(|tree, now| tree.create_tab(id, url, &title, parent, after, now)) {
                 Ok(()) => {
                     self.openers.insert(id, opener);
+                    self.unread.insert(id);
                     return Ok(id);
                 }
                 Err(e) => last_error = e,
@@ -677,6 +678,17 @@ mod tests {
 
     fn opened(opener: Uuid, c: &mut Controller, n: usize) -> Uuid {
         c.open_from_link(opener, url(n)).unwrap()
+    }
+
+    #[test]
+    fn background_tab_is_unread_until_selected() {
+        let (_d, mut c) = controller();
+        c.new_tab(url(1), "Opener", SidebarSection::Tabs).unwrap();
+        let opener = c.selected().unwrap();
+        let id = opened(opener, &mut c, 2);
+        assert!(c.is_unread(id) && !c.is_unread(opener));
+        c.select(id).unwrap();
+        assert!(!c.is_unread(id));
     }
 
     #[test]

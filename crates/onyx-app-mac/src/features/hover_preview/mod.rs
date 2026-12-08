@@ -64,6 +64,11 @@ pub struct Preview {
 }
 
 impl Preview {
+    /// Whether the card can show at all (a delay of 0 turns it off).
+    pub fn has_delay(&self) -> bool {
+        !self.delay.is_zero()
+    }
+
     /// `delay_ms` of 0 turns the card off.
     pub fn new(mtm: MainThreadMarker, typography: &Typography, delay_ms: u64) -> Preview {
         let image = NSImageView::new(mtm);
@@ -257,6 +262,11 @@ impl Browser {
             return;
         }
         self.preview.hover(id, view, rect);
+    }
+
+    /// Whether hovering a tab shows the hover card (then no tooltip is needed).
+    pub fn card_on(&self) -> bool {
+        self.preview.has_delay() && self.preview_flag("tabs.preview.enabled")
     }
 
     /// A `tabs.preview.*` switch (on unless saved off).
