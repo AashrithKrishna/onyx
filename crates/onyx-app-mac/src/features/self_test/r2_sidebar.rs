@@ -99,7 +99,7 @@ pub fn steps() -> Vec<Step> {
         }),
         step(F, "a dragged tab carries its link and title", 100, || {
             let id = id("r2unread").expect("id");
-            let item = crate::features::sidebar::tab_pasteboard_item(&ctl().borrow(), id);
+            let item = crate::features::sidebar::tab_pasteboard_item_with(&ctl().borrow(), id, true);
             let get = |t: &str| item.stringForType(&NSString::from_str(t)).map(|s| s.to_string());
             let got_url = get("public.url");
             let name = get("public.url-name");

@@ -903,15 +903,26 @@ pub(crate) fn unread_dot(mtm: MainThreadMarker, x: f64, y: f64) -> Retained<NSIm
     dot
 }
 
-/// What dragging tab `id` carries: its id (for reordering), and, out in other apps (the
-/// Desktop, Mail, Notes), its link with its title.
+/// What dragging tab `id` carries: its id (for reordering), and with Option held, its link
+/// with its title for other apps (the Desktop, Mail, Notes). Without Option a drop outside
+/// every window tears the tab off into a new window, as in Safari and Chrome.
 pub(crate) fn tab_pasteboard_item(c: &Controller, id: Uuid) -> Retained<NSPasteboardItem> {
+    let link = objc2_app_kit::NSEvent::modifierFlags_class()
+        .contains(objc2_app_kit::NSEventModifierFlags::Option);
+    tab_pasteboard_item_with(c, id, link)
+}
+
+pub(crate) fn tab_pasteboard_item_with(
+    c: &Controller,
+    id: Uuid,
+    link: bool,
+) -> Retained<NSPasteboardItem> {
     let p = NSPasteboardItem::new();
     p.setString_forType(
         &NSString::from_str(&id.to_string()),
         &NSString::from_str(DRAG_TYPE),
     );
-    if let Some(it) = c.tree().item(id).filter(|i| !i.is_folder())
+    if let Some(it) = c.tree().item(id).filter(|i| link && !i.is_folder())
         && let Some(url) = it.url()
     {
         for (ty, v) in [
