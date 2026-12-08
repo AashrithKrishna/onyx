@@ -651,8 +651,9 @@ impl Sidebar {
                 cell.subviews()
                     .iter()
                     .find(|v| {
-                        v.identifier()
-                            .is_some_and(|i| i.to_string().starts_with("box:") && i.to_string().contains("close:"))
+                        v.identifier().is_some_and(|i| {
+                            i.to_string().starts_with("box:") && i.to_string().contains("close:")
+                        })
                     })
                     .map(|v| (row, !v.isHidden()))
             })
@@ -827,7 +828,9 @@ fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<hover
             NSSize::new(20.0, 20.0),
         ),
     );
-    boxed.setIdentifier(Some(&NSString::from_str(&format!("box:hover:{SLEEP_CMD}{id}"))));
+    boxed.setIdentifier(Some(&NSString::from_str(&format!(
+        "box:hover:{SLEEP_CMD}{id}"
+    ))));
     boxed.setHidden(true);
     boxed
 }
@@ -853,7 +856,10 @@ fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<hover
     let boxed = hover_box::HoverBox::framed(
         mtm,
         &b,
-        NSRect::new(NSPoint::new(200.0 - SLOT, y() - 2.0), NSSize::new(20.0, 20.0)),
+        NSRect::new(
+            NSPoint::new(200.0 - SLOT, y() - 2.0),
+            NSSize::new(20.0, 20.0),
+        ),
     );
     let hover = if always { "" } else { "hover:" };
     boxed.setIdentifier(Some(&NSString::from_str(&format!("box:{hover}close:{id}"))));
