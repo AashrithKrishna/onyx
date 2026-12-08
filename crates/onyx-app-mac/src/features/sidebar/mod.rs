@@ -1230,12 +1230,20 @@ define_class!(
 
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
-            if let Some(b) = crate::features::window::browser() {
-                b.begin_new_tab();
-            }
+            open_new_tab_bar();
         }
     }
 );
+
+/// The "+ New tab" row: the floating command bar, the same as Cmd-T.
+pub(crate) fn open_new_tab_bar() {
+    if crate::features::window::browser()
+        .is_some_and(|b| crate::features::new_tab_intent(b.context()))
+    {
+        return;
+    }
+    crate::features::command_bar::open_bar();
+}
 
 impl Source {
     fn new(

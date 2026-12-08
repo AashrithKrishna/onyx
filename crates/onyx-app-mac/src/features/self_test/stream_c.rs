@@ -11,6 +11,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(top_hit());
     v.extend(inline_completion());
     v.extend(return_opens_top_hit());
+    v.extend(new_tab_row());
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
@@ -753,6 +754,26 @@ fn return_opens_top_hit() -> Vec<Step> {
                 (down, up, down_again) == (1, 0, 1) && got == "https://enterhit.test/page",
                 format!("rows {down} {up} {down_again}, opened {got}"),
                 format!("rows {down} {up} {down_again}, opened {got:?}"),
+            )
+        }),
+    ]
+}
+
+/// Clicking "+ New tab" in the sidebar opens the floating bar, as Cmd-T does, and no blank tab.
+fn new_tab_row() -> Vec<Step> {
+    use crate::features::command_bar::{bar_is_open, test_close};
+    vec![
+        step("sidebar", "the New tab row opens the command bar, not a blank tab", 100, || {
+            test_close();
+            let before = ctl().borrow().tree().items.len();
+            crate::features::sidebar::open_new_tab_bar();
+            let open = bar_is_open();
+            let after = ctl().borrow().tree().items.len();
+            test_close();
+            expect(
+                open && before == after,
+                "the bar opened and no tab was added",
+                format!("bar open {open}, tabs {before} -> {after}"),
             )
         }),
     ]
