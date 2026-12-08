@@ -452,6 +452,13 @@ fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, f
         Some(&handler),
     );
     b.setAccessibilityCustomActions(Some(&NSArray::from_retained_slice(&[action])));
+    // An open page gets a close box on hover: it unloads the page, the favourite stays.
+    if browser().is_some_and(|w| w.is_awake(item.id)) {
+        let x = command_button(mtm, &symbol("xmark", "Close tab"), &format!("close-fav:{}", item.id), "Close tab");
+        x.setContentTintColor(Some(&color(Tone::Ink2)));
+        x.setToolTip(Some(ns_string!("Close tab")));
+        b.set_close(&HoverBox::wrap_sized(mtm, &x, 20.0));
+    }
     let fill = color(if on { Tone::Glass2 } else { Tone::Glass });
     let tile = rounded_box(mtm, &fill, 11.0, NSSize::ZERO);
     tile.setContentView(Some(&b));
@@ -773,6 +780,9 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
                 item(mtm, &m, "Edit pinned URL…", &format!("edit-url:{id}"));
                 item(mtm, &m, "Replace with current URL", &format!("replace-home:{id}"));
                 item(mtm, &m, "Open in new tab", &format!("open-new:{id}"));
+                if b.is_awake(id) {
+                    item(mtm, &m, "Close tab", &format!("close-fav:{id}"));
+                }
                 if matches!(section, Some(Parent::Favorites { .. })) {
                     item(mtm, &m, "Remove from favourites", &format!("fav-remove:{id}"));
                 } else {
@@ -1118,6 +1128,13 @@ pub fn run(cmd: &str) {
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
+        // A favourite's page unloads and the favourite stays (the one on screen steps aside first).
+        ("close-fav", Some(id)) => {
+            if ctl.borrow().selected() == Some(id) {
+                ctl.borrow_mut().select_other_than(id);
+            }
+            b.perform_close_outcomes(vec![CloseOutcome::Unload(id)]);
+        }
         ("reload-tab", Some(id)) => {
             use onyx_engine::PageView;
             let page = b.pages.borrow().get(id);
