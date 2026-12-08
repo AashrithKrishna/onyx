@@ -57,6 +57,8 @@ pub fn label(a: Action) -> &'static str {
         SwitcherPrevious => "Previous tab (switcher)",
         NextSpace => "Next space",
         PreviousSpace => "Previous space",
+        MoveSpaceLeft => "Move space left",
+        MoveSpaceRight => "Move space right",
         GoToSpace1 => "Go to space 1",
         GoToSpace2 => "Go to space 2",
         GoToSpace3 => "Go to space 3",

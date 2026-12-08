@@ -16,6 +16,9 @@ pub enum Action {
     SwitcherNext,
     SwitcherPrevious,
     NextSpace,
+    /// Ctrl-Shift-[ and Ctrl-Shift-]: move the current space one place along the space bar.
+    MoveSpaceLeft,
+    MoveSpaceRight,
     PreviousSpace,
     /// Ctrl+1 to Ctrl+9: the space at that place (see `GO_TO_SPACE`).
     GoToSpace1,
@@ -295,6 +298,8 @@ impl Registry {
                 (SwitcherNext, Binding::ctrl('\t')),
                 (SwitcherPrevious, Binding::ctrl_shift('\t')),
                 (NextSpace, Binding::cmd_opt(RIGHT_ARROW)),
+                (MoveSpaceLeft, Binding::ctrl_shift('[')),
+                (MoveSpaceRight, Binding::ctrl_shift(']')),
                 (PreviousSpace, Binding::cmd_opt(LEFT_ARROW)),
                 (GoToSpace1, Binding::ctrl('1')),
                 (GoToSpace2, Binding::ctrl('2')),
@@ -485,6 +490,8 @@ mod tests {
             SwitcherPrevious,
             NextSpace,
             PreviousSpace,
+            MoveSpaceLeft,
+            MoveSpaceRight,
             NewSpace,
             NewPrivateWindow,
             ToggleLibrary,

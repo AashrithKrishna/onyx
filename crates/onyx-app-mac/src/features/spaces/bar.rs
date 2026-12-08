@@ -359,7 +359,8 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
         for (i, s) in spaces.iter().enumerate() {
             let on = s.id == space;
             let image = icons::image(&s.icon_value(), 15.0, &dir, false);
-            let b = command_button(mtm, &image, &format!("space:{}", s.id), &space_label(&s.name, i, spaces.len(), on));
+            // A tile, so the space can be dragged to a new place along the bar.
+            let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("space:{}", s.id), &space_label(&s.name, i, spaces.len(), on));
             b.setContentTintColor(Some(&color(if on { Tone::Ink } else { Tone::Ink2 })));
             b.setToolTip(Some(&NSString::from_str(&s.name)));
             set_menu(&b, &space_menu(mtm, c, s.id));
@@ -367,12 +368,16 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
             let chip = rounded_box(mtm, &fill, 8.0, NSSize::ZERO);
             chip.setContentView(Some(&b));
             let drop = DropView::new(mtm, &format!("drop-space:{}:", s.id), &format!("space:{}", s.id));
+            drop.registerForDraggedTypes(&NSArray::from_retained_slice(&[
+                NSString::from_str(DRAG_TYPE),
+                NSString::from_str(super::tiles::SPACE_TYPE),
+            ]));
             pin(&HoverBox::wrap_sized(mtm, &chip, SPACE_BUTTON), &drop);
             for a in [drop.widthAnchor(), drop.heightAnchor()] {
                 a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
             }
             strip.addView_inGravity(&drop, NSStackViewGravity::Leading);
-            built.push(BottomEntry { id: s.id, name: s.name.clone(), chip, button: b });
+            built.push(BottomEntry { id: s.id, name: s.name.clone(), chip, button: Retained::into_super(b) });
         }
         strip.addView_inGravity(&bar_button("chevron.right", "next", "Next space").0, NSStackViewGravity::Leading);
         let scroll = crate::features::sidebar::PlainScroll::new(mtm);
@@ -656,6 +661,11 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
     item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
+    let order: Vec<Uuid> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
+    for (title, verb, left) in [("Move left", "space-left", true), ("Move right", "space-right", false)] {
+        let i = item(mtm, &m, title, &format!("{verb}:{space}"));
+        i.setEnabled(super::tiles::step_after(&order, space, left).is_some());
+    }
     if c.tree().ordered_spaces().len() > 1 {
         item(mtm, &m, "Unload other spaces", &format!("unload-others:{space}"));
         let sub = submenu(mtm, &m, "Move all tabs to");
@@ -1059,6 +1069,19 @@ pub fn run(cmd: &str) {
                     Ok(n) => b.toast(&format!("Moved {n} {} to {name}.", if n == 1 { "item" } else { "items" })),
                     Err(e) => report("move the tabs", Err::<(), _>(e)),
                 }
+            }
+        }
+        ("space-left", Some(id)) | ("space-right", Some(id)) => {
+            let order: Vec<Uuid> = ctl.borrow().tree().ordered_spaces().iter().map(|s| s.id).collect();
+            if let Some(after) = super::tiles::step_after(&order, id, verb == "space-left") {
+                report("move the space", ctl.borrow_mut().move_space(id, after));
+            }
+        }
+        // A space dragged onto another takes its place.
+        ("move-space", Some(id)) => {
+            let order: Vec<Uuid> = ctl.borrow().tree().ordered_spaces().iter().map(|s| s.id).collect();
+            if let Some(after) = second.and_then(|on| super::tiles::reorder_after(&order, id, on)) {
+                report("move the space", ctl.borrow_mut().move_space(id, after));
             }
         }
         ("delete-space", Some(id)) => report("delete the space", ctl.borrow_mut().delete_space(id)),
@@ -1713,6 +1736,9 @@ define_class!(
     impl DropView {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if dragged_space(info).is_some() {
+                return NSDragOperation::Move;
+            }
             let generation = HOVER.with(|h| {
                 h.set(h.get() + 1);
                 h.get()
@@ -1739,6 +1765,11 @@ define_class!(
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
             HOVER.with(|h| h.set(h.get() + 1));
             let grid = self.ivars().on_drop == "fav-add:";
+            if let (Some(dragged), Some(on)) = (dragged_space(info), self.ivars().on_drop.strip_prefix("drop-space:")) {
+                let cmd = format!("move-space:{dragged}:{on}");
+                DispatchQueue::main().exec_async(move || run(&cmd));
+                return Bool::YES;
+            }
             let cmd = match dragged_item(info) {
                 // Onto another favourite: take its place.
                 Some(id) if grid => {
@@ -1785,6 +1816,13 @@ pub(crate) fn dragged_ids(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<Uuid
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The space being dragged along the space bar, if it is one of ours.
+fn dragged_space(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Uuid> {
+    info.draggingPasteboard()
+        .stringForType(&NSString::from_str(super::tiles::SPACE_TYPE))
+        .and_then(|s| Uuid::parse_str(&s.to_string()).ok())
 }
 
 /// The sidebar row or favourite being dragged, if it is one of ours.
