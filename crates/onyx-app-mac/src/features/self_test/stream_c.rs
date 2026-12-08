@@ -72,6 +72,21 @@ fn palette() -> Vec<Step> {
             let awake = b().pages.borrow().sleepable().len();
             expect(awake == 0, "no background page left awake", format!("{awake} still awake"))
         }),
+        step("palette", "open a tab to sleep", 400, || {
+            let _ = open("/p?t=SleepCurrent", "SleepCurrent");
+            pass("opened")
+        }),
+        step("palette", "Sleep this tab puts the tab you are on to sleep and shows another", 300, || {
+            let Some(t) = ctl().borrow().selected() else { return fail("no tab") };
+            let ok = crate::features::command_bar::test_run("sleep-this-tab");
+            let moved = ctl().borrow().selected() != Some(t);
+            set_id("slept tab", t);
+            expect(ok && moved, "stepped aside", format!("ran {ok} moved {moved}"))
+        }),
+        step("palette", "the tab you were on is asleep", 100, || {
+            let Some(t) = id("slept tab") else { return fail("no tab") };
+            expect(!b().is_awake(t), "asleep", "still awake")
+        }),
         step("palette", "Reset Pinned Tab runs on a pinned tab", 100, || {
             let t = open("/p?t=Pin", "Pin");
             let space = ctl().borrow().current_space();

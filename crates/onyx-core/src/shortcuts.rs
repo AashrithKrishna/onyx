@@ -78,6 +78,9 @@ pub enum Action {
     HardReload,
     StopLoading,
     ResetPinned,
+    /// Puts the tab you are on to sleep (the previous tab takes the screen).
+    SleepTab,
+    SleepOtherTabs,
     CloseAllUnpinned,
     PasteAndGo,
     AddBookmark,
@@ -405,6 +408,8 @@ impl Registry {
                         ..Binding::cmd_shift('w')
                     },
                 ),
+                (SleepTab, NO_KEY),
+                (SleepOtherTabs, NO_KEY),
                 (PasteAndGo, Binding::cmd_shift('v')),
                 (AddBookmark, Binding::cmd('d')),
                 (ShowBookmarks, Binding::cmd_shift('b')),

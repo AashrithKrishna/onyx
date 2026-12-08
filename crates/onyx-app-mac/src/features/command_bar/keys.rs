@@ -37,6 +37,8 @@ pub fn handles(a: Action) -> bool {
                 | HardReload
                 | StopLoading
                 | ResetPinned
+                | SleepTab
+                | SleepOtherTabs
                 | CloseAllUnpinned
                 | PasteAndGo
                 | AddBookmark
@@ -203,6 +205,17 @@ pub fn perform(b: &Browser, action: Action) -> bool {
             true
         }),
         StopLoading => b.stop_loading(),
+        SleepTab => selected.is_some_and(|id| {
+            let ok = b.can_sleep(id);
+            if ok {
+                b.sleep_tab(id);
+            }
+            ok
+        }),
+        SleepOtherTabs => {
+            b.sleep_others();
+            true
+        }
         ResetPinned => selected.is_some_and(|id| {
             let outcomes = b.controller.borrow_mut().reset_pinned(id);
             b.perform_close_outcomes(outcomes);

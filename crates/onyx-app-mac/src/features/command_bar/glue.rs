@@ -63,7 +63,7 @@ pub enum UiCommand {
     Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 46] = [
+const UI_COMMANDS: [(&str, UiCommand); 48] = [
     ("customize", UiCommand::Action("customize.open")),
     ("add-bookmark", UiCommand::Key(Action::AddBookmark)),
     ("show-bookmarks", UiCommand::Key(Action::ShowBookmarks)),
@@ -100,6 +100,8 @@ const UI_COMMANDS: [(&str, UiCommand); 46] = [
     ("print", UiCommand::Action("privacy.print")),
     ("reset-pinned-tab", UiCommand::ResetPinned),
     ("sleep-all-tabs", UiCommand::SleepAll),
+    ("sleep-this-tab", UiCommand::Key(Action::SleepTab)),
+    ("sleep-other-tabs", UiCommand::Key(Action::SleepOtherTabs)),
     ("unload-other-spaces", UiCommand::UnloadOtherSpaces),
     ("toggle-tabs-on-right", UiCommand::ToggleTabsOnRight),
     ("manage-extensions", UiCommand::ManageExtensions),

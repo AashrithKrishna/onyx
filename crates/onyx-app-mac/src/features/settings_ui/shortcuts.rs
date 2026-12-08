@@ -104,6 +104,8 @@ pub fn label(a: Action) -> &'static str {
         HardReload => "Reload without cache",
         StopLoading => "Stop loading",
         ResetPinned => "Reset pinned tab",
+        SleepTab => "Put this tab to sleep",
+        SleepOtherTabs => "Put other tabs to sleep",
         CloseAllUnpinned => "Close all unpinned tabs",
         PasteAndGo => "Paste and go",
         AddBookmark => "Bookmark this page",

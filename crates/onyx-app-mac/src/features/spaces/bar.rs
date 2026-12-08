@@ -660,7 +660,7 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
-    item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
+    item(mtm, &m, "Put this space's tabs to sleep", &format!("unload-space:{space}"));
     let order: Vec<Uuid> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
     for (title, verb, left) in [("Move left", "space-left", true), ("Move right", "space-right", false)] {
         let i = item(mtm, &m, title, &format!("{verb}:{space}"));
@@ -814,7 +814,7 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         m.addItem(&NSMenuItem::separatorItem(mtm));
         item(mtm, &m, "Sort tabs A to Z", &format!("sort-folder:{id}"));
         if !c.tabs_in_folder(id).is_empty() {
-            item(mtm, &m, "Unload all tabs", &format!("unload-folder:{id}"));
+            item(mtm, &m, "Put tabs in this folder to sleep", &format!("unload-folder:{id}"));
         }
         item(mtm, &m, "Expand all folders", "expand-all");
         item(mtm, &m, "Collapse all folders", "collapse-all");
@@ -1312,7 +1312,7 @@ pub fn run(cmd: &str) {
             }
         }
         ("new-window", _) => move_tabs_to_new_window(&b, &ids_in(cmd), None),
-        ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
+        ("sleep", Some(id)) if b.can_sleep(id) => b.sleep_tab(id),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
             if let Some(url) = live_url(&b, id) {

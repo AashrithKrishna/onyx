@@ -48,14 +48,34 @@ impl Browser {
         self.arm_sleeper();
     }
 
+    /// Puts `id` to sleep; when it is the tab on screen, the previous (or neighbouring) tab takes
+    /// the screen first.
+    pub(crate) fn sleep_tab(&self, id: Uuid) {
+        if self.controller.borrow().selected() == Some(id) {
+            self.controller.borrow_mut().select_other_than(id);
+            if self.controller.borrow().selected() == Some(id) {
+                return;
+            }
+        }
+        // After the controller's own events (queued first), so the selection has moved on.
+        let me = self.id;
+        DispatchQueue::main().exec_async(move || {
+            if let Some(b) = crate::features::window::find(me) {
+                b.sleep(vec![id]);
+                b.arm_sleeper();
+            }
+        });
+    }
+
     /// Whether `tab` has a live page in this window.
     pub(crate) fn is_awake(&self, tab: Uuid) -> bool {
         self.pages.borrow().get(tab).is_some()
     }
 
-    /// Whether `tab` may be put to sleep by hand: awake, not on screen, not in the split on screen.
+    /// Whether `tab` may be put to sleep by hand: awake, not in the split on screen, not
+    /// protected. The tab on screen counts: another tab takes its place first.
     pub(crate) fn can_sleep(&self, tab: Uuid) -> bool {
-        self.pages.borrow().sleepable().contains(&tab)
+        self.pages.borrow().sleepable_if_hidden(tab)
     }
 
     fn arm_sleeper(&self) {

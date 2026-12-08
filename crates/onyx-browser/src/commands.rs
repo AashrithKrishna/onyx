@@ -443,6 +443,20 @@ const COMMANDS: &[Command] = &[
         Nothing,
     ),
     cmd(
+        "sleep-this-tab",
+        "Sleep this tab",
+        &["unload", "memory"],
+        Some(Action::SleepTab),
+        Tab,
+    ),
+    cmd(
+        "sleep-other-tabs",
+        "Sleep other tabs",
+        &["unload", "memory"],
+        Some(Action::SleepOtherTabs),
+        Nothing,
+    ),
+    cmd(
         "unload-other-spaces",
         "Unload other spaces",
         &["memory", "sleep"],
