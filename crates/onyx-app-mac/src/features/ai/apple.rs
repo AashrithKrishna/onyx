@@ -1,0 +1,268 @@
+//! Apple Intelligence: the on-device model through the Swift bridge
+//! (`swift/OnyxIntelligence.swift`, built by `build.rs`). The model runs inside macOS, shared
+//! with the system, so Onyx loads no model of its own; nothing leaves the Mac.
+//!
+//! A build without the bridge (an SDK older than 26) reports [`Status::NotBuilt`] and the
+//! assistant works without a model.
+
+/// Whether the model can answer on this Mac.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Available,
+    /// This Mac can't run Apple Intelligence (Intel, or not an eligible model).
+    DeviceNotEligible,
+    /// Apple Intelligence is off in System Settings.
+    NotEnabled,
+    /// The model is still downloading.
+    NotReady,
+    Unavailable,
+    /// macOS 15: Apple Intelligence's model needs macOS 26.
+    OsTooOld,
+    /// This copy of Onyx was built without the bridge.
+    NotBuilt,
+}
+
+impl Status {
+    fn from_code(code: i32) -> Status {
+        match code {
+            0 => Status::Available,
+            1 => Status::DeviceNotEligible,
+            2 => Status::NotEnabled,
+            3 => Status::NotReady,
+            5 => Status::OsTooOld,
+            _ => Status::Unavailable,
+        }
+    }
+}
+
+/// Why a reply failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Cancelled,
+    /// More text than the model's context holds.
+    TooLong,
+    /// Apple's safety rules stopped the reply.
+    Guardrail,
+    Language,
+    NotReady,
+    Busy,
+    Refused,
+    Unavailable,
+    Other(String),
+}
+
+impl Failure {
+    /// The bridge's error code (`code(_:)` in the Swift file).
+    pub fn from_code(code: &str) -> Failure {
+        match code {
+            "cancelled" => Failure::Cancelled,
+            "too_long" => Failure::TooLong,
+            "guardrail" => Failure::Guardrail,
+            "language" => Failure::Language,
+            "not_ready" => Failure::NotReady,
+            "busy" => Failure::Busy,
+            "refused" => Failure::Refused,
+            "unavailable" => Failure::Unavailable,
+            other => Failure::Other(other.trim_start_matches("other: ").to_string()),
+        }
+    }
+}
+
+/// A reply in flight, for Stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Job(u64);
+
+/// The reply so far (each call replaces the last), on a background thread.
+pub type OnText = Box<dyn Fn(String) + Send>;
+/// The full reply or why it failed, once, on a background thread.
+pub type OnDone = Box<dyn FnOnce(Result<String, Failure>) + Send>;
+
+#[cfg(onyx_intelligence)]
+mod bridge {
+    use std::ffi::{CStr, CString, c_char, c_void};
+
+    use super::{Failure, Job, OnDone, OnText};
+
+    type TextFn = extern "C" fn(*mut c_void, *const c_char);
+    type DoneFn = extern "C" fn(*mut c_void, *const c_char, *const c_char);
+
+    unsafe extern "C" {
+        fn onyx_intelligence_status() -> i32;
+        fn onyx_intelligence_respond(
+            instructions: *const c_char,
+            prompt: *const c_char,
+            ctx: *mut c_void,
+            on_text: TextFn,
+            on_done: DoneFn,
+        ) -> u64;
+        fn onyx_intelligence_organize(
+            instructions: *const c_char,
+            prompt: *const c_char,
+            ctx: *mut c_void,
+            on_text: TextFn,
+            on_done: DoneFn,
+        ) -> u64;
+        fn onyx_intelligence_cancel(id: u64);
+    }
+
+    struct Callbacks {
+        text: OnText,
+        done: OnDone,
+    }
+
+    fn string(p: *const c_char) -> Option<String> {
+        // SAFETY: the bridge passes NUL-terminated UTF-8 that lives for the call, or null.
+        (!p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned())
+    }
+
+    extern "C" fn on_text(ctx: *mut c_void, text: *const c_char) {
+        // SAFETY: `ctx` is the `Callbacks` box made in `start`; the bridge calls this only
+        // before `on_done`, which frees it.
+        let cb = unsafe { &*(ctx as *const Callbacks) };
+        if let Some(t) = string(text) {
+            (cb.text)(t);
+        }
+    }
+
+    extern "C" fn on_done(ctx: *mut c_void, text: *const c_char, error: *const c_char) {
+        // SAFETY: the bridge calls this exactly once per request, last; the box is taken back
+        // here and never touched again.
+        let cb = unsafe { Box::from_raw(ctx as *mut Callbacks) };
+        let result = match (string(text), string(error)) {
+            (Some(t), _) => Ok(t),
+            (None, Some(e)) => Err(Failure::from_code(&e)),
+            (None, None) => Err(Failure::Other(String::new())),
+        };
+        (cb.done)(result);
+    }
+
+    pub fn status() -> i32 {
+        // SAFETY: a plain query with no arguments.
+        unsafe { onyx_intelligence_status() }
+    }
+
+    pub fn start(
+        organize: bool,
+        instructions: &str,
+        prompt: &str,
+        text: OnText,
+        done: OnDone,
+    ) -> Option<Job> {
+        // Interior NULs would cut the text short; they carry nothing for the model.
+        let clean = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
+        let (instructions, prompt) = (clean(instructions), clean(prompt));
+        let ctx = Box::into_raw(Box::new(Callbacks { text, done })) as *mut c_void;
+        // SAFETY: the strings outlive the call (the bridge copies them); `ctx` is freed by
+        // `on_done`, which the bridge calls exactly once, also when it returns 0.
+        let id = unsafe {
+            let f = if organize {
+                onyx_intelligence_organize
+            } else {
+                onyx_intelligence_respond
+            };
+            f(instructions.as_ptr(), prompt.as_ptr(), ctx, on_text, on_done)
+        };
+        (id != 0).then_some(Job(id))
+    }
+
+    pub fn cancel(job: Job) {
+        // SAFETY: an id the bridge returned; unknown ids are ignored.
+        unsafe { onyx_intelligence_cancel(job.0) }
+    }
+}
+
+/// Whether the model can answer now.
+pub fn status() -> Status {
+    #[cfg(onyx_intelligence)]
+    {
+        Status::from_code(bridge::status())
+    }
+    #[cfg(not(onyx_intelligence))]
+    {
+        let _ = (Status::from_code, Failure::from_code);
+        Status::NotBuilt
+    }
+}
+
+/// Streams a reply to `prompt` under `instructions`. `done` is always called once, also when
+/// the model can't run (then this returns `None`).
+pub fn respond(instructions: &str, prompt: &str, text: OnText, done: OnDone) -> Option<Job> {
+    #[cfg(onyx_intelligence)]
+    {
+        bridge::start(false, instructions, prompt, text, done)
+    }
+    #[cfg(not(onyx_intelligence))]
+    {
+        let _ = (instructions, prompt, text);
+        done(Err(Failure::Unavailable));
+        None
+    }
+}
+
+/// Proposes folders for the numbered tabs in `prompt`, as the JSON `organize::parse_plan` reads.
+/// `done` is always called once.
+pub fn organize(instructions: &str, prompt: &str, done: OnDone) -> Option<Job> {
+    #[cfg(onyx_intelligence)]
+    {
+        bridge::start(true, instructions, prompt, Box::new(|_| {}), done)
+    }
+    #[cfg(not(onyx_intelligence))]
+    {
+        let _ = (instructions, prompt);
+        done(Err(Failure::Unavailable));
+        None
+    }
+}
+
+pub fn cancel(job: Job) {
+    #[cfg(onyx_intelligence)]
+    bridge::cancel(job);
+    #[cfg(not(onyx_intelligence))]
+    let _ = job;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_codes_map_to_statuses_and_failures() {
+        assert_eq!(Status::from_code(0), Status::Available);
+        assert_eq!(Status::from_code(2), Status::NotEnabled);
+        assert_eq!(Status::from_code(5), Status::OsTooOld);
+        assert_eq!(Status::from_code(99), Status::Unavailable);
+        assert_eq!(Failure::from_code("too_long"), Failure::TooLong);
+        assert_eq!(Failure::from_code("cancelled"), Failure::Cancelled);
+        assert_eq!(
+            Failure::from_code("other: boom"),
+            Failure::Other("boom".into())
+        );
+    }
+
+    /// Talks to the real model; needs Apple Intelligence on. Run with
+    /// `cargo test -p onyx-app-mac apple -- --ignored`.
+    #[test]
+    #[ignore = "needs Apple Intelligence turned on"]
+    fn the_model_answers_and_organizes() {
+        use std::sync::mpsc;
+        assert_eq!(status(), Status::Available, "Apple Intelligence is off");
+        let (tx, rx) = mpsc::channel();
+        let tx2 = tx.clone();
+        respond(
+            "Reply with one word.",
+            "Say: ready",
+            Box::new(|_| {}),
+            Box::new(move |r| tx.send(r).unwrap()),
+        );
+        let reply = rx.recv().unwrap().expect("a reply");
+        assert!(!reply.trim().is_empty());
+        organize(
+            "You sort browser tabs into folders.",
+            "Tabs:\n1. Rust book — doc.rust-lang.org\n2. Cargo guide — doc.rust-lang.org\n3. Pasta recipe — bbcgoodfood.com\n4. Pizza dough — bbcgoodfood.com",
+            Box::new(move |r| tx2.send(r).unwrap()),
+        );
+        let json = rx.recv().unwrap().expect("a plan");
+        let plan = onyx_ai::organize::parse_plan(&json, 4).expect("valid plan");
+        assert!(!plan.folders.is_empty());
+    }
+}

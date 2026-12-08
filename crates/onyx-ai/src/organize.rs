@@ -107,6 +107,50 @@ pub fn messages(tabs: &[TabLine], request: &str, about_user: &str) -> Vec<Messag
     ]
 }
 
+/// The site a host belongs to: its last two labels ("docs.google.com" is "google.com"), or three
+/// under a two-letter country code with a short second level ("news.bbc.co.uk" is "bbc.co.uk").
+fn site(host: &str) -> String {
+    let host = host.trim().trim_start_matches("www.").to_lowercase();
+    let labels: Vec<&str> = host.split('.').filter(|l| !l.is_empty()).collect();
+    let n = labels.len();
+    let keep = if n >= 3 && labels[n - 1].len() == 2 && labels[n - 2].len() <= 3 {
+        3
+    } else {
+        2
+    };
+    labels[n.saturating_sub(keep)..].join(".")
+}
+
+/// Organize tabs without a model: each site with two or more tabs gets a folder named after it,
+/// the biggest first (at most `MAX_FOLDERS`); nothing is closed.
+pub fn by_site(tabs: &[TabLine]) -> Plan {
+    let mut groups: Vec<(String, Vec<usize>)> = vec![];
+    for (i, t) in tabs.iter().take(MAX_TABS).enumerate() {
+        let s = site(&t.host);
+        if s.is_empty() {
+            continue;
+        }
+        match groups.iter_mut().find(|(name, _)| *name == s) {
+            Some((_, list)) => list.push(i),
+            None => groups.push((s, vec![i])),
+        }
+    }
+    groups.retain(|(_, list)| list.len() >= 2);
+    // Stable: equal sizes keep the order the sites first appear in.
+    groups.sort_by_key(|(_, list)| std::cmp::Reverse(list.len()));
+    Plan {
+        folders: groups
+            .into_iter()
+            .take(MAX_FOLDERS)
+            .map(|(name, tabs)| PlanFolder {
+                name: name.chars().take(NAME_CHARS).collect(),
+                tabs,
+            })
+            .collect(),
+        close: vec![],
+    }
+}
+
 #[derive(Deserialize)]
 struct RawFolder {
     #[serde(default)]
@@ -226,6 +270,31 @@ mod tests {
                 host: format!("site{i}.test"),
             })
             .collect()
+    }
+
+    #[test]
+    fn by_site_groups_sites_with_two_or_more_tabs() {
+        let t = |title: &str, host: &str| TabLine {
+            title: title.into(),
+            host: host.into(),
+        };
+        let tabs = vec![
+            t("Repo", "github.com"),
+            t("Doc", "docs.google.com"),
+            t("News", "news.bbc.co.uk"),
+            t("Issues", "github.com"),
+            t("Sheet", "sheets.google.com"),
+            t("Sport", "bbc.co.uk"),
+            t("PR", "www.github.com"),
+            t("Alone", "example.com"),
+            t("Blank", ""),
+        ];
+        let plan = by_site(&tabs);
+        let names: Vec<&str> = plan.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["github.com", "google.com", "bbc.co.uk"]);
+        assert_eq!(plan.folders[0].tabs, [0, 3, 6]);
+        assert!(plan.close.is_empty());
+        assert!(by_site(&tabs[7..]).is_empty());
     }
 
     #[test]

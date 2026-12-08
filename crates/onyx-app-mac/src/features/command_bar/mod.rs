@@ -224,7 +224,7 @@ fn on_load_started(tab: Uuid) {
 }
 
 /// Privacy > Remember what you read: page text and read passages are kept only while it is on.
-fn remembering() -> bool {
+pub(crate) fn remembering() -> bool {
     keys_get(|k, s| s.get(&k.remember_reading)).unwrap_or(true)
 }
 

@@ -1,6 +1,7 @@
 //! The assistant (feature name "assistant"): its column opens beside the page, on the side
-//! away from the sidebar, the page makes room for it and takes it back, and a conversation
-//! lays out (pictures `assistant-empty` and `assistant-chat`).
+//! away from the sidebar, the page makes room for it and takes it back; a conversation lays out
+//! as bubbles on the right and answers on the left (pictures `assistant-empty` and
+//! `assistant-chat`); greetings and other jobs get their answer without a model.
 
 use super::steps::{b, open};
 use super::*;
@@ -65,8 +66,27 @@ pub fn steps() -> Vec<Step> {
                 "the transcript didn't show the answer",
             )
         }),
+        step("assistant", "your message is a bubble on the right, the answer runs from the left", 0, || {
+            match crate::features::ai::test_layout() {
+                Some((right_gap, left_gap, bubble, width)) => expect(
+                    right_gap.abs() < 1.0 && left_gap.abs() < 1.0 && bubble < width * 0.85,
+                    format!("bubble {bubble:.0} of {width:.0} pt, flush right; answer flush left"),
+                    format!("bubble gap {right_gap:.1}, answer gap {left_gap:.1}, bubble {bubble:.0} of {width:.0}"),
+                ),
+                None => fail("no bubble or answer laid out"),
+            }
+        }),
         step("assistant", "picture: chat", 300, || {
             picture("assistant-chat")
+        }),
+        step("assistant", "a greeting and other jobs are answered without a model", 0, || {
+            let hi = crate::features::ai::test_send("bro whats up");
+            let poem = crate::features::ai::test_send("write me a poem");
+            expect(
+                hi.contains("organize your tabs") && poem.contains("Sorry, I can\u{2019}t help with that"),
+                "a greeting says what it does; a poem gets a sorry",
+                format!("transcript: {poem}"),
+            )
         }),
         step("assistant", "closing gives the page its room back", 300, || {
             crate::features::ai::test_toggle();

@@ -28,12 +28,12 @@ pub struct Keys;
 
 impl KeyStore for Keys {
     fn get(&self, kind: ProviderKind) -> Option<String> {
-        get(&super::model::key_account(kind))
+        get(&super::provider::key_account(kind))
     }
     fn set(&self, kind: ProviderKind, key: &str) -> Result<(), Error> {
-        set(&super::model::key_account(kind), key).map_err(Error::KeyStore)
+        set(&super::provider::key_account(kind), key).map_err(Error::KeyStore)
     }
     fn delete(&self, kind: ProviderKind) -> Result<(), Error> {
-        delete(&super::model::key_account(kind)).map_err(Error::KeyStore)
+        delete(&super::provider::key_account(kind)).map_err(Error::KeyStore)
     }
 }

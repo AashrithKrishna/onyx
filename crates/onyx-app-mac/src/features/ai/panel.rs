@@ -1,48 +1,50 @@
 //! The panel: a column beside the page, the sidebar's twin (the same backdrop, tint, scrim and
 //! inks), built the first time it opens. The page makes room for it (`layout::SIDE_PANEL`).
-//! Replies stream on a worker thread and hop back to the main thread.
 //!
-//! A question goes with the passages the person read that match it (Settings > Assistant >
-//! Answer from what you've read); the reply's cited sources are links that open in a new tab at
-//! the passage. This page sends the shown tab's text. Organize tabs sends the space's tab titles
-//! and hosts, shows the plan, and changes nothing until Apply (one undo step for the folders).
+//! It reads like a chat: what the person typed sits in a bubble on the right; the assistant's
+//! thinking and answers run full width on the left. It does two jobs (`model::intent`):
+//! Organize tabs proposes folders for the space and changes nothing until Apply (one undo step),
+//! and everything else is looked for in what the person read, answered with links that open the
+//! page at the passage. Apple Intelligence answers on this Mac (`apple.rs`); without it, tabs are
+//! grouped by site and the passages found are listed.
 //!
-//! When the assistant still has its untouched defaults and Ollama runs on this Mac, it uses
-//! Ollama's first model: free, private and working without a key.
+//! The settings card (the sliders button) holds the provider Translate and Look it up use, and
+//! its API key, which goes in the Keychain.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{
     AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, Message, define_class, msg_send,
     sel,
 };
 use objc2_app_kit::{
-    NSAccessibility, NSAppearanceCustomization, NSBezierPath, NSButton,
-    NSComboBox, NSControl, NSControlSize, NSEvent, NSFont, NSFontManager, NSFontTraitMask,
-    NSImage, NSImageSymbolConfiguration, NSLayoutAttribute, NSLayoutConstraintOrientation,
-    NSLineBreakMode, NSMutableParagraphStyle, NSPopUpButton, NSScrollView, NSSecureTextField,
-    NSStackView, NSTextAlignment, NSTextDelegate, NSTextField, NSTextView, NSTextViewDelegate,
-    NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceItemIdentification,
-    NSUserInterfaceLayoutOrientation, NSView,
+    NSAccessibility, NSAppearanceCustomization, NSBezierPath, NSButton, NSComboBox, NSControl,
+    NSControlSize, NSEvent, NSFont, NSFontManager, NSFontTraitMask, NSImage,
+    NSImageSymbolConfiguration, NSLayoutAttribute, NSLayoutConstraintOrientation, NSLineBreakMode,
+    NSMutableParagraphStyle, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle,
+    NSScrollView, NSSecureTextField, NSStackView, NSTextAlignment, NSTextField, NSTrackingArea,
+    NSTrackingAreaOptions, NSUserInterfaceItemIdentification, NSUserInterfaceLayoutOrientation,
+    NSView, NSWorkspace,
 };
 use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSEdgeInsets, NSMutableAttributedString, NSPoint,
-    NSRange, NSRect, NSSize, NSString, NSURL, ns_string,
+    NSAttributedString, NSDictionary, NSEdgeInsets, NSMutableAttributedString, NSPoint, NSRect,
+    NSSize, NSString, NSURL, ns_string,
 };
 use onyx_ai::library::Source;
 use onyx_ai::organize::{self, Plan, TabLine};
-use onyx_ai::{CancelToken, Client, Delta, ProviderConfig, ProviderKind, UreqTransport};
+use onyx_ai::{Client, ProviderConfig, ProviderKind, UreqTransport};
 use onyx_core::fonts::{Text, Weight};
 use onyx_core::model::SidebarSection;
-use onyx_engine::PageView;
 use uuid::Uuid;
 
+use super::apple::{self, Failure, Job, Status};
 use super::keychain;
-use super::model::{self, Block, Chat, PROVIDERS, Page, Prefs, Style};
+use super::model::{self, Block, Chat, Intent, SourceLine, Style};
+use super::provider::{self, PROVIDERS, Prefs};
 use crate::context::Typography;
 use crate::features::sidebar::hover_box::HoverBox;
 use crate::features::window::layout::{SIDE_PANEL, SIDE_PANEL_WIDTH};
@@ -54,10 +56,20 @@ use crate::features::window::{Browser, WindowKind, normal};
 const PAD: f64 = 14.0;
 /// Width of the settings' row labels.
 const LABEL_WIDTH: f64 = 62.0;
+/// A bubble's widest, as a share of the column's inner width.
+const BUBBLE_SHARE: f64 = 0.8;
+/// Pages a question is looked for in, at most.
+const RECALL: usize = 6;
+/// Where System Settings turns Apple Intelligence on.
+const APPLE_INTELLIGENCE_SETTINGS: &str =
+    "x-apple.systempreferences:com.apple.Siri-Settings.extension";
 
 struct Panel {
     root: Retained<Column>,
-    destination: Retained<NSTextField>,
+    /// What answers: Apple Intelligence, or how it works without it.
+    availability: Retained<NSTextField>,
+    /// "Turn on Apple Intelligence", shown while it is off.
+    turn_on: Retained<Pill>,
     settings: Retained<Pill>,
     provider: Retained<NSPopUpButton>,
     model: Retained<NSComboBox>,
@@ -67,18 +79,25 @@ struct Panel {
     key_buttons: Retained<NSStackView>,
     key: Retained<NSSecureTextField>,
     status: Retained<NSTextField>,
-    transcript: Retained<NSTextView>,
+    scroll: Retained<NSScrollView>,
+    /// The conversation, top to bottom.
+    thread: Retained<NSStackView>,
+    /// The streaming answer's text, updated in place while it arrives.
+    streaming: Option<Retained<NSTextField>>,
+    /// Blocks laid out in `thread`, and the inner width they were laid out for.
+    shown: (usize, f64),
+    /// The source links' addresses, by button tag.
+    links: Vec<String>,
     input: Retained<NSTextField>,
     send: Retained<NSButton>,
     /// Apply and Cancel for a proposed plan; hidden when there is none.
     plan_row: Retained<NSStackView>,
     plan: Option<Pending>,
-    _target: Retained<Target>,
+    target: Retained<Target>,
     chat: Chat,
-    /// Bumped by Stop and Clear, so a cancelled reply's late callbacks are dropped.
+    /// Bumped by Stop and New chat, so a cancelled reply's late callbacks are dropped.
     generation: u64,
-    cancel: Option<CancelToken>,
-    client: Option<Arc<Client>>,
+    job: Option<Job>,
 }
 
 /// An "Organize tabs" plan waiting for Apply, with the tabs it numbered.
@@ -86,9 +105,6 @@ struct Pending {
     plan: Plan,
     ids: Vec<Uuid>,
 }
-
-/// Pages that answer a question, at most.
-const RECALL: usize = 6;
 
 thread_local! {
     static PANEL: RefCell<Option<Panel>> = const { RefCell::new(None) };
@@ -121,11 +137,15 @@ pub fn toggle() {
 fn show(b: &Browser, visible: bool) {
     with(|p| {
         p.root.setHidden(!visible);
+        if visible {
+            refresh_availability(p);
+        }
         follow(p);
     });
     // The page makes room for the column, or takes it back.
     b.update_insets();
     with(|p| {
+        render(p);
         if visible {
             b.window.makeFirstResponder(Some(&p.input));
         }
@@ -141,6 +161,8 @@ fn follow(p: &mut Panel) {
     let (_, appearance) = crate::features::themes::sidebar_backing();
     p.root.setAppearance(appearance.as_deref());
     redraw(&p.root);
+    // Colours are baked into the laid-out text: lay it out again.
+    p.shown = (usize::MAX, 0.0);
     render(p);
 }
 
@@ -149,6 +171,14 @@ fn redraw(view: &NSView) {
     for v in view.subviews().iter() {
         redraw(&v);
     }
+}
+
+/// Apple Intelligence's state, under the title, with a way to turn it on when it is off.
+fn refresh_availability(p: &Panel) {
+    let status = apple::status();
+    p.availability
+        .setStringValue(&NSString::from_str(model::status_line(status)));
+    p.turn_on.setHidden(status != Status::NotEnabled);
 }
 
 // MARK: - Look
@@ -334,6 +364,45 @@ fn setting_row(mtm: MainThreadMarker, name: &str, control: &[&NSView]) -> Retain
     hstack(mtm, &views, 6.0)
 }
 
+
+/// A wrapping, selectable label for the conversation, laid out `width` wide.
+fn wrapping(mtm: MainThreadMarker, text: &NSAttributedString, width: f64) -> Retained<NSTextField> {
+    let l = NSTextField::wrappingLabelWithString(ns_string!(""), mtm);
+    l.setAttributedStringValue(text);
+    l.setSelectable(true);
+    l.setDrawsBackground(false);
+    l.setPreferredMaxLayoutWidth(width.max(40.0));
+    l.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    l.setContentCompressionResistancePriority_forOrientation(
+        1000.0,
+        NSLayoutConstraintOrientation::Vertical,
+    );
+    l
+}
+
+define_class!(
+    /// The conversation's document view: flipped, so the thread starts at the top.
+    // SAFETY: NSView may be subclassed; no ivars.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxAiThreadDocument"]
+    struct Document;
+
+    impl Document {
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
+impl Document {
+    fn new(mtm: MainThreadMarker) -> Retained<Document> {
+        // SAFETY: NSView's `init`.
+        unsafe { msg_send![Document::alloc(mtm), init] }
+    }
+}
+
 // MARK: - Building
 
 fn build(b: &Browser) -> Option<Panel> {
@@ -367,20 +436,39 @@ fn build(b: &Browser) -> Option<Panel> {
     );
     root.addSubview(&stack);
 
-    // Header: the title, where text goes, and the panel's three buttons.
+    // Header: the title and the panel's three buttons, then what answers.
     let title = label(mtm, "Assistant", Text::Title, Tone::Ink);
     title.setFont(Some(&font(Text::Title, Weight::Semibold)));
     let (new_chat, _) = icon(mtm, &target, "square.and.pencil", "New chat", sel!(clear:));
-    let (gear, _) = icon(mtm, &target, "slider.horizontal.3", "Assistant settings", sel!(toggleSettings:));
+    let (gear, _) = icon(
+        mtm,
+        &target,
+        "slider.horizontal.3",
+        "Translate and Look it up settings",
+        sel!(toggleSettings:),
+    );
     let (close, _) = icon(mtm, &target, "xmark", "Close assistant", sel!(closePanel:));
     add_full(&stack, &hstack(mtm, &[&title, &spacer(mtm), &new_chat, &gear, &close], 0.0));
-    let destination = label(mtm, "", Text::Caption, Tone::Ink3);
     let header = stack.arrangedSubviews().lastObject()?;
     stack.setCustomSpacing_afterView(4.0, &header);
-    add_full(&stack, &destination);
+    let availability = label(mtm, "", Text::Caption, Tone::Ink3);
+    add_full(&stack, &availability);
+    let turn_on = chip(mtm, &target, "apple.intelligence", "Turn on Apple Intelligence", sel!(turnOn:));
+    turn_on.setHidden(true);
+    stack.addArrangedSubview(&turn_on);
 
-    // Settings: provider, model, server, API key. A glass card, closed until asked for.
+    // Settings for Translate and Look it up: provider, model, server, API key. A glass card,
+    // closed until asked for.
     let form = vstack(mtm, 8.0);
+    let about = label(
+        mtm,
+        "Translate and Look it up use this provider. The assistant uses Apple Intelligence.",
+        Text::Caption,
+        Tone::Ink3,
+    );
+    about.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    about.setMaximumNumberOfLines(3);
+    form.addArrangedSubview(&about);
     let provider = NSPopUpButton::new(mtm);
     for (_, name) in PROVIDERS {
         provider.addItemWithTitle(&NSString::from_str(name));
@@ -427,41 +515,45 @@ fn build(b: &Browser) -> Option<Panel> {
     settings.setHidden(true);
     add_full(&stack, &settings);
 
-    // The conversation.
-    let scroll: Retained<NSScrollView> = NSTextView::scrollableTextView(mtm);
-    let transcript = scroll
-        .documentView()
-        .and_then(|v| v.downcast::<NSTextView>().ok())?;
-    transcript.setEditable(false);
-    transcript.setSelectable(true);
-    transcript.setRichText(true);
-    transcript.setDrawsBackground(false);
-    transcript.setTextContainerInset(NSSize::new(0.0, 6.0));
-    // SAFETY: a text view's container is an NSTextContainer, which has this setter.
-    unsafe {
-        let c: Option<Retained<AnyObject>> = msg_send![&*transcript, textContainer];
-        if let Some(c) = c {
-            let () = msg_send![&*c, setLineFragmentPadding: 0.0f64];
-        }
-    }
-    // SAFETY: the dictionary holds attribute values of the types AppKit expects.
-    unsafe {
-        transcript.setLinkTextAttributes(Some(&attributes(
-            &font(Text::Caption, Weight::Medium),
-            &accent(),
-            None,
-        )));
-    }
-    transcript.setDelegate(Some(ProtocolObject::from_ref(&*target)));
-    transcript.setAccessibilityLabel(Some(ns_string!("Conversation")));
+    // The conversation: a thread of bubbles and answers in a scroll view.
+    let scroll = NSScrollView::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setBorderType(objc2_app_kit::NSBorderType::NoBorder);
+    scroll.setHasVerticalScroller(true);
     scroll.setAutohidesScrollers(true);
     scroll.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Vertical);
     scroll.setContentCompressionResistancePriority_forOrientation(
         1.0,
         NSLayoutConstraintOrientation::Vertical,
     );
+    let doc = Document::new(mtm);
+    doc.setTranslatesAutoresizingMaskIntoConstraints(false);
+    scroll.setDocumentView(Some(&doc));
+    let clip = scroll.contentView();
+    let thread = vstack(mtm, 14.0);
+    thread.setTranslatesAutoresizingMaskIntoConstraints(false);
+    thread.setEdgeInsets(NSEdgeInsets {
+        top: 6.0,
+        left: 0.0,
+        bottom: 6.0,
+        right: 0.0,
+    });
+    thread.setAccessibilityLabel(Some(ns_string!("Conversation")));
+    doc.addSubview(&thread);
+    for c in [
+        doc.leadingAnchor().constraintEqualToAnchor(&clip.leadingAnchor()),
+        doc.trailingAnchor().constraintEqualToAnchor(&clip.trailingAnchor()),
+        doc.topAnchor().constraintEqualToAnchor(&clip.topAnchor()),
+        thread.leadingAnchor().constraintEqualToAnchor(&doc.leadingAnchor()),
+        thread.trailingAnchor().constraintEqualToAnchor(&doc.trailingAnchor()),
+        thread.topAnchor().constraintEqualToAnchor(&doc.topAnchor()),
+        thread.bottomAnchor().constraintEqualToAnchor(&doc.bottomAnchor()),
+    ] {
+        c.setActive(true);
+    }
+    // A short thread still fills the view, so the empty state can sit in the middle.
+    let fill = doc.heightAnchor().constraintGreaterThanOrEqualToAnchor(&clip.heightAnchor());
+    fill.setActive(true);
     add_full(&stack, &scroll);
 
     // A plan waiting for Apply.
@@ -471,9 +563,9 @@ fn build(b: &Browser) -> Option<Panel> {
     plan_row.setHidden(true);
     add_full(&stack, &plan_row);
 
-    // The ask box: a glass well with the field and a round send button.
+    // The message box: a glass well with the field and a round send button.
     let input = NSTextField::new(mtm);
-    field(&input, "Ask anything", "Question");
+    field(&input, "Find something you read, or organize tabs", "Message");
     with_target(&target, &input, sel!(send:));
     let send = NSButton::new(mtm);
     send.setBordered(false);
@@ -482,14 +574,14 @@ fn build(b: &Browser) -> Option<Panel> {
     input.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
     let composer = Pill::wrap(mtm, &ask, PillStyle::Composer);
     add_full(&stack, &composer);
-    let page = chip(mtm, &target, "doc.text", "This page", sel!(askPage:));
     let organize = chip(mtm, &target, "folder", "Organize tabs", sel!(organizeTabs:));
-    add_full(&stack, &hstack(mtm, &[&page, &organize, &spacer(mtm)], 6.0));
+    add_full(&stack, &hstack(mtm, &[&organize, &spacer(mtm)], 6.0));
 
     holder.addSubview(&root);
     let mut panel = Panel {
         root,
-        destination,
+        availability,
+        turn_on,
         settings,
         provider,
         model,
@@ -499,27 +591,31 @@ fn build(b: &Browser) -> Option<Panel> {
         key_buttons,
         key,
         status,
-        transcript,
+        scroll,
+        thread,
+        streaming: None,
+        shown: (usize::MAX, 0.0),
+        links: vec![],
         input,
         send,
         plan_row,
         plan: None,
-        _target: target,
+        target,
         chat: Chat::default(),
         generation: 0,
-        cancel: None,
-        client: None,
+        job: None,
     };
     fill_settings(&mut panel, &super::prefs(&b.cx));
-    render(&panel);
+    refresh_availability(&panel);
+    render(&mut panel);
     Some(panel)
 }
 
-/// Shows `p` in the settings controls and the destination line.
+/// Shows `p` in the settings controls.
 fn fill_settings(panel: &mut Panel, p: &Prefs) {
     let index = PROVIDERS.iter().position(|(k, _)| *k == p.kind).unwrap_or(0);
     panel.provider.selectItemAtIndex(index as isize);
-    set_models(panel, model::suggested_models(p.kind).iter().map(|s| s.to_string()));
+    set_models(panel, provider::suggested_models(p.kind).iter().map(|s| s.to_string()));
     panel.model.setStringValue(&NSString::from_str(&p.model));
     panel.base_url.setStringValue(&NSString::from_str(&p.base_url));
     // Only what this provider uses: a key for the cloud ones, a server for local ones.
@@ -534,18 +630,17 @@ fn fill_settings(panel: &mut Panel, p: &Prefs) {
             ProviderKind::Ollama => "Runs on this Mac with Ollama. Nothing leaves it.",
             _ => "Uses the server above.",
         }
-    } else if keychain::get(&model::key_account(p.kind)).is_some() {
+    } else if keychain::get(&provider::key_account(p.kind)).is_some() {
         "A key is saved in the Keychain."
     } else {
         "No key saved."
     };
     panel.status.setStringValue(&NSString::from_str(note));
-    panel.destination.setStringValue(&NSString::from_str(&p.destination()));
 }
 
 fn set_models(panel: &Panel, ids: impl Iterator<Item = String>) {
     panel.model.removeAllItems();
-    for id in ids.filter(|id| model::allowed_model(id)) {
+    for id in ids.filter(|id| provider::allowed_model(id)) {
         let s = NSString::from_str(&id);
         // SAFETY: a combo box's items are strings.
         unsafe { panel.model.addItemWithObjectValue(&s) };
@@ -585,43 +680,26 @@ fn attributes(
     NSDictionary::from_slices(&keys, &values)
 }
 
-fn paragraph(before: f64, after: f64, align: NSTextAlignment) -> Retained<NSMutableParagraphStyle> {
+fn paragraph(after: f64, align: NSTextAlignment) -> Retained<NSMutableParagraphStyle> {
     let p = NSMutableParagraphStyle::new();
-    p.setParagraphSpacingBefore(before);
     p.setParagraphSpacing(after);
     p.setLineSpacing(2.0);
     p.setAlignment(align);
     p
 }
 
-/// Appends `text` with `attrs`, and the link when given.
-fn append(
-    out: &NSMutableAttributedString,
-    text: &str,
-    attrs: &NSDictionary<NSString, AnyObject>,
-    link: Option<&str>,
-) {
+fn append(out: &NSMutableAttributedString, text: &str, attrs: &NSDictionary<NSString, AnyObject>) {
     if text.is_empty() {
         return;
     }
     // SAFETY: the dictionary holds attribute values of the types AppKit expects.
     let piece = unsafe {
-        NSMutableAttributedString::initWithString_attributes(
-            NSMutableAttributedString::alloc(),
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
             &NSString::from_str(text),
             Some(attrs),
         )
     };
-    if let Some(url) = link.and_then(|l| NSURL::URLWithString(&NSString::from_str(l))) {
-        // SAFETY: an immutable extern static; a link's value is an NSURL.
-        unsafe {
-            piece.addAttribute_value_range(
-                objc2_app_kit::NSLinkAttributeName,
-                &url,
-                NSRange::new(0, piece.length()),
-            );
-        }
-    }
     out.appendAttributedString(&piece);
 }
 
@@ -630,9 +708,18 @@ fn italic(f: &NSFont) -> Retained<NSFont> {
     NSFontManager::sharedFontManager(mtm).convertFont_toHaveTrait(f, NSFontTraitMask::ItalicFontMask)
 }
 
+fn plain(text: &str, size: Text, weight: Weight, tone: Tone) -> Retained<NSAttributedString> {
+    let out = NSMutableAttributedString::new();
+    let para = paragraph(0.0, NSTextAlignment::Natural);
+    append(&out, text, &attributes(&font(size, weight), &color(tone), Some(&para)));
+    Retained::into_super(out)
+}
+
 /// An answer's Markdown as styled text.
-fn append_answer(out: &NSMutableAttributedString, text: &str, ink: &objc2_app_kit::NSColor) {
-    let para = paragraph(0.0, 3.0, NSTextAlignment::Natural);
+fn styled(text: &str) -> Retained<NSAttributedString> {
+    let out = NSMutableAttributedString::new();
+    let para = paragraph(3.0, NSTextAlignment::Natural);
+    let ink = color(Tone::Ink);
     let body = font(Text::Body, Weight::Regular);
     for (run, style) in model::markdown_runs(text) {
         let f = match style {
@@ -642,137 +729,251 @@ fn append_answer(out: &NSMutableAttributedString, text: &str, ink: &objc2_app_ki
             Style::Code => Typography.code(Text::Label),
             Style::Heading => font(Text::Title, Weight::Semibold),
         };
-        let attrs = attributes(&f, ink, Some(&para));
-        append(out, &run, &attrs, None);
+        append(&out, &run, &attributes(&f, &ink, Some(&para)));
     }
+    Retained::into_super(out)
 }
 
-fn render(panel: &Panel) {
-    let out = NSMutableAttributedString::new();
-    let ink = color(Tone::Ink);
-    let ink2 = color(Tone::Ink2);
-    let ink3 = color(Tone::Ink3);
-    let blocks = panel.chat.blocks();
-    if panel.chat.is_empty() {
-        let center = paragraph(36.0, 6.0, NSTextAlignment::Center);
-        append(
-            &out,
-            "Ask about what you\u{2019}ve read\n",
-            &attributes(&font(Text::Title, Weight::Semibold), &ink, Some(&center)),
-            None,
-        );
-        let quiet = paragraph(0.0, 0.0, NSTextAlignment::Center);
-        append(
-            &out,
-            "Answers come with links to the pages you read. This page asks about the open tab; \
-             Organize tabs sorts this space into folders when you choose Apply.",
-            &attributes(&font(Text::Caption, Weight::Regular), &ink3, Some(&quiet)),
-            None,
-        );
+/// The column's inner width, which the thread is laid out for.
+fn inner_width(p: &Panel) -> f64 {
+    (p.root.frame().size.width - 2.0 * PAD).max(120.0)
+}
+
+/// Lays the conversation out again when it changed shape (or the width did); while an answer
+/// streams, only its text changes.
+fn render(p: &mut Panel) {
+    let blocks = p.chat.blocks();
+    let width = inner_width(p);
+    let same_shape = p.shown == (blocks.len(), width);
+    match (same_shape, blocks.last(), &p.streaming) {
+        (true, Some(Block::Thinking(partial)), Some(label)) if !partial.is_empty() => {
+            label.setAttributedStringValue(&styled(partial));
+        }
+        _ => rebuild(p, &blocks, width),
+    }
+    p.thread
+        .setAccessibilityValueDescription(Some(&NSString::from_str(&p.chat.transcript())));
+    scroll_to_end(p);
+    let busy = p.chat.busy();
+    let (name, title) = if busy {
+        ("stop.circle.fill", "Stop")
+    } else {
+        ("arrow.up.circle.fill", "Send")
+    };
+    if let Some(img) = symbol(name, title, 20.0) {
+        p.send.setImage(Some(&img));
+    }
+    p.send.setContentTintColor(Some(&accent()));
+    p.send.setAccessibilityLabel(Some(&NSString::from_str(title)));
+    p.send.setToolTip(Some(&NSString::from_str(title)));
+}
+
+fn rebuild(p: &mut Panel, blocks: &[Block], width: f64) {
+    let mtm = p.root.mtm();
+    for v in p.thread.arrangedSubviews().iter() {
+        p.thread.removeArrangedSubview(&v);
+        v.removeFromSuperview();
+    }
+    p.streaming = None;
+    p.links.clear();
+    p.shown = (blocks.len(), width);
+    if blocks.is_empty() {
+        empty_state(p, mtm, width);
+        return;
     }
     for (i, b) in blocks.iter().enumerate() {
-        let first = i == 0;
+        let last = i + 1 == blocks.len();
         match b {
             Block::Question(q) => {
-                let p = paragraph(if first { 0.0 } else { 16.0 }, 2.0, NSTextAlignment::Natural);
-                append(&out, &format!("{q}\n"), &attributes(&font(Text::Body, Weight::Semibold), &ink, Some(&p)), None);
-            }
-            Block::Note(n) => {
-                let p = paragraph(0.0, 2.0, NSTextAlignment::Natural);
-                append(&out, &format!("{n}\n"), &attributes(&font(Text::Caption, Weight::Regular), &ink3, Some(&p)), None);
-            }
-            Block::Answer(a) => {
-                append_answer(&out, a, &ink2);
-                append(&out, "\n", &attributes(&font(Text::Body, Weight::Regular), &ink2, None), None);
+                let bubble_width = (width * BUBBLE_SHARE).floor();
+                let (mx, _) = PillStyle::Bubble.margins();
+                let text = wrapping(mtm, &plain(q, Text::Body, Weight::Regular, Tone::Ink), bubble_width - 2.0 * mx);
+                text.setAccessibilityLabel(Some(&NSString::from_str(&format!("You: {q}"))));
+                let bubble = Pill::wrap(mtm, &text, PillStyle::Bubble);
+                bubble
+                    .widthAnchor()
+                    .constraintLessThanOrEqualToConstant(bubble_width)
+                    .setActive(true);
+                add_full(&p.thread, &hstack(mtm, &[&spacer(mtm), &bubble], 0.0));
             }
             Block::Thinking(partial) if partial.is_empty() => {
-                let p = paragraph(4.0, 4.0, NSTextAlignment::Natural);
-                append(&out, "Thinking\u{2026}\n", &attributes(&italic(&font(Text::Body, Weight::Regular)), &ink3, Some(&p)), None);
+                let spinner = NSProgressIndicator::new(mtm);
+                spinner.setStyle(NSProgressIndicatorStyle::Spinning);
+                spinner.setControlSize(NSControlSize::Small);
+                spinner.setDisplayedWhenStopped(false);
+                // SAFETY: starts the spinner's own animation on the main thread.
+                unsafe { spinner.startAnimation(None) };
+                let thinking = label(mtm, "Thinking\u{2026}", Text::Body, Tone::Ink3);
+                thinking.setFont(Some(&italic(&font(Text::Body, Weight::Regular))));
+                add_full(&p.thread, &hstack(mtm, &[&spinner, &thinking, &spacer(mtm)], 8.0));
             }
             Block::Thinking(partial) => {
-                append_answer(&out, partial, &ink2);
-                append(&out, "\n", &attributes(&font(Text::Body, Weight::Regular), &ink2, None), None);
-            }
-            Block::Sources(list) => {
-                let p = paragraph(6.0, 2.0, NSTextAlignment::Natural);
-                append(&out, "Sources\n", &attributes(&font(Text::Caption, Weight::Semibold), &ink3, Some(&p)), None);
-                let p = paragraph(0.0, 2.0, NSTextAlignment::Natural);
-                let attrs = attributes(&font(Text::Caption, Weight::Medium), &ink2, Some(&p));
-                for s in list {
-                    append(&out, &s.label, &attrs, Some(&s.open_url));
-                    append(&out, "\n", &attrs, None);
+                let text = wrapping(mtm, &styled(partial), width);
+                add_full(&p.thread, &text);
+                if last {
+                    p.streaming = Some(text);
                 }
             }
+            Block::Answer { text, sources } => {
+                let answer = vstack(mtm, 6.0);
+                let body = wrapping(mtm, &styled(text), width);
+                body.setAccessibilityLabel(Some(&NSString::from_str(&format!("Assistant: {text}"))));
+                answer.addArrangedSubview(&body);
+                for s in sources {
+                    answer.addArrangedSubview(&source_view(p, mtm, s, width));
+                }
+                add_full(&p.thread, &answer);
+            }
             Block::Error(e) => {
-                let p = paragraph(4.0, 2.0, NSTextAlignment::Natural);
-                append(
-                    &out,
-                    "Couldn\u{2019}t answer\n",
-                    &attributes(&font(Text::Caption, Weight::Semibold), &objc2_app_kit::NSColor::systemOrangeColor(), Some(&p)),
-                    None,
-                );
-                append(&out, &format!("{e}\n"), &attributes(&font(Text::Body, Weight::Regular), &ink2, Some(&p)), None);
+                let error = vstack(mtm, 2.0);
+                let head = label(mtm, "Couldn\u{2019}t answer", Text::Caption, Tone::Ink2);
+                head.setFont(Some(&font(Text::Caption, Weight::Semibold)));
+                head.setTextColor(Some(&objc2_app_kit::NSColor::systemOrangeColor()));
+                error.addArrangedSubview(&head);
+                error.addArrangedSubview(&wrapping(mtm, &plain(e, Text::Body, Weight::Regular, Tone::Ink2), width));
+                add_full(&p.thread, &error);
             }
         }
     }
-    // SAFETY: a text view's storage is an NSTextStorage (an NSMutableAttributedString).
-    unsafe {
-        let storage: Option<Retained<AnyObject>> = msg_send![&*panel.transcript, textStorage];
-        if let Some(storage) = storage {
-            let () = msg_send![&*storage, setAttributedString: &*out];
+}
+
+/// A page the answer came from: a link that opens it at the passage, and what it said.
+fn source_view(p: &mut Panel, mtm: MainThreadMarker, s: &SourceLine, width: f64) -> Retained<NSView> {
+    let link = NSButton::new(mtm);
+    link.setBordered(false);
+    if let Some(img) = symbol("doc.text", "Page", 11.0) {
+        link.setImage(Some(&img));
+        link.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
+    }
+    link.setContentTintColor(Some(&accent()));
+    link.setAttributedTitle(&titled(&s.label, Text::Caption, Weight::Medium, &accent()));
+    link.setAccessibilityLabel(Some(&NSString::from_str(&format!("Open {}", s.label))));
+    link.setToolTip(Some(&NSString::from_str(&s.open_url)));
+    // SAFETY: a cell's line break mode; the title is cut, not wrapped.
+    if let Some(cell) = link.cell() {
+        cell.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    }
+    link.setContentCompressionResistancePriority_forOrientation(
+        250.0,
+        NSLayoutConstraintOrientation::Horizontal,
+    );
+    link.setTag(p.links.len() as isize);
+    p.links.push(s.open_url.clone());
+    with_target(&p.target, &link, sel!(openSource:));
+    let Some(detail) = &s.detail else {
+        return Retained::into_super(Retained::into_super(link));
+    };
+    let v = vstack(mtm, 1.0);
+    v.addArrangedSubview(&link);
+    v.addArrangedSubview(&wrapping(
+        mtm,
+        &plain(detail, Text::Caption, Weight::Regular, Tone::Ink3),
+        width,
+    ));
+    Retained::into_super(v)
+}
+
+/// What the panel says before the first message.
+fn empty_state(p: &Panel, mtm: MainThreadMarker, width: f64) {
+    let v = vstack(mtm, 6.0);
+    v.setAlignment(NSLayoutAttribute::CenterX);
+    let center = paragraph(0.0, NSTextAlignment::Center);
+    let title = NSMutableAttributedString::new();
+    append(
+        &title,
+        "What can I help you find?",
+        &attributes(&font(Text::Title, Weight::Semibold), &color(Tone::Ink), Some(&center)),
+    );
+    let note = NSMutableAttributedString::new();
+    append(
+        &note,
+        "I can organize your tabs into folders and find anything you\u{2019}ve read, with links \
+         back to the passage.",
+        &attributes(&font(Text::Caption, Weight::Regular), &color(Tone::Ink3), Some(&center)),
+    );
+    v.addArrangedSubview(&wrapping(mtm, &title, width));
+    v.addArrangedSubview(&wrapping(mtm, &note, width * 0.85));
+    let top = NSView::new(mtm);
+    top.heightAnchor().constraintEqualToConstant(48.0).setActive(true);
+    p.thread.addArrangedSubview(&top);
+    add_full(&p.thread, &v);
+}
+
+fn scroll_to_end(p: &Panel) {
+    let Some(doc) = p.scroll.documentView() else { return };
+    doc.layoutSubtreeIfNeeded();
+    let clip = p.scroll.contentView();
+    let y = (doc.frame().size.height - clip.bounds().size.height).max(0.0);
+    clip.scrollToPoint(NSPoint::new(0.0, y));
+    p.scroll.reflectScrolledClipView(&clip);
+}
+
+// MARK: - The two jobs
+
+/// A typed message goes to the job it asks for; anything else gets a short answer at once.
+fn send_message(message: String) {
+    match model::intent(&message) {
+        Intent::Organize(request) => organize_tabs(Some((message, request))),
+        Intent::Greeting => say(&message, model::GREETING),
+        Intent::OutOfScope => say(&message, model::OUT_OF_SCOPE),
+        Intent::Recall => recall(message),
+    }
+}
+
+/// Answers at once, without the model.
+fn say(asked: &str, text: &str) {
+    with(|p| {
+        if p.chat.busy() {
+            return;
         }
-    }
-    let len = panel.transcript.string().length();
-    panel.transcript.scrollRangeToVisible(NSRange::new(len, 0));
-    panel
-        .transcript
-        .setAccessibilityValueDescription(Some(&NSString::from_str(&panel.chat.transcript())));
-    let busy = panel.chat.busy();
-    let (name, title) = if busy { ("stop.circle.fill", "Stop") } else { ("arrow.up.circle.fill", "Send") };
-    if let Some(img) = symbol(name, title, 20.0) {
-        panel.send.setImage(Some(&img));
-    }
-    panel.send.setContentTintColor(Some(&accent()));
-    panel.send.setAccessibilityLabel(Some(&NSString::from_str(title)));
-    panel.send.setToolTip(Some(&NSString::from_str(title)));
+        p.chat.say(asked, text);
+        p.input.setStringValue(ns_string!(""));
+        set_plan(p, None);
+        render(p);
+    });
 }
 
-// MARK: - Asking
-
-fn error_text(kind: ProviderKind, e: &onyx_ai::Error) -> String {
-    model::error_text(kind, e)
+/// Starts a turn; the generation it belongs to, or `None` while another is in flight.
+fn begin(asked: &str) -> Option<u64> {
+    with(|p| {
+        if p.chat.busy() {
+            return None;
+        }
+        p.chat.ask(asked);
+        p.input.setStringValue(ns_string!(""));
+        set_plan(p, None);
+        render(p);
+        Some(p.generation)
+    })
+    .flatten()
 }
 
-fn client(p: &mut Panel) -> Arc<Client> {
-    // Made on first use: nothing AI-related runs until someone asks.
-    p.client
-        .get_or_insert_with(|| {
-            Arc::new(Client::new(Arc::new(UreqTransport::new()), Arc::new(keychain::Keys)))
-        })
-        .clone()
-}
-
-/// The request config, or opens the settings with a note when no model is chosen.
-fn config_or_settings(cx: &crate::context::AppContext) -> Option<ProviderConfig> {
-    let cfg = super::prefs(cx).config();
-    if cfg.is_none() {
+/// Runs `f` on the panel on the main thread, if the turn of `generation` is still the current one.
+fn on_main(generation: u64, f: impl FnOnce(&mut Panel) + Send + 'static) {
+    DispatchQueue::main().exec_async(move || {
         with(|p| {
-            p.settings.setHidden(false);
-            p.status.setStringValue(ns_string!("Choose a model first."));
+            if p.generation == generation {
+                f(p);
+            }
         });
-    }
-    cfg
+    });
 }
 
-/// A typed question: with the passages the person read that match it when Answer from what
-/// you've read is on, else alone.
-fn ask_question(question: String) {
-    let Some(cx) = normal().map(|b| b.cx.clone()) else { return };
-    let service = super::use_reading(&cx)
+fn finish(p: &mut Panel, text: &str, sources: Vec<SourceLine>) {
+    p.job = None;
+    p.chat.answer(text, sources);
+    render(p);
+}
+
+/// Looks the question up in what the person read; Apple Intelligence answers from the passages
+/// found, or they are listed.
+fn recall(question: String) {
+    let Some(generation) = begin(&question) else { return };
+    let service = crate::features::command_bar::remembering()
         .then(crate::features::command_bar::history_service)
         .flatten();
     let Some(service) = service else {
-        return ask(question, None, vec![]);
+        return on_main(generation, |p| finish(p, model::NOT_REMEMBERING, vec![]));
     };
     let q = question.clone();
     service.recall(
@@ -788,56 +989,54 @@ fn ask_question(question: String) {
                     url: h.url,
                 })
                 .collect();
-            DispatchQueue::main().exec_async(move || ask(q, None, sources));
+            DispatchQueue::main().exec_async(move || answer_from(generation, q, sources));
         }),
     );
 }
 
-/// Sends the question, with the page or the passages when given. Runs on the main thread.
-fn ask(question: String, page: Option<Page>, sources: Vec<Source>) {
-    let Some(cx) = normal().map(|b| b.cx.clone()) else { return };
-    let Some(cfg) = config_or_settings(&cx) else { return };
-    let started = with(|p| {
-        if p.chat.busy() {
-            return None;
-        }
-        p.chat.about_user = super::about_user(&cx);
-        let messages = match page {
-            Some(page) => p.chat.ask(&question, Some(page)),
-            None => p.chat.ask_with_sources(&question, sources),
-        };
-        p.input.setStringValue(ns_string!(""));
-        set_plan(p, None);
-        let cancel = CancelToken::new();
-        p.cancel = Some(cancel.clone());
-        let client = client(p);
-        render(p);
-        Some((messages, cancel, client, p.generation))
-    });
-    let Some(Some((messages, cancel, client, generation))) = started else { return };
-    std::thread::spawn(move || {
-        let result = client.chat(&cfg, &messages, &[], &cancel, |d| {
-            if let Delta::Text(t) = d {
-                DispatchQueue::main().exec_async(move || {
-                    with(|p| {
-                        if p.generation == generation {
-                            p.chat.delta(&t);
-                            render(p);
-                        }
-                    });
-                });
-            }
+fn answer_from(generation: u64, question: String, sources: Vec<Source>) {
+    if with(|p| p.generation != generation).unwrap_or(true) {
+        return;
+    }
+    if sources.is_empty() {
+        return on_main(generation, |p| finish(p, model::NOT_FOUND, vec![]));
+    }
+    if apple::status() != Status::Available {
+        return on_main(generation, move |p| {
+            finish(p, model::FOUND_WITHOUT_MODEL, model::found_sources(&sources))
         });
-        let result = result.map(|m| m.content).map_err(|e| error_text(cfg.kind, &e));
-        DispatchQueue::main().exec_async(move || {
-            with(|p| {
-                if p.generation == generation {
-                    p.chat.finish(result);
-                    p.cancel = None;
+    }
+    let (prompt, kept) = model::recall_prompt(&question, sources);
+    let job = apple::respond(
+        model::RECALL_RULES,
+        &prompt,
+        Box::new(move |partial| on_main(generation, move |p| {
+            p.chat.update(&partial);
+            render(p);
+        })),
+        Box::new(move |result| {
+            on_main(generation, move |p| match result {
+                Ok(text) if model::is_no_answer(&text) => finish(p, model::NOT_FOUND, vec![]),
+                Ok(text) => {
+                    let cited = model::cited_sources(&text, &kept);
+                    finish(p, &text, cited);
+                }
+                // The model went away between the check and the question: list what was found.
+                Err(Failure::Unavailable | Failure::NotReady) => {
+                    finish(p, model::FOUND_WITHOUT_MODEL, model::found_sources(&kept));
+                }
+                Err(e) => {
+                    p.job = None;
+                    p.chat.fail(&model::failure_text(&e));
                     render(p);
                 }
             });
-        });
+        }),
+    );
+    with(|p| {
+        if p.generation == generation && p.chat.busy() {
+            p.job = job;
+        }
     });
 }
 
@@ -846,21 +1045,17 @@ fn set_plan(p: &mut Panel, plan: Option<Pending>) {
     p.plan = plan;
 }
 
-/// Organize tabs: the space's tab titles and hosts go to the model with what the person typed
-/// ("by project", "close duplicates"); its plan is shown and waits for Apply.
-fn organize_tabs() {
+/// Organize tabs: the space's tab titles and hosts go to Apple Intelligence with what the person
+/// asked for ("by project"); without it, tabs are grouped by site. The plan waits for Apply.
+/// `typed` is the message and its request when it was typed, else the button was used.
+fn organize_tabs(typed: Option<(String, String)>) {
     let Some(b) = normal() else { return };
-    let cx = b.cx.clone();
-    let Some(cfg) = config_or_settings(&cx) else { return };
+    let (asked, request) = typed.unwrap_or_else(|| ("Organize my tabs".to_string(), String::new()));
     let tabs = b.controller.borrow().space_tabs();
-    if tabs.len() < 2 {
-        b.toast("There aren't enough tabs in this space to organize");
-        return;
-    }
     let lines: Vec<TabLine> = tabs
         .iter()
         .map(|(_, title, url)| TabLine {
-            title: title.clone(),
+            title: title.chars().take(model::TITLE_CHARS).collect(),
             host: url
                 .as_ref()
                 .and_then(|u| u.host_str())
@@ -870,46 +1065,75 @@ fn organize_tabs() {
         })
         .collect();
     let ids: Vec<Uuid> = tabs.iter().map(|(id, _, _)| *id).collect();
-    let started = with(|p| {
-        if p.chat.busy() {
-            return None;
-        }
-        let request = p.input.stringValue().to_string().trim().to_string();
-        let messages = organize::messages(&lines, &request, &super::about_user(&cx));
-        p.chat.begin_plan(&request);
-        p.input.setStringValue(ns_string!(""));
-        set_plan(p, None);
-        let cancel = CancelToken::new();
-        p.cancel = Some(cancel.clone());
-        let client = client(p);
-        render(p);
-        Some((messages, cancel, client, p.generation))
-    });
-    let Some(Some((messages, cancel, client, generation))) = started else { return };
-    std::thread::spawn(move || {
-        // The reply is JSON: nothing streams into the transcript; the summary shows at the end.
-        let result = client.chat(&cfg, &messages, &[], &cancel, |_| {});
-        let result = result
-            .map_err(|e| error_text(cfg.kind, &e))
-            .and_then(|m| organize::parse_plan(&m.content, ids.len()));
-        DispatchQueue::main().exec_async(move || {
-            with(|p| {
-                if p.generation != generation {
-                    return;
-                }
-                p.cancel = None;
-                match result {
-                    Ok(plan) => {
-                        p.chat.finish(Ok(plan.summary(&lines)));
-                        let pending = (!plan.is_empty()).then_some(Pending { plan, ids });
-                        set_plan(p, pending);
+    if lines.len() < 2 {
+        return say(&asked, "There aren\u{2019}t enough tabs in this space to organize.");
+    }
+    let Some(generation) = begin(&asked) else { return };
+    let status = apple::status();
+    if status != Status::Available {
+        return on_main(generation, move |p| by_site(p, status, &lines, ids));
+    }
+    let n = lines.len().min(model::ORGANIZE_TABS);
+    let (lines, ids) = (lines[..n].to_vec(), ids[..n].to_vec());
+    let messages = organize::messages(&lines, &request, &super::about_user(&b.cx));
+    let job = apple::organize(
+        &messages[0].content,
+        &messages[1].content,
+        Box::new(move |result| {
+            on_main(generation, move |p| match result {
+                Ok(json) => match organize::parse_plan(&json, lines.len()) {
+                    Ok(plan) => propose(p, plan, &lines, ids, None),
+                    Err(e) => {
+                        p.job = None;
+                        p.chat.fail(&e);
+                        render(p);
                     }
-                    Err(e) => p.chat.finish(Err(e)),
+                },
+                Err(Failure::Unavailable | Failure::NotReady) => {
+                    by_site(p, Status::NotReady, &lines, ids);
                 }
-                render(p);
+                Err(e) => {
+                    p.job = None;
+                    p.chat.fail(&model::failure_text(&e));
+                    render(p);
+                }
             });
-        });
+        }),
+    );
+    with(|p| {
+        if p.generation == generation && p.chat.busy() {
+            p.job = job;
+        }
     });
+}
+
+/// Organize tabs without the model: a folder for each site with two or more tabs.
+fn by_site(p: &mut Panel, status: Status, lines: &[TabLine], ids: Vec<Uuid>) {
+    let plan = organize::by_site(lines);
+    if plan.is_empty() {
+        let text = format!(
+            "No site has more than one tab here, so there\u{2019}s nothing to group by site. {}",
+            if status == Status::NotEnabled {
+                "With Apple Intelligence on, I can group them by topic."
+            } else {
+                ""
+            }
+        );
+        return finish(p, text.trim(), vec![]);
+    }
+    propose(p, plan, lines, ids, Some(model::by_site_note(status)));
+}
+
+/// Shows the plan and waits for Apply.
+fn propose(p: &mut Panel, plan: Plan, lines: &[TabLine], ids: Vec<Uuid>, note: Option<&str>) {
+    let summary = plan.summary(lines);
+    let text = match note {
+        Some(n) => format!("{n}\n\n{summary}"),
+        None => summary,
+    };
+    finish(p, &text, vec![]);
+    let pending = (!plan.is_empty()).then_some(Pending { plan, ids });
+    set_plan(p, pending);
 }
 
 /// Apply: makes the plan's folders (one undo step) and closes its tabs.
@@ -964,45 +1188,18 @@ fn open_source(link: &str) {
 
 fn stop() {
     with(|p| {
-        if let Some(c) = p.cancel.take() {
-            c.cancel();
+        if let Some(job) = p.job.take() {
+            apple::cancel(job);
         }
         if p.chat.busy() {
             p.generation += 1;
-            p.chat.finish(Err("Stopped.".into()));
+            p.chat.fail("Stopped.");
             render(p);
         }
     });
 }
 
-/// "This page": the shown tab's text, read by the page script (which shares nothing from a
-/// page with a password field).
-fn ask_page() {
-    let Some(b) = normal() else { return };
-    let question = with(|p| p.input.stringValue().to_string().trim().to_string()).unwrap_or_default();
-    let question = if question.is_empty() { "Summarise this page.".to_string() } else { question };
-    let Some(page) = b.shown_page() else {
-        b.toast("Open a page to ask about it");
-        return;
-    };
-    let url = b.current.borrow().as_ref().map(|u| u.to_string()).unwrap_or_default();
-    let title = {
-        let c = b.controller.borrow();
-        c.selected()
-            .and_then(|id| c.tree().item(id).map(|i| i.display_title().to_string()))
-            .unwrap_or_default()
-    };
-    page.page_text(Box::new(move |text| match text {
-        Some(text) => ask(question, Some(Page { title, url, text }), vec![]),
-        None => {
-            if let Some(b) = normal() {
-                b.toast("This page's text can't be shared");
-            }
-        }
-    }));
-}
-
-// MARK: - Ollama on this Mac
+// MARK: - Ollama on this Mac (for Translate and Look it up)
 
 /// Asks the Ollama server (this provider's address when Ollama is chosen, else the default)
 /// for its models. With the untouched defaults and no key, or Ollama chosen with a model it
@@ -1010,7 +1207,7 @@ fn ask_page() {
 fn detect_ollama() {
     let Some(b) = normal() else { return };
     let prefs = super::prefs(&b.cx);
-    let has_key = keychain::get(&model::key_account(prefs.kind)).is_some();
+    let has_key = keychain::get(&provider::key_account(prefs.kind)).is_some();
     let mut cfg = ProviderConfig::new(ProviderKind::Ollama, "list");
     if prefs.kind == ProviderKind::Ollama {
         cfg.base_url = Some(prefs.base_url.trim().to_string()).filter(|u| !u.is_empty());
@@ -1018,7 +1215,7 @@ fn detect_ollama() {
     std::thread::spawn(move || {
         let client = Client::new(Arc::new(UreqTransport::new()), Arc::new(keychain::Keys));
         let Ok(list) = client.list_models(&cfg) else { return };
-        let ids: Vec<String> = model::visible_models(list).into_iter().map(|m| m.id).collect();
+        let ids: Vec<String> = provider::visible_models(list).into_iter().map(|m| m.id).collect();
         DispatchQueue::main().exec_async(move || {
             let Some(b) = normal() else { return };
             let now = super::prefs(&b.cx);
@@ -1026,7 +1223,7 @@ fn detect_ollama() {
             if now != prefs {
                 return;
             }
-            let switched = model::auto_ollama(&now, has_key, &ids);
+            let switched = provider::auto_ollama(&now, has_key, &ids);
             if let Some(next) = &switched {
                 super::save_prefs(&b.cx, next);
             }
@@ -1060,6 +1257,8 @@ enum PillStyle {
     Composer,
     /// A section's glass card.
     Card,
+    /// The person's message in the conversation.
+    Bubble,
 }
 
 impl PillStyle {
@@ -1069,6 +1268,7 @@ impl PillStyle {
             PillStyle::Well => 7.0,
             PillStyle::Composer => 12.0,
             PillStyle::Card => 10.0,
+            PillStyle::Bubble => 14.0,
         }
     }
 
@@ -1079,6 +1279,7 @@ impl PillStyle {
             PillStyle::Well => (8.0, 4.0),
             PillStyle::Composer => (12.0, 8.0),
             PillStyle::Card => (12.0, 12.0),
+            PillStyle::Bubble => (12.0, 8.0),
         }
     }
 }
@@ -1111,6 +1312,7 @@ define_class!(
             let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(r, radius, radius);
             match style {
                 PillStyle::Accent => accent().setFill(),
+                PillStyle::Bubble => color(Tone::Selected).setFill(),
                 PillStyle::Card | PillStyle::Composer | PillStyle::Well | PillStyle::Chip => {
                     color(Tone::Glass).setFill();
                 }
@@ -1120,7 +1322,7 @@ define_class!(
                 color(Tone::Hover).setFill();
                 path.fill();
             }
-            if style != PillStyle::Accent {
+            if !matches!(style, PillStyle::Accent | PillStyle::Bubble) {
                 color(Tone::Glass2).setStroke();
                 path.setLineWidth(if crate::features::settings_ui::style::high_contrast() { 1.0 } else { 0.5 });
                 path.stroke();
@@ -1249,7 +1451,7 @@ impl Column {
 // MARK: - Target
 
 define_class!(
-    /// The panel's buttons and fields, and the conversation's links.
+    /// The panel's buttons, fields and source links.
     // SAFETY: NSObject may be subclassed; no ivars.
     #[unsafe(super(NSObject))]
     #[thread_kind = MainThreadOnly]
@@ -1258,24 +1460,6 @@ define_class!(
 
     unsafe impl NSObjectProtocol for Target {}
 
-    unsafe impl NSTextDelegate for Target {}
-
-    unsafe impl NSTextViewDelegate for Target {
-        /// A source link opens in Onyx, at the passage.
-        #[unsafe(method(textView:clickedOnLink:atIndex:))]
-        fn clicked_on_link(&self, _view: &NSTextView, link: &AnyObject, _index: usize) -> bool {
-            let text = if let Some(u) = link.downcast_ref::<NSURL>() {
-                u.absoluteString().map(|s| s.to_string())
-            } else {
-                link.downcast_ref::<NSString>().map(|s| s.to_string())
-            };
-            if let Some(t) = text {
-                open_source(&t);
-            }
-            true
-        }
-    }
-
     impl Target {
         #[unsafe(method(send:))]
         fn send(&self, _sender: Option<&AnyObject>) {
@@ -1283,21 +1467,20 @@ define_class!(
                 return stop();
             }
             let q = with(|p| p.input.stringValue().to_string().trim().to_string()).unwrap_or_default();
-            match model::intent(&q) {
-                _ if q.is_empty() => {}
-                model::Intent::Organize(request) => {
-                    with(|p| p.input.setStringValue(&NSString::from_str(&request)));
-                    organize_tabs();
-                }
-                model::Intent::Page => ask_page(),
-                model::Intent::Chat => ask(q, None, vec![]),
-                model::Intent::Ask => ask_question(q),
+            if !q.is_empty() {
+                send_message(q);
             }
         }
 
+        /// The button: organizes with what is typed in the box as the request ("by project").
         #[unsafe(method(organizeTabs:))]
         fn organize_tabs(&self, _sender: Option<&AnyObject>) {
-            organize_tabs();
+            let typed = with(|p| p.input.stringValue().to_string().trim().to_string()).unwrap_or_default();
+            if typed.is_empty() {
+                organize_tabs(None);
+            } else {
+                organize_tabs(Some((format!("Organize my tabs: {typed}"), typed)));
+            }
         }
 
         #[unsafe(method(applyPlan:))]
@@ -1310,9 +1493,20 @@ define_class!(
             with(|p| set_plan(p, None));
         }
 
-        #[unsafe(method(askPage:))]
-        fn ask_page(&self, _sender: Option<&AnyObject>) {
-            ask_page();
+        #[unsafe(method(openSource:))]
+        fn open_source(&self, sender: Option<&AnyObject>) {
+            let tag = sender.and_then(|s| s.downcast_ref::<NSButton>()).map(|b| b.tag());
+            let link = tag.and_then(|t| with(|p| p.links.get(t as usize).cloned()).flatten());
+            if let Some(link) = link {
+                open_source(&link);
+            }
+        }
+
+        #[unsafe(method(turnOn:))]
+        fn turn_on(&self, _sender: Option<&AnyObject>) {
+            if let Some(url) = NSURL::URLWithString(ns_string!(APPLE_INTELLIGENCE_SETTINGS)) {
+                NSWorkspace::sharedWorkspace().openURL(&url);
+            }
         }
 
         #[unsafe(method(clear:))]
@@ -1322,6 +1516,7 @@ define_class!(
                 p.generation += 1;
                 p.chat.clear();
                 set_plan(p, None);
+                refresh_availability(p);
                 render(p);
             });
         }
@@ -1347,7 +1542,7 @@ define_class!(
                 let kind = read_settings(p).kind;
                 let prefs = Prefs {
                     kind,
-                    model: model::suggested_models(kind).first().unwrap_or(&"").to_string(),
+                    model: provider::suggested_models(kind).first().unwrap_or(&"").to_string(),
                     base_url: String::new(),
                 };
                 super::save_prefs(&b.cx, &prefs);
@@ -1364,12 +1559,11 @@ define_class!(
             let Some(b) = normal() else { return };
             with(|p| {
                 let prefs = read_settings(p);
-                if !model::allowed_model(&prefs.model) {
+                if !provider::allowed_model(&prefs.model) {
                     p.status.setStringValue(ns_string!("That model isn't available here."));
                     return;
                 }
                 super::save_prefs(&b.cx, &prefs);
-                p.destination.setStringValue(&NSString::from_str(&prefs.destination()));
             });
         }
 
@@ -1380,7 +1574,7 @@ define_class!(
                 if secret.is_empty() {
                     return;
                 }
-                let account = model::key_account(read_settings(p).kind);
+                let account = provider::key_account(read_settings(p).kind);
                 let note = match keychain::set(&account, &secret) {
                     Ok(()) => "Key saved in the Keychain.".to_string(),
                     Err(e) => format!("Couldn't save the key: {e}"),
@@ -1393,7 +1587,7 @@ define_class!(
         #[unsafe(method(removeKey:))]
         fn remove_key(&self, _sender: Option<&AnyObject>) {
             with(|p| {
-                let account = model::key_account(read_settings(p).kind);
+                let account = provider::key_account(read_settings(p).kind);
                 let note = match keychain::delete(&account) {
                     Ok(()) => "Key removed.".to_string(),
                     Err(e) => format!("Couldn't remove the key: {e}"),
@@ -1408,7 +1602,7 @@ define_class!(
             let Some(cfg) = with(|p| {
                 let mut prefs = read_settings(p);
                 // Listing needs only the provider and URL; any model name will do.
-                if prefs.model.is_empty() || !model::allowed_model(&prefs.model) {
+                if prefs.model.is_empty() || !provider::allowed_model(&prefs.model) {
                     prefs.model = "list".into();
                 }
                 p.status.setStringValue(ns_string!("Loading models\u{2026}"));
@@ -1416,7 +1610,7 @@ define_class!(
             }).flatten() else { return };
             std::thread::spawn(move || {
                 let client = Client::new(Arc::new(UreqTransport::new()), Arc::new(keychain::Keys));
-                let result = client.list_models(&cfg).map(model::visible_models);
+                let result = client.list_models(&cfg).map(provider::visible_models);
                 DispatchQueue::main().exec_async(move || {
                     with(|p| {
                         if read_settings(p).kind != cfg.kind {
@@ -1428,7 +1622,7 @@ define_class!(
                                 set_models(p, list.into_iter().map(|m| m.id));
                                 format!("{n} model{} available.", if n == 1 { "" } else { "s" })
                             }
-                            Err(e) => error_text(cfg.kind, &e),
+                            Err(e) => provider::error_text(cfg.kind, &e),
                         };
                         p.status.setStringValue(&NSString::from_str(&note));
                     });
@@ -1447,23 +1641,51 @@ pub(crate) fn test_frames() -> Option<(NSRect, NSRect)> {
     with(|p| (!p.root.isHidden()).then(|| (p.root.frame(), page))).flatten()
 }
 
-/// Fills the conversation with a finished question, a Markdown answer citing a source, and a
-/// failed one, as a reply would (self-test).
+/// Fills the conversation with a question, an answer with a source, and a stopped one, as the
+/// jobs would (self-test). True when the thread laid them out.
 pub(crate) fn test_seed() -> bool {
     with(|p| {
+        p.generation += 1;
         p.chat.clear();
+        set_plan(p, None);
         let src = Source {
             title: "Enzymes that break PFAS".into(),
             url: "https://example.test/pfas".into(),
             open_url: "https://example.test/pfas#:~:text=enzyme".into(),
             text: "An enzyme breaks the bond.".into(),
         };
-        p.chat.ask_with_sources("What breaks PFAS?", vec![src]);
-        p.chat.finish(Ok("## Short answer\nAn **enzyme** found in soil bacteria [1].\n- It works at room temperature\n- `defluorinase` is its name".into()));
-        p.chat.ask("And in water?", None);
-        p.chat.finish(Err("Ollama isn't running. Open the Ollama app, then ask again.".into()));
+        p.chat.ask("Where was that PFAS enzyme from?");
+        let reply = "## Short answer\nAn **enzyme** from soil bacteria [1].\n- It works at room temperature";
+        p.chat.answer(reply, model::cited_sources(reply, &[src]));
+        p.chat.ask("And in water?");
+        p.chat.fail("Stopped.");
         render(p);
-        p.transcript.string().to_string().contains("Short answer")
+        p.thread.arrangedSubviews().count() == 4 && p.links.len() == 1
     })
     .unwrap_or(false)
+}
+
+/// Sends `message` as if typed (self-test); the conversation's text after it.
+pub(crate) fn test_send(message: &str) -> String {
+    with(|p| p.input.setStringValue(&NSString::from_str(message)));
+    send_message(message.to_string());
+    with(|p| p.chat.transcript()).unwrap_or_default()
+}
+
+/// Where the first question's bubble and the first answer sit in the thread: the bubble's gap
+/// to the right edge, the answer's gap to the left edge, the bubble's width and the thread's
+/// width (self-test).
+pub(crate) fn test_layout() -> Option<(f64, f64, f64, f64)> {
+    with(|p| {
+        p.root.layoutSubtreeIfNeeded();
+        let rows = p.thread.arrangedSubviews();
+        let question = rows.objectAtIndex(0);
+        let bubble = question.subviews().iter().find(|v| v.downcast_ref::<Pill>().is_some())?;
+        let answer = rows.objectAtIndex(1);
+        let width = p.thread.frame().size.width;
+        let b = question.convertRect_toView(bubble.frame(), Some(&p.thread));
+        let a = answer.frame();
+        Some((width - (b.origin.x + b.size.width), a.origin.x, b.size.width, width))
+    })
+    .flatten()
 }
