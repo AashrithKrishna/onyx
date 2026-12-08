@@ -19,9 +19,10 @@ use objc2_foundation::{
 use objc2_web_kit::{
     WKDownload, WKFrameInfo, WKMediaCaptureType, WKNavigation, WKNavigationAction,
     WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage,
-    WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView,
-    WKWebViewConfiguration, WKWebpagePreferences, WKWindowFeatures,
+    WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKPermissionDecision,
+    WKScriptMessage, WKScriptMessageHandler, WKSecurityOrigin, WKUIDelegate,
+    WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
+    WKWindowFeatures,
 };
 use onyx_engine::{JsDialogKind, PageEvent, PageHost};
 
@@ -182,8 +183,16 @@ define_class!(
             }
             // SAFETY: property getters on a live navigation action, on the main thread.
             let url = unsafe { action.request().URL() }.and_then(|u| to_url(&u));
-            if let Some(url) = url {
-                self.emit(PageEvent::OpenRequested { url });
+            match url {
+                // `target=_blank` on a `mailto:` link and the like: another app opens it.
+                Some(url) if onyx_engine::is_external_scheme(url.scheme()) => {
+                    // SAFETY: a property getter on a live navigation action, on the main thread.
+                    let clicked =
+                        unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
+                    self.emit(PageEvent::OpenExternal { url, clicked });
+                }
+                Some(url) => self.emit(PageEvent::OpenRequested { url }),
+                None => {}
             }
             std::ptr::null_mut()
         }

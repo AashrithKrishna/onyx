@@ -298,9 +298,23 @@ impl Registry {
                         ..Binding::cmd_opt('h')
                     },
                 ),
-                (Unsplit, Binding::cmd_opt('u')),
+                // Cmd-Opt-U is View page source (View menu), as in Safari.
+                (
+                    Unsplit,
+                    Binding {
+                        ctrl: true,
+                        ..Binding::cmd('u')
+                    },
+                ),
                 (NewEmptySplit, Binding::cmd_shift('8')),
-                (ToggleCompact, Binding::cmd('s')),
+                // Cmd-S is Save page as (File menu), as in Safari and Chrome.
+                (
+                    ToggleCompact,
+                    Binding {
+                        ctrl: true,
+                        ..Binding::cmd('s')
+                    },
+                ),
                 (ExpandPeek, Binding::cmd('o')),
                 (NewWindow, Binding::cmd('n')),
                 (NewUnsyncedWindow, Binding::cmd_opt('n')),
@@ -334,7 +348,14 @@ impl Registry {
                 ),
                 (HardReload, Binding::cmd_shift('r')),
                 (StopLoading, Binding::cmd('.')),
-                (ResetPinned, Binding::cmd_opt('r')),
+                // Cmd-Opt-R is Show reader view (View menu).
+                (
+                    ResetPinned,
+                    Binding {
+                        ctrl: true,
+                        ..Binding::cmd('r')
+                    },
+                ),
                 (
                     CloseAllUnpinned,
                     Binding {

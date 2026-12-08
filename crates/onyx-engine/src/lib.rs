@@ -38,6 +38,13 @@ pub enum PageEvent {
     OpenRequested {
         url: url::Url,
     },
+    /// A link for another app (`mailto:`, `zoommtg:`, `slack:`...). WebKit can't load it, so
+    /// the host hands it to macOS. `clicked` is true when the person clicked it, false when the
+    /// page asked by itself (then the host asks first).
+    OpenExternal {
+        url: url::Url,
+        clicked: bool,
+    },
     /// The main frame's response is a PDF and the page was told to hand those over
     /// (`WebKitPage::set_pdf_handoff`): the navigation was cancelled, and the host shows the
     /// document itself.
@@ -188,6 +195,23 @@ pub trait PageHost {
     }
 }
 
+/// True for a scheme the browser itself can't show, which belongs to another app.
+pub fn is_external_scheme(scheme: &str) -> bool {
+    !matches!(
+        scheme,
+        "http"
+            | "https"
+            | "file"
+            | "about"
+            | "data"
+            | "blob"
+            | "javascript"
+            | "ws"
+            | "wss"
+            | "onyx"
+    )
+}
+
 /// One web page view, backed by some engine.
 pub trait PageView {
     fn load(&self, url: &url::Url);
@@ -218,6 +242,33 @@ pub trait PageView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn app_links_are_external_and_web_links_are_not() {
+        for s in [
+            "mailto",
+            "tel",
+            "zoommtg",
+            "slack",
+            "facetime",
+            "itms-apps",
+            "msteams",
+        ] {
+            assert!(is_external_scheme(s), "{s}");
+        }
+        for s in [
+            "http",
+            "https",
+            "file",
+            "about",
+            "data",
+            "blob",
+            "javascript",
+            "onyx",
+        ] {
+            assert!(!is_external_scheme(s), "{s}");
+        }
+    }
     use std::cell::Cell;
 
     struct Plain;

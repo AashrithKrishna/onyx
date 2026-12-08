@@ -357,6 +357,11 @@ impl Little {
             PageEvent::OpenRequested { url } if matches!(url.scheme(), "http" | "https") => {
                 self.with_page(|p| p.load(&url));
             }
+            PageEvent::OpenExternal { url, clicked } => {
+                if let Some(mtm) = objc2::MainThreadMarker::new() {
+                    crate::features::page_area::external::open(mtm, &url, clicked);
+                }
+            }
             _ => {}
         }
     }

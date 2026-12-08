@@ -37,6 +37,7 @@ pub(crate) enum Pending {
     Split = 2,
     LittleWindow = 3,
     NewWindow = 4,
+    Background = 11,
     /// A space of the router's `space_choices`, by position (`SPACE_TAG` + index).
     Space = 6,
 }
@@ -53,6 +54,7 @@ impl Pending {
             Pending::Split,
             Pending::LittleWindow,
             Pending::NewWindow,
+            Pending::Background,
             Pending::Space,
         ]
         .into_iter()
@@ -65,6 +67,7 @@ impl Pending {
             Pending::Split => ContextAction::OpenInSplit(url),
             Pending::LittleWindow => ContextAction::OpenInLittleWindow(url),
             Pending::NewWindow => ContextAction::OpenInNewWindow(url),
+            Pending::Background => ContextAction::OpenInBackground(url),
             // `take_pending` names the space; with none, the link opens as a new window would.
             Pending::Space => ContextAction::OpenInNewWindow(url),
         }
@@ -196,7 +199,10 @@ impl OnyxWebView {
                 open.setAction(Some(sel!(onyxMenuAction:)));
             }
             let at = menu.indexOfItem(&open);
+            // The item opens a tab, so it says so.
+            open.setTitle(ns_string!("Open Link in New Tab"));
             let mut ours = vec![
+                self.item("Open link in background tab", Pending::Background as isize),
                 self.item("Open link in Peek", Pending::Peek as isize),
                 self.item("Open link in split view", Pending::Split as isize),
             ];
@@ -301,6 +307,10 @@ mod tests {
             (
                 Pending::NewWindow,
                 ContextAction::OpenInNewWindow(u.clone()),
+            ),
+            (
+                Pending::Background,
+                ContextAction::OpenInBackground(u.clone()),
             ),
         ] {
             assert_eq!(Pending::from_tag(p as isize), Some(p));

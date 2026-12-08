@@ -1,6 +1,7 @@
 //! The page area: which tab's web view is shown, lazy page creation, snapshot covers, the error
 //! panel and page events.
 
+pub(crate) mod external;
 pub mod pages;
 pub mod sheets;
 
@@ -647,6 +648,11 @@ impl Browser {
             PageEvent::OpenRequested { url } => {
                 eprintln!("onyx: refused page request to open {}", url.scheme())
             }
+            // Only the tab in front may open another app; a hidden tab can't pop up a question.
+            PageEvent::OpenExternal { url, clicked } if shown => {
+                external::open(self.window.mtm(), &url, clicked)
+            }
+            PageEvent::OpenExternal { .. } => {}
         }
     }
 }

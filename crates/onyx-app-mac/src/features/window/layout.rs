@@ -602,7 +602,7 @@ impl Browser {
         let now = self.side.isCollapsed();
         let was = self.was_collapsed.replace(now);
         if by_drag && now && !was {
-            self.toast("Sidebar hidden. Press Cmd-S to show it.");
+            self.toast("Sidebar hidden. Press Cmd-Ctrl-S to show it.");
         }
     }
 

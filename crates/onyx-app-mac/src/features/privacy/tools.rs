@@ -300,6 +300,23 @@ const _: &str = find_bar::FIND;
 mod tests {
     use super::*;
 
+    /// Cmd-S once ran both Save page as and compact mode: a menu key no default shortcut uses.
+    #[test]
+    fn menu_keys_are_not_default_shortcuts() {
+        let reg = onyx_core::shortcuts::Registry::defaults();
+        for m in menu_items().iter().filter(|m| !m.key.is_empty()) {
+            let f = m.modifiers;
+            let clash = reg.bindings().iter().find(|(_, b)| {
+                b.key.to_string() == m.key
+                    && b.cmd == f.contains(NSEventModifierFlags::Command)
+                    && b.opt == f.contains(NSEventModifierFlags::Option)
+                    && b.ctrl == f.contains(NSEventModifierFlags::Control)
+                    && b.shift == f.contains(NSEventModifierFlags::Shift)
+            });
+            assert!(clash.is_none(), "{} clashes with {:?}", m.title, clash);
+        }
+    }
+
     #[test]
     fn popups_follow_the_choice_and_the_site_list() {
         let sites = vec!["www.example.com".to_owned()];

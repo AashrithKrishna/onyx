@@ -13,7 +13,7 @@ use objc2_web_kit::{
     WKNavigationType, WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
     WKWebpagePreferences,
 };
-use onyx_engine::{NavDecision, NavKind, NavRequest, PageHost};
+use onyx_engine::{NavDecision, NavKind, NavRequest, PageEvent, PageHost};
 
 use crate::blocking::COSMETIC_MARKER;
 use crate::delegate::{NavigationDelegate, to_url};
@@ -75,6 +75,19 @@ pub(crate) fn action(
             action.shouldPerformDownload(),
         )
     };
+    // Links for other apps: WebKit would drop them silently, so macOS gets them instead.
+    if let Some(u) = url
+        .as_ref()
+        .filter(|u| onyx_engine::is_external_scheme(u.scheme()))
+    {
+        // SAFETY: a property getter on a live navigation action, on the main thread.
+        let clicked = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
+        delegate.emit(PageEvent::OpenExternal {
+            url: u.clone(),
+            clicked,
+        });
+        return handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(prefs)));
+    }
     let (Some(host), Some(url), true) = (delegate.host(), url, main_frame) else {
         return allow(&handler, prefs, download);
     };

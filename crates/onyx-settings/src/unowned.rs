@@ -309,7 +309,7 @@ pub fn register_unowned(reg: &mut Registry) {
         "Drag the sidebar to resize or close it",
         &["sidebar", "resize", "drag", "hide"],
         None,
-        "Off keeps the sidebar at its width; Cmd-S still hides it.",
+        "Off keeps the sidebar at its width; Cmd-Ctrl-S still hides it.",
         true,
     );
     add(

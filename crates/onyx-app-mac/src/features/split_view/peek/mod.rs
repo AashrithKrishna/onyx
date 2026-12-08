@@ -140,6 +140,11 @@ fn on_page_event(window: u64, event: PageEvent) {
                 }
             }
         }
+        PageEvent::OpenExternal { url, clicked } => {
+            if let Some(mtm) = objc2::MainThreadMarker::new() {
+                crate::features::page_area::external::open(mtm, &url, clicked);
+            }
+        }
         _ => {}
     }
 }
