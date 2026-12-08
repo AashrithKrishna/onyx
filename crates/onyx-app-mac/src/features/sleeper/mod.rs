@@ -58,7 +58,13 @@ impl Browser {
             self.toast("This tab is busy (sound, camera, a form or a pop-up), so it stays awake.");
             return;
         }
-        if self.controller.borrow().selected() == Some(id) {
+        // A background tab sleeps right away; only the shown one waits for the switch away.
+        if self.controller.borrow().selected() != Some(id) {
+            self.sleep(vec![id]);
+            self.arm_sleeper();
+            return;
+        }
+        {
             self.controller.borrow_mut().select_other_than(id);
             if self.controller.borrow().selected() == Some(id) {
                 return;

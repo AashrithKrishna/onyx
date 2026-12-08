@@ -135,5 +135,26 @@ pub fn steps() -> Vec<Step> {
             });
         }
     }));
+    // Leave the window as it was found: the next sections count and lay out the tabs.
+    v.push(step(F, "close the tabs this section opened", 500, || {
+        let mine: Vec<uuid::Uuid> = {
+            let c = ctl();
+            let c = c.borrow();
+            let t = c.tree();
+            t.ordered_spaces()
+                .iter()
+                .flat_map(|s| t.children(&onyx_core::model::Parent::Tabs { space_id: s.id }))
+                .filter(|i| {
+                    i.url()
+                        .is_some_and(|u| u.path() == "/keys" || u.query().is_some_and(|q| q == "t=Other" || q == "t=Peek"))
+                })
+                .map(|i| i.id)
+                .collect()
+        };
+        for id in &mine {
+            let _ = ctl().borrow_mut().close(*id);
+        }
+        pass(format!("closed {}", mine.len()))
+    }));
     v
 }

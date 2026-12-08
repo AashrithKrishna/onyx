@@ -218,6 +218,13 @@ impl Feature for Spaces {
         }
         if matches!(event, onyx_browser::Event::SpaceChanged(_)) {
             dispatch2::DispatchQueue::main().exec_async(search::close);
+            // The new space's page takes the keyboard (YouTube's keys work right after a switch),
+            // once its page is in place.
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                if let Some(b) = crate::features::window::browser() {
+                    b.focus_page();
+                }
+            });
         }
     }
 

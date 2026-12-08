@@ -580,7 +580,7 @@ fn folder_steps() -> Vec<Step> {
         step("folders", "folder menu offers sort, unload and expand/collapse", 100, || {
             let f = id("b_folder").unwrap();
             let t = titles(&crate::features::spaces::bar::row_menu(b().window.mtm(), f));
-            let want = ["Sort tabs A to Z", "Unload all tabs", "Expand all folders", "Collapse all folders"];
+            let want = ["Sort tabs A to Z", "Put tabs in this folder to sleep", "Expand all folders", "Collapse all folders"];
             let missing: Vec<_> = want.iter().filter(|w| !t.iter().any(|x| x == **w)).collect();
             expect(missing.is_empty(), "all four present", format!("missing {missing:?}"))
         }),
