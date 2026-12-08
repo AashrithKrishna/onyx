@@ -51,6 +51,13 @@ impl Browser {
     /// Puts `id` to sleep; when it is the tab on screen, the previous (or neighbouring) tab takes
     /// the screen first.
     pub(crate) fn sleep_tab(&self, id: Uuid) {
+        // A tab playing sound, using the camera, with an unsent form or an open sign-in pop-up
+        // stays awake: say so instead of switching away for nothing.
+        let live = self.pages.borrow().get(id).is_some();
+        if live && !self.pages.borrow().sleepable_if_hidden(id) {
+            self.toast("This tab is busy (sound, camera, a form or a pop-up), so it stays awake.");
+            return;
+        }
         if self.controller.borrow().selected() == Some(id) {
             self.controller.borrow_mut().select_other_than(id);
             if self.controller.borrow().selected() == Some(id) {
