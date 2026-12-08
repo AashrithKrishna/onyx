@@ -420,7 +420,7 @@ fn top_button_steps() -> Vec<Step> {
             b().handle(tab, onyx_engine::PageEvent::LoadFailed { url: None, reason: String::new() });
             let off = !active(&b().reload);
             expect(
-                !was && on && !moved && off && kind.as_deref() == Some("transform.rotation.z"),
+                !was && on && !moved && off && kind.as_deref() == Some("transform"),
                 "turns on LoadStarted, stays put, stops on LoadFailed",
                 format!("before {was}, on {on}, kind {kind:?}, moved {moved}, stopped {off}"),
             )

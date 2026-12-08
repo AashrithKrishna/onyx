@@ -53,6 +53,19 @@ define_class!(
             .fill();
         }
 
+        // VoiceOver and keyboard users move it in 5% steps.
+        #[unsafe(method(accessibilityPerformIncrement))]
+        fn ax_increment(&self) -> bool {
+            self.drag_to((self.value() + 0.05).min(1.0));
+            true
+        }
+
+        #[unsafe(method(accessibilityPerformDecrement))]
+        fn ax_decrement(&self) -> bool {
+            self.drag_to((self.value() - 0.05).max(0.0));
+            true
+        }
+
         #[unsafe(method(mouseEntered:))]
         fn mouse_entered(&self, _e: &NSEvent) {
             self.ivars().hovered.set(true);
@@ -101,6 +114,8 @@ impl SeekBar {
         // SAFETY: NSView's `init` on a freshly allocated instance of this subclass.
         let this: Retained<SeekBar> = unsafe { msg_send![super(this), init] };
         *this.ivars().on_seek.borrow_mut() = Some(Box::new(on_seek));
+        let view: &NSView = &this;
+        objc2_app_kit::NSAccessibility::setAccessibilityLabel(view, Some(&objc2_foundation::NSString::from_str("Seek")));
         this.setTranslatesAutoresizingMaskIntoConstraints(false);
         this.heightAnchor().constraintEqualToConstant(14.0).setActive(true);
         // SAFETY: tracking areas hold their owner weakly; the bar owns the area through its view.

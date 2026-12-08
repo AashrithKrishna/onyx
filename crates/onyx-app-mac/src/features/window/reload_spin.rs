@@ -1,9 +1,12 @@
 //! The reload button's loading cue: its arrow turns while the shown page loads (or, with Reduce
 //! Motion on, its opacity pulses gently), and it rests again when loading ends.
 
+use objc2::rc::Retained;
 use objc2_app_kit::{NSButton, NSWorkspace};
-use objc2_foundation::{NSNumber, NSPoint, NSString};
-use objc2_quartz_core::{CABasicAnimation, CAMediaTiming};
+use objc2_foundation::{NSArray, NSNumber, NSString, NSValue};
+use objc2_quartz_core::{
+    CAAnimation, CABasicAnimation, CAKeyframeAnimation, CAMediaTiming, CATransform3D,
+};
 
 use crate::features::window::Browser;
 
@@ -35,16 +38,12 @@ pub(crate) fn set(button: &NSButton, on: bool) {
     if unsafe { layer.animationForKey(&key) }.is_some() == on {
         return;
     }
-    // A view's layer turns about its corner: turn about its middle, then put it back.
-    let frame = button.frame();
     if !on {
         layer.removeAnimationForKey(&key);
-        layer.setAnchorPoint(NSPoint::ZERO);
-        layer.setPosition(frame.origin);
         return;
     }
     let reduce = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-    let anim = if reduce {
+    let anim: Retained<CAAnimation> = if reduce {
         let a = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str("opacity")));
         // SAFETY: NSNumber values for an opacity animation.
         unsafe {
@@ -53,23 +52,31 @@ pub(crate) fn set(button: &NSButton, on: bool) {
         }
         a.setAutoreverses(true);
         a.setDuration(0.8);
-        a
+        Retained::into_super(Retained::into_super(a))
     } else {
-        layer.setAnchorPoint(NSPoint::new(0.5, 0.5));
-        layer.setPosition(NSPoint::new(
-            frame.origin.x + frame.size.width / 2.0,
-            frame.origin.y + frame.size.height / 2.0,
-        ));
-        let a = CABasicAnimation::animationWithKeyPath(Some(&NSString::from_str(
-            "transform.rotation.z",
-        )));
-        // SAFETY: NSNumber values for a rotation animation; negative turns clockwise.
-        unsafe {
-            a.setFromValue(Some(&NSNumber::new_f64(0.0)));
-            a.setToValue(Some(&NSNumber::new_f64(-std::f64::consts::TAU)));
-        }
+        // Turn about the middle by moving there inside the transform: AppKit owns the layer's
+        // anchor and position and resets them on every layout, which made the arrow wobble.
+        let b = layer.bounds();
+        let (cx, cy) = (b.size.width / 2.0, b.size.height / 2.0);
+        let values: Vec<Retained<NSValue>> = (0..=8)
+            .map(|i| {
+                let angle = -std::f64::consts::TAU * f64::from(i) / 8.0;
+                let t: CATransform3D = CATransform3D::new_translation(cx, cy, 0.0)
+                    .rotate(angle, 0.0, 0.0, 1.0)
+                    .translate(-cx, -cy, 0.0);
+                // SAFETY: NSValue boxes a CATransform3D (QuartzCore's NSValue category).
+                unsafe { objc2::msg_send![objc2::class!(NSValue), valueWithCATransform3D: t] }
+            })
+            .collect();
+        let a = CAKeyframeAnimation::animationWithKeyPath(Some(&NSString::from_str("transform")));
+        let array = NSArray::from_retained_slice(&values);
+        // SAFETY: an array of NSValue-wrapped transforms for a transform animation.
+        // SAFETY: an NSArray of NSValue is an NSArray of objects.
+        let array: Retained<NSArray> = unsafe { Retained::cast_unchecked(array) };
+        // SAFETY: an array of NSValue-wrapped transforms for a transform animation.
+        unsafe { a.setValues(Some(&array)) };
         a.setDuration(0.9);
-        a
+        Retained::into_super(Retained::into_super(a))
     };
     anim.setRepeatCount(f32::INFINITY);
     layer.addAnimation_forKey(&anim, Some(&key));

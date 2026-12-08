@@ -124,11 +124,15 @@ pub fn go_to_space(cx: &AppContext, space: Uuid) {
 /// with no row under the pointer). Answers the column's space.
 pub fn test_click_empty(index: usize) -> Option<Uuid> {
     let p = panel()?;
-    let cols = p.spaces.columns.borrow();
-    let col = cols.get(index)?;
+    // Copied out first: the click switches spaces, which may rebuild the columns.
+    let (table, space) = {
+        let cols = p.spaces.columns.borrow();
+        let col = cols.get(index)?;
+        (col.table.clone(), col.space)
+    };
     // SAFETY: the table's own action and target, as a click on empty space sends them.
-    unsafe { col.table.sendAction_to(col.table.action(), col.table.target().as_deref()) };
-    Some(col.space)
+    unsafe { table.sendAction_to(table.action(), table.target().as_deref()) };
+    Some(space)
 }
 
 pub fn close() {
