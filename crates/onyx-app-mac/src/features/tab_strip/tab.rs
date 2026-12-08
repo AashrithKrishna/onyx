@@ -20,8 +20,7 @@ use crate::features::spaces::bar;
 use crate::features::window::look::color;
 use crate::features::window::theme_look::{Tone, look};
 
-/// Height of a tab, and the icon and close button inside it.
-pub(super) const TAB_H: f64 = 30.0;
+/// The icon and the close button inside a tab.
 const ICON: f64 = 16.0;
 const CLOSE: f64 = 20.0;
 
@@ -58,8 +57,18 @@ define_class!(
                 return;
             };
             color(tone).setFill();
-            let r = look().radius;
-            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), r, r).fill();
+            // Chrome's tab: round at the top, square at the foot (where it joins the toolbar).
+            let (w, h) = (self.bounds().size.width, self.bounds().size.height);
+            let r = look().radius.clamp(6.0, 10.0).min(h / 2.0);
+            let p = NSBezierPath::bezierPath();
+            p.moveToPoint(NSPoint::new(0.0, 0.0));
+            p.lineToPoint(NSPoint::new(0.0, h - r));
+            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(0.0, h), NSPoint::new(r, h), r);
+            p.lineToPoint(NSPoint::new(w - r, h));
+            p.appendBezierPathWithArcFromPoint_toPoint_radius(NSPoint::new(w, h), NSPoint::new(w, h - r), r);
+            p.lineToPoint(NSPoint::new(w, 0.0));
+            p.closePath();
+            p.fill();
         }
 
         #[unsafe(method(mouseEntered:))]
@@ -200,13 +209,16 @@ impl StripTab {
         if i.pinned.get() {
             i.icon.setFrame(at((w - ICON) / 2.0, ICON));
         } else {
-            i.icon.setFrame(at(9.0, ICON));
+            i.icon.setFrame(at(10.0, ICON));
             i.close.setFrame(at(w - CLOSE - 4.0, CLOSE));
             let height = 16.0;
+            let room = (w - CLOSE - 4.0 - 10.0 - ICON - 6.0).max(0.0);
             i.title.setFrame(NSRect::new(
-                NSPoint::new(9.0 + ICON + 6.0, (h - height) / 2.0),
-                NSSize::new((w - CLOSE - 4.0 - 9.0 - ICON - 6.0).max(0.0), height),
+                NSPoint::new(10.0 + ICON + 6.0, (h - height) / 2.0),
+                NSSize::new(room, height),
             ));
+            // Too narrow for even a few letters: the icon and the close button only.
+            i.title.setHidden(room < 24.0);
         }
     }
 
@@ -221,6 +233,12 @@ impl StripTab {
         let i = self.ivars();
         i.close
             .setHidden(i.pinned.get() || !(i.selected.get() || i.hovered.get()));
+    }
+
+    /// The title as shown, empty when it is hidden (for the self-test).
+    pub fn shown_title(&self) -> String {
+        let t = &self.ivars().title;
+        if t.isHidden() { String::new() } else { t.stringValue().to_string() }
     }
 
     /// The tab's close button (for the self-test).

@@ -3,7 +3,7 @@
 /// Width of a pinned tab (an icon only).
 pub const PINNED_W: f64 = 36.0;
 /// The narrowest and widest a loose tab gets; below the narrowest the strip scrolls.
-pub const MIN_W: f64 = 110.0;
+pub const MIN_W: f64 = 72.0;
 pub const MAX_W: f64 = 220.0;
 /// Space between tabs, and before the first.
 pub const GAP: f64 = 2.0;
