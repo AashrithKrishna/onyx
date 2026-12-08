@@ -1510,7 +1510,8 @@ mod tests {
         assert_eq!(ids(&v, GroupKind::History)[0], "hist:https://ex.test/a");
         s.accept(&ResultRef::Group(g, 1), "exam", false);
         let v = s.set_query("exam");
-        assert_eq!(ids(&v, GroupKind::History)[0], "hist:https://ex.test/b");
+        // The learned row now leads, as the top hit.
+        assert!(matches!(&v.ranking.top, Some(TopRow::Tab(c)) if c.id == "hist:https://ex.test/b"));
     }
 
     #[test]
@@ -1604,11 +1605,13 @@ mod tests {
         env.visit("https://far.test/page", "Far away", 5);
         let mut s = env.session(BarMode::NewTab, false);
         let v = s.set_query("far");
-        let g = group_of(&v, GroupKind::History);
+        // The lone strong host match leads as the top hit.
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+
         let spaces = env.c.borrow().tree().ordered_spaces().len();
         let r = s.perform(
             ResultAction::OpenInNewSpace,
-            &ResultRef::Group(g, 0),
+            &ResultRef::Top,
             &mut env.c.borrow_mut(),
             &mut NoRuntime,
         );
@@ -1634,10 +1637,12 @@ mod tests {
         env.svc.sync();
         let mut s = env.session(BarMode::NewTab, false);
         let v = s.set_query("gone");
-        let g = group_of(&v, GroupKind::History);
+        // The lone strong host match leads as the top hit.
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+
         let r = s.perform(
             ResultAction::DeleteFromHistory,
-            &ResultRef::Group(g, 0),
+            &ResultRef::Top,
             &mut env.c.borrow_mut(),
             &mut NoRuntime,
         );
@@ -1659,10 +1664,12 @@ mod tests {
         env.visit("https://copy.test/x", "Copy me", 5);
         let mut s = env.session(BarMode::NewTab, false);
         let v = s.set_query("copy");
-        let g = group_of(&v, GroupKind::History);
+        // The lone strong host match leads as the top hit.
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+
         let r = s.perform(
             ResultAction::CopyLink,
-            &ResultRef::Group(g, 0),
+            &ResultRef::Top,
             &mut env.c.borrow_mut(),
             &mut NoRuntime,
         );

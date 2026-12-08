@@ -8,6 +8,7 @@ pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(palette());
     v.extend(bar_text());
+    v.extend(top_hit());
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
@@ -643,6 +644,35 @@ fn bar_text_over_time() -> Vec<Step> {
         }));
     }
     v
+}
+
+/// The best match leads: a page whose host starts with the typed text beats one that only has it
+/// in its title, however visited the title page is.
+fn top_hit() -> Vec<Step> {
+    use crate::features::command_bar::{test_bar_top, test_close, test_open_with, test_visit};
+    vec![
+        step("command bar", "history is seeded for the top hit", 50, || {
+            test_visit("https://hubspot.test/p", "Hubspot", 1);
+            test_visit("https://zzz.test/", "Hubsy notes", 40);
+            pass("seeded")
+        }),
+        step("command bar", "the top row is the host match, not the busier title match", 50, || {
+            test_open_with("hubs");
+            let top = test_bar_top();
+            test_close();
+            expect(
+                top == "hit:hist:https://hubspot.test/p",
+                format!("top {top}"),
+                format!("top row was {top:?}"),
+            )
+        }),
+        step("command bar", "a search with no strong page keeps the search row", 50, || {
+            test_open_with("qqq nothing");
+            let top = test_bar_top();
+            test_close();
+            expect(top == "search", format!("top {top}"), format!("top row was {top:?}"))
+        }),
+    ]
 }
 
 /// The last check of the run: the hidden instance was never the active app, never had a key

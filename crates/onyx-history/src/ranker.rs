@@ -82,7 +82,8 @@ pub struct Group {
 pub enum TopRow {
     /// Inline completion to this bare host.
     Autofill(String),
-    /// An open tab that starts with what was typed: Return switches to it.
+    /// An open tab that starts with what was typed (Return switches to it), or the best history
+    /// page by frecency and match (Return opens it).
     Tab(Candidate),
     Url(String),
     Search(String),
@@ -156,6 +157,10 @@ pub struct Ranker {
 
 const LEARNER_WEIGHT: f64 = 1.5;
 const DAY: f64 = 86_400.0;
+/// A top hit whose host starts with the typed text beats one that only matches a title.
+const HOST_BONUS: f64 = 1.5;
+/// The least score (match + frecency + bonus) a page needs to lead over the typed search.
+const HIT_MIN: f64 = 3.5;
 
 /// Scheme-, `www.`- and trailing-slash-insensitive key for de-duplicating URLs across groups.
 fn url_key(u: &str) -> String {
@@ -312,10 +317,40 @@ impl Ranker {
             }
             top = Some(TopRow::Tab(r.candidate));
         }
+        let host = input
+            .autofill_host
+            .filter(|h| !bare.is_empty() && h.to_lowercase().starts_with(bare));
+        if top.is_none() && host.is_none() && !is_likely_url(typed) {
+            // The best open tab or history page: match quality plus frecency, host prefix first.
+            let hit_score = |r: &Ranked| {
+                let host = r
+                    .candidate
+                    .url
+                    .as_deref()
+                    .and_then(host_of)
+                    .unwrap_or_default();
+                let bonus = if words.iter().all(|w| host.starts_with(w.as_str())) {
+                    HOST_BONUS
+                } else {
+                    0.0
+                };
+                r.score + bonus
+            };
+            let best = [0usize, 4]
+                .into_iter()
+                .flat_map(|b| buckets[b].iter().enumerate().map(move |(i, r)| (b, i, r)))
+                .map(|(b, i, r)| (b, i, hit_score(r)))
+                .filter(|(_, _, s)| *s >= HIT_MIN)
+                .max_by(|a, b| a.2.total_cmp(&b.2));
+            if let Some((b, i, _)) = best {
+                let r = buckets[b].remove(i);
+                if let Some(u) = &r.candidate.url {
+                    seen.insert(url_key(u));
+                }
+                top = Some(TopRow::Tab(r.candidate));
+            }
+        }
         if top.is_none() {
-            let host = input
-                .autofill_host
-                .filter(|h| !bare.is_empty() && h.to_lowercase().starts_with(bare));
             top = Some(match host {
                 Some(h) => TopRow::Autofill(h.to_string()),
                 None if is_likely_url(typed) => TopRow::Url(typed.to_string()),
@@ -682,10 +717,48 @@ mod tests {
             hist("https://a.test/", "doc", 1, 1_000_000 - 90 * 86_400),
             hist("https://b.test/", "doc", 9, 1_000_000 - 86_400),
         ];
-        assert_eq!(
-            ids(&run("doc", &cs).groups[0]),
-            ["hist:https://b.test/", "hist:https://a.test/"]
-        );
+        let r = run("doc", &cs);
+        assert!(matches!(r.top, Some(TopRow::Tab(ref c)) if c.id == "hist:https://b.test/"));
+        assert_eq!(ids(&r.groups[0]), ["hist:https://a.test/"]);
+    }
+
+    #[test]
+    fn top_hit_is_the_frecent_host_match_not_a_title_match() {
+        let now = 1_000_000;
+        let cs = [
+            hist("https://other.test/a", "Git tutorial", 50, now),
+            hist("https://github.test/x", "Home", 5, now),
+        ];
+        let r = run("git", &cs);
+        assert!(matches!(r.top, Some(TopRow::Tab(ref c)) if c.id == "hist:https://github.test/x"));
+        assert_eq!(ids(&r.groups[0]), ["hist:https://other.test/a"]);
+    }
+
+    #[test]
+    fn top_hit_prefers_the_more_visited_page_of_equal_match() {
+        let now = 1_000_000;
+        let cs = [
+            hist("https://docs.test/a", "a", 2, now - 30 * 86_400),
+            hist("https://docs.test/b", "b", 40, now - 30 * 86_400),
+        ];
+        let r = run("docs", &cs);
+        assert!(matches!(r.top, Some(TopRow::Tab(ref c)) if c.id == "hist:https://docs.test/b"));
+    }
+
+    #[test]
+    fn weak_title_match_or_typed_address_keeps_the_search_row() {
+        let old = 1_000_000 - 90 * 86_400;
+        let r = run("tutorial", &[hist("https://x.test/", "A tutorial", 1, old)]);
+        assert_eq!(r.top, Some(TopRow::Search("tutorial".into())));
+        let r = run("x.test", &[hist("https://x.test/p", "p", 9, 1_000_000)]);
+        assert_eq!(r.top, Some(TopRow::Url("x.test".into())));
+    }
+
+    #[test]
+    fn autofill_host_still_leads_the_top_hit() {
+        let cs = [hist("https://github.test/x", "Home", 5, 1_000_000)];
+        let r = run_with("git", &cs, Some("gitlab.test"), &LearnerScores::default());
+        assert_eq!(r.top, Some(TopRow::Autofill("gitlab.test".into())));
     }
 
     #[test]

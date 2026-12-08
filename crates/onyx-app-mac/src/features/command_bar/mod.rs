@@ -1469,6 +1469,27 @@ pub(crate) fn test_bar_text() -> Option<String> {
     with_bar(|bar, _| bar.panel.text())
 }
 
+/// Self-test hook: records `visits` visits of `url` now, as if browsed.
+pub(crate) fn test_visit(url: &str, title: &str, visits: u32) {
+    let Some(h) = history() else { return };
+    for _ in 0..visits {
+        let v = onyx_history::Visit { url, title, at: unix_now() };
+        let _ = h.db().borrow_mut().record_visit(&v, false);
+    }
+}
+
+/// Self-test hook: the top row now, as "hit:<id>", "autofill:<host>", "url", "search" or "".
+pub(crate) fn test_bar_top() -> String {
+    with_bar(|bar, _| match bar.view.as_ref().and_then(|v| v.ranking.top.as_ref()) {
+        Some(TopRow::Tab(c)) => format!("hit:{}", c.id),
+        Some(TopRow::Autofill(h)) => format!("autofill:{h}"),
+        Some(TopRow::Url(_)) => "url".into(),
+        Some(_) => "search".into(),
+        None => String::new(),
+    })
+    .unwrap_or_default()
+}
+
 /// Self-test hook: the field's and its editor's contents.
 pub(crate) fn test_bar_debug() -> String {
     with_bar(|bar, _| bar.panel.debug_state()).unwrap_or_default()
