@@ -739,11 +739,14 @@ fn tabs() -> Vec<Step> {
                         found.len()
                     ));
                 };
-                let hidden = bt.isHidden();
+                let hidden = bt.isHiddenOrHasHiddenAncestor();
                 if !hidden {
                     return fail("the moon button is visible without hover");
                 }
-                // A hover shows the button first; a hidden control ignores a click.
+                // A hover shows the button (in its hover box) first; a hidden control ignores a click.
+                if let Some(boxed) = unsafe { bt.superview() } {
+                    boxed.setHidden(false);
+                }
                 bt.setHidden(false);
                 // SAFETY: the button's own click, on the main thread.
                 unsafe { bt.performClick(None) };

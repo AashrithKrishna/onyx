@@ -65,8 +65,6 @@ fn y() -> f64 {
 }
 /// The hover moon button's identifier prefix (the sidebar command it runs).
 const SLEEP_CMD: &str = "sleep:";
-/// Tag of a close button that shows only while the row is hovered.
-const HOVER_TAG: isize = 7101;
 /// The trailing slot a button takes in a row.
 const SLOT: f64 = 22.0;
 /// The titlebar's height: the top row's buttons line up with the traffic lights.
@@ -83,7 +81,7 @@ pub struct Sidebar {
     outline: Retained<Outline>,
     source: Retained<Source>,
     /// The "More" (…) button that holds what the narrow top row had to drop.
-    more: Retained<NSButton>,
+    more: Retained<NSView>,
     refreshing: Cell<bool>,
     /// The overflow item last chosen: shown in the row (so its popover has somewhere to open)
     /// until the menu is next used.
@@ -125,7 +123,11 @@ impl Sidebar {
             top.setVisibilityPriority_forView(1000.0, &boxed);
         }
         // The "More" button ends the row: shown only when something dropped out of it.
-        let more = crate::features::spaces::bar::more_button(mtm);
+        let more: Retained<NSView> = Retained::into_super(hover_box::HoverBox::wrap(
+            mtm,
+            &crate::features::spaces::bar::more_button(mtm),
+        ));
+        more.setHidden(true);
         top.addView_inGravity(&more, NSStackViewGravity::Trailing);
         top.setVisibilityPriority_forView(1000.0, &more);
         // A narrow sidebar drops the features' items (lowest priority first), never clips one.
@@ -634,7 +636,7 @@ impl Sidebar {
                     .iter()
                     .find(|v| {
                         v.identifier()
-                            .is_some_and(|i| i.to_string().starts_with("close:"))
+                            .is_some_and(|i| i.to_string().starts_with("box:") && i.to_string().contains("close:"))
                     })
                     .map(|v| (row, !v.isHidden()))
             })
@@ -784,7 +786,7 @@ pub(crate) fn reload_soon() {
 }
 
 /// The hidden-until-hover "Put tab to sleep" button at a row's trailing end.
-fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSButton> {
+fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<hover_box::HoverBox> {
     // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
     let b = unsafe {
         NSButton::buttonWithImage_target_action(
@@ -799,18 +801,23 @@ fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSBut
     b.setIdentifier(Some(&NSString::from_str(&format!("{SLEEP_CMD}{id}"))));
     b.setToolTip(Some(&NSString::from_str("Put tab to sleep")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Put tab to sleep")));
-    b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), y() - 2.0),
-        NSSize::new(20.0, 20.0),
-    ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-    b.setHidden(true);
-    b
+    let boxed = hover_box::HoverBox::framed(
+        mtm,
+        &b,
+        NSRect::new(
+            NSPoint::new(200.0 - SLOT * (1.0 + slots_in), y() - 2.0),
+            NSSize::new(20.0, 20.0),
+        ),
+    );
+    boxed.setIdentifier(Some(&NSString::from_str(&format!("box:hover:{SLEEP_CMD}{id}"))));
+    boxed.setHidden(true);
+    boxed
 }
 
 /// The close button at a tab row's trailing end: always there when `always`, else hidden until
 /// the row is hovered.
-fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSButton> {
+fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<hover_box::HoverBox> {
     // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
     let b = unsafe {
         NSButton::buttonWithImage_target_action(
@@ -825,16 +832,16 @@ fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSBut
     b.setIdentifier(Some(&NSString::from_str(&format!("close:{id}"))));
     b.setToolTip(Some(&NSString::from_str("Close tab")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Close tab")));
-    b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT, y() - 2.0),
-        NSSize::new(20.0, 20.0),
-    ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-    if !always {
-        b.setTag(HOVER_TAG);
-        b.setHidden(true);
-    }
-    b
+    let boxed = hover_box::HoverBox::framed(
+        mtm,
+        &b,
+        NSRect::new(NSPoint::new(200.0 - SLOT, y() - 2.0), NSSize::new(20.0, 20.0)),
+    );
+    let hover = if always { "" } else { "hover:" };
+    boxed.setIdentifier(Some(&NSString::from_str(&format!("box:{hover}close:{id}"))));
+    boxed.setHidden(!always);
+    boxed
 }
 
 /// `tabs.close_button`: whether a row's close button stays visible.
@@ -857,19 +864,12 @@ fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
     else {
         return;
     };
-    let is_moon = |v: &NSView| {
+    let named = |v: &NSView, prefix: &str| {
         v.identifier()
-            .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD))
+            .is_some_and(|i| i.to_string().starts_with(prefix))
     };
-    let is_close = |v: &NSView| {
-        v.identifier()
-            .is_some_and(|i| i.to_string().starts_with("close:"))
-    };
-    let hover_only = |v: &NSView| {
-        is_moon(v)
-            || v.downcast_ref::<NSButton>()
-                .is_some_and(|b| b.tag() == HOVER_TAG)
-    };
+    let is_close = |v: &NSView| named(v, "box:close:") || named(v, "box:hover:close:");
+    let hover_only = |v: &NSView| named(v, "box:hover:");
     let views = cell.subviews();
     if !views.iter().any(|v| hover_only(&v)) {
         return;

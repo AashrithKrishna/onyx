@@ -63,11 +63,7 @@ define_class!(
 impl HoverBox {
     /// Wraps `item` (a button, say) centred in a [`BUTTON`] square (wider if it is).
     pub fn wrap(mtm: MainThreadMarker, item: &NSView) -> Retained<HoverBox> {
-        let this = Self::alloc(mtm).set_ivars(HoverIvars::default());
-        // SAFETY: NSView's `init` on a freshly allocated instance of this subclass.
-        let this: Retained<HoverBox> = unsafe { msg_send![super(this), init] };
-        this.setTranslatesAutoresizingMaskIntoConstraints(false);
-        item.setTranslatesAutoresizingMaskIntoConstraints(false);
+        let this = Self::new_box(mtm, item);
         // Nook's 15 pt symbol for any button put in a box.
         if let Some(button) = item.downcast_ref::<objc2_app_kit::NSButton>() {
             // SAFETY: an immutable extern static.
@@ -78,7 +74,6 @@ impl HoverBox {
                 ),
             ));
         }
-        this.addSubview(item);
         item.centerXAnchor()
             .constraintEqualToAnchor(&this.centerXAnchor())
             .setActive(true);
@@ -95,6 +90,62 @@ impl HoverBox {
         this.widthAnchor()
             .constraintGreaterThanOrEqualToAnchor_constant(&item.widthAnchor(), 4.0)
             .setActive(true);
+        this
+    }
+
+    /// Wraps `item` in a `side` square it fills (a button whose size and symbol stay as they
+    /// were), for bars smaller than the top row.
+    pub fn wrap_sized(mtm: MainThreadMarker, item: &NSView, side: f64) -> Retained<HoverBox> {
+        let this = Self::new_box(mtm, item);
+        for (a, b) in [
+            (item.leadingAnchor(), this.leadingAnchor()),
+            (item.trailingAnchor(), this.trailingAnchor()),
+        ] {
+            a.constraintEqualToAnchor(&b).setActive(true);
+        }
+        for (a, b) in [
+            (item.topAnchor(), this.topAnchor()),
+            (item.bottomAnchor(), this.bottomAnchor()),
+        ] {
+            a.constraintEqualToAnchor(&b).setActive(true);
+        }
+        for a in [this.widthAnchor(), this.heightAnchor()] {
+            a.constraintEqualToConstant(side).setActive(true);
+        }
+        this
+    }
+
+    /// Wraps `item` in a box at `frame`, for a view placed by frame (a table cell's button):
+    /// the item fills it and the box takes over the item's resizing mask.
+    pub fn framed(mtm: MainThreadMarker, item: &NSView, frame: NSRect) -> Retained<HoverBox> {
+        let this = Self::alloc(mtm).set_ivars(HoverIvars::default());
+        // SAFETY: NSView's `init` on a freshly allocated instance of this subclass.
+        let this: Retained<HoverBox> = unsafe { msg_send![super(this), init] };
+        this.setFrame(frame);
+        this.setAutoresizingMask(item.autoresizingMask());
+        item.setFrame(this.bounds());
+        item.setAutoresizingMask(
+            objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+                | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable,
+        );
+        this.addSubview(item);
+        this.track(item);
+        this
+    }
+
+    fn new_box(mtm: MainThreadMarker, item: &NSView) -> Retained<HoverBox> {
+        let this = Self::alloc(mtm).set_ivars(HoverIvars::default());
+        // SAFETY: NSView's `init` on a freshly allocated instance of this subclass.
+        let this: Retained<HoverBox> = unsafe { msg_send![super(this), init] };
+        this.setTranslatesAutoresizingMaskIntoConstraints(false);
+        item.setTranslatesAutoresizingMaskIntoConstraints(false);
+        this.addSubview(item);
+        this.track(item);
+        this
+    }
+
+    /// Watches the pointer over the box, and remembers `item` (whose enabled state decides).
+    fn track(&self, item: &NSView) {
         // SAFETY: tracking areas hold their owner weakly; the box owns the area through its view.
         let area = unsafe {
             NSTrackingArea::initWithRect_options_owner_userInfo(
@@ -103,13 +154,12 @@ impl HoverBox {
                 NSTrackingAreaOptions::MouseEnteredAndExited
                     | NSTrackingAreaOptions::ActiveInKeyWindow
                     | NSTrackingAreaOptions::InVisibleRect,
-                Some(&*this as &objc2::runtime::AnyObject),
+                Some(self as &objc2::runtime::AnyObject),
                 None,
             )
         };
-        this.addTrackingArea(&area);
-        *this.ivars().inner.borrow_mut() = Some(item.retain());
-        this
+        self.addTrackingArea(&area);
+        *self.ivars().inner.borrow_mut() = Some(item.retain());
     }
 
     /// Whether the highlight shows now: hovered, and the control inside is enabled.
