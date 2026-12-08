@@ -83,13 +83,17 @@ impl HoverBox {
         this.heightAnchor()
             .constraintEqualToConstant(BUTTON)
             .setActive(true);
-        this.widthAnchor()
-            .constraintGreaterThanOrEqualToConstant(BUTTON)
-            .setActive(true);
-        // A control wider than the square keeps a little room either side.
-        this.widthAnchor()
-            .constraintGreaterThanOrEqualToAnchor_constant(&item.widthAnchor(), 4.0)
-            .setActive(true);
+        // Below required: a full top row must not push the sidebar past its set width (it hides
+        // items into "More" instead, which only works if the row can't widen the sidebar).
+        for c in [
+            this.widthAnchor().constraintGreaterThanOrEqualToConstant(BUTTON),
+            // A control wider than the square keeps a little room either side.
+            this.widthAnchor()
+                .constraintGreaterThanOrEqualToAnchor_constant(&item.widthAnchor(), 4.0),
+        ] {
+            c.setPriority(750.0);
+            c.setActive(true);
+        }
         this
     }
 
