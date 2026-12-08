@@ -56,12 +56,21 @@ use theme_look::Tone;
 /// The engine list and the id of the search engine chosen in Settings (`bar.search_engine`, a
 /// built-in or a custom one).
 fn typed_engine() -> (onyx_history::EngineList, String) {
+    // Text is typed in the key window; a private one may use its own engine.
+    let private = browser().is_some_and(|b| b.kind != WindowKind::Normal);
     let (id, custom) = crate::context::context()
         .map(|cx| {
             let s = cx.settings.borrow();
-            (
-                s.value_json("bar.search_engine")
+            let engine = |k: &str| {
+                s.value_json(k)
                     .and_then(|v| v.as_str().map(str::to_string))
+                    .filter(|e| !e.is_empty())
+            };
+            (
+                private
+                    .then(|| engine("bar.private_search_engine"))
+                    .flatten()
+                    .or_else(|| engine("bar.search_engine"))
                     .unwrap_or_default(),
                 s.value_json("search.custom_engines").unwrap_or_default(),
             )

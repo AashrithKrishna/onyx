@@ -691,7 +691,8 @@ pub fn on_finished(id: Uuid) {
     if setting_bool(&cx, |k| &k.open_safe) && popover::safe_to_open(&item.name) {
         perform(Action::Open, id);
     }
-    if setting_bool(&cx, |k| &k.notify) && !crate::features::self_test::instant() {
+    // Notification Center keeps what it shows on disk: never for a private window's download.
+    if setting_bool(&cx, |k| &k.notify) && !item.private && !crate::features::self_test::instant() {
         notify::finished(&item.name);
     }
 }

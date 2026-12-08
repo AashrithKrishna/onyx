@@ -35,10 +35,10 @@ pub fn moving() -> bool {
 /// A line of the Recently closed menu.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Recent {
-    /// Index into the controller's closed list.
-    Tab(usize, String),
-    /// Index into the closed windows.
-    Window(usize, String),
+    /// When it closed (its key: list positions shift while the menu is open).
+    Tab(f64, String),
+    /// When the window closed.
+    Window(f64, String),
 }
 
 /// A normal window closed (called from `Browser::closed`).
@@ -89,16 +89,14 @@ pub fn recent(b: &Browser) -> Vec<Recent> {
         .device()
         .closed
         .iter()
-        .enumerate()
-        .map(|(i, e)| (e.closed_at, Recent::Tab(i, tab_title(e))))
+        .map(|e| (e.closed_at, Recent::Tab(e.closed_at, tab_title(e))))
         .collect();
     if b.sync != SyncKind::Private {
         CLOSED_WINDOWS.with(|c| {
             all.extend(
                 c.borrow()
                     .iter()
-                    .enumerate()
-                    .map(|(i, w)| (w.at, Recent::Window(i, w.title.clone()))),
+                    .map(|w| (w.at, Recent::Window(w.at, w.title.clone()))),
             );
         });
     }
@@ -108,13 +106,23 @@ pub fn recent(b: &Browser) -> Vec<Recent> {
 
 pub fn reopen(b: &Browser, r: &Recent) {
     match r {
-        Recent::Tab(i, _) => {
-            let _ = b.controller.borrow_mut().reopen_closed_at(*i);
+        Recent::Tab(at, _) => {
+            let i = b
+                .controller
+                .borrow()
+                .device()
+                .closed
+                .iter()
+                .position(|e| e.closed_at == *at);
+            if let Some(i) = i {
+                let _ = b.controller.borrow_mut().reopen_closed_at(i);
+            }
         }
-        Recent::Window(i, _) => {
+        Recent::Window(at, _) => {
             let w = CLOSED_WINDOWS.with(|c| {
                 let mut c = c.borrow_mut();
-                (*i < c.len()).then(|| c.remove(*i))
+                let i = c.iter().position(|w| w.at == *at)?;
+                Some(c.remove(i))
             });
             if let Some(w) = w {
                 reopen_window(w);

@@ -146,7 +146,8 @@ window.__onyxDark = (cfg) => {
   const CSS = ':where(html){background-color:#fff}html{filter:invert(1) hue-rotate(180deg)!important}' +
     'img,picture,video,canvas,svg image,embed,object,[style*="background-image"]{filter:invert(1) hue-rotate(180deg)!important}';
   const host = location.hostname.replace(/^www\./, '');
-  const listed = cfg.sites.some((h) => host === h || host.endsWith('.' + h));
+  // Exact host, as Site settings shows and changes it.
+  const listed = cfg.sites.some((h) => host === h);
   const on = cfg.all !== listed && (location.protocol === 'http:' || location.protocol === 'https:');
   const style = () => document.getElementById(ID);
   if (!on) { const s = style(); if (s) s.remove(); return; }
@@ -170,9 +171,17 @@ window.__onyxDark = (cfg) => {
     s.id = ID; s.textContent = CSS;
     (document.head || document.documentElement).appendChild(s);
   }
-  new MutationObserver((ms) => {
+  // One watcher per page: a settings change replaces the last one instead of adding more.
+  if (window.__onyxDarkObs) window.__onyxDarkObs.disconnect();
+  window.__onyxDarkObs = new MutationObserver((ms) => {
     if (ms.some((m) => [...m.addedNodes].some((n) => n.nodeName === 'META'))) apply();
-  }).observe(document.documentElement, { childList: true, subtree: true });
+  });
+  window.__onyxDarkObs.observe(document.documentElement, { childList: true, subtree: true });
+  if (window.__onyxDarkApply) {
+    document.removeEventListener('DOMContentLoaded', window.__onyxDarkApply);
+    removeEventListener('load', window.__onyxDarkApply);
+  }
+  window.__onyxDarkApply = apply;
   document.addEventListener('DOMContentLoaded', apply);
   addEventListener('load', apply);
 };

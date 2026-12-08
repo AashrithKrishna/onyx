@@ -97,7 +97,8 @@ fn file_like(s: &str) -> Option<Url> {
     } else {
         return None;
     };
-    if !path.is_absolute() || !(path.exists() || !s.contains(char::is_whitespace)) {
+    // A path is never sent to the search engine, even a mistyped one (it shows "not found").
+    if !path.is_absolute() {
         return None;
     }
     Url::from_file_path(path).ok()
@@ -328,7 +329,10 @@ mod tests {
         std::fs::write(&f, "x").unwrap();
         let typed = f.to_str().unwrap();
         assert_eq!(go(typed), Url::from_file_path(&f).unwrap().to_string());
-        assert!(search("/tmp/nothing at all.html").contains("google"));
+        assert_eq!(
+            go("/tmp/nothing at all.html"),
+            "file:///tmp/nothing%20at%20all.html"
+        );
         if let Some(home) = std::env::var_os("HOME") {
             let name = ".onyx-url-input-test";
             let p = std::path::Path::new(&home).join(name);

@@ -365,8 +365,19 @@ impl WebKitPage {
 /// in `/` or a volume root gets the file alone, never the whole disk or drive.
 pub fn file_read_scope(path: &std::path::Path) -> Option<url::Url> {
     let dir = path.parent()?;
-    let shallow = dir.components().count() <= 1
-        || (dir.starts_with("/Volumes") && dir.components().count() <= 3);
+    let depth = dir.components().count();
+    // Folders full of unrelated files: a page there reads only itself, so a downloaded page
+    // can't read the other downloads or the home folder.
+    let shared = dir.starts_with("/Users")
+        && (depth <= 3
+            || (depth == 4
+                && dir.file_name().is_some_and(|n| {
+                    matches!(n.to_str(), Some("Downloads" | "Desktop" | "Documents"))
+                })));
+    let shallow = depth <= 1
+        || shared
+        || (dir.starts_with("/Volumes") && depth <= 3)
+        || (dir.starts_with("/System/Volumes") && depth <= 4);
     if shallow {
         url::Url::from_file_path(path).ok()
     } else {
@@ -574,7 +585,23 @@ mod scope_tests {
         let s = |p: &str| file_read_scope(Path::new(p)).map(|u| u.to_string());
         assert_eq!(
             s("/Users/me/Downloads/a.html").as_deref(),
-            Some("file:///Users/me/Downloads/")
+            Some("file:///Users/me/Downloads/a.html")
+        );
+        assert_eq!(
+            s("/Users/me/a.html").as_deref(),
+            Some("file:///Users/me/a.html")
+        );
+        assert_eq!(
+            s("/Users/me/Downloads/site/a.html").as_deref(),
+            Some("file:///Users/me/Downloads/site/")
+        );
+        assert_eq!(
+            s("/System/Volumes/Data/a.html").as_deref(),
+            Some("file:///System/Volumes/Data/a.html")
+        );
+        assert_eq!(
+            s("/Users/me/.config/ponytail/band/board.html").as_deref(),
+            Some("file:///Users/me/.config/ponytail/band/")
         );
         assert_eq!(
             s("/Users/me/.site/a.html").as_deref(),

@@ -163,13 +163,14 @@ define_class!(
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
             if let Some(target) = file_link(&text.to_string()) {
+                // Only the main frame of a page that is itself a local file, judged by the frame
+                // that sent the message (the web view's URL changes as soon as a load starts).
                 // SAFETY: property getters on a message delivered on the main thread.
-                let web_view = unsafe { message.webView() };
-                let local = web_view
-                    .as_ref()
-                    .and_then(|w| unsafe { w.URL() })
-                    .and_then(|u| to_url(&u))
-                    .is_some_and(|u| u.scheme() == "file");
+                let (web_view, frame) = unsafe { (message.webView(), message.frameInfo()) };
+                // SAFETY: property getters on live frame info, on the main thread.
+                let local = unsafe {
+                    frame.isMainFrame() && frame.securityOrigin().protocol().to_string() == "file"
+                };
                 if let (true, Some(w)) = (local, web_view) {
                     crate::view::load_file_url(&w, &target);
                 }
