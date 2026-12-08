@@ -200,7 +200,32 @@ fn keyword_search<'t>(typed: &'t str, sites: &[SiteSearchEntry]) -> Option<(usiz
     Some((i, rest))
 }
 
+/// Which kinds of result the bar offers (`bar.source_*` settings; search suggestions have
+/// their own switch, `suggestions_on`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sources {
+    pub history: bool,
+    pub bookmarks: bool,
+    pub tabs: bool,
+}
+
+impl Default for Sources {
+    fn default() -> Self {
+        Sources {
+            history: true,
+            bookmarks: true,
+            tabs: true,
+        }
+    }
+}
+
+/// How many bookmark rows one query may add.
+const BOOKMARK_LIMIT: usize = 5;
+
 pub struct BarContext<'a> {
+    pub sources: Sources,
+    /// (title, url) of every bookmark, for the bookmark source.
+    pub bookmarks: Vec<(String, String)>,
     pub history: &'a HistoryService,
     pub ranker: &'a Ranker,
     pub sites: &'a SiteSearchRegistry,
@@ -436,7 +461,20 @@ impl<'a> BarSession<'a> {
             (None, Some(i)) => SiteSearchState::Hint(&sites[i]),
             (None, None) => SiteSearchState::Off,
         };
-        let mut candidates = self.index.candidates.clone();
+        let sources = self.ctx.sources;
+        let mut candidates: Vec<Candidate> = self
+            .index
+            .candidates
+            .iter()
+            .filter(|c| {
+                sources.tabs
+                    || !matches!(
+                        c.source,
+                        Source::OpenTab | Source::Favourite | Source::Pinned
+                    )
+            })
+            .cloned()
+            .collect();
         let mut learner = LearnerScores::default();
         let mut autofill = None;
         if !typed.is_empty() && self.site_active.is_none() {
@@ -451,8 +489,32 @@ impl<'a> BarSession<'a> {
                     None,
                 ));
             }
+            if sources.bookmarks {
+                let low = q.to_lowercase();
+                for (title, url) in self
+                    .ctx
+                    .bookmarks
+                    .iter()
+                    .filter(|(t, u)| {
+                        t.to_lowercase().contains(&low) || u.to_lowercase().contains(&low)
+                    })
+                    .take(BOOKMARK_LIMIT)
+                {
+                    candidates.push(Candidate::new(
+                        &format!("bm:{url}"),
+                        Source::History,
+                        title,
+                        Some(url),
+                    ));
+                }
+            }
             let db = self.ctx.history.db().borrow();
-            for r in db.search_history(&q, HISTORY_LIMIT).unwrap_or_default() {
+            let found = if sources.history {
+                db.search_history(&q, HISTORY_LIMIT).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for r in found {
                 let mut c = Candidate::new(
                     &format!("hist:{}", r.url),
                     Source::History,
@@ -464,7 +526,11 @@ impl<'a> BarSession<'a> {
                 candidates.push(c);
             }
             learner = db.learner_scores(&q, self.ctx.now).unwrap_or_default();
-            autofill = best_host(&self.hosts, &q, AUTOFILL_MIN_VISITS);
+            autofill = if sources.history {
+                best_host(&self.hosts, &q, AUTOFILL_MIN_VISITS)
+            } else {
+                None
+            };
             drop(db);
             for m in &self.text {
                 candidates.push(Candidate::new(
@@ -865,6 +931,8 @@ mod tests {
         settings: RefCell<Registry>,
         engine_id: String,
         suggestions_on: bool,
+        sources: Sources,
+        bookmarks: Vec<(String, String)>,
     }
 
     impl Env {
@@ -891,6 +959,8 @@ mod tests {
                 settings: RefCell::new(settings),
                 engine_id: "google".into(),
                 suggestions_on: true,
+                sources: Sources::default(),
+                bookmarks: Vec::new(),
             }
         }
 
@@ -927,6 +997,8 @@ mod tests {
                     command_ctx: CommandContext::from(&self.c.borrow()),
                     settings: &self.settings,
                     suggestions_on: self.suggestions_on,
+                    sources: self.sources,
+                    bookmarks: self.bookmarks.clone(),
                     private,
                     now: NOW,
                 },
@@ -1513,6 +1585,41 @@ mod tests {
         assert_eq!(
             row_subtitle(typed).warning,
             Some(DisplayWarning::UserinfoStripped)
+        );
+    }
+
+    #[test]
+    fn source_switches_hide_history_tabs_and_add_bookmarks() {
+        let mut env = Env::new();
+        env.visit("https://hist.test/", "oddity page", 10);
+        env.tab("https://tab.test/", "oddity tab");
+        env.bookmarks = vec![("oddity mark".into(), "https://mark.test/".into())];
+        let titles = |env: &Env| -> Vec<String> {
+            let mut s = env.session(BarMode::NewTab, false);
+            let v = s.set_query("oddity");
+            let mut t: Vec<String> = v
+                .ranking
+                .groups
+                .iter()
+                .flat_map(|g| g.results.iter().map(|r| r.candidate.title.clone()))
+                .collect();
+            if let Some(TopRow::Tab(c)) = &v.ranking.top {
+                t.push(c.title.clone());
+            }
+            t
+        };
+        let all = titles(&env);
+        assert!(all.contains(&"oddity page".to_string()), "{all:?}");
+        assert!(all.contains(&"oddity mark".to_string()), "{all:?}");
+        env.sources.history = false;
+        let t = titles(&env);
+        assert!(!t.contains(&"oddity page".to_string()), "{t:?}");
+        env.sources.bookmarks = false;
+        env.sources.tabs = false;
+        let t = titles(&env);
+        assert!(
+            !t.contains(&"oddity mark".to_string()) && !t.contains(&"oddity tab".to_string()),
+            "{t:?}"
         );
     }
 

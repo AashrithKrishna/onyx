@@ -379,6 +379,12 @@ impl Bar {
                 space.map(|s| s.name.clone()).unwrap_or_default(),
             )
         };
+        let flag = |k: &str| {
+            cx.settings.borrow().value_json(k).and_then(|v| v.as_bool()) != Some(false)
+        };
+        let bookmarks: Vec<(String, String)> = crate::features::library::bookmarks::with(cx, |b| {
+            b.items().iter().map(|m| (m.display_title().to_owned(), m.url.to_string())).collect()
+        });
         let (engines, sites) = search_sets(cx);
         let engine_id = SearchEngine::from_id(&engine)
             .map(SearchEngine::id)
@@ -394,6 +400,12 @@ impl Bar {
             BarMode::NewTab,
             index,
             BarContext {
+                sources: onyx_browser::bar::Sources {
+                    history: flag("bar.source_history"),
+                    bookmarks: flag("bar.source_bookmarks"),
+                    tabs: flag("bar.source_tabs"),
+                },
+                bookmarks,
                 history,
                 ranker: &RANKER,
                 sites,

@@ -62,11 +62,27 @@ pub struct Flags {
     pub dirty_form: bool,
     pub visible_split: bool,
     pub extension_page: bool,
+    /// The site is on the user's "never sleep these sites" list.
+    pub user_kept: bool,
+}
+
+/// True when `host` is on `list` or under a listed site (`www.` ignored, case ignored).
+pub fn host_listed(list: &[String], host: &str) -> bool {
+    let norm = |s: &str| s.trim().trim_start_matches("www.").to_lowercase();
+    let host = norm(host);
+    list.iter()
+        .map(|e| norm(e))
+        .any(|e| !e.is_empty() && (host == e || host.ends_with(&format!(".{e}"))))
 }
 
 impl Flags {
     pub fn pinned(&self) -> bool {
-        self.audio || self.capture || self.dirty_form || self.visible_split || self.extension_page
+        self.audio
+            || self.capture
+            || self.dirty_form
+            || self.visible_split
+            || self.extension_page
+            || self.user_kept
     }
 }
 
@@ -444,6 +460,28 @@ mod tests {
         assert!(s.due(1e9).is_empty(), "{flags:?}");
         assert!(s.on_pressure(Level::Critical, 1e9).is_empty());
         assert!(s.on_background(1e9).is_empty());
+    }
+
+    #[test]
+    fn listed_sites_and_their_subdomains_match() {
+        let list = vec![
+            "Mail.example.com".to_string(),
+            "www.docs.test".into(),
+            " ".into(),
+        ];
+        assert!(host_listed(&list, "mail.example.com"));
+        assert!(host_listed(&list, "x.mail.example.com"));
+        assert!(host_listed(&list, "docs.test"));
+        assert!(!host_listed(&list, "example.com"));
+        assert!(!host_listed(&list, "notdocs.test"));
+    }
+
+    #[test]
+    fn user_kept_site_stays_awake() {
+        pinned_by(Flags {
+            user_kept: true,
+            ..Flags::default()
+        });
     }
 
     #[test]

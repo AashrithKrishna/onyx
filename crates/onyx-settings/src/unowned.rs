@@ -20,6 +20,11 @@ pub const EXPAND_TABS: &[(&str, &str)] = &[
     ("hover", "On hover"),
     ("never", "Never"),
 ];
+pub const AUTOPLAY_DEFAULT: &[(&str, &str)] = &[
+    ("allow", "Allow all"),
+    ("no_sound", "Stop media with sound"),
+    ("never", "Never"),
+];
 pub const TAB_DENSITY: &[(&str, &str)] = &[
     ("compact", "Compact"),
     ("default", "Default"),
@@ -361,6 +366,67 @@ pub fn register_unowned(reg: &mut Registry) {
         "Used for selected tabs, progress and focus marks. A space's own theme accent wins in that space.",
         true,
     );
+    add(
+        r,
+        "privacy.autoplay_default",
+        "allow".to_string(),
+        "Auto-play media",
+        &["autoplay", "auto-play", "video", "sound", "mute", "media"],
+        Some(Widget::Popup(AUTOPLAY_DEFAULT)),
+        "What sites get unless you set the site itself (Onyx menu, Site settings). Takes effect on the next page load.",
+        true,
+    );
+    add(
+        r,
+        "tabs.sleep.never_sites",
+        Vec::<String>::new(),
+        "Never put these sites to sleep",
+        &[
+            "sleep",
+            "memory",
+            "saver",
+            "exceptions",
+            "keep awake",
+            "sites",
+        ],
+        None,
+        "One site per line, such as mail.example.com. Its tabs stay awake, and so do its subdomains.",
+        true,
+    );
+    for (key, label, help) in [
+        (
+            "bar.source_history",
+            "Suggest pages from history",
+            "Pages you visited, and the site the bar completes as you type.",
+        ),
+        (
+            "bar.source_bookmarks",
+            "Suggest bookmarks",
+            "Bookmarks that match what you type.",
+        ),
+        (
+            "bar.source_tabs",
+            "Suggest open tabs, favourites and pinned tabs",
+            "Switch to a tab instead of opening the page again.",
+        ),
+    ] {
+        add(
+            r,
+            key,
+            true,
+            label,
+            &[
+                "address bar",
+                "suggestions",
+                "autocomplete",
+                "sources",
+                "command bar",
+            ],
+            None,
+            help,
+            true,
+        );
+    }
     add(
         r,
         "bar.show_full_url",

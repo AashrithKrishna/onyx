@@ -22,6 +22,16 @@ struct Live {
     failure: Option<(Option<Url>, String)>,
 }
 
+thread_local! {
+    /// `tabs.sleep.never_sites`: sites the sleeper leaves awake.
+    static NEVER_SLEEP: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Replaces the never-sleep list (the setting loaded or changed).
+pub fn set_never_sleep(list: Vec<String>) {
+    NEVER_SLEEP.with(|n| *n.borrow_mut() = list);
+}
+
 pub struct Pages {
     live: HashMap<Uuid, Live>,
     cache: PageCache,
@@ -265,6 +275,12 @@ impl Pages {
                     // Extension pages come in step 8.
                     visible_split: self.visible_split.contains(id),
                     extension_page: false,
+                    user_kept: onyx_engine::PageView::current_url(&*l.page)
+                        .and_then(|u| u.host_str().map(str::to_owned))
+                        .is_some_and(|h| {
+                            NEVER_SLEEP
+                                .with(|n| onyx_browser::sleeper::host_listed(&n.borrow(), &h))
+                        }),
                 },
             );
         }
