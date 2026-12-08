@@ -14,6 +14,8 @@ use super::{Browser, ChromeMode, look, set_chrome};
 
 /// Height of the top toolbar in `SidebarToolbar` mode (the 34 pt address pill and its margins).
 pub(crate) const TOOLBAR_HEIGHT: f64 = 46.0;
+/// Height of the toolbar under the tab strip (Chrome's two rows).
+const CHROME_TOOLBAR: f64 = 40.0;
 /// Height of the strip the traffic lights occupy over the page.
 const LIGHTS_HEIGHT: f64 = 30.0;
 /// Clear space kept between the zoom button's right edge and the first control beside it.
@@ -98,6 +100,7 @@ impl Browser {
         // The strip first: the toolbar sits below it.
         self.place_strip(p.tabs_on_top, ls.tabs == TabLayout::Horizontal);
         self.place_toolbar((p.top_toolbar && mode == LayoutMode::SidebarToolbar) || p.tabs_on_top);
+        self.arrange_toolbar(p.tabs_on_top);
         self.sidebar.set_tabs_listed(p.sidebar_lists_tabs);
         self.set_sidebar_width(p.sidebar_width);
         // Collapsed mode starts (and stays, until turned off) with the sidebar hidden; compact
@@ -212,6 +215,118 @@ impl Browser {
         }
     }
 
+    /// Gives every hover box under `v` the width of its button plus 4 (once).
+    fn fix_box_widths(v: &objc2_app_kit::NSView) {
+        use objc2_app_kit::NSUserInterfaceItemIdentification as Id;
+        let tag = objc2_foundation::ns_string!("chrome-fixed");
+        if v.downcast_ref::<crate::features::sidebar::hover_box::HoverBox>().is_some()
+            && !Id::identifier(v).is_some_and(|i| &*i == tag)
+            && let Some(inner) = v.subviews().firstObject()
+        {
+            Id::setIdentifier(v, Some(tag));
+            let c = v.widthAnchor().constraintEqualToAnchor_constant(&inner.widthAnchor(), 4.0);
+            c.setPriority(760.0);
+            c.setActive(true);
+        }
+        for s in v.subviews().iter() {
+            Self::fix_box_widths(&s);
+        }
+    }
+
+    /// Marks `v` and everything under it as needing layout again.
+    fn relayout(v: &objc2_app_kit::NSView) {
+        v.setNeedsUpdateConstraints(true);
+        v.setNeedsLayout(true);
+        for s in v.subviews().iter() {
+            Self::relayout(&s);
+        }
+    }
+
+    /// Chrome's second row (`chrome`, under the tab strip): back, forward and reload, the
+    /// address field filling what is left, then the features' items, all in the one row, on
+    /// the selected tab's tone so the tab joins it. Otherwise the toolbar as it was.
+    fn arrange_toolbar(&self, chrome: bool) {
+        use objc2_app_kit::{NSLayoutAttribute, NSLayoutConstraintOrientation, NSStackViewDistribution, NSStackViewGravity};
+        if parent_of(&self.toolbar).is_none() {
+            return;
+        }
+        let top = self.sidebar.top_row();
+        let in_top = parent_of(&self.pill).is_some_and(|p| std::ptr::eq(&*p, &**top as &objc2_app_kit::NSView));
+        let height = |v: &objc2_app_kit::NSView, h: f64| {
+            for c in v.constraints().iter() {
+                if c.firstAttribute() == NSLayoutAttribute::Height && c.secondAttribute() == NSLayoutAttribute::NotAnAttribute {
+                    c.setConstant(h);
+                }
+            }
+        };
+        if chrome != in_top {
+            self.pill.removeFromSuperview();
+            if chrome {
+                // After back, forward and reload (the trailing gravity's first three).
+                top.insertView_atIndex_inGravity(&self.pill, 3, NSStackViewGravity::Trailing);
+                top.setCustomSpacing_afterView(6.0, &self.pill);
+            } else {
+                self.toolbar.addArrangedSubview(&self.pill);
+            }
+            let (distribution, hug) = if chrome {
+                (NSStackViewDistribution::Fill, 1.0)
+            } else {
+                (NSStackViewDistribution::GravityAreas, 250.0)
+            };
+            top.setDistribution(distribution);
+            self.toolbar.setDistribution(distribution);
+            self.pill.setContentHuggingPriority_forOrientation(hug, NSLayoutConstraintOrientation::Horizontal);
+            height(&self.pill, if chrome { 30.0 } else { 34.0 });
+        }
+        if chrome {
+            // Only the address field stretches; the buttons keep their size. (A box has no
+            // natural width of its own, so hugging says nothing for it: its width follows its
+            // button's, a little above the 750 pt minimum it has.)
+            for v in top.arrangedSubviews().iter() {
+                Self::fix_box_widths(&v);
+            }
+            for v in top.arrangedSubviews().iter() {
+                if !std::ptr::eq(&*v, &*self.pill as &objc2_app_kit::NSView) {
+                    v.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Horizontal);
+                }
+            }
+            // The stack builds its stretch constraints when the distribution is set, from the
+            // priorities as they are then.
+            for stack in [&top, &self.toolbar] {
+                stack.setDistribution(NSStackViewDistribution::GravityAreas);
+                stack.setDistribution(NSStackViewDistribution::Fill);
+            }
+        }
+        height(&self.toolbar, if chrome { CHROME_TOOLBAR } else { TOOLBAR_HEIGHT });
+        Self::relayout(&self.toolbar);
+        // The toolbar's own fill, behind everything in it.
+        let mtm = objc2::MainThreadMarker::new().expect("main thread");
+        let id = objc2_foundation::ns_string!("toolbar-fill");
+        let have = self.toolbar.subviews().iter().find(|v| objc2_app_kit::NSUserInterfaceItemIdentification::identifier(&**v).is_some_and(|i| &*i == id));
+        match (chrome, have) {
+            (true, None) => {
+                let fill = look::rounded_box(mtm, &look::color(super::theme_look::Tone::Selected), 0.0, NSSize::ZERO);
+                objc2_app_kit::NSUserInterfaceItemIdentification::setIdentifier(&*fill, Some(id));
+                fill.setTranslatesAutoresizingMaskIntoConstraints(false);
+                self.toolbar.addSubview_positioned_relativeTo(&fill, objc2_app_kit::NSWindowOrderingMode::Below, None);
+                for (a, b) in [
+                    (fill.leadingAnchor(), self.toolbar.leadingAnchor()),
+                    (fill.trailingAnchor(), self.toolbar.trailingAnchor()),
+                ] {
+                    a.constraintEqualToAnchor(&b).setActive(true);
+                }
+                for (a, b) in [
+                    (fill.topAnchor(), self.toolbar.topAnchor()),
+                    (fill.bottomAnchor(), self.toolbar.bottomAnchor()),
+                ] {
+                    a.constraintEqualToAnchor(&b).setActive(true);
+                }
+            }
+            (false, Some(v)) => v.removeFromSuperview(),
+            _ => {}
+        }
+    }
+
     /// Insets of the page and the toolbar: the page's gap sits on the side away from the sidebar's
     /// divider, below the toolbar, and clear of the traffic lights wherever the sidebar is not.
     pub(crate) fn update_insets(&self) {
@@ -226,7 +341,7 @@ impl Browser {
         let toolbar = parent_of(&self.toolbar).is_some();
         let strip = self.sidebar.strip().is_shown();
         let top = if strip {
-            STRIP_HEIGHT + TOOLBAR_HEIGHT
+            STRIP_HEIGHT + CHROME_TOOLBAR
         } else if toolbar {
             TOOLBAR_HEIGHT
         } else if lights_over_page {
@@ -246,6 +361,16 @@ impl Browser {
             NSPoint::new(x, gap),
             NSSize::new(w.max(0.0), (b.size.height - gap - top).max(0.0)),
         ));
+        // Everything that fills the page area (the shown page, its paper, cover and overlays)
+        // follows it, whatever the autoresizing did on the way here.
+        let fill = objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+            | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable;
+        let area = self.content.bounds();
+        for v in self.content.subviews().iter() {
+            if v.autoresizingMask().contains(fill) && v.frame() != area {
+                v.setFrame(area);
+            }
+        }
         // Wherever the traffic lights really are (not where one Mac put them): the toolbar's
         // controls start after the zoom button when it sits over the toolbar, else 8 pt in.
         let left = if toolbar && !strip {
@@ -253,10 +378,11 @@ impl Browser {
         } else {
             8.0
         };
+        let pad = if strip { 5.0 } else { 6.0 };
         self.toolbar.setEdgeInsets(objc2_foundation::NSEdgeInsets {
-            top: 6.0,
+            top: pad,
             left,
-            bottom: 6.0,
+            bottom: pad,
             right: 8.0,
         });
         if strip {

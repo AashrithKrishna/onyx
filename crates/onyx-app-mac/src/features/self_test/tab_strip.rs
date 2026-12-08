@@ -20,6 +20,13 @@ fn set_layout(v: &str) {
         v.layoutSubtreeIfNeeded();
     }
     br.sidebar.strip().reload();
+    // Stack views settle over a few passes (sizes change what hugs and what drops out).
+    for _ in 0..4 {
+        if let Some(v) = br.window.contentView() {
+            v.layoutSubtreeIfNeeded();
+            v.displayIfNeeded();
+        }
+    }
 }
 
 /// The tabs of the current space as the strip should list them (folders left out).
@@ -44,6 +51,25 @@ fn lights_right() -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// A view's frame in window coordinates.
+fn win(v: &objc2_app_kit::NSView) -> objc2_foundation::NSRect {
+    v.convertRect_toView(v.bounds(), None)
+}
+
+/// The first button under `v` whose VoiceOver label contains `text`.
+fn labelled(v: &objc2_app_kit::NSView, text: &str) -> Option<objc2::rc::Retained<objc2_app_kit::NSView>> {
+    use objc2_app_kit::NSAccessibility;
+    for s in v.subviews().iter() {
+        if s.accessibilityLabel().is_some_and(|l| l.to_string().contains(text)) {
+            return Some(s);
+        }
+        if let Some(f) = labelled(&s, text) {
+            return Some(f);
+        }
+    }
+    None
+}
+
 pub fn steps() -> Vec<Step> {
     vec![
         step(SECTION, "set up: four tabs", 100, || {
@@ -53,19 +79,31 @@ pub fn steps() -> Vec<Step> {
             pass("opened")
         }),
         // Pictures of each layout, for a person to look at (the checks below test behaviour).
-        step(SECTION, "picture: horizontal", 600, || {
+        step(SECTION, "layout: horizontal, before its picture", 100, || {
             crate::features::import_tour::welcome::dismiss();
             set_layout("horizontal");
+            pass("set")
+        }),
+        // The web view repaints at its new size a moment after the switch.
+        step(SECTION, "picture: horizontal", 1200, || {
             shot("layout-horizontal");
             pass("taken")
         }),
-        step(SECTION, "picture: both", 600, || {
+        step(SECTION, "layout: both, before its picture", 100, || {
             set_layout("both");
+            pass("set")
+        }),
+        // The web view repaints at its new size a moment after the switch.
+        step(SECTION, "picture: both", 1200, || {
             shot("layout-both");
             pass("taken")
         }),
-        step(SECTION, "picture: vertical", 600, || {
+        step(SECTION, "layout: vertical, before its picture", 100, || {
             set_layout("vertical");
+            pass("set")
+        }),
+        // The web view repaints at its new size a moment after the switch.
+        step(SECTION, "picture: vertical", 1200, || {
             shot("layout-vertical");
             pass("taken")
         }),
@@ -81,6 +119,59 @@ pub fn steps() -> Vec<Step> {
                 format!("{} tabs on the strip, sidebar hidden", ids.len()),
                 format!("strip {} sidebar hidden {} toolbar {toolbar} tabs {}/{}", strip.is_shown(), br.side.isCollapsed(), ids.len(), want.len()),
             )
+        }),
+        step(SECTION, "horizontal: one titled tab button per open tab, in a row", 300, || {
+            set_layout("horizontal");
+            let br = b();
+            let strip = br.sidebar.strip();
+            let want = loose();
+            let clip = strip.controls().into_iter().find(|(n, _)| n == "tabs").map(|c| c.1).unwrap_or_default();
+            let mut bad = Vec::new();
+            let mut shown = 0;
+            for id in &want {
+                let Some(v) = strip.tab_view(*id) else { bad.push(format!("{id} has no button")); continue };
+                let r = win(&v);
+                let inside = r.origin.x >= clip.origin.x - 0.5 && r.origin.x + r.size.width <= clip.origin.x + clip.size.width + 0.5;
+                if v.isHiddenOrHasHiddenAncestor() || !inside || r.size.width < 10.0 {
+                    bad.push(format!("{id} not visible ({r:?})"));
+                } else if v.shown_title().is_empty() {
+                    bad.push(format!("{id} has no title text"));
+                } else {
+                    shown += 1;
+                }
+            }
+            expect(bad.is_empty() && shown == want.len() && strip.tab_ids().len() == want.len(), format!("{shown} tab buttons with titles"), format!("{bad:?} shown {shown} of {}", want.len()))
+        }),
+        step(SECTION, "horizontal: address field fills the toolbar; back, forward, reload left of it, share right", 300, || {
+            set_layout("horizontal");
+            let br = b();
+            let (toolbar, pill) = (win(&br.toolbar), win(&br.pill));
+            let share = labelled(&br.sidebar.top_row(), "hare").map(|v| win(&v));
+            let Some(share) = share else { return fail("no share button") };
+            let right = |r: objc2_foundation::NSRect| r.origin.x + r.size.width;
+            let left_ok = [&br.back, &br.forward, &br.reload].iter().all(|x| right(win(x)) <= pill.origin.x + 0.5);
+            let dbg = unsafe { br.back.superview() }.map(|sv| (sv.frame(), br.back.frame(), win(&sv)));
+            let frac = pill.size.width / toolbar.size.width;
+            expect(
+                frac >= 0.5 && left_ok && share.origin.x >= right(pill) - 0.5,
+                format!("field {:.0}% of the toolbar", frac * 100.0),
+                format!("field {:.0}% left_ok {left_ok} {:?} share x {:.0} dbg {dbg:?} field ends {:.0}; row {:?}", frac * 100.0, [&br.back, &br.forward, &br.reload].map(|x| right(win(x))), share.origin.x, right(pill), br.sidebar.top_row().arrangedSubviews().iter().map(|v| { let r = win(&v); (r.origin.x as i32, r.size.width as i32, v.isHidden()) }).collect::<Vec<_>>()),
+            )
+        }),
+        step(SECTION, "every layout switch re-lays the page area: the shown page fills it", 400, || {
+            let mut bad = Vec::new();
+            for l in ["horizontal", "both", "vertical", "horizontal", "vertical", "both", "vertical"] {
+                set_layout(l);
+                let br = b();
+                let area = br.content.bounds();
+                if let Some(p) = br.shown_page() {
+                    let f = p.ns_view().frame();
+                    if (f.size.width - area.size.width).abs() > 0.5 || (f.size.height - area.size.height).abs() > 0.5 || f.origin.x.abs() > 0.5 || f.origin.y.abs() > 0.5 {
+                        bad.push(format!("{l}: page {f:?} area {area:?}"));
+                    }
+                }
+            }
+            expect(bad.is_empty(), "the page filled the area after every switch", format!("{bad:?}"))
         }),
         step(SECTION, "both: strip and sidebar, but no loose tab list in the sidebar", 300, || {
             set_layout("both");

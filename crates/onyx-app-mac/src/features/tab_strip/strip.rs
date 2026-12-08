@@ -9,7 +9,7 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSAccessibility, NSButton, NSEventModifierFlags, NSImage, NSLayoutAttribute,
-    NSLayoutConstraint, NSStackView, NSUserInterfaceLayoutOrientation, NSView,
+    NSLayoutConstraint, NSLayoutConstraintOrientation, NSStackView, NSStackViewDistribution, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSEdgeInsets, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
 use onyx_browser::Controller;
@@ -18,7 +18,7 @@ use onyx_core::tab_strip as geo;
 use onyx_core::tree::TabTree;
 use uuid::Uuid;
 
-use super::tab::{StripScroll, StripSheet, StripTab, TAB_H};
+use super::tab::{StripScroll, StripSheet, StripTab};
 use crate::features::favicons::Favicons;
 use crate::features::sidebar::hover_box::HoverBox;
 use crate::features::spaces::{bar, icons};
@@ -33,7 +33,9 @@ fn parent(v: &NSView) -> Option<Retained<NSView>> {
 }
 
 /// Height of the strip.
-pub const STRIP_HEIGHT: f64 = 38.0;
+pub const STRIP_HEIGHT: f64 = 40.0;
+/// Space above the tabs.
+const TOP_MARGIN: f64 = 6.0;
 
 struct Entry {
     id: Uuid,
@@ -47,6 +49,9 @@ pub(super) struct Inner {
     favicons: Rc<Favicons>,
     root: Retained<NSStackView>,
     left: Retained<NSStackView>,
+    favs: Retained<NSStackView>,
+    plus: Retained<NSView>,
+    scroll_w: Retained<NSLayoutConstraint>,
     switcher: RefCell<Option<Retained<NSView>>>,
     scroll: Retained<StripScroll>,
     doc: Retained<StripSheet>,
@@ -102,6 +107,12 @@ impl TabStrip {
         let left = NSStackView::new(mtm);
         left.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         left.setSpacing(2.0);
+        let favs = NSStackView::new(mtm);
+        favs.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        favs.setSpacing(2.0);
+        let spacer = NSView::new(mtm);
+        spacer.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+        spacer.setContentCompressionResistancePriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
         let scroll = StripScroll::new(mtm);
         scroll.setHasHorizontalScroller(false);
         scroll.setHasVerticalScroller(false);
@@ -111,20 +122,16 @@ impl TabStrip {
         scroll.setAccessibilityLabel(Some(ns_string!("Tabs")));
         let doc = StripSheet::new(mtm);
         scroll.setDocumentView(Some(&doc));
-        scroll.heightAnchor().constraintEqualToConstant(STRIP_HEIGHT - 4.0).setActive(true);
-        // The tabs take the slack and give it up first.
-        scroll.setContentHuggingPriority_forOrientation(
-            1.0,
-            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-        );
-        scroll.setContentCompressionResistancePriority_forOrientation(
-            1.0,
-            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-        );
+        scroll.heightAnchor().constraintEqualToConstant(STRIP_HEIGHT).setActive(true);
+        // The tabs are as wide as they need (set when they are placed), so "+" follows the last.
+        let scroll_w = scroll.widthAnchor().constraintEqualToConstant(0.0);
+        scroll_w.setActive(true);
         let plus = plain(mtm, "plus", "New tab", "palette:new-tab");
-        for v in [&*left as &NSView, &scroll, &plus] {
+        root.setDistribution(NSStackViewDistribution::Fill);
+        for v in [&*left as &NSView, &scroll, &plus, &spacer, &favs] {
             root.addArrangedSubview(v);
         }
+        root.setPostsFrameChangedNotifications(true);
         let height = root.heightAnchor().constraintEqualToConstant(STRIP_HEIGHT);
         let inner = Rc::new(Inner {
             mtm,
@@ -132,6 +139,9 @@ impl TabStrip {
             favicons,
             root,
             left,
+            favs,
+            plus,
+            scroll_w,
             switcher: RefCell::new(None),
             scroll,
             doc,
@@ -155,7 +165,7 @@ impl TabStrip {
             objc2_foundation::NSNotificationCenter::defaultCenter()
                 .addObserverForName_object_queue_usingBlock(
                     Some(objc2_app_kit::NSViewFrameDidChangeNotification),
-                    Some(&inner.scroll),
+                    Some(&inner.root),
                     None,
                     &block,
                 )
@@ -248,6 +258,15 @@ impl TabStrip {
         }
         let s = &i.scroll;
         out.push(("tabs".to_string(), s.convertRect_toView(s.bounds(), None)));
+        for (name, stack) in [("plus", None), ("favourite", Some(&i.favs))] {
+            let views: Vec<Retained<NSView>> = match stack {
+                Some(f) => f.arrangedSubviews().iter().collect(),
+                None => vec![i.plus.clone()],
+            };
+            for v in views {
+                out.push((name.to_string(), v.convertRect_toView(v.bounds(), None)));
+            }
+        }
         out
     }
 
@@ -349,11 +368,14 @@ impl Inner {
 
     /// The space switcher and the favourites, left of the tabs.
     fn rebuild_left(&self, c: &Controller) {
-        for v in self.left.arrangedSubviews().iter() {
-            v.removeFromSuperview();
+        for stack in [&self.left, &self.favs] {
+            for v in stack.arrangedSubviews().iter() {
+                v.removeFromSuperview();
+            }
         }
         *self.switcher.borrow_mut() = None;
         self.left.setHidden(!self.extras.get());
+        self.favs.setHidden(!self.extras.get());
         if !self.extras.get() {
             return;
         }
@@ -383,23 +405,41 @@ impl Inner {
                 let menu = bar::row_menu(mtm, f.id);
                 // SAFETY: the view keeps the menu; its items target `Target`, which lives forever.
                 unsafe { b.setMenu(Some(&menu)) };
-                self.left.addArrangedSubview(&boxed(mtm, &b));
+                self.favs.addArrangedSubview(&boxed(mtm, &b));
             }
         }
     }
 
-    /// Places the tabs.
+    /// Places the tabs: as wide as Chrome's (equal, between the two limits), "+" right after
+    /// the last, the favourites at the right end if they fit beside the tabs at their narrowest.
     fn tile(&self) {
         let entries = self.entries.borrow();
-        let clip = self.scroll.contentView().bounds().size;
-        let pinned = entries.iter().filter(|e| e.pinned).count();
-        let loose_w = geo::loose_width(clip.width, pinned, entries.len() - pinned);
-        let all: Vec<f64> = entries.iter().map(|e| if e.pinned { geo::PINNED_W } else { loose_w }).collect();
-        let y = ((clip.height - TAB_H) / 2.0).max(0.0);
-        for ((e, left), w) in entries.iter().zip(geo::lefts(&all)).zip(&all) {
-            e.view.place(NSRect::new(NSPoint::new(left, y), NSSize::new(*w, TAB_H)));
+        let gaps = self.root.spacing();
+        let width = |v: &NSView| v.fittingSize().width;
+        let insets = self.root.edgeInsets();
+        let mut taken = insets.left + insets.right + width(&self.plus) + gaps * 2.0;
+        if self.extras.get() && !self.left.arrangedSubviews().is_empty() {
+            taken += width(&self.left) + gaps;
         }
-        self.size_doc(geo::total(&all), clip);
+        let pinned = entries.iter().filter(|e| e.pinned).count();
+        let loose = entries.len() - pinned;
+        let favs_w = if self.favs.arrangedSubviews().is_empty() { 0.0 } else { width(&self.favs) + gaps };
+        let room = self.root.frame().size.width - taken;
+        let narrowest = vec![geo::MIN_W; loose];
+        let fits = geo::total(&narrowest) + pinned as f64 * (geo::PINNED_W + geo::GAP) <= room - favs_w;
+        self.favs.setHidden(!self.extras.get() || favs_w == 0.0 || !fits);
+        let avail = if fits { room - favs_w } else { room };
+        let loose_w = geo::loose_width(avail, pinned, loose);
+        let all: Vec<f64> = entries.iter().map(|e| if e.pinned { geo::PINNED_W } else { loose_w }).collect();
+        let total = geo::total(&all);
+        let clip = NSSize::new(total.min(avail.max(0.0)), STRIP_HEIGHT);
+        if (self.scroll_w.constant() - clip.width).abs() > 0.5 {
+            self.scroll_w.setConstant(clip.width);
+        }
+        for ((e, left), w) in entries.iter().zip(geo::lefts(&all)).zip(&all) {
+            e.view.place(NSRect::new(NSPoint::new(left, 0.0), NSSize::new(*w, STRIP_HEIGHT - TOP_MARGIN)));
+        }
+        self.size_doc(total, clip);
     }
 
     fn size_doc(&self, total: f64, clip: NSSize) {
