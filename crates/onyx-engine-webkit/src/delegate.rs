@@ -57,6 +57,8 @@ pub(crate) struct Ivars {
     opener_swipe: RefCell<Option<Rc<crate::gestures::OpenerSwipe>>>,
     /// Navigation gestures begun so far (the snapshot clean-up waits for the newest).
     gesture_count: Cell<u64>,
+    /// `window.open` and `target=_blank` make a real page for the host (`PageEvent::PopupOpened`).
+    real_popups: Cell<bool>,
 }
 
 /// A second crash within this long of the first is not retried.
@@ -181,33 +183,57 @@ define_class!(
 
     // SAFETY: the method signature matches the WKUIDelegate protocol.
     unsafe impl WKUIDelegate for NavigationDelegate {
-        /// Links with `target=_blank` and `window.open`. The host opens the tab, so no web view
-        /// is returned and WebKit drops the request.
+        /// Links with `target=_blank` and `window.open`. With real popups on, a real web view
+        /// made from `configuration` goes back to WebKit (it loads the request itself, and the
+        /// page keeps `window.opener`); the host shows it as a tab or a small window. Otherwise
+        /// the host opens the URL and no web view is returned.
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn create_web_view(
             &self,
             web_view: &WKWebView,
-            _configuration: &WKWebViewConfiguration,
+            configuration: &WKWebViewConfiguration,
             action: &WKNavigationAction,
-            _features: &WKWindowFeatures,
+            features: &WKWindowFeatures,
         ) -> *mut WKWebView {
             if crate::menu::take_pending(web_view, action) {
                 return std::ptr::null_mut();
             }
             // SAFETY: property getters on a live navigation action, on the main thread.
             let url = unsafe { action.request().URL() }.and_then(|u| to_url(&u));
-            match url {
+            if let Some(url) = &url
+                && onyx_engine::is_external_scheme(url.scheme())
+            {
                 // `target=_blank` on a `mailto:` link and the like: another app opens it.
-                Some(url) if onyx_engine::is_external_scheme(url.scheme()) => {
-                    // SAFETY: a property getter on a live navigation action, on the main thread.
-                    let clicked =
-                        unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
-                    self.emit(PageEvent::OpenExternal { url, clicked });
-                }
-                Some(url) => self.emit(PageEvent::OpenRequested { url }),
-                None => {}
+                // SAFETY: a property getter on a live navigation action, on the main thread.
+                let clicked = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
+                self.emit(PageEvent::OpenExternal {
+                    url: url.clone(),
+                    clicked,
+                });
+                return std::ptr::null_mut();
             }
-            std::ptr::null_mut()
+            if !self.ivars().real_popups.get() {
+                if let Some(url) = url {
+                    self.emit(PageEvent::OpenRequested { url });
+                }
+                return std::ptr::null_mut();
+            }
+            let page = Rc::new(crate::view::WebKitPage::adopt(self.mtm(), configuration, self));
+            let view = objc2::Message::retain(page.web_view());
+            let token = crate::popup::stash(page, popup_size(features));
+            self.emit(PageEvent::PopupOpened { token });
+            // Nobody took it: drop it (the page's `window.open` gets null).
+            if crate::popup::take_popup(token).is_some() {
+                return std::ptr::null_mut();
+            }
+            // WebKit expects an autoreleased view, as from any delegate method.
+            Retained::autorelease_ptr(view)
+        }
+
+        /// `window.close()`: the host closes the tab or window.
+        #[unsafe(method(webViewDidClose:))]
+        fn did_close(&self, _web_view: &WKWebView) {
+            self.emit(PageEvent::CloseRequested);
         }
 
         #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
@@ -377,6 +403,10 @@ impl NavigationDelegate {
         self.ivars().opener_swipe.borrow().clone()
     }
 
+    pub(crate) fn real_popups(&self) -> &Cell<bool> {
+        &self.ivars().real_popups
+    }
+
     pub(crate) fn gesture_count(&self) -> &Cell<u64> {
         &self.ivars().gesture_count
     }
@@ -477,6 +507,20 @@ fn script_event(text: &str) -> Option<PageEvent> {
         }
         _ => None,
     }
+}
+
+/// The size a page asked for with `window.open(url, name, "width=…,height=…")`: `Some` makes
+/// it a small window instead of a tab. A missing side gets a usual size.
+fn popup_size(features: &WKWindowFeatures) -> Option<(f64, f64)> {
+    // SAFETY: property getters on live window features, on the main thread.
+    let (w, h) = unsafe { (features.width(), features.height()) };
+    if w.is_none() && h.is_none() {
+        return None;
+    }
+    let side = |n: Option<Retained<objc2_foundation::NSNumber>>, d: f64| {
+        n.map_or(d, |n| n.doubleValue()).clamp(200.0, 4000.0)
+    };
+    Some((side(w, 500.0), side(h, 600.0)))
 }
 
 pub(crate) fn to_url(url: &NSURL) -> Option<url::Url> {

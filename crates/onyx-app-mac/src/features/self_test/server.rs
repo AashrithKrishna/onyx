@@ -155,6 +155,27 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
                 "<script>window.big=[];for(let i=0;i<6;i++)big.push(new Float64Array(2_000_000).fill(i));window.o=[];for(let i=0;i<150000;i++)o.push({i,s:'item'+i});setInterval(()=>{let t=0;for(let i=0;i<big.length;i++)t+=big[i][i];document.title='Heavy '+t},200);requestAnimationFrame(function f(){document.body.dataset.t=performance.now();requestAnimationFrame(f)})</script>",
             ),
         ),
+        // Pop-up checks: the opener opens the child, the child writes back and closes on request.
+        "/popup-opener" => (
+            html,
+            String::new(),
+            page(
+                "Opener",
+                "<button id=b onclick=\"window.w=window.open('/popup-child','x','width=500,height=600')\">Sign in</button> <button id=b2 onclick=\"window.w=window.open('/popup-child')\">Open tab</button> \
+                 <a id=t target=_blank href=/popup-child>Open</a>\
+                 <script>addEventListener('message',e=>{document.title='got:'+e.data})</script>",
+            ),
+        ),
+        "/popup-child" => (
+            html,
+            String::new(),
+            page(
+                "Popup",
+                "<p>Sign in to continue</p><script>document.title='child opener='+(window.opener?'yes':'no');\
+                 if(window.opener)window.opener.postMessage('hello','*');\
+                 addEventListener('message',e=>{if(e.data=='bye')window.close()})</script>",
+            ),
+        ),
         "/okscript.js" => ("text/javascript", String::new(), "/* ok */".into()),
         "/dl" => (
             "application/octet-stream",

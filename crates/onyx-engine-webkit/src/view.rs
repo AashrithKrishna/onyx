@@ -15,7 +15,8 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{
     WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use onyx_engine::link::LinkRouter;
 use onyx_engine::{PageEvent, PageHost, PageView, WebFonts};
@@ -67,25 +68,62 @@ impl WebKitPage {
         store: &WKWebsiteDataStore,
         configure: impl FnOnce(&WKWebViewConfiguration),
     ) -> Self {
-        let delegate = NavigationDelegate::new(mtm);
         // Each page has its own preferences so its hidden-page policy can change alone.
         // SAFETY: all calls are WebKit initialisers and setters on the main thread.
-        let (view, prefs) = unsafe {
-            let prefs = WKPreferences::new(mtm);
-            prefs.setFraudulentWebsiteWarningEnabled(true);
-            // Off by default in WKWebView: without it sites say "your browser doesn't support
-            // full screen" (YouTube's full-screen button, video players, games).
-            prefs.setElementFullscreenEnabled(true);
-            prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
-            crate::fonts::apply(&prefs, &crate::fonts::current());
-            private::throttle_hidden_pages(&prefs);
+        let (config, prefs) = unsafe {
+            let prefs = new_prefs(mtm);
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
             // Without "Version/… Safari/…" sites such as Google treat Onyx as an old, unknown browser.
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_ua_suffix())));
-            configure(&config);
-            silence_config(&config);
+            (config, prefs)
+        };
+        configure(&config);
+        Self::from_config(mtm, &config, prefs)
+    }
+
+    /// A page for the web view WebKit asked for (`window.open`, `target=_blank`): made from the
+    /// configuration WebKit passed, so it shares the opener's process and data store and
+    /// `window.opener` works. It starts with the opener's host, rule lists and auth host.
+    pub(crate) fn adopt(
+        mtm: MainThreadMarker,
+        config: &WKWebViewConfiguration,
+        opener: &NavigationDelegate,
+    ) -> Self {
+        let prefs = new_prefs(mtm);
+        // SAFETY: setters on a configuration that is not in use yet, on the main thread. A
+        // content controller of its own, so the new page's messages don't reach the opener's
+        // delegate (the passed one is shared with the opener).
+        unsafe {
+            config.setPreferences(&prefs);
+            config.setUserContentController(&WKUserContentController::new(mtm));
+        }
+        let page = Self::from_config(mtm, config, prefs);
+        if let Some(h) = opener.host() {
+            page.delegate.set_host(h);
+        }
+        if let Some(l) = opener.rule_lists() {
+            page.delegate.set_rule_lists(l);
+        }
+        if let Some(a) = opener.auth_host() {
+            page.delegate.set_auth_host(a);
+        }
+        page.delegate.fingerprint().set(opener.fingerprint().get());
+        page.delegate.real_popups().set(true);
+        page
+    }
+
+    /// The web view, delegates, script and observers for `config`: shared by every constructor.
+    fn from_config(
+        mtm: MainThreadMarker,
+        config: &WKWebViewConfiguration,
+        prefs: Retained<WKPreferences>,
+    ) -> Self {
+        let delegate = NavigationDelegate::new(mtm);
+        // SAFETY: all calls are WebKit initialisers and setters on the main thread.
+        let view = unsafe {
+            silence_config(config);
             let content = config.userContentController();
             let user_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm),
@@ -99,8 +137,7 @@ impl WebKitPage {
                 &NSString::from_str(script::HANDLER),
             );
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
-            let view = Retained::into_super(OnyxWebView::new(mtm, frame, &config));
-            (view, prefs)
+            Retained::into_super(OnyxWebView::new(mtm, frame, config))
         };
         #[cfg(debug_assertions)]
         // SAFETY: setter on the main thread.
@@ -127,6 +164,12 @@ impl WebKitPage {
             prefs,
             delegate,
         }
+    }
+
+    /// Lets `window.open` and `target=_blank` hand the host a real new page (`PageEvent::
+    /// PopupOpened`, then `take_popup`) instead of a plain request to open a URL.
+    pub fn set_real_popups(&self, on: bool) {
+        self.delegate.real_popups().set(on);
     }
 
     /// Starts the web content process now (an empty script, so no history entry is made), so a
@@ -445,6 +488,21 @@ impl Drop for WebKitPage {
                 .userContentController()
                 .removeScriptMessageHandlerForName(&NSString::from_str(script::HANDLER));
         }
+    }
+}
+
+fn new_prefs(mtm: MainThreadMarker) -> Retained<WKPreferences> {
+    // SAFETY: all calls are WebKit initialisers and setters on the main thread.
+    unsafe {
+        let prefs = WKPreferences::new(mtm);
+        prefs.setFraudulentWebsiteWarningEnabled(true);
+        // Off by default in WKWebView: without it sites say "your browser doesn't support
+        // full screen" (YouTube's full-screen button, video players, games).
+        prefs.setElementFullscreenEnabled(true);
+        prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
+        crate::fonts::apply(&prefs, &crate::fonts::current());
+        private::throttle_hidden_pages(&prefs);
+        prefs
     }
 }
 
