@@ -1533,9 +1533,9 @@ mod tests {
             s.accept(&ResultRef::Group(g, 0), "oddity", false),
             BarOutcome::Refused(RefusalReason::JavascriptScheme)
         );
-        s.ranking.groups[g].results[0].candidate.url = Some("file:///etc/passwd".into());
+        s.ranking.groups[g].results[0].candidate.url = Some("data:text/html,x".into());
         match s.accept(&ResultRef::Group(g, 0), "oddity", false) {
-            BarOutcome::Open { url, .. } => assert_ne!(url.scheme(), "file"),
+            BarOutcome::Open { url, .. } => assert_ne!(url.scheme(), "data"),
             other => panic!("{other:?}"),
         }
     }

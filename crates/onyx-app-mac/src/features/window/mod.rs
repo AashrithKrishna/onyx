@@ -847,7 +847,7 @@ impl Browser {
                     p.ends_with(".webloc") || p.ends_with(".url")
                 })
             {
-                eprintln!("onyx: refused a link file with no web address: {s:?}");
+                self.toast("That link file has no web address Onyx can open.");
                 continue;
             }
             if let Ok(u) = Url::parse(s)
@@ -864,6 +864,8 @@ impl Browser {
                 continue;
             }
             match interpret_typed(s) {
+                Navigation::Go(u)
+                    if crate::features::privacy::page_files::view_source_of(self, &u) => {}
                 Navigation::Go(u) | Navigation::Search(u) => {
                     if !crate::features::new_tab_request(&self.cx, &u) {
                         self.open_tab(u);

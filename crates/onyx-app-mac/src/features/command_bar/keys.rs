@@ -131,6 +131,7 @@ pub fn paste_and_go(b: &Browser) -> bool {
         return false;
     };
     match crate::features::window::interpret_typed(&text) {
+        Navigation::Go(u) if crate::features::privacy::page_files::view_source_of(b, &u) => true,
         Navigation::Go(u) | Navigation::Search(u) => {
             match b.shown_page() {
                 Some(page) => {

@@ -38,6 +38,25 @@ pub fn interpret(input: &str, search_template: &str) -> Navigation {
     if s.is_empty() {
         return Navigation::Refused(RefusalReason::Empty);
     }
+    if let Some(inner) = strip_prefix_ci(s, "view-source:") {
+        if let Navigation::Go(u) = interpret(inner, "")
+            && matches!(u.scheme(), "http" | "https")
+            && let Ok(v) = Url::parse(&format!("view-source:{u}"))
+        {
+            return Navigation::Go(v);
+        }
+        return Navigation::Search(search_url(s, search_template));
+    }
+    if let Some(u) = file_like(s) {
+        return Navigation::Go(u);
+    }
+    // A web address with spaces in its path loads, the spaces encoded; `Url::parse` does that.
+    if s.contains(char::is_whitespace)
+        && (strip_prefix_ci(s, "http://").is_some() || strip_prefix_ci(s, "https://").is_some())
+        && let Ok(u) = Url::parse(s)
+    {
+        return Navigation::Go(u);
+    }
     if !s.contains(char::is_whitespace) {
         if let Ok(u) = Url::parse(s) {
             match u.scheme() {
@@ -59,6 +78,31 @@ pub fn interpret(input: &str, search_template: &str) -> Navigation {
     Navigation::Search(search_url(s, search_template))
 }
 
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|p| p.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
+}
+
+/// A typed `file://` address, `/absolute/path` or `~/path` as a file URL (never a search, so a
+/// local path is not sent to a search engine). A path with spaces counts only when it exists.
+fn file_like(s: &str) -> Option<Url> {
+    if strip_prefix_ci(s, "file://").is_some() {
+        return Url::parse(s).ok().filter(|u| u.scheme() == "file");
+    }
+    let path = if let Some(rest) = s.strip_prefix("~/") {
+        std::path::Path::new(&std::env::var_os("HOME")?).join(rest)
+    } else if s.starts_with('/') {
+        std::path::PathBuf::from(s)
+    } else {
+        return None;
+    };
+    if !path.is_absolute() || !(path.exists() || !s.contains(char::is_whitespace)) {
+        return None;
+    }
+    Url::from_file_path(path).ok()
+}
+
 /// `example.com/x` -> https, `localhost:3000` / IPs -> http; anything else isn't a host.
 fn host_like(s: &str) -> Option<Url> {
     if s.contains("://") || s.starts_with('/') {
@@ -71,6 +115,16 @@ fn host_like(s: &str) -> Option<Url> {
     match u.host()? {
         Host::Ipv4(_) | Host::Ipv6(_) => Some(u),
         Host::Domain("localhost") => Some(u),
+        // `my-nas:5000`: a bare name with a port is a machine on the network.
+        Host::Domain(d) if !d.contains('.') && u.port().is_some() => Some(u),
+        // `.local` (mDNS) names are plain http; no dev server there has a certificate.
+        Host::Domain(d)
+            if ["local", "localhost"]
+                .iter()
+                .any(|t| d.rsplit('.').next() == Some(t) && d.contains('.')) =>
+        {
+            Some(u)
+        }
         Host::Domain(d) if d.contains('.') && !d.ends_with('.') => {
             Url::parse(&format!("https://{s}")).ok()
         }
@@ -262,5 +316,47 @@ mod tests {
     #[test]
     fn single_script_idn_shown_unicode() {
         assert_eq!(display(&u("https://bücher.de/")).host, "bücher.de");
+    }
+
+    #[test]
+    fn typed_files_open_and_never_search() {
+        assert_eq!(go("file:///tmp/a.html"), "file:///tmp/a.html");
+        assert_eq!(go("/tmp/nope-onyx.html"), "file:///tmp/nope-onyx.html");
+        let dir = std::env::temp_dir().join("onyx url input test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a b.html");
+        std::fs::write(&f, "x").unwrap();
+        let typed = f.to_str().unwrap();
+        assert_eq!(go(typed), Url::from_file_path(&f).unwrap().to_string());
+        assert!(search("/tmp/nothing at all.html").contains("google"));
+        if let Some(home) = std::env::var_os("HOME") {
+            let name = ".onyx-url-input-test";
+            let p = std::path::Path::new(&home).join(name);
+            std::fs::write(&p, "x").unwrap();
+            let r = go(&format!("~/{name}"));
+            std::fs::remove_file(&p).unwrap();
+            assert!(r.starts_with("file:///") && r.ends_with(name), "{r}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn view_source_ports_local_hosts_and_spaces() {
+        assert_eq!(
+            go("view-source:https://a.com/x"),
+            "view-source:https://a.com/x"
+        );
+        assert_eq!(
+            go("view-source:example.com"),
+            "view-source:https://example.com/"
+        );
+        assert!(search("view-source:file:///etc/passwd").contains("google"));
+        assert_eq!(go("my-nas:5000"), "http://my-nas:5000/");
+        assert_eq!(go("foo.local:8000/x"), "http://foo.local:8000/x");
+        assert_eq!(go("printer.local"), "http://printer.local/");
+        assert_eq!(go("example.com"), "https://example.com/");
+        assert_eq!(go("https://a.com/x y"), "https://a.com/x%20y");
+        assert!(search("intranet").contains("google"));
+        assert!(search("https://example.com is down").contains("google"));
     }
 }

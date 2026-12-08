@@ -33,6 +33,8 @@ impl Browser {
         self.notice.setHidden(true);
         let new_tab = self.new_tab.replace(false) || self.shown().is_none();
         match interpret_typed(&self.field.stringValue().to_string()) {
+            Navigation::Go(u) if crate::features::privacy::page_files::view_source_of(self, &u) => {
+            }
             Navigation::Go(u) | Navigation::Search(u) if new_tab => {
                 self.open_tab(u);
                 if let Some(page) = self.shown_page() {

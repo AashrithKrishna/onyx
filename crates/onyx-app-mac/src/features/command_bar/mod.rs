@@ -945,6 +945,7 @@ fn finish(b: &Browser, after: After) {
             BarOutcome::SwitchTab(id) => {
                 let _ = b.controller.borrow_mut().select(id);
             }
+            BarOutcome::Open { url, .. } if crate::features::privacy::page_files::view_source_of(b, &url) => {}
             BarOutcome::Open { url, target } => match (target, b.shown_page()) {
                 (Target::Current, Some(page)) => {
                     page.load(&url);

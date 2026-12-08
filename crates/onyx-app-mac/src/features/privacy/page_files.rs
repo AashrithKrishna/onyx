@@ -209,6 +209,30 @@ pub fn view_source(b: &Rc<Browser>) {
     );
 }
 
+/// A typed `view-source:https://…`: fetches the address with the window's cookies and shows it
+/// in the source window. True when `url` was such an address (so the caller must not load it).
+pub fn view_source_of(b: &Browser, url: &url::Url) -> bool {
+    let Some(inner) = url.as_str().strip_prefix("view-source:").and_then(|u| url::Url::parse(u).ok()) else {
+        return false;
+    };
+    let id = b.id;
+    let store = crate::features::spaces::store_for(b, b.shown().unwrap_or_default());
+    let host = inner.host_str().unwrap_or("page").to_owned();
+    onyx_engine_webkit::caps::fetch::fetch_document(
+        &store,
+        &inner,
+        matches!(b.kind, crate::features::window::WindowKind::Private(_)),
+        Box::new(move |r| {
+            let Some(b) = crate::features::window::find(id) else { return };
+            match r {
+                Ok(bytes) => show_window(b.cx.mtm, &format!("Source of {host}"), &String::from_utf8_lossy(&bytes)),
+                Err(_) => b.toast("Couldn't read that page's source."),
+            }
+        }),
+    );
+    true
+}
+
 fn show_window(mtm: MainThreadMarker, title: &str, text: &str) {
     let text: String = text.chars().take(SOURCE_CAP).collect();
     let frame = NSRect::new(NSPoint::new(200.0, 200.0), NSSize::new(820.0, 620.0));
