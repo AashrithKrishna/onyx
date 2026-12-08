@@ -325,6 +325,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 31);
+        assert_eq!(FEATURES.len(), 32);
     }
 }
