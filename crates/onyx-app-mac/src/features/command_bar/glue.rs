@@ -63,7 +63,7 @@ pub enum UiCommand {
     Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 44] = [
+const UI_COMMANDS: [(&str, UiCommand); 45] = [
     ("add-bookmark", UiCommand::Key(Action::AddBookmark)),
     ("show-bookmarks", UiCommand::Key(Action::ShowBookmarks)),
     ("copy-url-as-markdown", UiCommand::Key(Action::CopyUrlMarkdown)),
@@ -82,6 +82,7 @@ const UI_COMMANDS: [(&str, UiCommand); 44] = [
     ("paste-and-go", UiCommand::Key(Action::PasteAndGo)),
     ("open-theme-picker", UiCommand::Action("themes.edit")),
     ("check-for-updates", UiCommand::Action("updates.check")),
+    ("import-browser", UiCommand::Action("import.sheet")),
     ("open-library", UiCommand::OpenLibrary(None)),
     ("open-history", UiCommand::OpenLibrary(Some(LibraryTab::History))),
     (

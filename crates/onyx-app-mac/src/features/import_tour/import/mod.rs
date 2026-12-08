@@ -257,6 +257,25 @@ impl ImportFlow {
     }
 
     fn finish(self: Rc<Self>, prepared: &[Prepared], report: Option<ApplyReport>) {
+        // Say why any chosen browser brought nothing over, instead of finishing silently.
+        let problems: Vec<String> = prepared
+            .iter()
+            .filter_map(|p| {
+                let reason = p.row.reason?;
+                let name = match p.source {
+                    Source::Browser(k) => k.name(),
+                    Source::Nook => "Nook",
+                };
+                Some(format!("{name}: {reason}."))
+            })
+            .collect();
+        if !problems.is_empty() {
+            crate::features::window::sheet::notice(
+                self.cx.mtm,
+                "Some browsers couldn't be imported",
+                Some(&problems.join("\n")),
+            );
+        }
         let view = done_view(prepared, report.is_some());
         let needs_access = !view.needs_access.is_empty();
         let Some(Running { sink, .. }) = self.running.borrow_mut().take() else {
@@ -378,6 +397,7 @@ mod tests {
                 history: 9,
                 extensions: 0,
                 state,
+                reason: None,
             },
         }
     }

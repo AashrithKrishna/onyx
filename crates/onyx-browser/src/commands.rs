@@ -466,6 +466,21 @@ const COMMANDS: &[Command] = &[
     ),
     cmd("new-tab", "New tab", &[], Some(Action::NewTab), Nothing),
     cmd(
+        "import-browser",
+        "Import from another browser…",
+        &[
+            "import",
+            "chrome",
+            "safari",
+            "arc",
+            "firefox",
+            "bookmarks",
+            "history",
+        ],
+        None,
+        Nothing,
+    ),
+    cmd(
         "check-for-updates",
         "Check for updates…",
         &["update", "upgrade", "new version", "sparkle"],
