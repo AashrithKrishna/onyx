@@ -59,6 +59,22 @@ pub fn steps() -> Vec<Step> {
         step("assistant", "picture: empty", 300, || {
             picture("assistant-empty")
         }),
+        step("assistant", "the title sits on the header buttons' centre line", 0, || {
+            match crate::features::ai::test_header_offset() {
+                Some(d) => expect(d.abs() < 1.5, format!("{d:.1} pt apart"), format!("title and buttons {d:.1} pt apart")),
+                None => fail("no header"),
+            }
+        }),
+        step("assistant", "the message box sits at the bottom of the column", 0, || {
+            match crate::features::ai::test_composer_gap() {
+                Some(gap) => expect(
+                    gap < 60.0,
+                    format!("{gap:.0} pt from the bottom"),
+                    format!("the message box is {gap:.0} pt from the bottom"),
+                ),
+                None => fail("no message box"),
+            }
+        }),
         step("assistant", "a conversation lays out", 0, || {
             expect(
                 crate::features::ai::test_seed(),

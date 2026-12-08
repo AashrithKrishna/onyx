@@ -423,6 +423,9 @@ fn build(b: &Browser) -> Option<Panel> {
     root.setAccessibilityRole(Some(unsafe { objc2_app_kit::NSAccessibilityGroupRole }));
 
     let stack = vstack(mtm, 10.0);
+    // Fill: the conversation takes the spare height, so the message box stays at the bottom
+    // (gravity areas would put the slack between rows).
+    stack.setDistribution(objc2_app_kit::NSStackViewDistribution::Fill);
     stack.setEdgeInsets(NSEdgeInsets {
         top: 10.0,
         left: PAD,
@@ -448,7 +451,13 @@ fn build(b: &Browser) -> Option<Panel> {
         sel!(toggleSettings:),
     );
     let (close, _) = icon(mtm, &target, "xmark", "Close assistant", sel!(closePanel:));
-    add_full(&stack, &hstack(mtm, &[&title, &spacer(mtm), &new_chat, &gear, &close], 0.0));
+    let header_row = hstack(mtm, &[&title, &spacer(mtm), &new_chat, &gear, &close], 0.0);
+    // As tall as the buttons, so the title sits on their centre line.
+    header_row
+        .heightAnchor()
+        .constraintEqualToConstant(crate::features::sidebar::hover_box::BUTTON)
+        .setActive(true);
+    add_full(&stack, &header_row);
     let header = stack.arrangedSubviews().lastObject()?;
     stack.setCustomSpacing_afterView(4.0, &header);
     let availability = label(mtm, "", Text::Caption, Tone::Ink3);
@@ -576,6 +585,23 @@ fn build(b: &Browser) -> Option<Panel> {
     add_full(&stack, &composer);
     let organize = chip(mtm, &target, "folder", "Organize tabs", sel!(organizeTabs:));
     add_full(&stack, &hstack(mtm, &[&organize, &spacer(mtm)], 6.0));
+
+    // The conversation takes the column's spare height; every other row keeps its own. A
+    // scroll view has no height of its own to hug, so it asks for all of it, weakly.
+    for row in stack.arrangedSubviews().iter() {
+        if let Some(r) = row.downcast_ref::<NSStackView>() {
+            r.setHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Vertical);
+        } else {
+            row.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Vertical);
+        }
+    }
+    let grow = scroll.heightAnchor().constraintEqualToConstant(10_000.0);
+    grow.setPriority(200.0);
+    grow.setActive(true);
+    scroll
+        .heightAnchor()
+        .constraintGreaterThanOrEqualToConstant(80.0)
+        .setActive(true);
 
     holder.addSubview(&root);
     let mut panel = Panel {
@@ -1686,6 +1712,36 @@ pub(crate) fn test_layout() -> Option<(f64, f64, f64, f64)> {
         let b = question.convertRect_toView(bubble.frame(), Some(&p.thread));
         let a = answer.frame();
         Some((width - (b.origin.x + b.size.width), a.origin.x, b.size.width, width))
+    })
+    .flatten()
+}
+
+/// How far the message box's bottom edge sits above the column's bottom edge (self-test).
+pub(crate) fn test_composer_gap() -> Option<f64> {
+    with(|p| {
+        p.root.layoutSubtreeIfNeeded();
+        let f = p.input.convertRect_toView(p.input.bounds(), Some(&p.root));
+        // The column is not flipped: y grows upwards from its bottom edge.
+        f.origin.y
+    })
+}
+
+/// The vertical distance between the title's centre and the close button's (self-test).
+pub(crate) fn test_header_offset() -> Option<f64> {
+    with(|p| {
+        p.root.layoutSubtreeIfNeeded();
+        let mid = |v: &NSView| {
+            let f = v.convertRect_toView(v.bounds(), Some(&p.root));
+            f.origin.y + f.size.height / 2.0
+        };
+        // SAFETY: a plain property getter on the main thread.
+        let column = unsafe { p.availability.superview() }?;
+        let row = column.subviews().iter().find_map(|v| {
+            let r = v.downcast::<NSStackView>().ok()?;
+            (r.arrangedSubviews().count() == 5).then_some(r)
+        })?;
+        let views = row.arrangedSubviews();
+        Some(mid(&views.objectAtIndex(0)) - mid(&views.objectAtIndex(4)))
     })
     .flatten()
 }

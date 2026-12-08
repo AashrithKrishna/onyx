@@ -99,22 +99,44 @@ private final class Running: @unchecked Sendable {
 }
 
 #if canImport(FoundationModels)
+/// The plan's shape, given to the model so its reply always parses: built at runtime (the
+/// `@Generable` macro needs Xcode; this builds with the Command Line Tools too).
 @available(macOS 26.0, *)
-@Generable
-struct OrganizeFolder {
-    @Guide(description: "A short, plain folder name, one to three words")
-    var name: String
-    @Guide(description: "The numbers of the tabs that go in this folder, from the list")
-    var tabs: [Int]
-}
-
-@available(macOS 26.0, *)
-@Generable
-struct OrganizePlan {
-    @Guide(description: "Folders for the tabs that belong together; leave out tabs that fit none")
-    var folders: [OrganizeFolder]
-    @Guide(description: "Numbers of tabs to close: only exact duplicates or ones the person asked to close")
-    var close: [Int]
+private func planSchema() throws -> GenerationSchema {
+    let numbers = DynamicGenerationSchema(arrayOf: DynamicGenerationSchema(type: Int.self))
+    let folder = DynamicGenerationSchema(
+        name: "Folder",
+        description: "Tabs that belong together",
+        properties: [
+            .init(
+                name: "name",
+                description: "A short, plain folder name, one to three words",
+                schema: DynamicGenerationSchema(type: String.self)
+            ),
+            .init(
+                name: "tabs",
+                description: "The numbers of the tabs that go in this folder, from the list",
+                schema: numbers
+            ),
+        ]
+    )
+    let plan = DynamicGenerationSchema(
+        name: "Plan",
+        description: "Folders for the tabs",
+        properties: [
+            .init(
+                name: "folders",
+                description: "Folders for the tabs that belong together; leave out tabs that fit none",
+                schema: DynamicGenerationSchema(arrayOf: DynamicGenerationSchema(referenceTo: "Folder"))
+            ),
+            .init(
+                name: "close",
+                description: "Numbers of tabs to close: only exact duplicates or ones the person asked to close",
+                schema: numbers
+            ),
+        ]
+    )
+    return try GenerationSchema(root: plan, dependencies: [folder])
 }
 
 /// An error as a short code for Rust to word.
@@ -194,12 +216,9 @@ public func onyxIntelligenceOrganize(
                 defer { Running.shared.remove(id) }
                 do {
                     let session = LanguageModelSession(instructions: instructions)
-                    let plan = try await session.respond(to: prompt, generating: OrganizePlan.self).content
+                    let reply = try await session.respond(to: prompt, schema: try planSchema())
                     try Task.checkCancellation()
-                    let folders: [[String: Any]] = plan.folders.map { ["name": $0.name, "tabs": $0.tabs] }
-                    let object: [String: Any] = ["folders": folders, "close": plan.close]
-                    let data = try JSONSerialization.data(withJSONObject: object)
-                    context.done(String(decoding: data, as: UTF8.self))
+                    context.done(reply.content.jsonString)
                 } catch {
                     context.fail(code(error))
                 }

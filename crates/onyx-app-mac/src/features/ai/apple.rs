@@ -19,6 +19,7 @@ pub enum Status {
     /// macOS 15: Apple Intelligence's model needs macOS 26.
     OsTooOld,
     /// This copy of Onyx was built without the bridge.
+    #[cfg_attr(onyx_intelligence, allow(dead_code))]
     NotBuilt,
 }
 
