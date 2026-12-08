@@ -332,6 +332,23 @@ impl Controller {
             let last = self.tree.children(&trail).last().map(|i| i.id);
             options.push((trail, last));
         }
+        if in_tabs {
+            // Chrome-style: right after the opener and the tabs it already opened.
+            let siblings: Vec<Uuid> = self
+                .tree
+                .children(&opener_item.parent)
+                .iter()
+                .map(|i| i.id)
+                .collect();
+            let mut after = opener;
+            for id in siblings.iter().skip_while(|&&i| i != opener).skip(1) {
+                if self.openers.get(id) != Some(&opener) {
+                    break;
+                }
+                after = *id;
+            }
+            options.push((opener_item.parent.clone(), Some(after)));
+        }
         options.push((tabs, None));
         let title = url.host_str().unwrap_or("New Tab").to_owned();
         let id = Uuid::new_v4();
@@ -712,6 +729,29 @@ mod tests {
             c.tree().item(id).unwrap().parent,
             Parent::Tabs { space_id: space }
         );
+    }
+
+    #[test]
+    fn open_from_link_goes_after_opener_and_its_earlier_tabs() {
+        let (_d, mut c) = controller();
+        with_prefs(&mut c, |p| p.nest_tabs_from_links = false);
+        c.new_tab(url(1), "Opener", SidebarSection::Tabs).unwrap();
+        let opener = c.selected().unwrap();
+        c.new_tab(url(9), "Other", SidebarSection::Tabs).unwrap();
+        let other = c.selected().unwrap();
+        let a = opened(opener, &mut c, 2);
+        let b = opened(opener, &mut c, 3);
+        let space = c.current_space();
+        let order: Vec<_> = c
+            .tree()
+            .children(&Parent::Tabs { space_id: space })
+            .iter()
+            .map(|i| i.id)
+            .collect();
+        let at = |id| order.iter().position(|&i| i == id).unwrap();
+        assert_eq!(at(a), at(opener) + 1);
+        assert_eq!(at(b), at(a) + 1);
+        assert!(at(other) > at(b) || at(other) < at(opener));
     }
 
     #[test]
