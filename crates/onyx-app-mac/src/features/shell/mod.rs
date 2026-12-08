@@ -1,6 +1,7 @@
 //! The app shell: NSApplication subclass, app delegate, launch, quit and the main menu.
 
 mod menu;
+pub mod recent;
 pub mod single_instance;
 
 use std::cell::RefCell;

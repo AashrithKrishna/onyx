@@ -1,7 +1,7 @@
 //! The main menu: the built-in items, then each feature's `menu_items`.
 
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Sel};
+use objc2::runtime::{AnyObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, sel};
 use objc2_app_kit::{NSApplication, NSEventModifierFlags, NSMenu, NSMenuItem};
 use objc2_foundation::NSString;
@@ -26,6 +26,7 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
 
     let edit = submenu(mtm, &bar, "Edit");
     let navigate = submenu(mtm, &bar, "Navigate");
+    let history = submenu(mtm, &bar, "History");
     for (action, binding) in Registry::defaults().bindings() {
         let (menu, title, selector, target) = match action {
             Action::FocusAddress => (
@@ -34,8 +35,14 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
                 sel!(focusAddress:),
                 Some(actions),
             ),
-            Action::Back => (&navigate, "Back", sel!(goBack:), Some(actions)),
-            Action::Forward => (&navigate, "Forward", sel!(goForward:), Some(actions)),
+            Action::Back => (&history, "Back", sel!(goBack:), Some(actions)),
+            Action::Forward => (&history, "Forward", sel!(goForward:), Some(actions)),
+            Action::ShowHistory => (
+                &history,
+                "Show all history",
+                sel!(showHistory:),
+                Some(actions),
+            ),
             Action::Reload => (&navigate, "Reload page", sel!(reload:), Some(actions)),
             Action::NewTab => (&navigate, "New tab", sel!(newTab:), Some(actions)),
             Action::CloseTab => (&navigate, "Close tab", sel!(closeTab:), Some(actions)),
@@ -78,6 +85,14 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
         }
         item.setKeyEquivalentModifierMask(mask);
     }
+    // Recently closed ▸ sits under Back and Forward; its items are filled in when it opens.
+    let recent = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str("Recently closed"));
+    recent.setDelegate(Some(ProtocolObject::from_ref(actions)));
+    let recent_item = NSMenuItem::new(mtm);
+    recent_item.setTitle(&NSString::from_str("Recently closed"));
+    recent_item.setSubmenu(Some(&recent));
+    history.insertItem_atIndex(&recent_item, 2);
+    history.insertItem_atIndex(&NSMenuItem::separatorItem(mtm), 3);
     for (title, action, key) in [
         ("Cut", sel!(cut:), "x"),
         ("Copy", sel!(copy:), "c"),
@@ -87,7 +102,12 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
         add(mtm, &edit, title, Some(action), key, None);
     }
 
-    let mut menus = vec![("Onyx", app_menu), ("Edit", edit), ("Navigate", navigate)];
+    let mut menus = vec![
+        ("Onyx", app_menu),
+        ("Edit", edit),
+        ("Navigate", navigate),
+        ("History", history),
+    ];
     // Feature items in the Onyx menu (About, Check for updates…) go above Hide and Quit.
     let mut onyx_items = 0;
     for f in FEATURES {
@@ -142,6 +162,14 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
         None,
     );
     add(mtm, &window, "Zoom", Some(sel!(performZoom:)), "", None);
+    add(
+        mtm,
+        &window,
+        "Merge all windows",
+        Some(sel!(mergeWindows:)),
+        "",
+        Some(actions),
+    );
     window.addItem(&NSMenuItem::separatorItem(mtm));
     add(
         mtm,

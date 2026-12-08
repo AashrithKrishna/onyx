@@ -3,7 +3,9 @@
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_app_kit::{NSAnimatablePropertyContainer, NSMenuItem, NSWindowDelegate};
+use objc2_app_kit::{
+    NSAnimatablePropertyContainer, NSMenu, NSMenuDelegate, NSMenuItem, NSWindowDelegate,
+};
 use objc2_foundation::{NSNotification, NSString};
 use onyx_browser::Controller;
 use onyx_engine::PageView;
@@ -20,6 +22,45 @@ define_class!(
 
     // SAFETY: NSObjectProtocol has no extra requirements.
     unsafe impl NSObjectProtocol for Actions {}
+
+    // SAFETY: the method signature matches NSMenuDelegate.
+    unsafe impl NSMenuDelegate for Actions {
+        /// Fills "Recently closed" with the last ten closed tabs and windows.
+        #[unsafe(method(menuNeedsUpdate:))]
+        fn menu_needs_update(&self, menu: &NSMenu) {
+            let mtm = self.mtm();
+            menu.removeAllItems();
+            let list = browser()
+                .map(|b| crate::features::shell::recent::recent(&b))
+                .unwrap_or_default();
+            if list.is_empty() {
+                let none = NSMenuItem::new(mtm);
+                none.setTitle(&NSString::from_str("Nothing closed yet"));
+                none.setEnabled(false);
+                menu.addItem(&none);
+            }
+            for (i, r) in list.iter().enumerate() {
+                use crate::features::shell::recent::Recent;
+                let title = match r {
+                    Recent::Tab(_, t) => t.clone(),
+                    Recent::Window(_, t) => format!("Window: {t}"),
+                };
+                // SAFETY: `reopenRecent:` is implemented above; menu item targets are weak.
+                let item = unsafe {
+                    NSMenuItem::initWithTitle_action_keyEquivalent(
+                        NSMenuItem::alloc(mtm),
+                        &NSString::from_str(&title),
+                        Some(sel!(reopenRecent:)),
+                        &NSString::from_str(""),
+                    )
+                };
+                item.setTag(i as isize);
+                // SAFETY: as above.
+                unsafe { item.setTarget(Some(self as &AnyObject)) };
+                menu.addItem(&item);
+            }
+        }
+    }
 
     // SAFETY: the method signature matches NSWindowDelegate.
     unsafe impl NSWindowDelegate for Actions {
@@ -136,7 +177,40 @@ define_class!(
         #[unsafe(method(reopenClosed:))]
         fn reopen_closed(&self, _sender: Option<&AnyObject>) {
             if let Some(b) = browser() {
-                let _ = b.controller.borrow_mut().reopen_last();
+                crate::features::shell::recent::reopen_last(&b);
+                b.hide_toast();
+            }
+        }
+
+        /// A "Recently closed" menu item: its tag is its place in the list.
+        #[unsafe(method(reopenRecent:))]
+        fn reopen_recent(&self, sender: Option<&AnyObject>) {
+            let tag = sender
+                .and_then(|s| s.downcast_ref::<NSMenuItem>())
+                .map(|i| i.tag());
+            if let (Some(b), Some(tag)) = (browser(), tag) {
+                let list = crate::features::shell::recent::recent(&b);
+                if let Some(r) = usize::try_from(tag).ok().and_then(|i| list.get(i)) {
+                    crate::features::shell::recent::reopen(&b, r);
+                }
+            }
+        }
+
+        /// Cmd-Y: the Library's History (never for a private window, which keeps none).
+        #[unsafe(method(showHistory:))]
+        fn show_history(&self, _sender: Option<&AnyObject>) {
+            if browser().is_some_and(|b| !b.controller.borrow().is_private()) {
+                crate::features::library::open(Some(onyx_core::library::LibraryTab::History));
+            }
+        }
+
+        #[unsafe(method(mergeWindows:))]
+        fn merge_windows(&self, _sender: Option<&AnyObject>) {
+            let Some(b) = browser() else { return };
+            if crate::features::shell::recent::can_merge(&b) {
+                crate::features::shell::recent::merge_all(&b);
+            } else {
+                b.toast("There are no other windows to merge.");
             }
         }
 

@@ -25,9 +25,9 @@ pub fn needs_confirm(count: usize, warn: bool) -> bool {
 
 pub fn closure_text(count: usize) -> String {
     if count <= 1 {
-        "Tab closed. Press Cmd-Z to undo.".to_string()
+        "Tab closed".to_string()
     } else {
-        format!("{count} tabs closed. Cmd-Z brings them back one at a time.")
+        format!("{count} tabs closed")
     }
 }
 
@@ -69,8 +69,9 @@ pub fn on_tree_changed(cx: &AppContext) {
         seen.2 = Some(Instant::now());
         seen.1
     });
-    if count > 0 && b.controller.borrow().prefs().closure_toast {
-        b.toast(&closure_text(count));
+    // A tab moved to another window is not a close to undo.
+    if count > 0 && b.controller.borrow().prefs().closure_toast && !crate::features::shell::recent::moving() {
+        b.toast_with_undo(&closure_text(count));
     }
 }
 

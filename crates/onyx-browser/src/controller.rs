@@ -607,10 +607,16 @@ impl Controller {
     }
 
     pub fn reopen_last(&mut self) -> Result<(), TreeError> {
-        let before = self.snapshot();
-        let Some(entry) = self.device.closed.pop() else {
+        self.reopen_closed_at(self.device.closed.len().wrapping_sub(1))
+    }
+
+    /// Reopens the closed entry at `index` of `device().closed` (oldest first); no-op past the end.
+    pub fn reopen_closed_at(&mut self, index: usize) -> Result<(), TreeError> {
+        if index >= self.device.closed.len() {
             return Ok(());
-        };
+        }
+        let before = self.snapshot();
+        let entry = self.device.closed.remove(index);
         if let (Some(page), Some(root)) = (&entry.ended_page, entry.items.first())
             && self.tree.item(root.id).is_some()
         {
@@ -626,7 +632,7 @@ impl Controller {
         let change = match self.tree.reopen(&entry, fallback, now()) {
             Ok(change) => change,
             Err(e) => {
-                self.device.closed.push(entry);
+                self.device.closed.insert(index, entry);
                 return Err(e);
             }
         };
@@ -1195,6 +1201,22 @@ mod tests {
         assert_eq!(c.tree().item(id).unwrap().parent, parent);
         assert_eq!(c.selected(), Some(id));
         assert!(c.device().closed.is_empty());
+    }
+
+    #[test]
+    fn a_chosen_closed_tab_reopens() {
+        let (_dir, mut c) = controller();
+        c.new_tab(url(1), "One", SidebarSection::Tabs).unwrap();
+        let one = c.selected().unwrap();
+        c.new_tab(url(2), "Two", SidebarSection::Tabs).unwrap();
+        let two = c.selected().unwrap();
+        c.close(one).unwrap();
+        c.close(two).unwrap();
+        c.reopen_closed_at(0).unwrap();
+        assert!(c.tree().item(one).is_some() && c.tree().item(two).is_none());
+        assert_eq!(c.device().closed.len(), 1);
+        c.reopen_closed_at(5).unwrap();
+        assert_eq!(c.device().closed.len(), 1);
     }
 
     #[test]

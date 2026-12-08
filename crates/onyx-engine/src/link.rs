@@ -35,6 +35,8 @@ pub enum LinkDecision {
 pub enum ContextAction {
     OpenInPeek(Url),
     OpenInSplit(Url),
+    /// The new tab goes on the left of the shown one (`OpenInSplit` puts it on the right).
+    OpenInSplitLeft(Url),
     OpenInLittleWindow(Url),
     /// The engine's own "Open Link in New Window", shown as "Open Link in New Tab".
     OpenInNewWindow(Url),

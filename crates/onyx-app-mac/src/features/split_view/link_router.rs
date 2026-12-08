@@ -179,6 +179,9 @@ fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
     match action {
         ContextAction::OpenInPeek(url) => super::peek::open(cx, url.clone(), tab),
         ContextAction::OpenInSplit(url) => super::split::open_in_split(cx, url.clone(), tab),
+        ContextAction::OpenInSplitLeft(url) => {
+            super::split::open_in_split_on(cx, url.clone(), tab, onyx_core::split::Side::Left)
+        }
         ContextAction::SearchInPeek(text) => {
             if let Some(url) = crate::features::window::typed_search_url(text) {
                 super::peek::open(cx, url, tab);

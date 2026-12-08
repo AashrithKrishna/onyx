@@ -775,6 +775,7 @@ impl Browser {
     /// always has, so URLs sent to a closed Onyx still have somewhere to land).
     pub(crate) fn closed(&self) {
         self.send_window_event(WindowEvent::WillClose);
+        crate::features::shell::recent::window_closed(self);
         if persists(self.kind) {
             let others = windows()
                 .iter()

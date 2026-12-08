@@ -36,6 +36,8 @@ pub enum Action {
     ToggleLibrary,
     /// Cmd-Shift-J: opens or closes the downloads list.
     ShowDownloads,
+    /// Cmd-Y: the Library's History.
+    ShowHistory,
     SplitGrid,
     SplitVertical,
     SplitHorizontal,
@@ -291,6 +293,7 @@ impl Registry {
                 (NewPrivateWindow, Binding::cmd_shift('n')),
                 (ToggleLibrary, Binding::cmd_shift('l')),
                 (ShowDownloads, Binding::cmd_shift('j')),
+                (ShowHistory, Binding::cmd('y')),
                 (SplitGrid, Binding::cmd_opt('g')),
                 (SplitVertical, Binding::cmd_opt('v')),
                 // Cmd-Opt-H is macOS "Hide others".
@@ -455,6 +458,7 @@ mod tests {
             NewPrivateWindow,
             ToggleLibrary,
             ShowDownloads,
+            ShowHistory,
             SplitGrid,
             SplitVertical,
             SplitHorizontal,

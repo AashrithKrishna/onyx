@@ -836,7 +836,8 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         let group = |t| c.device().group_of(t).map(|g| g.id);
         let (split_with, remove) = split_choices(c.selected(), id, group(id), c.selected().and_then(group));
         if split_with {
-            item(mtm, &m, "Split with current tab", &format!("split-with:{id}"));
+            item(mtm, &m, "Open in split view on the left", &format!("split-left:{id}"));
+            item(mtm, &m, "Open in split view on the right", &format!("split-with:{id}"));
         }
         if remove {
             item(mtm, &m, "Remove from split", &format!("unsplit:{id}"));
@@ -867,6 +868,14 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     let in_list = !it.is_folder() && matches!(section, Some(Parent::Tabs { .. }));
     if in_list && !private {
         item(mtm, &m, "Move to new window", &format!("new-window:{id}"));
+    }
+    let targets = if in_list { crate::features::shell::recent::move_targets(&b) } else { Vec::new() };
+    if !targets.is_empty() {
+        let sub = submenu(mtm, &m, "Move to window");
+        for w in targets {
+            let title = w.window.title().to_string();
+            item(mtm, &sub, &title, &format!("to-window:{id}:{}", w.id));
+        }
     }
     // Items other features add (live folders' "Refresh").
     if let Some(cx) = crate::context::context() {
@@ -1178,6 +1187,9 @@ pub fn run(cmd: &str) {
                 }));
             }
         }
+        ("split-left", Some(id)) => {
+            crate::features::split_view::split::split_with_on(&b.cx, id, onyx_core::split::Side::Left)
+        }
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
@@ -1271,6 +1283,11 @@ pub fn run(cmd: &str) {
             let ids = ctl.borrow().tabs_below(id);
             super::bulk::close_many(&b, ids);
         }
+        ("to-window", Some(id)) => {
+            if let Some(to) = cmd.rsplit(':').next().and_then(|s| s.parse::<u64>().ok()) {
+                crate::features::shell::recent::move_tab(b.id, to, id);
+            }
+        }
         ("new-window", _) => move_tabs_to_new_window(&b, &ids_in(cmd), None),
         ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
         ("sleep-others", _) => b.sleep_others(),
@@ -1321,7 +1338,39 @@ pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Optio
     if src.controller.borrow().is_private() {
         return;
     }
-    let tabs: Vec<(Uuid, url::Url, String)> = {
+    if loose_tabs(src, ids).is_empty() {
+        return;
+    }
+    let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
+        return src.toast("Couldn't open a new window.");
+    };
+    move_tabs_into(src, &dst, ids);
+    if let Some(p) = at {
+        dst.window.setFrameTopLeftPoint(p);
+    }
+    dst.window.makeKeyAndOrderFront(None);
+}
+
+/// Moves the loose tabs among `ids` from `src` into `dst` with their live pages, and closes
+/// them in `src`. The caller checks that the windows may exchange tabs.
+pub(crate) fn move_tabs_into(src: &Rc<Browser>, dst: &Rc<Browser>, ids: &[Uuid]) {
+    let tabs = loose_tabs(src, ids);
+    for (id, url, title) in tabs {
+        let page = src.release_page(id);
+        let tab = {
+            let mut c = dst.controller.borrow_mut();
+            c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
+        };
+        if let (Some(tab), Some(page)) = (tab, page) {
+            dst.adopt_moved_page(tab, page, url);
+        }
+        report("close the moved tab", src.controller.borrow_mut().close(id));
+    }
+}
+
+/// The loose tabs among `ids` (address, title) a window may move: tabs in the Tabs section.
+fn loose_tabs(src: &Browser, ids: &[Uuid]) -> Vec<(Uuid, url::Url, String)> {
+    {
         let c = src.controller.borrow();
         ids.iter()
             .filter(|&&id| {
@@ -1339,28 +1388,7 @@ pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Optio
                 Some((id, url, title.unwrap_or_default()))
             })
             .collect()
-    };
-    if tabs.is_empty() {
-        return;
     }
-    let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
-        return src.toast("Couldn't open a new window.");
-    };
-    for (id, url, title) in tabs {
-        let page = src.release_page(id);
-        let tab = {
-            let mut c = dst.controller.borrow_mut();
-            c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
-        };
-        if let (Some(tab), Some(page)) = (tab, page) {
-            dst.adopt_moved_page(tab, page, url);
-        }
-        report("close the moved tab", src.controller.borrow_mut().close(id));
-    }
-    if let Some(p) = at {
-        dst.window.setFrameTopLeftPoint(p);
-    }
-    dst.window.makeKeyAndOrderFront(None);
 }
 
 pub(crate) fn pop_up(menu: &NSMenu, view: &NSView) {
