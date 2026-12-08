@@ -160,6 +160,19 @@ define_class!(
             // SAFETY: as above.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
+            if let Some(target) = file_link(&text.to_string()) {
+                // SAFETY: property getters on a message delivered on the main thread.
+                let web_view = unsafe { message.webView() };
+                let local = web_view
+                    .as_ref()
+                    .and_then(|w| unsafe { w.URL() })
+                    .and_then(|u| to_url(&u))
+                    .is_some_and(|u| u.scheme() == "file");
+                if let (true, Some(w)) = (local, web_view) {
+                    crate::view::load_file_url(&w, &target);
+                }
+                return;
+            }
             if let Some(event) = script_event(&text.to_string()) {
                 self.emit(event);
             }
@@ -429,6 +442,16 @@ impl NavigationDelegate {
 }
 
 /// Turns a page-script message into an event. The page is untrusted: anything unexpected is dropped.
+/// A local page's click on a link to a local file: the file's URL.
+fn file_link(text: &str) -> Option<url::Url> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    if v.get("t")?.as_str()? != "file" {
+        return None;
+    }
+    let u = url::Url::parse(v.get("v")?.as_str()?).ok()?;
+    (u.scheme() == "file").then_some(u)
+}
+
 fn script_event(text: &str) -> Option<PageEvent> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     match v.get("t")?.as_str()? {
@@ -464,6 +487,13 @@ pub(crate) fn to_url(url: &NSURL) -> Option<url::Url> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_links_parse_only_file_urls() {
+        assert!(file_link(r#"{"t":"file","v":"file:///a/b.html"}"#).is_some());
+        assert_eq!(file_link(r#"{"t":"file","v":"https://a.test/"}"#), None);
+        assert_eq!(file_link(r#"{"t":"paint"}"#), None);
+    }
 
     #[test]
     fn script_events_parse_and_reject_junk() {

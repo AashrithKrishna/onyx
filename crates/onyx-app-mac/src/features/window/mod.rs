@@ -195,13 +195,13 @@ pub use crate::features::shell::open_window;
 pub(crate) fn shortcut_target(path: &std::path::Path) -> Option<Url> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     // A real, small file only: a pipe or a huge file must not freeze the window.
-    if !matches!(ext.as_str(), "webloc" | "url")
+    if !matches!(ext.as_str(), "webloc" | "inetloc" | "url")
         || !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
     {
         return None;
     }
     let text = std::fs::read(path).ok()?;
-    let raw = if ext == "webloc" {
+    let raw = if ext != "url" {
         // macOS reads both the XML and the binary plist forms Safari and Finder write.
         use objc2_foundation::{NSDictionary, NSString};
         let file = NSString::from_str(path.to_str()?);
@@ -225,6 +225,28 @@ pub(crate) use layout::set_test_lights_spread;
 /// The normal window: URLs from the system, favicons and the save check go here.
 pub fn normal() -> Option<Rc<Browser>> {
     windows().into_iter().find(|b| b.kind == WindowKind::Normal)
+}
+
+/// Where a link from another app goes: the frontmost normal window (not the oldest one, which
+/// may be on another desktop), else `normal()`.
+pub fn front_normal() -> Option<Rc<Browser>> {
+    let list = windows();
+    let ordered = MainThreadMarker::new().map(|mtm| {
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        // SAFETY: a public NSApplication property getter (windows, front to back), on the main thread.
+        let all: Retained<objc2_foundation::NSArray<objc2_app_kit::NSWindow>> =
+            unsafe { msg_send![&*app, orderedWindows] };
+        all
+    });
+    ordered
+        .into_iter()
+        .flat_map(|o| o.iter().collect::<Vec<_>>())
+        .find_map(|w| {
+            list.iter()
+                .find(|b| b.kind == WindowKind::Normal && std::ptr::eq(&*b.window, &*w))
+                .cloned()
+        })
+        .or_else(normal)
 }
 
 /// What `Browser::open` needs besides the main-thread marker.
@@ -825,7 +847,6 @@ impl Browser {
                 continue;
             }
             // A local page another app opens (a dashboard's "board.html"): open the file itself.
-            // Typing a file address in the bar still only searches (see bar.rs).
             // A link file (.webloc from Safari or Finder, .url from Windows): open the link inside.
             if let Some(target) = Url::parse(s)
                 .ok()
@@ -844,7 +865,7 @@ impl Browser {
                 .filter(|u| u.scheme() == "file")
                 .is_some_and(|u| {
                     let p = u.path().to_ascii_lowercase();
-                    p.ends_with(".webloc") || p.ends_with(".url")
+                    p.ends_with(".webloc") || p.ends_with(".inetloc") || p.ends_with(".url")
                 })
             {
                 self.toast("That link file has no web address Onyx can open.");

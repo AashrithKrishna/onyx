@@ -12,6 +12,7 @@ mod pdf;
 mod downloads_ui;
 mod hide;
 mod lights;
+mod local_files;
 mod hover;
 mod server;
 mod snap;

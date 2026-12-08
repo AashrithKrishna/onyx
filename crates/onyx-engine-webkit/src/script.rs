@@ -27,6 +27,18 @@ pub(crate) const SOURCE: &str = r#"(() => {
     hover(a ? a.href : null);
   }, true);
   addEventListener("mouseout", (e) => { if (!e.relatedTarget) hover(null); }, true);
+  // A local page's link to another local file: WebKit refuses links out of the page's folder, so
+  // the app loads the file with its own folder readable (the app checks the page is local).
+  if (location.protocol === "file:") {
+    addEventListener("click", (e) => {
+      const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+      if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey ||
+          (a.target && a.target !== "_self") || a.hasAttribute("download") || !/^file:/i.test(a.href) ||
+          a.href.split('#')[0] === location.href.split('#')[0]) return;
+      e.preventDefault();
+      post({ t: "file", v: a.href });
+    }, false);
+  }
   const icons = () => post({ t: "icons", v: [...document.querySelectorAll("link[rel*='icon' i]")].map((l) => ({
     href: l.href, rel: l.rel || "", sizes: l.getAttribute("sizes"), type: l.getAttribute("type"),
   })) });

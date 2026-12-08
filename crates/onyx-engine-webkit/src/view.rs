@@ -318,6 +318,36 @@ impl WebKitPage {
     }
 }
 
+/// What a local page may read: its own folder, so its pictures and styles load. A file straight
+/// in `/` or a volume root gets the file alone, never the whole disk or drive.
+pub fn file_read_scope(path: &std::path::Path) -> Option<url::Url> {
+    let dir = path.parent()?;
+    let shallow = dir.components().count() <= 1
+        || (dir.starts_with("/Volumes") && dir.components().count() <= 3);
+    if shallow {
+        url::Url::from_file_path(path).ok()
+    } else {
+        url::Url::from_directory_path(dir).ok()
+    }
+}
+
+/// Loads a `file:` URL with read access to its folder (WebKit loads a file only with access
+/// granted). False when `url` isn't a usable file URL; the caller then loads it plainly.
+pub(crate) fn load_file_url(view: &WKWebView, url: &url::Url) -> bool {
+    let (Some(ns_url), Some(scope)) = (
+        NSURL::URLWithString(&NSString::from_str(url.as_str())),
+        url.to_file_path()
+            .ok()
+            .and_then(|p| file_read_scope(&p))
+            .and_then(|d| NSURL::URLWithString(&NSString::from_str(d.as_str()))),
+    ) else {
+        return false;
+    };
+    // SAFETY: loadFileURL on the main thread with valid file URLs.
+    unsafe { view.loadFileURL_allowingReadAccessToURL(&ns_url, &scope) };
+    true
+}
+
 impl PageView for WebKitPage {
     fn load(&self, url: &url::Url) {
         let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url.as_str())) else {
@@ -327,33 +357,7 @@ impl PageView for WebKitPage {
             });
             return;
         };
-        // A local file (another app's "open this page"): WebKit loads it only with read access
-        // granted, here to the file's own folder so its pictures and styles load too.
-        if url.scheme() == "file"
-            && let Some(dir) = url
-                .to_file_path()
-                .ok()
-                .and_then(|p| {
-                    // Its own folder, unless that folder is a shared one (home, Downloads,
-                    // Desktop, Documents): then just the file, so a page can't read its neighbours.
-                    let dir = p.parent()?.to_path_buf();
-                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                    let broad = home.as_ref().is_some_and(|h| {
-                        dir == *h
-                            || ["Downloads", "Desktop", "Documents"]
-                                .iter()
-                                .any(|n| dir == h.join(n))
-                    });
-                    if broad {
-                        url::Url::from_file_path(&p).ok()
-                    } else {
-                        url::Url::from_directory_path(dir).ok()
-                    }
-                })
-                .and_then(|d| NSURL::URLWithString(&NSString::from_str(d.as_str())))
-        {
-            // SAFETY: loadFileURL on the main thread with valid file URLs.
-            unsafe { self.view.loadFileURL_allowingReadAccessToURL(&ns_url, &dir) };
+        if url.scheme() == "file" && load_file_url(&self.view, url) {
             return;
         }
         let request = NSURLRequest::requestWithURL(&ns_url);
@@ -499,5 +503,33 @@ mod ua_tests {
         let p = "<dict><key>CFBundleShortVersionString</key>\n<string>27.3</string></dict>";
         assert_eq!(super::short_version(p).as_deref(), Some("27.3"));
         assert!(super::safari_ua_suffix().starts_with("Version/"));
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::file_read_scope;
+    use std::path::Path;
+
+    #[test]
+    fn a_local_page_reads_its_own_folder_never_a_root() {
+        let s = |p: &str| file_read_scope(Path::new(p)).map(|u| u.to_string());
+        assert_eq!(
+            s("/Users/me/Downloads/a.html").as_deref(),
+            Some("file:///Users/me/Downloads/")
+        );
+        assert_eq!(
+            s("/Users/me/.site/a.html").as_deref(),
+            Some("file:///Users/me/.site/")
+        );
+        assert_eq!(s("/a.html").as_deref(), Some("file:///a.html"));
+        assert_eq!(
+            s("/Volumes/Disk/a.html").as_deref(),
+            Some("file:///Volumes/Disk/a.html")
+        );
+        assert_eq!(
+            s("/Volumes/Disk/site/a.html").as_deref(),
+            Some("file:///Volumes/Disk/site/")
+        );
     }
 }
