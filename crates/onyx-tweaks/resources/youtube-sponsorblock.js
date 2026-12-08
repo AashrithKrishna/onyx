@@ -573,7 +573,7 @@
   function postToNative(msg) {
     try {
       if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nookSponsorBlock) {
-        window.webkit.messageHandlers.nookSponsorBlock.postMessage(msg);
+        window.webkit.messageHandlers.nookSponsorBlock.postMessage(JSON.stringify(msg));
       }
     } catch (e) {
       console.warn(TAG, 'Failed to post to native:', e);

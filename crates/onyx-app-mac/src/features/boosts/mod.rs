@@ -13,6 +13,7 @@ pub mod picker;
 pub mod routing;
 pub mod share_file;
 pub mod social_save;
+pub mod sponsorblock;
 pub mod tweaks_page;
 pub mod zap;
 
@@ -201,6 +202,12 @@ impl Feature for Boosts {
             social_save::WORLD,
             Rc::new(|_| true),
             Rc::new(move |body| save_media(window, tab, &body)),
+        );
+        page.install_message_handler(
+            onyx_tweaks::sponsorblock::HANDLER,
+            onyx_tweaks::sponsorblock::WORLD,
+            Rc::new(onyx_tweaks::sponsorblock::is_youtube_host),
+            Rc::new(move |body| sponsorblock::on_message(window, tab, &body)),
         );
         page.set_host(Rc::new(injector::TweakHost {
             inner: page.current_host(),

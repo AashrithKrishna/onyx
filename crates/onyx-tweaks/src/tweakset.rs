@@ -109,11 +109,11 @@ pub fn tweaks_for(url: &Url, s: &TweakSettings, private: bool) -> TweakSet {
         ));
     }
     if s.sponsor_block_enabled && is_youtube_host(host) {
-        // Page world: the app delivers segments by evaluating JS in it.
+        // Its own isolated world: the app's message handler and the segment delivery live there.
         set.injections.push(start(
             "sponsorblock",
             Kind::Script,
-            World::Page,
+            World::Isolated(crate::sponsorblock::WORLD),
             format!("// Nook SponsorBlock\n{}", res::YOUTUBE_SPONSORBLOCK),
         ));
     }

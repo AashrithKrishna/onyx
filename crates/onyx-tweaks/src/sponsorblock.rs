@@ -9,6 +9,9 @@ use url::Url;
 
 pub const BASE_URL: &str = "https://sponsor.ajay.app/api";
 const CACHE_TTL_SECS: u64 = 3600;
+/// The message handler the page script posts to, and the isolated world both live in.
+pub const HANDLER: &str = "nookSponsorBlock";
+pub const WORLD: &str = "OnyxSponsorBlock";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
