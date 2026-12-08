@@ -159,7 +159,7 @@ pub fn merged_for_save(saved: Value, reg: &Registry) -> Value {
 /// Settings a private window changes for its own session only: a site it allowed pop-ups on or
 /// turned the ad blocker off for. Whatever else a private window saves, these stay as the file
 /// has them.
-pub const PRIVATE_SESSION_ONLY: [&str; 2] = ["adblock.allowlist", "page.popup_sites"];
+pub const PRIVATE_SESSION_ONLY: [&str; 3] = ["adblock.allowlist", "page.popup_sites", "page.dark_sites"];
 
 /// `json` (about to be written by a private window) with each of `keys` put back as `saved`
 /// has it, or removed when `saved` has none.

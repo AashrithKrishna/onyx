@@ -130,6 +130,7 @@ const AI_PROVIDER: Options = &[
 fn options_for(key: &str) -> Option<Options> {
     Some(match key {
         "bar.search_engine" => SEARCH_ENGINES,
+        "bar.private_search_engine" => crate::features::privacy::web_prefs::PRIVATE_ENGINES,
         "tabs.sleep.mode" => SLEEP_MODE,
         "pinned.close_behaviour" => PINNED_CLOSE,
         "theme.dark_style" => DARK_STYLE,
@@ -319,6 +320,10 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         // General
         ("bar.search_engine", "Search"),
         ("bar.search_suggestions", "Search"),
+        ("bar.private_search_engine", "Private windows"),
+        ("page.dark_mode", "Websites"),
+        ("page.user_agents", "Websites"),
+        ("page.custom_user_agent", "Websites"),
         ("search.", "Search"),
         ("general.", "New tab and home"),
         ("bar.", "Command bar"),
@@ -360,6 +365,7 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         // Ad blocker, privacy
         ("adblock.allowlist", "Allowlist"),
         ("adblock.", "Ad blocker"),
+        ("privacy.clear_", "When Onyx quits"),
         ("privacy.https_first", "Secure connections"),
         ("privacy.warn_http", "Secure connections"),
         ("privacy.remember_basic_auth", "Sign-in"),
@@ -447,7 +453,7 @@ pub type Choices = Vec<(String, String)>;
 /// custom engines after the built-ins, as `custom:<keyword>`.
 pub fn choices_for(key: &str, options: Options, custom: &serde_json::Value) -> Choices {
     let mut out: Choices = options.iter().map(|(v, t)| ((*v).to_string(), (*t).to_string())).collect();
-    if key == "bar.search_engine" {
+    if key == "bar.search_engine" || key == "bar.private_search_engine" {
         for e in onyx_history::UserEngine::parse_list(custom) {
             let c = e.custom();
             out.push((c.id, c.name));

@@ -23,6 +23,16 @@ use crate::gestures::OpenerSwipe;
 pub const TOOLS_WORLD: &str = "onyx-page-tools";
 
 impl WebKitPage {
+    /// The user agent for the navigations this page makes from now on (`None`: the app's own,
+    /// which is Safari's).
+    pub fn set_custom_user_agent(&self, ua: Option<&str>) {
+        // SAFETY: property setter on the main thread.
+        unsafe {
+            self.web_view()
+                .setCustomUserAgent(ua.map(NSString::from_str).as_deref())
+        };
+    }
+
     /// WebKit's two-finger swipe back and forward on the page.
     pub fn set_swipe_navigation(&self, on: bool) {
         // SAFETY: property setter on the main thread.

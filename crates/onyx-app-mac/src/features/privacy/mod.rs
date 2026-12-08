@@ -25,6 +25,7 @@ pub mod reader;
 pub mod region;
 pub mod share;
 pub mod tools;
+pub mod web_prefs;
 pub mod zoom_popup;
 
 use std::cell::RefCell;
@@ -389,6 +390,7 @@ impl Feature for Privacy {
     fn register_settings(&self, settings: &mut Settings) {
         let _ = KEYS.set(register(settings));
         tools::register(settings);
+        web_prefs::register(settings);
     }
 
     fn install(&self, cx: &AppContext) {
@@ -524,8 +526,9 @@ impl Feature for Privacy {
             adlists::refresh();
             return false;
         }
-        if action.starts_with("settings.changed:page.") {
+        if action.starts_with("settings.changed:page.") || action.starts_with("settings.changed:privacy.do_not_track") || action.starts_with("settings.changed:privacy.global_privacy_control") {
             tools::apply_everywhere(cx);
+            web_prefs::apply_everywhere(cx);
             return false;
         }
         if action == page_files::SAVE_PAGE || action == page_files::VIEW_SOURCE {
@@ -662,10 +665,18 @@ impl Feature for Privacy {
             inner: page.host(),
             state: https(),
             warn: Rc::new(move |url| warn_sheet(window_id, tab, url)),
+            agent: Rc::new(move |url| {
+                if let Some(b) = crate::features::window::find(window_id)
+                    && let Some(p) = b.pages.borrow().get(tab)
+                {
+                    web_prefs::apply_agent(&b.cx, &p, url);
+                }
+            }),
         };
         page.set_host(Rc::new(host));
         page.set_fingerprint_protection(cx.settings.borrow().get(&keys().fingerprint));
         tools::page_created(cx, tab, page);
+        web_prefs::page_created(cx, tab, page);
         let private = is_private(cx);
         page.set_auth_host(Rc::new(auth_sheet::SheetAuth {
             window: window_id,
@@ -697,8 +708,13 @@ impl Feature for Privacy {
         }));
     }
 
+    fn on_quit(&self, cx: &AppContext) {
+        web_prefs::clear_on_quit(cx);
+    }
+
     fn on_tab_closed(&self, _cx: &AppContext, tab: Uuid) {
         tools::on_tab_closed(tab);
+        web_prefs::on_tab_closed(tab);
     }
 
     fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &PageEvent) {
@@ -767,7 +783,7 @@ mod tests {
         assert!(r.get(&k.https_first) && !r.get(&k.warn_http) && r.get(&k.fingerprint));
         assert!(!r.get(&k.remember_basic_auth));
         assert_eq!(r.get(&k.zoom_default), 1.0);
-        assert_eq!(r.entries().len(), 4 + 3 + 5);
+        assert_eq!(r.entries().len(), 4 + 6 + 5);
         for key in ["privacy.https_first", "privacy.warn_http", "privacy.remember_basic_auth", "zoom.default"] {
             assert_eq!(r.info(key).tab, Tab::Privacy, "{key}");
         }

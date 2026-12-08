@@ -36,11 +36,16 @@ pub struct HttpsHost {
     pub state: Shared,
     /// Shows "This page isn't encrypted. Continue?" for the URL.
     pub warn: Rc<dyn Fn(&Url)>,
+    /// Gives the page the user agent of the site a main-frame navigation goes to.
+    pub agent: Rc<dyn Fn(&Url)>,
 }
 
 impl PageHost for HttpsHost {
     fn decide_navigation(&self, req: &NavRequest) -> NavDecision {
         let inner = self.inner.as_ref().map_or(NavDecision::Allow, |h| h.decide_navigation(req));
+        if req.main_frame {
+            (self.agent)(&req.url);
+        }
         // Going back to a page the user already has, or reloading it, is never rewritten.
         let history = matches!(req.kind, NavKind::BackForward | NavKind::Reload);
         if inner != NavDecision::Allow || !req.main_frame || history {
@@ -165,6 +170,7 @@ mod tests {
             inner: inner.map(|d| Rc::new(Inner(d)) as Rc<dyn PageHost>),
             state: Rc::new(RefCell::new(HttpsFirst::new(true, warn_http))),
             warn: Rc::new(move |_| w.set(w.get() + 1)),
+            agent: Rc::new(|_| {}),
         };
         (h, warned)
     }

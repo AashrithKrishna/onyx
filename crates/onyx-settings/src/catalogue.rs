@@ -53,6 +53,7 @@ const LIBRARY: &str = "app-mac/library";
 const COMPACT: &str = "app-mac/compact";
 const LITTLE: &str = "app-mac/little_window";
 const STEP13: &str = "app-mac/step13";
+const PRIVACY: &str = "app-mac/privacy";
 
 #[rustfmt::skip]
 pub static REQUIRED: &[Required] = &[
@@ -171,6 +172,17 @@ pub static REQUIRED: &[Required] = &[
     r("Ad blocker allowlist", "adblock.allowlist", SECURITY, "7", true),
     r("Remove tracking parameters", "privacy.strip_tracking_params", SECURITY, "7", true),
     r("Skip tracking redirects", "privacy.skip_redirects", SECURITY, "7", true),
+    r("Clear history when Onyx quits", "privacy.clear_history_on_quit", PRIVACY, "1.2.7", true),
+    r("Clear cookies and site data when Onyx quits", "privacy.clear_cookies_on_quit", PRIVACY, "1.2.7", true),
+    r("Clear cache when Onyx quits", "privacy.clear_cache_on_quit", PRIVACY, "1.2.7", true),
+    r("Do Not Track", "privacy.do_not_track", PRIVACY, "1.2.7", true),
+    r("Global Privacy Control", "privacy.global_privacy_control", PRIVACY, "1.2.7", true),
+    r("Search engine in private windows", "bar.private_search_engine", PRIVACY, "1.2.7", true),
+    r("Dark mode for websites", "page.dark_mode", PRIVACY, "1.2.7", true),
+    r("Browser each site is told it is", "page.user_agents", PRIVACY, "1.2.7", true),
+    r("Annoyances filter list", "adblock.list.annoyances", SECURITY, "1.2.7", true),
+    r("Cookie banners filter list", "adblock.list.cookie_banners", SECURITY, "1.2.7", true),
+    r("Social widgets filter list", "adblock.list.social", SECURITY, "1.2.7", true),
     // Links and windows
     r("Little window activation", "links.little_window_activation", LITTLE, "12", true),
     // Tweaks and Boosts

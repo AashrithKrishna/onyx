@@ -373,6 +373,9 @@ impl Bar {
             )
         })
         .unwrap_or((true, "google".into(), 45));
+        // A private window may search somewhere else; empty means the same as the others.
+        let private_engine = cx.settings.borrow().get(&crate::features::privacy::web_prefs::keys().private_engine);
+        let engine = if b.controller.borrow().is_private() && !private_engine.is_empty() { private_engine } else { engine };
         let (index, command_ctx, tint, space) = {
             let c = b.controller.borrow();
             let rt = AppRuntime::new(b);

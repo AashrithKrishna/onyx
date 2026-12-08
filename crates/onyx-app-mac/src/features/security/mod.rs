@@ -270,6 +270,7 @@ fn open_site_settings(cx: &AppContext) {
             autoplay: perms.autoplay(&host),
             ad_blocking: !allowlist.contains(&host),
             popups: crate::features::privacy::tools::site_allows_popups(&b.cx, &host),
+            dark: crate::features::privacy::web_prefs::site_dark(&b.cx, &host),
         }
     };
     let id = b.id;
@@ -278,6 +279,7 @@ fn open_site_settings(cx: &AppContext) {
         &b.window,
         &title,
         current,
+        b.cx.settings.borrow().get(&crate::features::privacy::web_prefs::keys().dark),
         Box::new(move |s| {
             let Some(b) = find(id) else { return };
             let persist = state.persist;
@@ -310,6 +312,7 @@ fn open_site_settings(cx: &AppContext) {
                 crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
             }
             crate::features::privacy::tools::set_site_popups(cx, &host, s.popups);
+            crate::features::privacy::web_prefs::set_site_dark(cx, &host, s.dark);
             shield.set_nav(nav_settings(&cx.settings.borrow()));
             if let Some(page) = b.shown_page() {
                 page.reload();
