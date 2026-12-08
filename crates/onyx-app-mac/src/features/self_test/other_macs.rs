@@ -46,7 +46,7 @@ fn install_accessibility_overrides() {
 
 /// Turns the three accessibility settings on or off for this process and tells the app the
 /// display settings changed, as the system does.
-fn set_accessibility(transparency: bool, contrast: bool, motion: bool) {
+pub(super) fn set_accessibility(transparency: bool, contrast: bool, motion: bool) {
     install_accessibility_overrides();
     REDUCE_TRANSPARENCY.store(transparency, Ordering::SeqCst);
     INCREASE_CONTRAST.store(contrast, Ordering::SeqCst);
