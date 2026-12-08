@@ -154,6 +154,39 @@ pub fn interpret_typed(text: &str, engines: &EngineList, engine_id: &str) -> Nav
     }
 }
 
+/// `typed` extended to the top row's host, or, once a `/` is typed, to its address without the
+/// scheme: "git" gives "github.com". Matching ignores case and a leading `www.`; the typed text
+/// keeps its own case. `None` when nothing longer starts with it.
+pub fn complete_typed(typed: &str, top: Option<&TopRow>) -> Option<String> {
+    if typed.is_empty() || typed.contains(char::is_whitespace) {
+        return None;
+    }
+    let skip = typed
+        .get(..4)
+        .filter(|p| p.eq_ignore_ascii_case("www."))
+        .map_or(0, str::len);
+    let want = typed[skip..].to_ascii_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    let full = match top? {
+        TopRow::Autofill(host) => host.clone(),
+        TopRow::Tab(c) => {
+            let u = Url::parse(c.url.as_deref()?).ok()?;
+            let host = u.host_str()?.strip_prefix("www.").unwrap_or(u.host_str()?);
+            if want.contains('/') {
+                format!("{host}{}", u.path().trim_end_matches('/'))
+            } else {
+                host.to_owned()
+            }
+        }
+        _ => return None,
+    };
+    let rest = full.to_ascii_lowercase().strip_prefix(&want)?.len();
+    let tail = full.get(full.len() - rest..)?;
+    (!tail.is_empty()).then(|| format!("{typed}{tail}"))
+}
+
 /// The entry whose keyword is the first word of `typed` and the text after it: "w rust".
 fn keyword_search<'t>(typed: &'t str, sites: &[SiteSearchEntry]) -> Option<(usize, &'t str)> {
     let (first, rest) = typed.split_once(char::is_whitespace)?;
@@ -285,6 +318,8 @@ pub struct BarSession<'a> {
     commands: Vec<Candidate>,
     hosts: HashMap<String, HostStat>,
     typed: String,
+    /// The last `set_query` text was longer than the one before: the user typed, not deleted.
+    grew: bool,
     token: u64,
     /// Index into `ctx.sites.entries` once Tab-to-search is active.
     site_active: Option<usize>,
@@ -306,6 +341,7 @@ impl<'a> BarSession<'a> {
             commands,
             hosts,
             typed: String::new(),
+            grew: false,
             token: 0,
             site_active: None,
             text: vec![],
@@ -335,6 +371,16 @@ impl<'a> BarSession<'a> {
         }
     }
 
+    /// The whole field text to show while the user types: the typed text plus a completed rest
+    /// (selected by the panel), from the top row's host or address. `None` after a deletion, with
+    /// a space in the text, in a private window or while searching a site.
+    pub fn completion(&self) -> Option<String> {
+        if !self.grew || self.ctx.private || self.site_active.is_some() {
+            return None;
+        }
+        complete_typed(&self.typed, self.ranking.top.as_ref())
+    }
+
     /// Text for a tab row or a page-text row (its snippet).
     pub fn subtitle_for(&self, id: &str) -> Option<&str> {
         self.index.subtitle(id).or_else(|| {
@@ -350,6 +396,7 @@ impl<'a> BarSession<'a> {
     /// Page text and suggestions arrive later through `apply_*`.
     pub fn set_query(&mut self, typed: &str) -> BarView {
         self.token += 1;
+        self.grew = typed.chars().count() > self.typed.chars().count();
         typed.clone_into(&mut self.typed);
         self.text.clear();
         self.suggestions.clear();
@@ -1510,7 +1557,125 @@ mod tests {
         assert_eq!(ids(&v, GroupKind::History)[0], "hist:https://ex.test/a");
         s.accept(&ResultRef::Group(g, 1), "exam", false);
         let v = s.set_query("exam");
-        assert_eq!(ids(&v, GroupKind::History)[0], "hist:https://ex.test/b");
+        // The learned row now leads, as the top hit.
+        assert!(matches!(&v.ranking.top, Some(TopRow::Tab(c)) if c.id == "hist:https://ex.test/b"));
+    }
+
+    #[test]
+    fn return_on_the_top_hit_opens_it_and_on_autofill_opens_the_host() {
+        let env = Env::new();
+        env.visit("https://hubspot.test/p", "Hubspot", 5);
+        let mut s = env.session(BarMode::NewTab, false);
+        let v = s.set_query("hubs");
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+        match s.accept(&ResultRef::Top, "hubs", false) {
+            BarOutcome::Open { url, target } => {
+                assert_eq!(url.as_str(), "https://hubspot.test/p");
+                assert_eq!(target, Target::NewTab);
+            }
+            other => panic!("{other:?}"),
+        }
+        env.visit("https://hubspot.test/q", "Q", 6);
+        let mut s = env.session(BarMode::NewTab, false);
+        let v = s.set_query("hubs");
+        assert_eq!(v.ranking.top, Some(TopRow::Autofill("hubspot.test".into())));
+        match s.accept(&ResultRef::Top, "hubs", false) {
+            BarOutcome::Open { url, .. } => assert_eq!(url.as_str(), "https://hubspot.test/"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    // MARK: - Inline completion
+
+    fn hit(url: &str) -> TopRow {
+        TopRow::Tab(Candidate::new("hist:x", Source::History, "T", Some(url)))
+    }
+
+    #[test]
+    fn completes_host_keeping_typed_case_and_www() {
+        let top = TopRow::Autofill("github.com".into());
+        assert_eq!(
+            complete_typed("git", Some(&top)).as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(
+            complete_typed("GIT", Some(&top)).as_deref(),
+            Some("GIThub.com")
+        );
+        assert_eq!(
+            complete_typed("www.gi", Some(&top)).as_deref(),
+            Some("www.github.com")
+        );
+        assert_eq!(
+            complete_typed("github.com", Some(&top)),
+            None,
+            "nothing left to add"
+        );
+        assert_eq!(complete_typed("www.", Some(&top)), None);
+        assert_eq!(complete_typed("", Some(&top)), None);
+        assert_eq!(
+            complete_typed("hub", Some(&top)),
+            None,
+            "prefix only, not substring"
+        );
+        assert_eq!(
+            complete_typed("git hub", Some(&top)),
+            None,
+            "no completing past a space"
+        );
+    }
+
+    #[test]
+    fn completes_a_hit_to_its_host_then_its_path() {
+        let top = hit("https://www.example.test/docs/intro/");
+        assert_eq!(
+            complete_typed("ex", Some(&top)).as_deref(),
+            Some("example.test")
+        );
+        assert_eq!(
+            complete_typed("example.test/do", Some(&top)).as_deref(),
+            Some("example.test/docs/intro")
+        );
+        assert_eq!(complete_typed("example.test/x", Some(&top)), None);
+        assert_eq!(
+            complete_typed("ex", Some(&TopRow::Search("ex".into()))),
+            None
+        );
+    }
+
+    #[test]
+    fn session_completes_only_while_typing_forward() {
+        let env = Env::new();
+        for _ in 0..3 {
+            env.visit("https://github.test/", "GitHub", 10);
+        }
+        let mut s = env.session(BarMode::NewTab, false);
+        s.set_query("gi");
+        assert_eq!(s.completion().as_deref(), Some("github.test"));
+        s.set_query("git");
+        assert_eq!(s.completion().as_deref(), Some("github.test"));
+        // Backspace on the selected completion leaves "git" again: no completion.
+        s.set_query("git");
+        assert_eq!(s.completion(), None);
+        s.set_query("gi");
+        assert_eq!(
+            s.completion(),
+            None,
+            "deleting a character does not complete"
+        );
+        s.set_query("git ");
+        assert_eq!(s.completion(), None);
+    }
+
+    #[test]
+    fn private_session_never_completes() {
+        let env = Env::new();
+        for _ in 0..3 {
+            env.visit("https://github.test/", "GitHub", 10);
+        }
+        let mut s = env.session(BarMode::NewTab, true);
+        s.set_query("git");
+        assert_eq!(s.completion(), None);
     }
 
     #[test]
@@ -1604,11 +1769,13 @@ mod tests {
         env.visit("https://far.test/page", "Far away", 5);
         let mut s = env.session(BarMode::NewTab, false);
         let v = s.set_query("far");
-        let g = group_of(&v, GroupKind::History);
+        // The lone strong host match leads as the top hit.
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+
         let spaces = env.c.borrow().tree().ordered_spaces().len();
         let r = s.perform(
             ResultAction::OpenInNewSpace,
-            &ResultRef::Group(g, 0),
+            &ResultRef::Top,
             &mut env.c.borrow_mut(),
             &mut NoRuntime,
         );
@@ -1634,10 +1801,12 @@ mod tests {
         env.svc.sync();
         let mut s = env.session(BarMode::NewTab, false);
         let v = s.set_query("gone");
-        let g = group_of(&v, GroupKind::History);
+        // The lone strong host match leads as the top hit.
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+
         let r = s.perform(
             ResultAction::DeleteFromHistory,
-            &ResultRef::Group(g, 0),
+            &ResultRef::Top,
             &mut env.c.borrow_mut(),
             &mut NoRuntime,
         );
@@ -1659,10 +1828,12 @@ mod tests {
         env.visit("https://copy.test/x", "Copy me", 5);
         let mut s = env.session(BarMode::NewTab, false);
         let v = s.set_query("copy");
-        let g = group_of(&v, GroupKind::History);
+        // The lone strong host match leads as the top hit.
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+
         let r = s.perform(
             ResultAction::CopyLink,
-            &ResultRef::Group(g, 0),
+            &ResultRef::Top,
             &mut env.c.borrow_mut(),
             &mut NoRuntime,
         );

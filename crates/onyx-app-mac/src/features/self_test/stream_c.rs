@@ -8,6 +8,10 @@ pub fn steps() -> Vec<Step> {
     let mut v = Vec::new();
     v.extend(palette());
     v.extend(bar_text());
+    v.extend(top_hit());
+    v.extend(inline_completion());
+    v.extend(return_opens_top_hit());
+    v.extend(new_tab_row());
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
@@ -643,6 +647,136 @@ fn bar_text_over_time() -> Vec<Step> {
         }));
     }
     v
+}
+
+/// The best match leads: a page whose host starts with the typed text beats one that only has it
+/// in its title, however visited the title page is.
+fn top_hit() -> Vec<Step> {
+    use crate::features::command_bar::{test_bar_top, test_close, test_open_with, test_visit};
+    vec![
+        step("command bar", "history is seeded for the top hit", 50, || {
+            test_visit("https://hubspot.test/p", "Hubspot", 1);
+            test_visit("https://zzz.test/", "Hubsy notes", 40);
+            pass("seeded")
+        }),
+        step("command bar", "the top row is the host match, not the busier title match", 50, || {
+            test_open_with("hubs");
+            let top = test_bar_top();
+            test_close();
+            expect(
+                top == "hit:hist:https://hubspot.test/p",
+                format!("top {top}"),
+                format!("top row was {top:?}"),
+            )
+        }),
+        step("command bar", "a search with no strong page keeps the search row", 50, || {
+            test_open_with("qqq nothing");
+            let top = test_bar_top();
+            test_close();
+            expect(top == "search", format!("top {top}"), format!("top row was {top:?}"))
+        }),
+    ]
+}
+
+/// Typing completes the top hit's host in the field, the rest selected; deleting, a space or a
+/// key over the selection never fights the user.
+fn inline_completion() -> Vec<Step> {
+    use crate::features::command_bar::{
+        test_bar_field as field, test_bar_key as key, test_bar_text, test_bar_top, test_close, test_open_with,
+        test_visit,
+    };
+    vec![
+        step("command bar", "completion: typing 'zq' fills in the host with the rest selected", 50, || {
+            test_visit("https://zqxample.test/", "Zqxample", 3);
+            test_open_with("");
+            key("z");
+            key("q");
+            let (full, sel) = field();
+            expect(
+                full == "zqxample.test" && sel == 11 && test_bar_text().as_deref() == Some("zq"),
+                format!("field {full:?}, {sel} selected"),
+                format!("field {full:?}, {sel} selected, typed {:?}", test_bar_text()),
+            )
+        }),
+        step("command bar", "completion: Return opens the completed host as the top hit", 50, || {
+            let top = test_bar_top();
+            expect(top == "autofill:zqxample.test", format!("top {top}"), format!("top {top:?}"))
+        }),
+        step("command bar", "completion: Backspace removes the completion, not a letter", 50, || {
+            key("");
+            let (full, sel) = field();
+            let first = (full.clone(), sel);
+            key("");
+            let (full2, _) = field();
+            expect(
+                first == ("zq".to_owned(), 0) && full2 == "z",
+                format!("after one {first:?}, after two {full2:?}"),
+                format!("after one {first:?}, after two {full2:?}"),
+            )
+        }),
+        step("command bar", "completion: typing on after a deletion completes again", 50, || {
+            key("q");
+            let (full, sel) = field();
+            expect(full == "zqxample.test" && sel == 11, format!("{full:?}"), format!("{full:?} {sel}"))
+        }),
+        step("command bar", "completion: typing over the selection continues normally", 50, || {
+            key("x");
+            let (full, sel) = field();
+            expect(full == "zqxample.test" && sel == 10, format!("{full:?}"), format!("{full:?} {sel}"))
+        }),
+        step("command bar", "completion: a space ends it", 50, || {
+            key(" ");
+            let (full, sel) = field();
+            test_close();
+            expect(full == "zqx " && sel == 0, format!("{full:?}"), format!("{full:?} {sel}"))
+        }),
+    ]
+}
+
+/// Return opens the top hit; the arrows still walk the rows.
+fn return_opens_top_hit() -> Vec<Step> {
+    use crate::features::command_bar::{test_arrow, test_close, test_open_with, test_return, test_visit};
+    vec![
+        step("command bar", "Return opens the top hit", 50, || {
+            test_visit("https://enterhit.test/page", "Enter hit", 3);
+            test_open_with("enterh");
+            let got = test_return();
+            expect(got == "https://enterhit.test/", got.clone(), format!("Return opened {got:?}"))
+        }),
+        step("command bar", "the arrows move through the rows and Return opens the one reached", 50, || {
+            test_open_with("enterh");
+            let down = test_arrow(1);
+            let up = test_arrow(-1);
+            let down_again = test_arrow(1);
+            let got = test_return();
+            test_close();
+            expect(
+                (down, up, down_again) == (1, 0, 1) && got == "https://enterhit.test/page",
+                format!("rows {down} {up} {down_again}, opened {got}"),
+                format!("rows {down} {up} {down_again}, opened {got:?}"),
+            )
+        }),
+    ]
+}
+
+/// Clicking "+ New tab" in the sidebar opens the floating bar, as Cmd-T does, and no blank tab.
+fn new_tab_row() -> Vec<Step> {
+    use crate::features::command_bar::{bar_is_open, test_close};
+    vec![
+        step("sidebar", "the New tab row opens the command bar, not a blank tab", 100, || {
+            test_close();
+            let before = ctl().borrow().tree().items.len();
+            crate::features::sidebar::open_new_tab_bar();
+            let open = bar_is_open();
+            let after = ctl().borrow().tree().items.len();
+            test_close();
+            expect(
+                open && before == after,
+                "the bar opened and no tab was added",
+                format!("bar open {open}, tabs {before} -> {after}"),
+            )
+        }),
+    ]
 }
 
 /// The last check of the run: the hidden instance was never the active app, never had a key

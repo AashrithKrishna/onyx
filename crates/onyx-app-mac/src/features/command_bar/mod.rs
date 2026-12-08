@@ -906,6 +906,9 @@ fn on_text_changed() {
     with_bar(|bar, b| {
         let text = bar.panel.text();
         bar.query(b, &text);
+        if let Some(full) = bar.live.as_ref().and_then(|l| l.session.completion()) {
+            bar.panel.complete(&full, text.encode_utf16().count());
+        }
     });
 }
 
@@ -1467,6 +1470,58 @@ pub(crate) fn test_key(a: onyx_core::shortcuts::Action) -> bool {
 /// Self-test hook: the text in the bar's field now.
 pub(crate) fn test_bar_text() -> Option<String> {
     with_bar(|bar, _| bar.panel.text())
+}
+
+/// Self-test hook: records `visits` visits of `url` now, as if browsed.
+pub(crate) fn test_visit(url: &str, title: &str, visits: u32) {
+    let Some(h) = history() else { return };
+    for _ in 0..visits {
+        let v = onyx_history::Visit { url, title, at: unix_now() };
+        let _ = h.db().borrow_mut().record_visit(&v, false);
+    }
+}
+
+/// Self-test hook: the top row now, as "hit:<id>", "autofill:<host>", "url", "search" or "".
+pub(crate) fn test_bar_top() -> String {
+    with_bar(|bar, _| match bar.view.as_ref().and_then(|v| v.ranking.top.as_ref()) {
+        Some(TopRow::Tab(c)) => format!("hit:{}", c.id),
+        Some(TopRow::Autofill(h)) => format!("autofill:{h}"),
+        Some(TopRow::Url(_)) => "url".into(),
+        Some(_) => "search".into(),
+        None => String::new(),
+    })
+    .unwrap_or_default()
+}
+
+/// Self-test hook: Return on the selected row. The address it would open, "switch" for a tab, or
+/// "other"; nothing is opened.
+pub(crate) fn test_return() -> String {
+    match with_bar(|bar, b| bar.accept(b, false)) {
+        Some(After::Outcome(BarOutcome::Open { url, .. })) => url.to_string(),
+        Some(After::Outcome(BarOutcome::SwitchTab(_))) => "switch".into(),
+        _ => "other".into(),
+    }
+}
+
+/// Self-test hook: the Down (1) or Up (-1) arrow; the selected row after it.
+pub(crate) fn test_arrow(by: isize) -> usize {
+    with_bar(|bar, b| {
+        bar.step(b, by);
+        bar.selected
+    })
+    .unwrap_or_default()
+}
+
+/// Self-test hook: the field's whole text and the length of its selection.
+pub(crate) fn test_bar_field() -> (String, usize) {
+    with_bar(|bar, _| bar.panel.raw()).unwrap_or_default()
+}
+
+/// Self-test hook: a key press in the field: `text` typed, or Backspace for an empty string.
+pub(crate) fn test_bar_key(text: &str) {
+    if let Some(editor) = with_bar(|bar, _| bar.panel.editor()).flatten() {
+        panel::send_key(&editor, text);
+    }
 }
 
 /// Self-test hook: the field's and its editor's contents.
