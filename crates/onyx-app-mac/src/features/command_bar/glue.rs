@@ -63,11 +63,21 @@ pub enum UiCommand {
     Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 34] = [
+const UI_COMMANDS: [(&str, UiCommand); 44] = [
     ("add-bookmark", UiCommand::Key(Action::AddBookmark)),
     ("show-bookmarks", UiCommand::Key(Action::ShowBookmarks)),
     ("copy-url-as-markdown", UiCommand::Key(Action::CopyUrlMarkdown)),
     ("stop-loading", UiCommand::Key(Action::StopLoading)),
+    ("go-to-space-1", UiCommand::Key(Action::GoToSpace1)),
+    ("go-to-space-2", UiCommand::Key(Action::GoToSpace2)),
+    ("go-to-space-3", UiCommand::Key(Action::GoToSpace3)),
+    ("go-to-space-4", UiCommand::Key(Action::GoToSpace4)),
+    ("go-to-space-5", UiCommand::Key(Action::GoToSpace5)),
+    ("go-to-space-6", UiCommand::Key(Action::GoToSpace6)),
+    ("go-to-space-7", UiCommand::Key(Action::GoToSpace7)),
+    ("go-to-space-8", UiCommand::Key(Action::GoToSpace8)),
+    ("go-to-space-9", UiCommand::Key(Action::GoToSpace9)),
+    ("switch-profile", UiCommand::Key(Action::SwitchProfile)),
     ("close-all-unpinned", UiCommand::Key(Action::CloseAllUnpinned)),
     ("paste-and-go", UiCommand::Key(Action::PasteAndGo)),
     ("open-theme-picker", UiCommand::Action("themes.edit")),

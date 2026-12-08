@@ -17,6 +17,18 @@ pub enum Action {
     SwitcherPrevious,
     NextSpace,
     PreviousSpace,
+    /// Ctrl+1 to Ctrl+9: the space at that place (see `GO_TO_SPACE`).
+    GoToSpace1,
+    GoToSpace2,
+    GoToSpace3,
+    GoToSpace4,
+    GoToSpace5,
+    GoToSpace6,
+    GoToSpace7,
+    GoToSpace8,
+    GoToSpace9,
+    /// Ctrl+Shift+P: a menu of profiles for the current space.
+    SwitchProfile,
     ShowMemoryHungry,
     NewSpace,
     NewPrivateWindow,
@@ -93,6 +105,19 @@ pub const GO_TO_TAB: [Action; 8] = [
     Action::GoToTab6,
     Action::GoToTab7,
     Action::GoToTab8,
+];
+
+/// The actions Ctrl+1 to Ctrl+9 run, in order.
+pub const GO_TO_SPACE: [Action; 9] = [
+    Action::GoToSpace1,
+    Action::GoToSpace2,
+    Action::GoToSpace3,
+    Action::GoToSpace4,
+    Action::GoToSpace5,
+    Action::GoToSpace6,
+    Action::GoToSpace7,
+    Action::GoToSpace8,
+    Action::GoToSpace9,
 ];
 
 /// AppKit's key-equivalent characters for the arrow keys.
@@ -244,6 +269,16 @@ impl Registry {
                 (SwitcherPrevious, Binding::ctrl_shift('\t')),
                 (NextSpace, Binding::cmd_opt(RIGHT_ARROW)),
                 (PreviousSpace, Binding::cmd_opt(LEFT_ARROW)),
+                (GoToSpace1, Binding::ctrl('1')),
+                (GoToSpace2, Binding::ctrl('2')),
+                (GoToSpace3, Binding::ctrl('3')),
+                (GoToSpace4, Binding::ctrl('4')),
+                (GoToSpace5, Binding::ctrl('5')),
+                (GoToSpace6, Binding::ctrl('6')),
+                (GoToSpace7, Binding::ctrl('7')),
+                (GoToSpace8, Binding::ctrl('8')),
+                (GoToSpace9, Binding::ctrl('9')),
+                (SwitchProfile, Binding::ctrl_shift('p')),
                 (
                     NewSpace,
                     Binding {
@@ -523,6 +558,33 @@ mod tests {
             "",
             cmd
         ));
+    }
+
+    #[test]
+    fn space_and_profile_keys_have_defaults_and_do_not_conflict() {
+        let r = Registry::defaults();
+        assert!(r.conflicts().is_empty(), "{:?}", r.conflicts());
+        let key = |a| r.bindings().iter().find(|(x, _)| *x == a).unwrap().1;
+        for (i, a) in GO_TO_SPACE.iter().enumerate() {
+            let k = char::from_digit(i as u32 + 1, 10).unwrap();
+            assert_eq!(key(*a), Binding::ctrl(k));
+        }
+        assert_eq!(key(Action::SwitchProfile), Binding::ctrl_shift('p'));
+        // Ctrl+3 is the third space by key code, whatever the layout types.
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        assert!(matches(&key(Action::GoToSpace3), 20, "\u{e9}", ctrl));
+        assert!(!matches(
+            &key(Action::GoToSpace3),
+            20,
+            "3",
+            Mods { cmd: true, ..ctrl }
+        ));
+        // Next and previous space keep their existing keys.
+        assert_eq!(key(Action::NextSpace), Binding::cmd_opt(RIGHT_ARROW));
+        assert_eq!(key(Action::PreviousSpace), Binding::cmd_opt(LEFT_ARROW));
     }
 
     #[test]

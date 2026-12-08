@@ -11,7 +11,7 @@ use objc2::runtime::AnyObject;
 use objc2_app_kit::{NSEvent, NSPasteboard, NSPasteboardTypeString};
 use onyx_browser::switcher::{SwitcherOptions, SwitcherOrder, switcher_items};
 use onyx_core::model::Parent;
-use onyx_core::shortcuts::{Action, GO_TO_TAB, matches};
+use onyx_core::shortcuts::{Action, GO_TO_SPACE, GO_TO_TAB, matches};
 use onyx_engine::PageView;
 use url::Url;
 use uuid::Uuid;
@@ -24,6 +24,7 @@ use crate::features::window::{Browser, windows};
 pub fn handles(a: Action) -> bool {
     use Action::*;
     GO_TO_TAB.contains(&a)
+        || GO_TO_SPACE.contains(&a)
         || matches!(
             a,
             GoToLastTab
@@ -40,6 +41,7 @@ pub fn handles(a: Action) -> bool {
                 | PasteAndGo
                 | AddBookmark
                 | ShowBookmarks
+                | SwitchProfile
         )
 }
 
@@ -150,7 +152,18 @@ pub fn perform(b: &Browser, action: Action) -> bool {
     if let Some(n) = GO_TO_TAB.iter().position(|a| *a == action) {
         return select_nth(b, Some(n + 1));
     }
+    if let Some(n) = GO_TO_SPACE.iter().position(|a| *a == action) {
+        let space = b.controller.borrow().tree().ordered_spaces().get(n).map(|s| s.id);
+        return space.is_some_and(|id| b.controller.borrow_mut().switch_space(id).is_ok());
+    }
     match action {
+        SwitchProfile => {
+            let private = b.controller.borrow().is_private();
+            if !private {
+                crate::features::spaces::bar::run("profile-switcher");
+            }
+            !private
+        }
         AddBookmark => matches!(
             crate::features::library::bookmarks::add_page(b),
             onyx_core::bookmarks::Added::New(_)
@@ -188,11 +201,7 @@ pub fn perform(b: &Browser, action: Action) -> bool {
             let _: Option<Retained<AnyObject>> = unsafe { msg_send![p.web_view(), reloadFromOrigin] };
             true
         }),
-        StopLoading => b.shown_page().is_some_and(|p| {
-            // SAFETY: -[WKWebView stopLoading] is public API, called on the main thread.
-            let _: () = unsafe { msg_send![p.web_view(), stopLoading] };
-            true
-        }),
+        StopLoading => b.stop_loading(),
         ResetPinned => selected.is_some_and(|id| {
             let outcomes = b.controller.borrow_mut().reset_pinned(id);
             b.perform_close_outcomes(outcomes);
