@@ -219,12 +219,15 @@ impl Browser {
     fn fix_box_widths(v: &objc2_app_kit::NSView) {
         use objc2_app_kit::NSUserInterfaceItemIdentification as Id;
         let tag = objc2_foundation::ns_string!("chrome-fixed");
-        if v.downcast_ref::<crate::features::sidebar::hover_box::HoverBox>().is_some()
+        if v.downcast_ref::<crate::features::sidebar::hover_box::HoverBox>()
+            .is_some()
             && !Id::identifier(v).is_some_and(|i| &*i == tag)
             && let Some(inner) = v.subviews().firstObject()
         {
             Id::setIdentifier(v, Some(tag));
-            let c = v.widthAnchor().constraintEqualToAnchor_constant(&inner.widthAnchor(), 4.0);
+            let c = v
+                .widthAnchor()
+                .constraintEqualToAnchor_constant(&inner.widthAnchor(), 4.0);
             c.setPriority(760.0);
             c.setActive(true);
         }
@@ -246,15 +249,21 @@ impl Browser {
     /// address field filling what is left, then the features' items, all in the one row, on
     /// the selected tab's tone so the tab joins it. Otherwise the toolbar as it was.
     fn arrange_toolbar(&self, chrome: bool) {
-        use objc2_app_kit::{NSLayoutAttribute, NSLayoutConstraintOrientation, NSStackViewDistribution, NSStackViewGravity};
+        use objc2_app_kit::{
+            NSLayoutAttribute, NSLayoutConstraintOrientation, NSStackViewDistribution,
+            NSStackViewGravity,
+        };
         if parent_of(&self.toolbar).is_none() {
             return;
         }
         let top = self.sidebar.top_row();
-        let in_top = parent_of(&self.pill).is_some_and(|p| std::ptr::eq(&*p, &**top as &objc2_app_kit::NSView));
+        let in_top = parent_of(&self.pill)
+            .is_some_and(|p| std::ptr::eq(&*p, &**top as &objc2_app_kit::NSView));
         let height = |v: &objc2_app_kit::NSView, h: f64| {
             for c in v.constraints().iter() {
-                if c.firstAttribute() == NSLayoutAttribute::Height && c.secondAttribute() == NSLayoutAttribute::NotAnAttribute {
+                if c.firstAttribute() == NSLayoutAttribute::Height
+                    && c.secondAttribute() == NSLayoutAttribute::NotAnAttribute
+                {
                     c.setConstant(h);
                 }
             }
@@ -275,7 +284,10 @@ impl Browser {
             };
             top.setDistribution(distribution);
             self.toolbar.setDistribution(distribution);
-            self.pill.setContentHuggingPriority_forOrientation(hug, NSLayoutConstraintOrientation::Horizontal);
+            self.pill.setContentHuggingPriority_forOrientation(
+                hug,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
             height(&self.pill, if chrome { 30.0 } else { 34.0 });
         }
         if chrome {
@@ -287,7 +299,10 @@ impl Browser {
             }
             for v in top.arrangedSubviews().iter() {
                 if !std::ptr::eq(&*v, &*self.pill as &objc2_app_kit::NSView) {
-                    v.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Horizontal);
+                    v.setContentHuggingPriority_forOrientation(
+                        750.0,
+                        NSLayoutConstraintOrientation::Horizontal,
+                    );
                 }
             }
             // The stack builds its stretch constraints when the distribution is set, from the
@@ -297,18 +312,37 @@ impl Browser {
                 stack.setDistribution(NSStackViewDistribution::Fill);
             }
         }
-        height(&self.toolbar, if chrome { CHROME_TOOLBAR } else { TOOLBAR_HEIGHT });
+        height(
+            &self.toolbar,
+            if chrome {
+                CHROME_TOOLBAR
+            } else {
+                TOOLBAR_HEIGHT
+            },
+        );
         Self::relayout(&self.toolbar);
         // The toolbar's own fill, behind everything in it.
         let mtm = objc2::MainThreadMarker::new().expect("main thread");
         let id = objc2_foundation::ns_string!("toolbar-fill");
-        let have = self.toolbar.subviews().iter().find(|v| objc2_app_kit::NSUserInterfaceItemIdentification::identifier(&**v).is_some_and(|i| &*i == id));
+        let have = self.toolbar.subviews().iter().find(|v| {
+            objc2_app_kit::NSUserInterfaceItemIdentification::identifier(&**v)
+                .is_some_and(|i| &*i == id)
+        });
         match (chrome, have) {
             (true, None) => {
-                let fill = look::rounded_box(mtm, &look::color(super::theme_look::Tone::Selected), 0.0, NSSize::ZERO);
+                let fill = look::rounded_box(
+                    mtm,
+                    &look::color(super::theme_look::Tone::Selected),
+                    0.0,
+                    NSSize::ZERO,
+                );
                 objc2_app_kit::NSUserInterfaceItemIdentification::setIdentifier(&*fill, Some(id));
                 fill.setTranslatesAutoresizingMaskIntoConstraints(false);
-                self.toolbar.addSubview_positioned_relativeTo(&fill, objc2_app_kit::NSWindowOrderingMode::Below, None);
+                self.toolbar.addSubview_positioned_relativeTo(
+                    &fill,
+                    objc2_app_kit::NSWindowOrderingMode::Below,
+                    None,
+                );
                 for (a, b) in [
                     (fill.leadingAnchor(), self.toolbar.leadingAnchor()),
                     (fill.trailingAnchor(), self.toolbar.trailingAnchor()),
