@@ -277,6 +277,7 @@ features! {
     ax_smoke,
     options,
     layout,
+    tab_strip,
     self_test,
 }
 

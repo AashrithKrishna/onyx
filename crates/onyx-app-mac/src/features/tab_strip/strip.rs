@@ -1,0 +1,433 @@
+//! The strip itself: the row holding the space switcher, the favourites, the scrolling tabs and
+//! the "+" button, and the reorder drag. Every tab action goes through the controller.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use objc2::rc::Retained;
+use objc2::MainThreadMarker;
+use objc2_app_kit::{
+    NSAccessibility, NSButton, NSEventModifierFlags, NSImage, NSLayoutAttribute,
+    NSLayoutConstraint, NSStackView, NSUserInterfaceLayoutOrientation, NSView,
+};
+use objc2_foundation::{NSEdgeInsets, NSNotification, NSPoint, NSRect, NSSize, NSString, ns_string};
+use onyx_browser::Controller;
+use onyx_core::model::Parent;
+use onyx_core::tab_strip as geo;
+use onyx_core::tree::TabTree;
+use uuid::Uuid;
+
+use super::tab::{StripScroll, StripSheet, StripTab, TAB_H};
+use crate::features::favicons::Favicons;
+use crate::features::sidebar::hover_box::HoverBox;
+use crate::features::spaces::{bar, icons};
+use crate::features::window::layout::DragObserver;
+use crate::features::window::look::color;
+use crate::features::window::theme_look::Tone;
+
+/// The view `v` sits in, if any.
+fn parent(v: &NSView) -> Option<Retained<NSView>> {
+    // SAFETY: a plain property getter, on the main thread (the strip is main-thread only).
+    unsafe { v.superview() }
+}
+
+/// Height of the strip.
+pub const STRIP_HEIGHT: f64 = 38.0;
+
+struct Entry {
+    id: Uuid,
+    pinned: bool,
+    view: Retained<StripTab>,
+}
+
+pub(super) struct Inner {
+    mtm: MainThreadMarker,
+    controller: Rc<RefCell<Controller>>,
+    favicons: Rc<Favicons>,
+    root: Retained<NSStackView>,
+    left: Retained<NSStackView>,
+    switcher: RefCell<Option<Retained<NSView>>>,
+    scroll: Retained<StripScroll>,
+    doc: Retained<StripSheet>,
+    height: Retained<NSLayoutConstraint>,
+    entries: RefCell<Vec<Entry>>,
+    /// Pinned tabs, the space switcher and the favourites: only in the horizontal layout (in
+    /// "both" the sidebar has them).
+    extras: Cell<bool>,
+    last_selected: Cell<Option<Uuid>>,
+    observers: RefCell<Vec<DragObserver>>,
+}
+
+pub struct TabStrip {
+    inner: Rc<Inner>,
+}
+
+fn plain(mtm: MainThreadMarker, symbol: &str, label: &str, cmd: &str) -> Retained<NSView> {
+    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(
+        &NSString::from_str(symbol),
+        Some(&NSString::from_str(label)),
+    )
+    .expect("SF Symbol exists");
+    boxed(mtm, &bar::command_button(mtm, &image, cmd, label))
+}
+
+fn boxed(mtm: MainThreadMarker, b: &NSButton) -> Retained<NSView> {
+    b.setContentTintColor(Some(&color(Tone::Ink2)));
+    Retained::into_super(HoverBox::wrap(mtm, b))
+}
+
+/// The tabs of `parent` and everything nested under them, folders left out.
+fn collect(tree: &TabTree, parent: &Parent, pinned: bool, out: &mut Vec<(Uuid, Parent, bool)>) {
+    for item in tree.children(parent) {
+        if !item.is_folder() {
+            out.push((item.id, item.parent.clone(), pinned));
+        }
+        collect(tree, &Parent::Folder { item_id: item.id }, pinned, out);
+    }
+}
+
+impl TabStrip {
+    pub fn new(
+        mtm: MainThreadMarker,
+        controller: Rc<RefCell<Controller>>,
+        favicons: Rc<Favicons>,
+    ) -> TabStrip {
+        let root = NSStackView::new(mtm);
+        root.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        root.setAlignment(NSLayoutAttribute::CenterY);
+        root.setSpacing(6.0);
+        root.setTranslatesAutoresizingMaskIntoConstraints(false);
+        root.setAccessibilityLabel(Some(ns_string!("Tab strip")));
+        let left = NSStackView::new(mtm);
+        left.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        left.setSpacing(2.0);
+        let scroll = StripScroll::new(mtm);
+        scroll.setHasHorizontalScroller(false);
+        scroll.setHasVerticalScroller(false);
+        scroll.setDrawsBackground(false);
+        scroll.setAutomaticallyAdjustsContentInsets(false);
+        scroll.setPostsFrameChangedNotifications(true);
+        scroll.setAccessibilityLabel(Some(ns_string!("Tabs")));
+        let doc = StripSheet::new(mtm);
+        scroll.setDocumentView(Some(&doc));
+        scroll.heightAnchor().constraintEqualToConstant(STRIP_HEIGHT - 4.0).setActive(true);
+        // The tabs take the slack and give it up first.
+        scroll.setContentHuggingPriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        scroll.setContentCompressionResistancePriority_forOrientation(
+            1.0,
+            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+        );
+        let plus = plain(mtm, "plus", "New tab", "palette:new-tab");
+        for v in [&*left as &NSView, &scroll, &plus] {
+            root.addArrangedSubview(v);
+        }
+        let height = root.heightAnchor().constraintEqualToConstant(STRIP_HEIGHT);
+        let inner = Rc::new(Inner {
+            mtm,
+            controller,
+            favicons,
+            root,
+            left,
+            switcher: RefCell::new(None),
+            scroll,
+            doc,
+            height,
+            entries: RefCell::new(Vec::new()),
+            extras: Cell::new(false),
+            last_selected: Cell::new(None),
+            observers: RefCell::new(Vec::new()),
+        });
+        inner.set_lights_inset(0.0);
+        // The tabs lay out again when the strip is resized.
+        let weak = Rc::downgrade(&inner);
+        let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<NSNotification>| {
+            if let Some(i) = weak.upgrade() {
+                i.tile();
+            }
+        });
+        // SAFETY: the name is an immutable extern static; the block is retained by the centre
+        // until the `DragObserver` (dropped with the strip) removes the observer.
+        let o = unsafe {
+            objc2_foundation::NSNotificationCenter::defaultCenter()
+                .addObserverForName_object_queue_usingBlock(
+                    Some(objc2_app_kit::NSViewFrameDidChangeNotification),
+                    Some(&inner.scroll),
+                    None,
+                    &block,
+                )
+        };
+        inner.observers.borrow_mut().push(DragObserver::new(o));
+        TabStrip { inner }
+    }
+
+    pub fn view(&self) -> Retained<NSView> {
+        Retained::into_super(self.inner.root.clone())
+    }
+
+    /// Puts the strip along the top of `holder`.
+    pub fn attach(&self, holder: &NSView) {
+        let i = &self.inner;
+        if parent(&i.root).is_some() {
+            return;
+        }
+        holder.addSubview(&i.root);
+        i.root.topAnchor().constraintEqualToAnchor(&holder.topAnchor()).setActive(true);
+        i.root.leadingAnchor().constraintEqualToAnchor(&holder.leadingAnchor()).setActive(true);
+        i.root.trailingAnchor().constraintEqualToAnchor(&holder.trailingAnchor()).setActive(true);
+        i.height.setActive(true);
+        i.reload();
+    }
+
+    pub fn detach(&self) {
+        self.inner.root.removeFromSuperview();
+    }
+
+    pub fn is_shown(&self) -> bool {
+        parent(&self.inner.root).is_some()
+    }
+
+    /// Pinned tabs, the space switcher and the favourites show on the strip.
+    pub fn set_extras(&self, on: bool) {
+        if self.inner.extras.replace(on) != on {
+            self.inner.reload();
+        }
+    }
+
+    /// How far in from the strip's left edge its controls start, to clear the window buttons.
+    pub fn set_lights_inset(&self, inset: f64) {
+        self.inner.set_lights_inset(inset);
+    }
+
+    pub fn reload(&self) {
+        self.inner.reload();
+    }
+
+    /// The space switcher (a menu opens from it).
+    pub fn switcher(&self) -> Retained<NSView> {
+        self.inner
+            .switcher
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Retained::into_super(self.inner.left.clone()))
+    }
+
+    /// Whether a swipe that begins at `point` (window coordinates) is the space swipe's: over
+    /// the strip while its tabs all fit (else the swipe scrolls them).
+    pub fn claims_swipe(&self, point: NSPoint) -> bool {
+        let i = &self.inner;
+        if i.root.isHiddenOrHasHiddenAncestor() {
+            return false;
+        }
+        let p = i.root.convertPoint_fromView(point, None);
+        let b = i.root.bounds();
+        let inside = p.x >= 0.0 && p.y >= 0.0 && p.x < b.size.width && p.y < b.size.height;
+        inside && i.doc.frame().size.width <= i.scroll.contentView().bounds().size.width + 0.5
+    }
+
+    /// The tabs on the strip, in order (for the self-test).
+    pub fn tab_ids(&self) -> Vec<Uuid> {
+        self.inner.entries.borrow().iter().map(|e| e.id).collect()
+    }
+
+    /// A tab's view (for the self-test).
+    pub fn tab_view(&self, id: Uuid) -> Option<Retained<StripTab>> {
+        let entries = self.inner.entries.borrow();
+        entries.iter().find(|e| e.id == id).map(|e| e.view.clone())
+    }
+
+    /// The tab strip's shown row and its parts' frames in window coordinates (self-test).
+    pub fn controls(&self) -> Vec<(String, NSRect)> {
+        let i = &self.inner;
+        let mut out = Vec::new();
+        for v in i.left.arrangedSubviews().iter() {
+            out.push(("left".to_string(), v.convertRect_toView(v.bounds(), None)));
+        }
+        let s = &i.scroll;
+        out.push(("tabs".to_string(), s.convertRect_toView(s.bounds(), None)));
+        out
+    }
+
+    /// Plays a click on `id`.
+    pub fn click(&self, id: Uuid) {
+        self.inner.press(id, NSEventModifierFlags::empty());
+    }
+
+    /// Whether the tabs reach past the strip (so it scrolls).
+    pub fn scrolls(&self) -> bool {
+        let i = &self.inner;
+        i.doc.frame().size.width > i.scroll.contentView().bounds().size.width + 0.5
+    }
+}
+
+impl Inner {
+    fn set_lights_inset(&self, inset: f64) {
+        self.root.setEdgeInsets(NSEdgeInsets {
+            top: 0.0,
+            left: inset.max(8.0),
+            bottom: 0.0,
+            right: 8.0,
+        });
+    }
+
+    /// The window this strip belongs to.
+    fn browser(&self) -> Option<Rc<crate::features::window::Browser>> {
+        crate::features::window::windows()
+            .into_iter()
+            .find(|b| Rc::ptr_eq(&b.controller, &self.controller))
+    }
+
+    /// A press on a tab selects it (the sidebar's click hooks first, as for a row).
+    pub(super) fn press(&self, id: Uuid, flags: NSEventModifierFlags) {
+        if let Some(b) = self.browser()
+            && crate::features::FEATURES
+                .iter()
+                .any(|f| f.on_sidebar_click(&b.cx, id, flags))
+        {
+            return;
+        }
+        let _ = self.controller.borrow_mut().select(id);
+    }
+
+    /// Rebuilds the strip from the model, keeping the views of tabs that are still there.
+    fn reload(self: &Rc<Self>) {
+        if parent(&self.root).is_none() {
+            return;
+        }
+        let c = self.controller.borrow();
+        let space = c.current_space();
+        let mut list = Vec::new();
+        if self.extras.get() {
+            collect(c.tree(), &Parent::Pinned { space_id: space }, true, &mut list);
+        }
+        collect(c.tree(), &Parent::Tabs { space_id: space }, false, &mut list);
+        let mut old: HashMap<Uuid, Retained<StripTab>> = self
+            .entries
+            .borrow_mut()
+            .drain(..)
+            .map(|e| (e.id, e.view))
+            .collect();
+        let selected = c.selected();
+        let mut entries = Vec::new();
+        for (id, _, pinned) in list {
+            let Some(item) = c.tree().item(id) else { continue };
+            let view = old.remove(&id).unwrap_or_else(|| {
+                let v = StripTab::new(self.mtm, id, Rc::downgrade(self));
+                self.doc.addSubview(&v);
+                v
+            });
+            let title = crate::features::sidebar::row_title(&c, item);
+            let icon = match (crate::features::spaces::item_icon(&c, item, 16.0), item.url()) {
+                (Some(own), _) => own,
+                (None, Some(url)) => self.favicons.row_icon(url, 16.0),
+                (None, None) => NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                    ns_string!("globe"),
+                    None,
+                )
+                .expect("SF Symbol exists"),
+            };
+            let on = selected == Some(id);
+            let asleep = !on && self.browser().is_some_and(|b| !b.is_awake(id));
+            let label = if asleep { format!("{title}, tab, asleep") } else { format!("{title}, tab") };
+            view.configure(&title, &icon, on, pinned, asleep, &label);
+            entries.push(Entry { id, pinned, view });
+        }
+        for (_, gone) in old {
+            gone.removeFromSuperview();
+        }
+        *self.entries.borrow_mut() = entries;
+        self.rebuild_left(&c);
+        drop(c);
+        self.tile();
+        if self.last_selected.replace(selected) != selected {
+            self.reveal(selected);
+        }
+    }
+
+    /// The space switcher and the favourites, left of the tabs.
+    fn rebuild_left(&self, c: &Controller) {
+        for v in self.left.arrangedSubviews().iter() {
+            v.removeFromSuperview();
+        }
+        *self.switcher.borrow_mut() = None;
+        self.left.setHidden(!self.extras.get());
+        if !self.extras.get() {
+            return;
+        }
+        let mtm = self.mtm;
+        let tree = c.tree();
+        if !c.is_private()
+            && let Some(space) = tree.space(c.current_space())
+        {
+            let icon = icons::image(&space.icon_value(), 15.0, &icons::icons_dir(&crate::data_dir()), false);
+            let b = bar::command_button(mtm, &icon, "spaces-menu", &format!("Spaces, {}", space.name));
+            b.setToolTip(Some(&NSString::from_str(&space.name)));
+            let v = boxed(mtm, &b);
+            self.left.addArrangedSubview(&v);
+            *self.switcher.borrow_mut() = Some(v);
+        }
+        let prefs = c.prefs();
+        if let Some(home) = tree.favorites_home(c.current_space(), prefs.favorites_shared) {
+            for f in tree.favorites(home).into_iter().take(prefs.favorites_max) {
+                let title = f.display_title().to_string();
+                let image = match (crate::features::spaces::item_icon(c, f, 16.0), f.url()) {
+                    (Some(own), _) => own,
+                    (None, Some(u)) => self.favicons.row_icon(u, 16.0),
+                    (None, None) => continue,
+                };
+                let b = bar::command_button(mtm, &image, &format!("select:{}", f.id), &title);
+                b.setToolTip(Some(&NSString::from_str(&title)));
+                let menu = bar::row_menu(mtm, f.id);
+                // SAFETY: the view keeps the menu; its items target `Target`, which lives forever.
+                unsafe { b.setMenu(Some(&menu)) };
+                self.left.addArrangedSubview(&boxed(mtm, &b));
+            }
+        }
+    }
+
+    /// Places the tabs.
+    fn tile(&self) {
+        let entries = self.entries.borrow();
+        let clip = self.scroll.contentView().bounds().size;
+        let pinned = entries.iter().filter(|e| e.pinned).count();
+        let loose_w = geo::loose_width(clip.width, pinned, entries.len() - pinned);
+        let all: Vec<f64> = entries.iter().map(|e| if e.pinned { geo::PINNED_W } else { loose_w }).collect();
+        let y = ((clip.height - TAB_H) / 2.0).max(0.0);
+        for ((e, left), w) in entries.iter().zip(geo::lefts(&all)).zip(&all) {
+            e.view.place(NSRect::new(NSPoint::new(left, y), NSSize::new(*w, TAB_H)));
+        }
+        self.size_doc(geo::total(&all), clip);
+    }
+
+    fn size_doc(&self, total: f64, clip: NSSize) {
+        let size = NSSize::new(total.max(clip.width), clip.height);
+        if (self.doc.frame().size.width - size.width).abs() > 0.5
+            || (self.doc.frame().size.height - size.height).abs() > 0.5
+        {
+            self.doc.setFrameSize(size);
+        }
+    }
+
+    /// Scrolls so tab `id` is in view (no animation).
+    fn reveal(&self, id: Option<Uuid>) {
+        let Some(frame) = id.and_then(|id| {
+            self.entries.borrow().iter().find(|e| e.id == id).map(|e| e.view.frame())
+        }) else {
+            return;
+        };
+        let clip = self.scroll.contentView();
+        let visible = clip.bounds();
+        let mut x = visible.origin.x;
+        if frame.origin.x < x {
+            x = frame.origin.x - geo::GAP;
+        } else if frame.origin.x + frame.size.width > x + visible.size.width {
+            x = frame.origin.x + frame.size.width + geo::GAP - visible.size.width;
+        }
+        let max = (self.doc.frame().size.width - visible.size.width).max(0.0);
+        clip.scrollToPoint(NSPoint::new(x.clamp(0.0, max), 0.0));
+        self.scroll.reflectScrolledClipView(&clip);
+    }
+}

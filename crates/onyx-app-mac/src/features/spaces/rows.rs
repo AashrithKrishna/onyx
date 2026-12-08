@@ -50,6 +50,9 @@ pub(super) fn hit(event: &NSEvent) -> Option<(Rc<Browser>, Hit)> {
             let id = item_of_identifier(&key.downcast_ref::<NSString>()?.to_string())?;
             return Some((b, Hit::Row { id, outline }));
         }
+        if let Some(tab) = v.downcast_ref::<crate::features::tab_strip::StripTab>() {
+            return Some((b, Hit::Tile(tab.id())));
+        }
         if let Some(button) = v.downcast_ref::<NSButton>()
             && let Some(id) = button.identifier().and_then(|i| {
                 let i = i.to_string();

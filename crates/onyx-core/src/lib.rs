@@ -19,6 +19,7 @@ pub mod shortcuts;
 pub mod site_name;
 pub mod split;
 pub mod swift_codable;
+pub mod tab_strip;
 pub mod theme;
 pub mod theme_extras;
 pub mod tree;

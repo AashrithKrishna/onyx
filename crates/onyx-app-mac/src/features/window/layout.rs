@@ -2,10 +2,11 @@
 //! (address field in the sidebar, in a top toolbar, or the sidebar starting hidden).
 //! `onyx_core::layout::plan` decides; this moves the views.
 
+use crate::features::tab_strip::STRIP_HEIGHT;
 use objc2::rc::Retained;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use onyx_core::layout::{
-    Edge, LayoutMode, LayoutSettings, SIDEBAR_MAX, SIDEBAR_MIN, clamp_width, plan,
+    Edge, LayoutMode, LayoutSettings, SIDEBAR_MAX, SIDEBAR_MIN, TabLayout, clamp_width, plan,
 };
 use onyx_settings::Registry;
 
@@ -54,6 +55,7 @@ pub(crate) fn read(settings: &Registry) -> LayoutSettings {
     };
     LayoutSettings {
         mode: LayoutMode::from_setting(&text("layout.mode").unwrap_or_default()),
+        tabs: TabLayout::from_setting(&text("layout.tabs").unwrap_or_default()),
         sidebar_right: settings
             .value_json("layout.sidebar_right")
             .and_then(|v| v.as_bool())
@@ -89,18 +91,23 @@ impl Browser {
     pub(crate) fn apply_layout(&self, settings: &Registry) {
         self.sidebar.drop_frame_constraints();
         self.apply_chrome(settings);
-        let p = plan(&read(settings), false);
-        let (mode, edge) = (read(settings).mode, p.sidebar_edge);
+        let ls = read(settings);
+        let p = plan(&ls, false);
+        let (mode, edge) = (ls.mode, p.sidebar_edge);
         self.place_sidebar(edge);
-        self.place_toolbar(p.top_toolbar && mode == LayoutMode::SidebarToolbar);
+        // The strip first: the toolbar sits below it.
+        self.place_strip(p.tabs_on_top, ls.tabs == TabLayout::Horizontal);
+        self.place_toolbar((p.top_toolbar && mode == LayoutMode::SidebarToolbar) || p.tabs_on_top);
+        self.sidebar.set_tabs_listed(p.sidebar_lists_tabs);
         self.set_sidebar_width(p.sidebar_width);
         // Collapsed mode starts (and stays, until turned off) with the sidebar hidden; compact
         // mode owns the hidden state while it is on.
         let compact = crate::features::split_view::compact::is_on(&self.cx);
-        let hide = mode == LayoutMode::CollapsedSidebar || compact;
+        let hide = !p.sidebar_visible || compact;
         // Only a change of mode or of wanting it hidden moves the sidebar: any other layout
         // setting changing leaves a sidebar the user hid by hand (Cmd-S) alone.
-        let mode_changed = self.layout_mode.replace(Some(mode)) != Some(mode);
+        let tabs_changed = self.layout_tabs.replace(Some(ls.tabs)) != Some(ls.tabs);
+        let mode_changed = (self.layout_mode.replace(Some(mode)) != Some(mode)) | tabs_changed;
         let hide_changed = self.layout_hidden.replace(hide) != hide;
         if mode_changed || hide_changed {
             set_chrome(
@@ -147,6 +154,21 @@ impl Browser {
         self.split.splitView().layoutSubtreeIfNeeded();
     }
 
+    /// The tab strip along the top of the page area (`on`), with the pinned tabs, space switcher
+    /// and favourites when `extras` (the sidebar has them otherwise).
+    fn place_strip(&self, on: bool, extras: bool) {
+        let strip = self.sidebar.strip();
+        if on && let Some(holder) = parent_of(&self.content) {
+            strip.attach(&holder);
+        } else if !on {
+            strip.detach();
+        }
+        strip.set_extras(extras);
+        if let Some(c) = self.toolbar_top.borrow().as_ref() {
+            c.setConstant(if on { STRIP_HEIGHT } else { 0.0 });
+        }
+    }
+
     /// The address field and navigation buttons in a toolbar over the page (`on`), or in the
     /// sidebar's top row (off).
     fn place_toolbar(&self, on: bool) {
@@ -162,10 +184,16 @@ impl Browser {
             self.toolbar.addArrangedSubview(&self.pill);
             holder.addSubview(&self.toolbar);
             let c = |a: Retained<objc2_app_kit::NSLayoutConstraint>| a.setActive(true);
-            c(self
-                .toolbar
-                .topAnchor()
-                .constraintEqualToAnchor(&holder.topAnchor()));
+            let top = self.toolbar.topAnchor().constraintEqualToAnchor_constant(
+                &holder.topAnchor(),
+                if self.sidebar.strip().is_shown() {
+                    STRIP_HEIGHT
+                } else {
+                    0.0
+                },
+            );
+            c(top.clone());
+            *self.toolbar_top.borrow_mut() = Some(top);
             c(self
                 .toolbar
                 .leadingAnchor()
@@ -196,7 +224,10 @@ impl Browser {
         // The traffic lights sit over the page when the sidebar is on the right or hidden.
         let lights_over_page = hidden || edge == Edge::Right;
         let toolbar = parent_of(&self.toolbar).is_some();
-        let top = if toolbar {
+        let strip = self.sidebar.strip().is_shown();
+        let top = if strip {
+            STRIP_HEIGHT + TOOLBAR_HEIGHT
+        } else if toolbar {
             TOOLBAR_HEIGHT
         } else if lights_over_page {
             LIGHTS_HEIGHT
@@ -217,7 +248,7 @@ impl Browser {
         ));
         // Wherever the traffic lights really are (not where one Mac put them): the toolbar's
         // controls start after the zoom button when it sits over the toolbar, else 8 pt in.
-        let left = if toolbar {
+        let left = if toolbar && !strip {
             self.lights_inset_in(&self.toolbar).max(8.0)
         } else {
             8.0
@@ -228,7 +259,30 @@ impl Browser {
             bottom: 6.0,
             right: 8.0,
         });
+        if strip {
+            let view = self.sidebar.strip().view();
+            self.sidebar
+                .strip()
+                .set_lights_inset(self.lights_inset_in(&view));
+        }
         self.update_lights_row();
+    }
+
+    /// Whether a swipe beginning at `point` (window coordinates) in the top bars is the space
+    /// swipe's: over the tab strip while its tabs fit, or over the toolbar below it.
+    pub(crate) fn swipe_in_top_bars(&self, point: NSPoint) -> bool {
+        let strip = self.sidebar.strip();
+        if !strip.is_shown() {
+            return false;
+        }
+        let p = self.toolbar.convertPoint_fromView(point, None);
+        let b = self.toolbar.bounds();
+        strip.claims_swipe(point)
+            || (!self.toolbar.isHiddenOrHasHiddenAncestor()
+                && p.x >= 0.0
+                && p.y >= 0.0
+                && p.x < b.size.width
+                && p.y < b.size.height)
     }
 
     /// The right edge of the three window buttons in `view`'s coordinates; `None` in full screen

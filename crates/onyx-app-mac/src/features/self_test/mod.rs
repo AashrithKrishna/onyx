@@ -22,6 +22,7 @@ mod stream_c;
 mod stream_e;
 mod stream_b;
 mod swipe;
+mod tab_strip;
 mod typography;
 mod theme_editor;
 mod ui;

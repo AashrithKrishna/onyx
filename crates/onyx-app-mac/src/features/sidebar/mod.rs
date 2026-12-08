@@ -93,6 +93,8 @@ pub struct Sidebar {
     /// The features' items in the top row, each in a wrapper this sidebar hides when the row is
     /// too narrow (the item itself stays the feature's to hide and show).
     items: RefCell<Vec<(Retained<NSStackView>, Retained<NSView>)>>,
+    /// The horizontal tab strip (shown by the window in the horizontal and "both" layouts).
+    strip: crate::features::tab_strip::TabStrip,
 }
 
 impl Sidebar {
@@ -105,6 +107,8 @@ impl Sidebar {
         nav: &[&NSView],
         pill: &NSView,
     ) -> Sidebar {
+        let strip =
+            crate::features::tab_strip::TabStrip::new(mtm, controller.clone(), favicons.clone());
         let source = Source::new(mtm, controller, favicons);
         let top = NSStackView::new(mtm);
         top.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
@@ -259,6 +263,18 @@ impl Sidebar {
             promoted: RefCell::new(None),
             dropped: RefCell::new(Vec::new()),
             items: RefCell::new(Vec::new()),
+            strip,
+        }
+    }
+
+    pub(crate) fn strip(&self) -> &crate::features::tab_strip::TabStrip {
+        &self.strip
+    }
+
+    /// Whether the outline lists the loose tabs; the rows change when it does.
+    pub(crate) fn set_tabs_listed(&self, on: bool) {
+        if self.source.ivars().tabs_listed.replace(on) != on {
+            self.reload_outline();
         }
     }
 
@@ -717,6 +733,7 @@ impl Sidebar {
         if !outline {
             return;
         }
+        self.strip.reload();
         ivars.reloading.set(true);
         ivars.hovered.set(-1);
 
@@ -902,7 +919,7 @@ fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
 }
 
 /// The title a row shows: a pinned tab's short name, else the display title, else the URL.
-fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
+pub(crate) fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
     if let Some(name) = crate::features::pinned_names::display_name(c, item) {
         return name;
     }
@@ -948,6 +965,8 @@ pub struct SourceIvars {
     /// The row being renamed in place, and whether Esc was pressed.
     renaming: Cell<Option<Uuid>>,
     cancelled: Cell<bool>,
+    /// Whether the outline lists the loose tabs (not in "both": the strip does).
+    tabs_listed: Cell<bool>,
 }
 
 define_class!(
@@ -998,7 +1017,7 @@ define_class!(
         #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
         fn number_of_children(&self, _o: &NSOutlineView, item: Option<&AnyObject>) -> NSInteger {
             match item {
-                None => extras::top_rows(extras::shown("layout.show_new_tab_button")).len() as NSInteger,
+                None => extras::top_rows(extras::shown("layout.show_new_tab_button"), self.ivars().tabs_listed.get()).len() as NSInteger,
                 Some(item) => self.children(&key_of(item)).len() as NSInteger,
             }
         }
@@ -1011,7 +1030,7 @@ define_class!(
             item: Option<&AnyObject>,
         ) -> Retained<AnyObject> {
             let key = match item {
-                None => extras::top_rows(extras::shown("layout.show_new_tab_button"))[index as usize]
+                None => extras::top_rows(extras::shown("layout.show_new_tab_button"), self.ivars().tabs_listed.get())[index as usize]
                     .to_string(),
                 Some(item) => self
                     .children(&key_of(item))
@@ -1277,6 +1296,7 @@ impl Source {
             reloading: Cell::new(false),
             renaming: Cell::new(None),
             cancelled: Cell::new(false),
+            tabs_listed: Cell::new(true),
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }
