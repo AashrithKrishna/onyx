@@ -65,6 +65,7 @@ impl Browser {
         }
         let old = previous.and_then(|id| Some((id, self.pages.borrow().get(id)?)));
         self.pages.borrow_mut().set_shown(selected);
+        self.sync_reload();
         if let Some((id, page)) = old {
             self.snapshot_then_detach(id, &page);
         }
@@ -562,6 +563,7 @@ impl Browser {
         for f in FEATURES {
             f.on_page_event(&self.cx, id, &event);
         }
+        self.sync_reload();
         let shown = self.shown() == Some(id);
         match event {
             PageEvent::UrlChanged(u) => {

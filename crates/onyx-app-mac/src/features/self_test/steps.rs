@@ -740,11 +740,14 @@ fn tabs() -> Vec<Step> {
                         found.len()
                     ));
                 };
-                let hidden = bt.isHidden();
+                let hidden = bt.isHiddenOrHasHiddenAncestor();
                 if !hidden {
                     return fail("the moon button is visible without hover");
                 }
-                // A hover shows the button first; a hidden control ignores a click.
+                // A hover shows the button (in its hover box) first; a hidden control ignores a click.
+                if let Some(boxed) = unsafe { bt.superview() } {
+                    boxed.setHidden(false);
+                }
                 bt.setHidden(false);
                 // SAFETY: the button's own click, on the main thread.
                 unsafe { bt.performClick(None) };
@@ -970,6 +973,65 @@ fn tabs() -> Vec<Step> {
                 r.is_ok() && a >= 1 && a == b2,
                 format!("{a} favourites in space 1 and {b2} in space 2"),
                 format!("shared={r:?} {a} vs {b2}"),
+            )
+        }),
+        step("favourites", "a favourite with an open page", 1200, || {
+            let tab = open("/p?t=FavClose", "FavClose");
+            cmd(&format!("fav-add:{tab}"));
+            set_id("fav close", tab);
+            let fav = matches!(ctl().borrow().tree().section_of(tab), Some(onyx_core::model::Parent::Favorites { .. }));
+            expect(fav, "made a favourite", "not a favourite")
+        }),
+        step("favourites", "it has a boxed close button and a Close tab menu item; closing keeps it", 800, || {
+            let Some(tab) = id("fav close") else { return fail("no favourite") };
+            let _ = rows();
+            let awake = b().is_awake(tab);
+            let want = format!("close-fav:{tab}");
+            fn find(v: &NSView, want: &str, hit: &mut bool) {
+                if let Some(bt) = v.downcast_ref::<objc2_app_kit::NSButton>()
+                    && bt.identifier().is_some_and(|i| i.to_string() == want)
+                    // SAFETY: a getter on the main thread.
+                    && unsafe { bt.superview() }.is_some_and(|p| p.downcast_ref::<crate::features::sidebar::hover_box::HoverBox>().is_some())
+                {
+                    *hit = true;
+                }
+                for sub in v.subviews().iter() {
+                    find(&sub, want, hit);
+                }
+            }
+            let mut boxed = false;
+            find(&b().sidebar.view(), &want, &mut boxed);
+            let menu = crate::features::spaces::bar::row_menu(objc2::MainThreadMarker::new().unwrap(), tab);
+            let has_item = menu.itemArray().iter().any(|i| i.title().to_string() == "Close tab");
+            cmd(&want);
+            let still = ctl().borrow().tree().item(tab).is_some();
+            expect(
+                awake && boxed && has_item && still,
+                "an awake favourite has a boxed close button and a Close tab menu item; closing keeps it",
+                format!("awake {awake}, boxed {boxed}, menu item {has_item}, still there {still}"),
+            )
+        }),
+        step("favourites", "closing it unloaded the page, and the close box is gone", 800, || {
+            let Some(tab) = id("fav close") else { return fail("no favourite") };
+            let _ = rows();
+            let asleep = !b().is_awake(tab);
+            let want = format!("close-fav:{tab}");
+            let mut found = false;
+            fn find(v: &NSView, want: &str, hit: &mut bool) {
+                if let Some(bt) = v.downcast_ref::<objc2_app_kit::NSButton>()
+                    && bt.identifier().is_some_and(|i| i.to_string() == want)
+                {
+                    *hit = true;
+                }
+                for sub in v.subviews().iter() {
+                    find(&sub, want, hit);
+                }
+            }
+            find(&b().sidebar.view(), &want, &mut found);
+            expect(
+                asleep && !found,
+                "unloaded, no close box",
+                format!("asleep {asleep}, close box present {found}"),
             )
         }),
         step("menus", "Window and Help menus exist", 0, || {

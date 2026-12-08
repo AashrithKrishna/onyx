@@ -112,7 +112,7 @@ impl Controller {
 
     /// Selects the most recent other tab, or the tab below `item` when
     /// `select_recent_on_close` is off.
-    fn select_other_than(&mut self, item: Uuid) {
+    pub fn select_other_than(&mut self, item: Uuid) {
         let space = self.current_space();
         let target = if self.prefs.select_recent_on_close {
             self.last_active_tab_except(space, Some(item))

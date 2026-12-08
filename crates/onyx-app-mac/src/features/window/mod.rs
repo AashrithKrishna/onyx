@@ -9,6 +9,7 @@ pub(crate) mod chrome;
 pub(crate) mod handoff;
 pub(crate) mod layout;
 pub(crate) mod look;
+pub(crate) mod reload_spin;
 pub(crate) mod sheet;
 pub(crate) mod theme_look;
 
@@ -263,6 +264,7 @@ pub struct Browser {
     pub(crate) field: Retained<AddressField>,
     pub(crate) back: Retained<NSButton>,
     pub(crate) forward: Retained<NSButton>,
+    pub(crate) reload: Retained<NSButton>,
     /// The address field's rounded background; brighter while editing.
     pub(crate) pill: Retained<objc2_app_kit::NSBox>,
     pub(crate) backdrop: Retained<look::Backdrop>,
@@ -482,7 +484,7 @@ impl Browser {
             controller.clone(),
             &typography,
             favicons.clone(),
-            &[&*back as &NSView, &forward, &reload],
+            &[&*back as &NSView, &forward, &*reload],
             &pill,
         );
         let preview = Preview::new(mtm, &typography, preview_delay_ms);
@@ -618,6 +620,7 @@ impl Browser {
             field,
             back,
             forward,
+            reload,
             pill,
             backdrop,
             notice,

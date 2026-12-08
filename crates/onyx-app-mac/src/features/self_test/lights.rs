@@ -3,7 +3,7 @@
 //! wider than this Mac's (as another macOS version or display scaling makes them).
 
 use objc2::{AnyThread, Message};
-use objc2_app_kit::{NSControl, NSView, NSWindowButton};
+use objc2_app_kit::{NSControl, NSUserInterfaceItemIdentification as _, NSView, NSWindowButton};
 use objc2_foundation::{NSRect, NSSize};
 
 use super::steps::{b, cx};
@@ -343,6 +343,108 @@ fn top_button_steps() -> Vec<Step> {
                 before.is_some() && before != during && before == after && dead_ok,
                 "the highlight appears on hover and goes away; a disabled button shows none",
                 format!("before {before:?}, during {during:?}, after {after:?}, disabled ok {dead_ok}"),
+            )
+        }),
+        step("window buttons", "every small icon button sits in a hover box", 300, || {
+            let _ = super::steps::rows(); // makes the row views
+            // A second tab, so there is an awake background tab with a moon.
+            super::steps::open("/p?t=Other", "Other");
+            let _ = super::steps::rows();
+            let want = ["prev", "next", "downloads", "new-space", "more", "space:", "close:", "sleep:"];
+            let mut seen: Vec<String> = Vec::new();
+            let mut bare: Vec<String> = Vec::new();
+            fn walk(v: &NSView, want: &[&str], seen: &mut Vec<String>, bare: &mut Vec<String>) {
+                if let Some(bt) = v.downcast_ref::<objc2_app_kit::NSButton>()
+                    && let Some(id) = bt.identifier().map(|i| i.to_string())
+                    && let Some(kind) = want.iter().find(|w| id.starts_with(**w))
+                {
+                    // SAFETY: a getter on the main thread.
+                    let mut up = unsafe { bt.superview() };
+                    let mut boxed = false;
+                    while let Some(p) = up {
+                        if p.downcast_ref::<HoverBox>().is_some() {
+                            boxed = true;
+                            break;
+                        }
+                        // SAFETY: as above.
+                        up = unsafe { p.superview() };
+                    }
+                    if boxed {
+                        seen.push((*kind).to_string());
+                    } else {
+                        bare.push(id);
+                    }
+                }
+                for s in v.subviews().iter() {
+                    walk(&s, want, seen, bare);
+                }
+            }
+            walk(&b().sidebar.view(), &want, &mut seen, &mut bare);
+            // (Previous, next, space buttons and More exist only with several spaces or a narrow row.)
+            let missing: Vec<&&str> = want
+                .iter()
+                .filter(|w| ["downloads", "new-space", "close:"].contains(*w) && !seen.iter().any(|s| s == **w))
+                .collect();
+            expect(
+                bare.is_empty() && missing.is_empty(),
+                format!("{} buttons in hover boxes: {}", seen.len(), want.join(", ")),
+                format!("bare: {bare:?}; none found for {missing:?}"),
+            )
+        }),
+        step("window buttons", "a page to load", 500, || {
+            super::steps::open("/p?t=Reload", "Reload");
+            pass("opened")
+        }),
+        step("window buttons", "the reload arrow turns while the shown page loads, and stops when it finishes", 200, || {
+            use crate::features::window::reload_spin::active;
+            let Some(tab) = b().shown() else { return fail("no shown tab") };
+            let was = active(&b().reload);
+            b().handle(tab, onyx_engine::PageEvent::LoadStarted);
+            let on = active(&b().reload);
+            let kind = b().reload.layer().and_then(|l| {
+                // SAFETY: a plain lookup; the animation is a property animation we added.
+                unsafe { l.animationForKey(&objc2_foundation::NSString::from_str("onyx.reload")) }
+                    .and_then(|a| a.downcast::<objc2_quartz_core::CAPropertyAnimation>().ok())
+                    .and_then(|a| a.keyPath())
+                    .map(|k| k.to_string())
+            });
+            // Laying out while it turns must not move the button.
+            if let Some(v) = b().window.contentView() {
+                v.layoutSubtreeIfNeeded();
+            }
+            let moved = b().reload.layer().is_some_and(|l| {
+                let (f, v) = (l.frame(), b().reload.frame());
+                (f.origin.x - v.origin.x).abs() > 0.5 || (f.origin.y - v.origin.y).abs() > 0.5
+            });
+            b().handle(tab, onyx_engine::PageEvent::LoadStarted);
+            b().handle(tab, onyx_engine::PageEvent::LoadFailed { url: None, reason: String::new() });
+            let off = !active(&b().reload);
+            expect(
+                !was && on && !moved && off && kind.as_deref() == Some("transform.rotation.z"),
+                "turns on LoadStarted, stays put, stops on LoadFailed",
+                format!("before {was}, on {on}, kind {kind:?}, moved {moved}, stopped {off}"),
+            )
+        }),
+        step("window buttons", "with Reduce Motion on, the reload button pulses instead of turning", 200, || {
+            use crate::features::window::reload_spin::active;
+            let Some(tab) = b().shown() else { return fail("no shown tab") };
+            b().handle(tab, onyx_engine::PageEvent::LoadFinished);
+            super::other_macs::set_accessibility(false, false, true);
+            b().handle(tab, onyx_engine::PageEvent::LoadStarted);
+            let kind = b().reload.layer().and_then(|l| {
+                // SAFETY: as above.
+                unsafe { l.animationForKey(&objc2_foundation::NSString::from_str("onyx.reload")) }
+                    .and_then(|a| a.downcast::<objc2_quartz_core::CAPropertyAnimation>().ok())
+                    .and_then(|a| a.keyPath())
+                    .map(|k| k.to_string())
+            });
+            b().handle(tab, onyx_engine::PageEvent::LoadFinished);
+            let off = !active(&b().reload);
+            super::other_macs::set_accessibility(false, false, false);
+            expect(
+                off && kind.as_deref() == Some("opacity"),
+                "an opacity pulse, gone when loading ends",
+                format!("kind {kind:?}, stopped {off}"),
             )
         }),
     ]

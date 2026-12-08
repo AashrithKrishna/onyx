@@ -1943,6 +1943,36 @@ pub fn library_bar() -> Vec<Step> {
                 ),
             )
         }),
+        step("library", "an empty part of a space's column switches to it and closes the Library", 100, || {
+            let c = ctl();
+            let now = c.borrow().current_space();
+            let made = c.borrow_mut().new_space("Click space", "circle", "#7C7C7C", false);
+            let Ok(made) = made else { return fail("no new space") };
+            set_id("lib click made", made);
+            crate::features::library::open(Some(Spaces));
+            let other = c.borrow().tree().ordered_spaces().iter().position(|s| s.id == made);
+            let Some(i) = other else { return fail("no column") };
+            let want = crate::features::library::test_click_empty(i);
+            set_id("lib click space", want.unwrap_or_default());
+            set_id("lib click home", now);
+            expect(want.is_some(), "clicked", "no column")
+        }),
+        step("library", "the Library closed and that space is showing", 1200, || {
+            let c = ctl();
+            let (want, home) = (id("lib click space").unwrap_or_default(), id("lib click home").unwrap_or_default());
+            let at = c.borrow().current_space();
+            let closed = !crate::features::library::is_open();
+            let _ = c.borrow_mut().switch_space(home);
+            if let Some(made) = id("lib click made") {
+                let _ = c.borrow_mut().delete_space(made);
+            }
+            crate::features::library::open(Some(Spaces));
+            expect(
+                at == want && closed,
+                "switched to that space and the Library closed",
+                format!("space {at} (wanted {want}), library closed {closed}"),
+            )
+        }),
         step("library", "History section", 100, || {
             crate::features::library::select(History);
             pass("selected")
