@@ -52,6 +52,23 @@ pub fn steps() -> Vec<Step> {
             }
             pass("opened")
         }),
+        // Pictures of each layout, for a person to look at (the checks below test behaviour).
+        step(SECTION, "picture: horizontal", 600, || {
+            crate::features::import_tour::welcome::dismiss();
+            set_layout("horizontal");
+            shot("layout-horizontal");
+            pass("taken")
+        }),
+        step(SECTION, "picture: both", 600, || {
+            set_layout("both");
+            shot("layout-both");
+            pass("taken")
+        }),
+        step(SECTION, "picture: vertical", 600, || {
+            set_layout("vertical");
+            shot("layout-vertical");
+            pass("taken")
+        }),
         step(SECTION, "horizontal: strip, toolbar, switcher and favourites; no sidebar", 300, || {
             set_layout("horizontal");
             let br = b();
