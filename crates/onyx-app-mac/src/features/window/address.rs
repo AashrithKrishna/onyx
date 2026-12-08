@@ -71,7 +71,25 @@ impl Browser {
         let text = NSMutableAttributedString::new();
         if let Some(url) = self.current.borrow().as_ref() {
             let d = display(url);
-            let rest = if d.rest == "/" { "" } else { &d.rest };
+            let full = self
+                .cx
+                .settings
+                .borrow()
+                .value_json("bar.show_full_url")
+                .and_then(|v| v.as_bool())
+                == Some(true);
+            let (scheme, rest_full);
+            let rest = if full {
+                // `bar.show_full_url`: the scheme and the whole path, query and fragment.
+                scheme = format!("{}://", url.scheme());
+                rest_full = full_rest(url);
+                text.appendAttributedString(&self.styled(&scheme, false));
+                &rest_full
+            } else if d.rest == "/" {
+                ""
+            } else {
+                &d.rest
+            };
             let parts: Vec<(&str, bool)> = if d.host.is_empty() {
                 vec![(url.as_str(), false)]
             } else {
@@ -106,6 +124,23 @@ impl Browser {
         let tone = if editing { Tone::Glass2 } else { Tone::Glass };
         self.pill.setFillColor(&look::color(tone));
     }
+}
+
+/// The port, path, query and fragment of `url`, untruncated (`/` alone is empty).
+fn full_rest(url: &url::Url) -> String {
+    let mut rest = url.port().map(|p| format!(":{p}")).unwrap_or_default();
+    if url.path() != "/" {
+        rest.push_str(url.path());
+    }
+    if let Some(q) = url.query() {
+        rest.push('?');
+        rest.push_str(q);
+    }
+    if let Some(f) = url.fragment() {
+        rest.push('#');
+        rest.push_str(f);
+    }
+    rest
 }
 
 /// `s` in `font` and `color`.
@@ -170,5 +205,18 @@ impl AddressField {
     pub(super) fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: NSTextField's `init` gives an editable, bordered field.
         unsafe { msg_send![Self::alloc(mtm), init] }
+    }
+}
+
+#[cfg(test)]
+mod full_url_tests {
+    #[test]
+    fn full_rest_keeps_everything() {
+        let u = url::Url::parse("https://a.example.com:8080/x/y?q=1#top").unwrap();
+        assert_eq!(super::full_rest(&u), ":8080/x/y?q=1#top");
+        assert_eq!(
+            super::full_rest(&url::Url::parse("https://a.com/").unwrap()),
+            ""
+        );
     }
 }

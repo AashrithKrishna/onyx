@@ -15,6 +15,36 @@ const MATERIAL: &[(&str, &str)] = &[
     ("under_window", "Under window"),
     ("hud", "Heads-up display"),
 ];
+pub const EXPAND_TABS: &[(&str, &str)] = &[
+    ("default", "By default"),
+    ("hover", "On hover"),
+    ("never", "Never"),
+];
+pub const TAB_DENSITY: &[(&str, &str)] = &[
+    ("compact", "Compact"),
+    ("default", "Default"),
+    ("roomy", "Roomy"),
+];
+/// Accent choices: the name saved, its label and its sRGB hex (`system` follows macOS).
+pub const ACCENT_COLOURS: &[(&str, &str, &str)] = &[
+    ("blue", "Blue", "#2f6fed"),
+    ("purple", "Purple", "#7c4dd6"),
+    ("green", "Green", "#2e9e5b"),
+    ("teal", "Teal", "#1f9ea3"),
+    ("orange", "Orange", "#e07a1f"),
+    ("red", "Red", "#d6403a"),
+    ("graphite", "Graphite", "#6b7078"),
+];
+const ACCENTS: &[(&str, &str)] = &[
+    ("system", "System"),
+    ("blue", "Blue"),
+    ("purple", "Purple"),
+    ("green", "Green"),
+    ("teal", "Teal"),
+    ("orange", "Orange"),
+    ("red", "Red"),
+    ("graphite", "Graphite"),
+];
 const LAYOUT_MODE: &[(&str, &str)] = &[
     ("sidebar_toolbar", "Sidebar and top toolbar"),
     ("only_sidebar", "Only sidebar"),
@@ -294,12 +324,51 @@ pub fn register_unowned(reg: &mut Registry) {
     );
     add(
         r,
-        "layout.sidebar_expand_on_hover",
+        "layout.expand_tabs",
+        "default".to_string(),
+        "Expand tabs",
+        &[
+            "sidebar", "hover", "compact", "expand", "collapse", "reveal",
+        ],
+        Some(Widget::Popup(EXPAND_TABS)),
+        "By default leaves the sidebar as the layout shows it. On hover slides a hidden sidebar in while the pointer rests at its edge. Never stops hover from revealing it, in the collapsed layout and in compact mode.",
+        true,
+    );
+    add(
+        r,
+        "layout.tab_density",
+        "default".to_string(),
+        "Tab density",
+        &[
+            "density",
+            "compact",
+            "roomy",
+            "row height",
+            "spacing",
+            "tabs",
+        ],
+        Some(Widget::Popup(TAB_DENSITY)),
+        "How tall each tab row in the sidebar is.",
+        true,
+    );
+    add(
+        r,
+        "ui.accent",
+        "system".to_string(),
+        "Accent colour",
+        &["accent", "colour", "color", "highlight", "selection"],
+        Some(Widget::Popup(ACCENTS)),
+        "Used for selected tabs, progress and focus marks. A space's own theme accent wins in that space.",
+        true,
+    );
+    add(
+        r,
+        "bar.show_full_url",
         false,
-        "Expand sidebar on hover",
-        &["sidebar", "hover", "compact"],
+        "Always show the full address",
+        &["url", "address", "full", "path", "https", "host"],
         None,
-        "With the collapsed sidebar layout, the sidebar slides in while the pointer rests at its edge.",
+        "Off shows the site name with the rest of the address dimmed and shortened. On shows the whole address, including https:// and the full path.",
         true,
     );
     add(

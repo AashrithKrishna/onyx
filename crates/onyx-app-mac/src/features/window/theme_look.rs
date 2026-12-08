@@ -53,6 +53,8 @@ pub(crate) struct Look {
     /// The theme sets a radius of its own (otherwise the square toast stays square).
     pub custom_radius: bool,
     pub row_height: f64,
+    /// The accent comes from Settings, so selected rows take a soft wash of it.
+    pub accent_wash: bool,
 }
 
 impl Default for Look {
@@ -68,6 +70,7 @@ impl Default for Look {
             radius: BASE_RADIUS,
             custom_radius: false,
             row_height: BASE_ROW_HEIGHT,
+            accent_wash: false,
         }
     }
 }
@@ -99,11 +102,37 @@ impl From<&Overrides> for Look {
             radius: o.effective_radius(),
             custom_radius: o.corner_radius.is_some(),
             row_height: o.effective_row_height(),
+            accent_wash: false,
         }
     }
 }
 
 impl Look {
+    /// This look with the Settings accent (`ui.accent`) and tab density (`layout.tab_density`)
+    /// applied: a space theme's own accent and row height win over the accent, the density
+    /// scales the row height.
+    pub(crate) fn with_globals(mut self, accent: &str, density: &str) -> Look {
+        if self.accent.is_none()
+            && let Some((_, _, hex)) = onyx_settings::unowned::ACCENT_COLOURS
+                .iter()
+                .find(|(name, _, _)| *name == accent)
+            && let Some(c) = onyx_core::theme::Rgb::from_hex(hex)
+        {
+            self.accent = Some(unit(c));
+            self.accent_wash = true;
+        }
+        let factor = match density {
+            "compact" => 0.85,
+            "roomy" => 1.15,
+            _ => 1.0,
+        };
+        self.row_height = (self.row_height * factor).round().clamp(
+            onyx_core::theme::overrides::ROW_HEIGHT_MIN,
+            onyx_core::theme::overrides::ROW_HEIGHT_MAX,
+        );
+        self
+    }
+
     /// The user picked their own text colours, so Onyx warns instead of adding a backdrop.
     pub(crate) fn has_text_override(&self) -> bool {
         self.ink.is_some() || self.ink2.is_some()
@@ -121,6 +150,7 @@ static LOOK: Mutex<Look> = Mutex::new(Look {
     radius: BASE_RADIUS,
     custom_radius: false,
     row_height: BASE_ROW_HEIGHT,
+    accent_wash: false,
 });
 
 pub(crate) fn look() -> Look {
@@ -163,6 +193,9 @@ fn tone_for(tone: Tone, dark: bool, high: bool, l: &Look) -> (Rgb, f64) {
         (Tone::Hover, false) => (white, 0.3),
         (Tone::Selected, _) if l.selected.is_some() => {
             (l.selected.unwrap_or(white), SELECTED_ALPHA)
+        }
+        (Tone::Selected, _) if l.accent_wash => {
+            (l.accent.unwrap_or(white), if dark { 0.38 } else { 0.28 })
         }
         (Tone::Selected, true) => (white, 0.16),
         (Tone::Selected, false) => (white, 0.6),

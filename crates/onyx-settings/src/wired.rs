@@ -24,7 +24,11 @@ pub const CLOSE_BUTTON: &[(&str, &str)] = &[("hover", "On hover"), ("always", "A
 
 /// Keys `migrate` replaced. A save drops them: kept, `migrate` would apply an old "off" again
 /// at every launch, so resetting "When Onyx starts" would snap back after a restart.
-pub const MIGRATED_KEYS: [&str; 2] = ["session.continue_where_left_off", "session.startup_mode"];
+pub const MIGRATED_KEYS: [&str; 3] = [
+    "session.continue_where_left_off",
+    "session.startup_mode",
+    "layout.sidebar_expand_on_hover",
+];
 
 /// Carries values saved under the keys this replaced over to their successors: "Continue where
 /// you left off" off becomes `session.startup` = `new_tab`; the old "On startup, open" choices
@@ -35,6 +39,12 @@ pub fn migrate(saved: &mut serde_json::Value) {
     };
     let continued = map.remove("session.continue_where_left_off");
     map.remove("session.startup_mode");
+    // The hover switch became the three-way "Expand tabs".
+    if map.remove("layout.sidebar_expand_on_hover") == Some(serde_json::Value::Bool(true))
+        && !map.contains_key("layout.expand_tabs")
+    {
+        map.insert("layout.expand_tabs".into(), "hover".into());
+    }
     if continued == Some(serde_json::Value::Bool(false)) && !map.contains_key("session.startup") {
         map.insert("session.startup".into(), "new_tab".into());
     }
@@ -156,6 +166,17 @@ pub fn register_wired(r: &mut Registry) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_switch_migrates_to_expand_tabs() {
+        let mut v = serde_json::json!({"layout.sidebar_expand_on_hover": true});
+        migrate(&mut v);
+        assert_eq!(v["layout.expand_tabs"], "hover");
+        assert!(v.get("layout.sidebar_expand_on_hover").is_none());
+        let mut v = serde_json::json!({"layout.sidebar_expand_on_hover": false});
+        migrate(&mut v);
+        assert!(v.get("layout.expand_tabs").is_none());
+    }
 
     #[test]
     fn old_startup_keys_migrate_to_session_startup() {

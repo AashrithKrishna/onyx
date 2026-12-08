@@ -66,6 +66,13 @@ impl Feature for Layout {
                 b.apply_layout(&cx.settings.borrow());
             }
         }
+        if key == "bar.show_full_url" {
+            for b in windows() {
+                if b.field.currentEditor().is_none() {
+                    b.show_display();
+                }
+            }
+        }
         if key == "layout.link_status_bar" {
             for b in windows() {
                 link_status::hide(b.id);

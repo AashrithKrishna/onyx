@@ -1,4 +1,4 @@
-//! `layout.sidebar_expand_on_hover`: in the collapsed-sidebar layout the sidebar slides back in
+//! `layout.expand_tabs` = "hover": in the collapsed-sidebar layout the sidebar slides back in
 //! while the pointer rests at its window edge, and hides again once the pointer leaves it.
 
 use std::cell::{Cell, RefCell};
@@ -52,7 +52,7 @@ thread_local! {
 
 fn enabled(b: &Browser) -> bool {
     let s = b.cx.settings.borrow();
-    s.value_json("layout.sidebar_expand_on_hover").and_then(|v| v.as_bool()) == Some(true)
+    s.value_json("layout.expand_tabs").and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some("hover")
         && super::super::layout::mode_of(&s) == LayoutMode::CollapsedSidebar
         && !crate::features::split_view::compact::is_on(&b.cx)
 }
