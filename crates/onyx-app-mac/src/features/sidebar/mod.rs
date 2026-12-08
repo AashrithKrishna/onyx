@@ -1199,7 +1199,14 @@ define_class!(
                 let picked = self.ivars().controller.borrow_mut().select(id).is_ok();
                 // The keyboard goes to the page, as in Safari and Chrome: otherwise F, Space or
                 // the arrows go to the sidebar (YouTube's F did nothing). After the click ends.
-                if picked && let Some(b) = self.browser() {
+                // Only for a click: arrow keys and VoiceOver keep moving through the sidebar.
+                let clicked = NSApplication::sharedApplication(self.mtm()).currentEvent().is_some_and(|e| {
+                    matches!(
+                        e.r#type(),
+                        objc2_app_kit::NSEventType::LeftMouseDown | objc2_app_kit::NSEventType::LeftMouseUp
+                    )
+                });
+                if picked && clicked && let Some(b) = self.browser() {
                     let me = b.id;
                     crate::later(0, move || {
                         if let Some(b) = crate::features::window::find(me)

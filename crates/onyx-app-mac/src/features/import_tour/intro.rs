@@ -53,6 +53,13 @@ fn fade_out() {
     let Some(view) = PAGE.with(|p| p.borrow().as_ref().map(LocalPage::view)) else {
         return;
     };
+    // The window closed (or the page never got one): no fade can finish, so clean up now.
+    if view.window().is_none() {
+        if let Some(page) = PAGE.with(|p| p.borrow_mut().take()) {
+            page.destroy();
+        }
+        return;
+    }
     let done = block2::RcBlock::new(|| {
         if let Some(page) = PAGE.with(|p| p.borrow_mut().take()) {
             let window = page.view().window();

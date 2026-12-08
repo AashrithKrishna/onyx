@@ -333,8 +333,23 @@ impl PageView for WebKitPage {
             && let Some(dir) = url
                 .to_file_path()
                 .ok()
-                .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-                .and_then(|d| url::Url::from_directory_path(d).ok())
+                .and_then(|p| {
+                    // Its own folder, unless that folder is a shared one (home, Downloads,
+                    // Desktop, Documents): then just the file, so a page can't read its neighbours.
+                    let dir = p.parent()?.to_path_buf();
+                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                    let broad = home.as_ref().is_some_and(|h| {
+                        dir == *h
+                            || ["Downloads", "Desktop", "Documents"]
+                                .iter()
+                                .any(|n| dir == h.join(n))
+                    });
+                    if broad {
+                        url::Url::from_file_path(&p).ok()
+                    } else {
+                        url::Url::from_directory_path(dir).ok()
+                    }
+                })
                 .and_then(|d| NSURL::URLWithString(&NSString::from_str(d.as_str())))
         {
             // SAFETY: loadFileURL on the main thread with valid file URLs.

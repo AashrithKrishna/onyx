@@ -193,7 +193,10 @@ pub use crate::features::shell::open_window;
 /// `[InternetShortcut]` section); only http and https, never a script or another file.
 pub(crate) fn shortcut_target(path: &std::path::Path) -> Option<Url> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    if !matches!(ext.as_str(), "webloc" | "url") {
+    // A real, small file only: a pipe or a huge file must not freeze the window.
+    if !matches!(ext.as_str(), "webloc" | "url")
+        || !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
+    {
         return None;
     }
     let text = std::fs::read(path).ok()?;
@@ -830,6 +833,18 @@ impl Browser {
                 if !crate::features::new_tab_request(&self.cx, &target) {
                     self.open_tab(target);
                 }
+                continue;
+            }
+            // A link file whose link is missing or not a web address is refused, not opened.
+            if Url::parse(s)
+                .ok()
+                .filter(|u| u.scheme() == "file")
+                .is_some_and(|u| {
+                    let p = u.path().to_ascii_lowercase();
+                    p.ends_with(".webloc") || p.ends_with(".url")
+                })
+            {
+                eprintln!("onyx: refused a link file with no web address: {s:?}");
                 continue;
             }
             if let Ok(u) = Url::parse(s)
