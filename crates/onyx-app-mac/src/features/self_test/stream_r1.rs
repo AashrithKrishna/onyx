@@ -15,6 +15,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(appearance());
     v.extend(customize_panel());
     v.extend(everyday());
+    v.extend(visual());
     v
 }
 
@@ -133,6 +134,46 @@ fn everyday() -> Vec<Step> {
         step(F, "Websites page body builds", 100, || {
             let v = crate::features::settings_ui::websites::body(&cx());
             expect(v.fittingSize().height > 0.0, "body has content", "empty body")
+        }),
+    ]
+}
+
+fn visual() -> Vec<Step> {
+    vec![
+        step(F, "both layout: the sidebar is slim", 600, || {
+            crate::features::import_tour::welcome::dismiss();
+            set("layout.tabs", "both".into());
+            let br = b();
+            br.apply_layout(&cx().settings.borrow());
+            if let Some(v) = br.window.contentView() {
+                v.layoutSubtreeIfNeeded();
+            }
+            let w = br.sidebar_width();
+            expect((w - onyx_core::layout::SIDEBAR_SLIM).abs() < 1.5, format!("sidebar {w} pt"), format!("sidebar {w} pt, wanted 72"))
+        }),
+        step(F, "picture: both layout, slim sidebar", 800, || {
+            shot("r1-both-after");
+            let row = b().sidebar.top_row();
+            let win = |v: &objc2_app_kit::NSView| v.convertRect_toView(v.bounds(), None);
+            let dump: Vec<String> = row
+                .arrangedSubviews()
+                .iter()
+                .map(|v| {
+                    let r = win(&v);
+                    format!("{}x{}w{}{}", r.origin.x as i32, 0, r.size.width as i32, if v.isHidden() { "H" } else { "" })
+                })
+                .collect();
+            pass(format!("taken; row {dump:?}"))
+        }),
+        step(F, "vertical layout brings the full sidebar back", 600, || {
+            set("layout.tabs", "vertical".into());
+            let br = b();
+            br.apply_layout(&cx().settings.borrow());
+            if let Some(v) = br.window.contentView() {
+                v.layoutSubtreeIfNeeded();
+            }
+            let w = br.sidebar_width();
+            expect(w > 150.0, format!("sidebar {w} pt"), format!("sidebar {w} pt"))
         }),
     ]
 }

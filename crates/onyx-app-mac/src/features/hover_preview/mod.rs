@@ -207,8 +207,15 @@ impl Preview {
 
     pub fn set_snapshot(&self, jpeg: Option<Vec<u8>>) {
         // Small preview: decode down to its own size (the file is a full-size page picture).
-        let image =
-            jpeg.and_then(|j| crate::features::spaces::icons::thumbnail(&j, SNAPSHOT_PIXELS));
+        // The screen the card shows on decides how many pixels make a point.
+        let scale = self
+            .anchor
+            .borrow()
+            .as_ref()
+            .and_then(|(v, _)| v.window())
+            .map_or(2.0, |w| w.backingScaleFactor());
+        let image = jpeg
+            .and_then(|j| crate::features::spaces::icons::thumbnail(&j, SNAPSHOT_PIXELS, scale));
         self.image.setImage(image.as_deref());
         self.image.setHidden(image.is_none());
         if self.popover.isShown() {

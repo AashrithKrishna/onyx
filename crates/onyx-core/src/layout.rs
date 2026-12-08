@@ -96,6 +96,8 @@ pub enum Edge {
 
 pub const SIDEBAR_MIN: f64 = 180.0;
 pub const SIDEBAR_MAX: f64 = 500.0;
+/// The icons-only sidebar beside the tab strip (the "both" layout).
+pub const SIDEBAR_SLIM: f64 = 72.0;
 /// The width of a sidebar nobody has resized (Zen's; the registry default too). Wide enough for
 /// the bottom row of two spaces.
 pub const SIDEBAR_DEFAULT: f64 = 260.0;

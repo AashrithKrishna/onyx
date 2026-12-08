@@ -251,9 +251,12 @@ fn downscaled_png(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// `bytes` (any image) as an image at most `max_px` on its longer side, with the full-size decode
 /// dropped: for small displays of big pictures (tab previews), so memory holds only the small one.
-pub(crate) fn thumbnail(bytes: &[u8], max_px: f64) -> Option<Retained<NSImage>> {
+/// `scale` is the backing scale of the screen it will show on (1 or 2), so its point size is its
+/// real size there and the picture stays sharp.
+pub(crate) fn thumbnail(bytes: &[u8], max_px: f64, scale: f64) -> Option<Retained<NSImage>> {
     let rep = downscaled_rep(bytes, max_px)?;
-    let size = NSSize::new(rep.pixelsWide() as f64 / 2.0, rep.pixelsHigh() as f64 / 2.0);
+    let scale = if scale >= 1.0 { scale } else { 2.0 };
+    let size = NSSize::new(rep.pixelsWide() as f64 / scale, rep.pixelsHigh() as f64 / scale);
     let image = NSImage::initWithSize(NSImage::alloc(), size);
     image.addRepresentation(&rep);
     Some(image)
@@ -392,7 +395,8 @@ mod tests {
         // SAFETY: as above.
         let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
             .unwrap();
-        let small = thumbnail(&png.to_vec(), 480.0).unwrap();
+        let small = thumbnail(&png.to_vec(), 480.0, 1.0).unwrap();
+        assert_eq!(small.size().width, 480.0, "1x: one point per pixel");
         let px = small.representations().firstObject().unwrap();
         assert_eq!((px.pixelsWide(), px.pixelsHigh()), (480, 320));
         assert_eq!(small.representations().count(), 1, "only the small bitmap is held");

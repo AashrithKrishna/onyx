@@ -102,7 +102,16 @@ impl Browser {
         self.place_toolbar((p.top_toolbar && mode == LayoutMode::SidebarToolbar) || p.tabs_on_top);
         self.arrange_toolbar(p.tabs_on_top);
         self.sidebar.set_tabs_listed(p.sidebar_lists_tabs);
-        self.set_sidebar_width(p.sidebar_width);
+        let slim = ls.tabs == TabLayout::Both;
+        let slim_changed = crate::features::sidebar::set_slim(slim);
+        self.set_sidebar_width(if slim {
+            onyx_core::layout::SIDEBAR_SLIM
+        } else {
+            p.sidebar_width
+        });
+        if slim_changed {
+            self.sidebar.reload();
+        }
         // Collapsed mode starts (and stays, until turned off) with the sidebar hidden; compact
         // mode owns the hidden state while it is on.
         let compact = crate::features::split_view::compact::is_on(&self.cx);
@@ -579,7 +588,11 @@ impl Browser {
     /// Sets the sidebar to exactly `width` (clamped): pins the item's thickness for one layout,
     /// then frees it again so dragging still works.
     pub(crate) fn set_sidebar_width(&self, width: f64) {
-        let width = clamp_width(width).max(self.min_sidebar_width()).round();
+        let width = if crate::features::sidebar::slim() {
+            onyx_core::layout::SIDEBAR_SLIM
+        } else {
+            clamp_width(width).max(self.min_sidebar_width()).round()
+        };
         self.width_wanted.set(width);
         if !self.side.isCollapsed() {
             self.pin_width(width);
@@ -588,12 +601,15 @@ impl Browser {
 
     /// `layout.sidebar_draggable`.
     pub(crate) fn sidebar_draggable(&self) -> bool {
-        self.cx
-            .settings
-            .borrow()
-            .value_json("layout.sidebar_draggable")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true)
+        // The slim sidebar has one width.
+        !crate::features::sidebar::slim()
+            && self
+                .cx
+                .settings
+                .borrow()
+                .value_json("layout.sidebar_draggable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
     }
 
     /// The sidebar just went from shown to hidden: when the user dragged it shut, say so, as Zen
@@ -656,6 +672,7 @@ impl Browser {
     /// Keeps "More" in step with the top row: its width changes with the sidebar's, and each
     /// item's with what the feature shows in it.
     pub(crate) fn watch_top_row(&self) {
+        crate::features::sidebar::Sidebar::watch_collapsed_items();
         let me = self.id;
         let block = block2::RcBlock::new(
             move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {

@@ -55,7 +55,16 @@ fn is_pseudo(key: &str) -> bool {
     matches!(key, CLEAR | TABS_LABEL | NEW_TAB)
 }
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
+/// Whether a toolbar item takes no room: hidden, or a stack with nothing showing in it.
+fn collapsed(item: &NSView) -> bool {
+    item.isHidden()
+        || item
+            .downcast_ref::<NSStackView>()
+            .is_some_and(|s| s.subviews().iter().all(|v| v.isHidden()))
+}
 const GROUP_HEIGHT: f64 = 26.0;
+/// A row's width in the slim sidebar (its 72 pt less the outline's insets).
+const SLIM_ROW_WIDTH: f64 = 56.0;
 /// The row height now: the theme's override, with its density.
 fn row_height() -> f64 {
     crate::features::window::theme_look::look().row_height
@@ -70,6 +79,21 @@ const SLEEP_CMD: &str = "sleep:";
 const SLOT: f64 = 22.0;
 /// The titlebar's height: the top row's buttons line up with the traffic lights.
 const TOP_ROW: f64 = 30.0;
+
+thread_local! {
+    /// The sidebar shows icons only (the "both" layout, where the strip lists the tabs).
+    static SLIM: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the sidebar is the slim, icons-only one.
+pub(crate) fn slim() -> bool {
+    SLIM.with(Cell::get)
+}
+
+/// Turns the slim sidebar on or off; true when that changed it.
+pub(crate) fn set_slim(on: bool) -> bool {
+    SLIM.with(|s| s.replace(on)) != on
+}
 
 pub struct Sidebar {
     view: Retained<NSStackView>,
@@ -319,6 +343,22 @@ impl Sidebar {
         }
     }
 
+    /// Re-checks every window's top row twice a second: a feature showing a button it had hidden
+    /// does not tell the row, and its slot was given back.
+    pub(crate) fn watch_collapsed_items() {
+        thread_local! { static ON: Cell<bool> = const { Cell::new(false) }; }
+        if ON.with(|o| o.replace(true)) {
+            return;
+        }
+        fn tick() {
+            for b in crate::features::window::windows() {
+                b.sidebar.refresh_overflow();
+            }
+            crate::later(500, tick);
+        }
+        crate::later(500, tick);
+    }
+
     /// The row's width or its items changed: hides the last items that do not fit (never one the
     /// feature hid itself) and shows "More" exactly when one was hidden.
     pub(crate) fn refresh_overflow(&self) {
@@ -357,7 +397,7 @@ impl Sidebar {
             .iter()
             .enumerate()
             .map(|(i, (wrap, item))| {
-                if item.isHidden() || user_hidden(i) {
+                if collapsed(item) || user_hidden(i) {
                     0.0
                 } else {
                     wrap.fittingSize().width + spacing
@@ -398,7 +438,9 @@ impl Sidebar {
         }
         let dropped = any_dropped(&show);
         for (i, ((wrap, _), show)) in items.iter().zip(&show).enumerate() {
-            let show = *show && !user_hidden(i);
+            // An item its feature hid, or an empty one (no extensions), gives its slot back, so
+            // the buttons that show sit evenly.
+            let show = *show && !user_hidden(i) && !collapsed(&items[i].1);
             if wrap.isHidden() == show {
                 wrap.setHidden(!show);
             }
@@ -1747,6 +1789,7 @@ impl Source {
             );
             label.setFont(Some(&sidebar_font(Weight::Regular)));
             label.setTextColor(Some(&color(Tone::Ink3)));
+            label.setHidden(slim());
             label.setFrame(NSRect::new(
                 NSPoint::new(5.0, 4.0),
                 NSSize::new(200.0, 16.0),
@@ -1887,6 +1930,22 @@ impl Source {
             label.push_str(&extra);
         }
         cell.setAccessibilityLabel(Some(&NSString::from_str(&label)));
+        if slim() {
+            // Icons only: the title, badges and buttons go, the icon is centred.
+            for v in cell.subviews().iter() {
+                if !std::ptr::eq(&*v, &*image as &NSView) {
+                    v.setHidden(true);
+                }
+            }
+            image.setFrame(NSRect::new(
+                NSPoint::new((SLIM_ROW_WIDTH - 16.0) / 2.0, y()),
+                NSSize::new(16.0, 16.0),
+            ));
+            image.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewMinXMargin
+                    | NSAutoresizingMaskOptions::ViewMaxXMargin,
+            );
+        }
         Some(Retained::into_super(cell))
     }
 

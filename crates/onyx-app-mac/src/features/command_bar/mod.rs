@@ -1341,7 +1341,7 @@ fn present_card(generation: u64) {
             .map(|&id| {
                 let (title, url) = tab_info(&c, id);
                 let snapshot = pages.cache().snapshot(id).and_then(|jpeg| {
-                    crate::features::spaces::icons::thumbnail(&jpeg, 640.0)
+                    crate::features::spaces::icons::thumbnail(&jpeg, 640.0, b.window.backingScaleFactor())
                 });
                 CardTile {
                     title,

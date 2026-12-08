@@ -132,7 +132,8 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         if more > 0 {
             tiles.push(more_tile(mtm, more));
         }
-        for chunk in tiles.chunks(COLUMNS) {
+        let columns = if crate::features::sidebar::slim() { 1 } else { COLUMNS };
+        for chunk in tiles.chunks(columns) {
             let row = NSStackView::new(mtm);
             row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
             row.setDistribution(NSStackViewDistribution::FillEqually);
@@ -141,7 +142,7 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
                 row.addArrangedSubview(t);
             }
             // Empty cells keep the last row's tiles a third wide.
-            for _ in chunk.len()..COLUMNS {
+            for _ in chunk.len()..columns {
                 row.addArrangedSubview(&NSView::new(mtm));
             }
             grid.addArrangedSubview(&row);
@@ -177,7 +178,9 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         row.setSpacing(8.0);
         row.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 0.0, left: 12.0, bottom: 0.0, right: 12.0 });
         row.addArrangedSubview(&icon);
-        row.addArrangedSubview(&hint);
+        if !crate::features::sidebar::slim() {
+            row.addArrangedSubview(&hint);
+        }
         let hollow = rounded_box(mtm, &color(Tone::Glass), 11.0, NSSize::ZERO);
         hollow.setContentView(Some(&row));
         hollow.heightAnchor().constraintEqualToConstant(TILE_HEIGHT - 8.0).setActive(true);
@@ -223,13 +226,15 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         );
         parts.header.setSpacing(8.0);
         parts.header.addView_inGravity(&tile, NSStackViewGravity::Leading);
-        parts.header.addView_inGravity(&name, NSStackViewGravity::Leading);
+        if !crate::features::sidebar::slim() {
+            parts.header.addView_inGravity(&name, NSStackViewGravity::Leading);
+        }
         // The profile shows only when it adds something: several profiles exist and its name is
         // not just the space's own.
         let several = tree.profiles().len() > 1;
         if let Some(profile) = tree
             .profile_of_space(space)
-            .filter(|p| !private && several && !p.name.eq_ignore_ascii_case(&record.name))
+            .filter(|p| !private && several && !p.name.eq_ignore_ascii_case(&record.name) && !crate::features::sidebar::slim())
         {
             // SAFETY: `Target` implements `run:` and lives for the whole app.
             let p = unsafe {

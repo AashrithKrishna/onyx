@@ -49,6 +49,22 @@ pub fn show(cx: &AppContext) {
     crate::later(SHOW_MS, fade_out);
 }
 
+/// Takes the animation away at once (a key was pressed) and gives the page the keyboard, so the
+/// key that ended it still reaches the page. Does nothing when no animation shows.
+pub fn dismiss() {
+    let Some(page) = PAGE.with(|p| p.borrow_mut().take()) else {
+        return;
+    };
+    let window = page.view().window();
+    page.destroy();
+    if let Some(b) = crate::features::window::normal()
+        && window.is_some_and(|w| w == b.window)
+        && let Some(p) = b.shown_page()
+    {
+        b.window.makeFirstResponder(Some(&p.ns_view()));
+    }
+}
+
 fn fade_out() {
     let Some(view) = PAGE.with(|p| p.borrow().as_ref().map(LocalPage::view)) else {
         return;
