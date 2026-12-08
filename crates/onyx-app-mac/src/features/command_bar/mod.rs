@@ -1493,6 +1493,25 @@ pub(crate) fn test_bar_top() -> String {
     .unwrap_or_default()
 }
 
+/// Self-test hook: Return on the selected row. The address it would open, "switch" for a tab, or
+/// "other"; nothing is opened.
+pub(crate) fn test_return() -> String {
+    match with_bar(|bar, b| bar.accept(b, false)) {
+        Some(After::Outcome(BarOutcome::Open { url, .. })) => url.to_string(),
+        Some(After::Outcome(BarOutcome::SwitchTab(_))) => "switch".into(),
+        _ => "other".into(),
+    }
+}
+
+/// Self-test hook: the Down (1) or Up (-1) arrow; the selected row after it.
+pub(crate) fn test_arrow(by: isize) -> usize {
+    with_bar(|bar, b| {
+        bar.step(b, by);
+        bar.selected
+    })
+    .unwrap_or_default()
+}
+
 /// Self-test hook: the field's whole text and the length of its selection.
 pub(crate) fn test_bar_field() -> (String, usize) {
     with_bar(|bar, _| bar.panel.raw()).unwrap_or_default()

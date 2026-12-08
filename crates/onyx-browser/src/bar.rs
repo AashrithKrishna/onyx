@@ -1561,6 +1561,30 @@ mod tests {
         assert!(matches!(&v.ranking.top, Some(TopRow::Tab(c)) if c.id == "hist:https://ex.test/b"));
     }
 
+    #[test]
+    fn return_on_the_top_hit_opens_it_and_on_autofill_opens_the_host() {
+        let env = Env::new();
+        env.visit("https://hubspot.test/p", "Hubspot", 5);
+        let mut s = env.session(BarMode::NewTab, false);
+        let v = s.set_query("hubs");
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+        match s.accept(&ResultRef::Top, "hubs", false) {
+            BarOutcome::Open { url, target } => {
+                assert_eq!(url.as_str(), "https://hubspot.test/p");
+                assert_eq!(target, Target::NewTab);
+            }
+            other => panic!("{other:?}"),
+        }
+        env.visit("https://hubspot.test/q", "Q", 6);
+        let mut s = env.session(BarMode::NewTab, false);
+        let v = s.set_query("hubs");
+        assert_eq!(v.ranking.top, Some(TopRow::Autofill("hubspot.test".into())));
+        match s.accept(&ResultRef::Top, "hubs", false) {
+            BarOutcome::Open { url, .. } => assert_eq!(url.as_str(), "https://hubspot.test/"),
+            other => panic!("{other:?}"),
+        }
+    }
+
     // MARK: - Inline completion
 
     fn hit(url: &str) -> TopRow {

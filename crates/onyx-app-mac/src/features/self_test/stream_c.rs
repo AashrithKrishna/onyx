@@ -10,6 +10,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(bar_text());
     v.extend(top_hit());
     v.extend(inline_completion());
+    v.extend(return_opens_top_hit());
     v.extend(keys());
     v.extend(links());
     v.extend(bookmarks());
@@ -727,6 +728,32 @@ fn inline_completion() -> Vec<Step> {
             let (full, sel) = field();
             test_close();
             expect(full == "zqx " && sel == 0, format!("{full:?}"), format!("{full:?} {sel}"))
+        }),
+    ]
+}
+
+/// Return opens the top hit; the arrows still walk the rows.
+fn return_opens_top_hit() -> Vec<Step> {
+    use crate::features::command_bar::{test_arrow, test_close, test_open_with, test_return, test_visit};
+    vec![
+        step("command bar", "Return opens the top hit", 50, || {
+            test_visit("https://enterhit.test/page", "Enter hit", 3);
+            test_open_with("enterh");
+            let got = test_return();
+            expect(got == "https://enterhit.test/", got.clone(), format!("Return opened {got:?}"))
+        }),
+        step("command bar", "the arrows move through the rows and Return opens the one reached", 50, || {
+            test_open_with("enterh");
+            let down = test_arrow(1);
+            let up = test_arrow(-1);
+            let down_again = test_arrow(1);
+            let got = test_return();
+            test_close();
+            expect(
+                (down, up, down_again) == (1, 0, 1) && got == "https://enterhit.test/page",
+                format!("rows {down} {up} {down_again}, opened {got}"),
+                format!("rows {down} {up} {down_again}, opened {got:?}"),
+            )
         }),
     ]
 }
