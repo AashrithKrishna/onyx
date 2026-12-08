@@ -259,6 +259,8 @@ fn table(mtm: MainThreadMarker, target: &Target, space: Uuid, name: &str) -> Ret
     table.setDraggingSourceOperationMask_forLocal(NSDragOperation::Move, true);
     table.setDraggingSourceOperationMask_forLocal(NSDragOperation::Move, false);
     super::attach(mtm, &table, target);
+    // SAFETY: the target implements `columnClicked:` and outlives the tables.
+    unsafe { table.setAction(Some(sel!(columnClicked:))) };
     table
 }
 

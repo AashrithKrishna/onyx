@@ -10,6 +10,7 @@
 pub mod cards;
 pub mod controls_card;
 pub mod pip_panel;
+pub mod seek_bar;
 pub mod pip_policy;
 
 use std::cell::{Cell, RefCell};

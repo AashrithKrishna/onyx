@@ -30,6 +30,46 @@ impl LayoutMode {
     }
 }
 
+/// Where the tabs are listed (`layout.tabs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TabLayout {
+    /// Today's layout: the sidebar lists the tabs.
+    #[default]
+    Vertical,
+    /// A tab strip along the top of the window; the sidebar starts hidden.
+    Horizontal,
+    /// The strip on top and the sidebar beside it, without the loose tab list.
+    Both,
+}
+
+impl TabLayout {
+    pub const ALL: [Self; 3] = [Self::Vertical, Self::Horizontal, Self::Both];
+
+    pub fn from_setting(s: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.as_setting() == s)
+            .unwrap_or_default()
+    }
+
+    pub fn as_setting(&self) -> &'static str {
+        match self {
+            Self::Vertical => "vertical",
+            Self::Horizontal => "horizontal",
+            Self::Both => "both",
+        }
+    }
+
+    /// The name on the picker's cards and menu.
+    pub fn title(&self) -> &'static str {
+        match self {
+            Self::Vertical => "Vertical sidebar",
+            Self::Horizontal => "Horizontal tabs",
+            Self::Both => "Both",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum WindowControls {
     #[default]
@@ -72,7 +112,7 @@ pub fn clamp_width(w: f64) -> f64 {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayoutSettings {
     pub mode: LayoutMode,
-    pub tabs_on_top: bool,
+    pub tabs: TabLayout,
     pub sidebar_right: bool,
     pub sidebar_width: f64,
     pub window_controls: WindowControls,
@@ -85,7 +125,7 @@ impl Default for LayoutSettings {
     fn default() -> Self {
         Self {
             mode: LayoutMode::default(),
-            tabs_on_top: false,
+            tabs: TabLayout::Vertical,
             sidebar_right: false,
             sidebar_width: SIDEBAR_DEFAULT,
             window_controls: WindowControls::Mono,
@@ -102,8 +142,10 @@ pub struct LayoutPlan {
     /// The address field sits in the sidebar header.
     pub toolbar_in_sidebar: bool,
     pub top_toolbar: bool,
-    /// The tab strip runs across the top toolbar and the sidebar lists no tabs.
+    /// A tab strip runs across the top of the window.
     pub tabs_on_top: bool,
+    /// The sidebar lists the loose tabs (not when the strip does).
+    pub sidebar_lists_tabs: bool,
     pub sidebar_edge: Edge,
     pub sidebar_width: f64,
 }
@@ -115,6 +157,7 @@ pub fn plan(s: &LayoutSettings, compact_hidden: bool) -> LayoutPlan {
         toolbar_in_sidebar: s.mode == LayoutMode::OnlySidebar,
         top_toolbar: s.mode != LayoutMode::OnlySidebar,
         tabs_on_top: false,
+        sidebar_lists_tabs: s.tabs != TabLayout::Both,
         sidebar_edge: if s.sidebar_right {
             Edge::Right
         } else {
@@ -122,11 +165,12 @@ pub fn plan(s: &LayoutSettings, compact_hidden: bool) -> LayoutPlan {
         },
         sidebar_width: clamp_width(s.sidebar_width),
     };
-    if s.tabs_on_top {
+    if s.tabs != TabLayout::Vertical {
         p.tabs_on_top = true;
         p.top_toolbar = true;
         p.toolbar_in_sidebar = false;
-        p.sidebar_visible = false;
+        // Horizontal tabs start with the sidebar hidden; "both" keeps it.
+        p.sidebar_visible &= s.tabs == TabLayout::Both;
     }
     p
 }
@@ -160,16 +204,38 @@ mod tests {
         assert!(!p.sidebar_visible && p.top_toolbar);
     }
 
-    /// Tabs on top: a top toolbar carrying the tab strip, no sidebar, the address field in
-    /// the top toolbar.
+    fn tabs(t: TabLayout) -> LayoutPlan {
+        plan(
+            &LayoutSettings {
+                tabs: t,
+                ..with(LayoutMode::OnlySidebar)
+            },
+            false,
+        )
+    }
+
+    /// Horizontal tabs: the strip and a top toolbar with the address, no sidebar.
     #[test]
-    fn tabs_on_top_forces_top_toolbar_and_hides_sidebar_tabs() {
-        let s = LayoutSettings {
-            tabs_on_top: true,
-            ..with(LayoutMode::OnlySidebar)
-        };
-        let p = plan(&s, false);
+    fn horizontal_tabs_hide_the_sidebar_and_take_the_toolbar() {
+        let p = tabs(TabLayout::Horizontal);
         assert!(p.tabs_on_top && p.top_toolbar && !p.toolbar_in_sidebar && !p.sidebar_visible);
+    }
+
+    /// Both: the strip and the sidebar, which no longer lists the loose tabs.
+    #[test]
+    fn both_keeps_the_sidebar_but_not_its_tab_list() {
+        let p = tabs(TabLayout::Both);
+        assert!(p.tabs_on_top && p.top_toolbar && p.sidebar_visible && !p.sidebar_lists_tabs);
+        let v = tabs(TabLayout::Vertical);
+        assert!(!v.tabs_on_top && v.sidebar_visible && v.sidebar_lists_tabs);
+    }
+
+    #[test]
+    fn tab_layout_round_trips_and_falls_back_to_vertical() {
+        for t in TabLayout::ALL {
+            assert_eq!(TabLayout::from_setting(t.as_setting()), t);
+        }
+        assert_eq!(TabLayout::from_setting("zzz"), TabLayout::Vertical);
     }
 
     #[test]

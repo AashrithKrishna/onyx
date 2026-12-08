@@ -1,6 +1,7 @@
 //! The page area: which tab's web view is shown, lazy page creation, snapshot covers, the error
 //! panel and page events.
 
+pub(crate) mod external;
 pub mod pages;
 pub mod sheets;
 
@@ -65,6 +66,7 @@ impl Browser {
         }
         let old = previous.and_then(|id| Some((id, self.pages.borrow().get(id)?)));
         self.pages.borrow_mut().set_shown(selected);
+        self.sync_reload();
         if let Some((id, page)) = old {
             self.snapshot_then_detach(id, &page);
         }
@@ -562,6 +564,7 @@ impl Browser {
         for f in FEATURES {
             f.on_page_event(&self.cx, id, &event);
         }
+        self.sync_reload();
         let shown = self.shown() == Some(id);
         match event {
             PageEvent::UrlChanged(u) => {
@@ -646,6 +649,11 @@ impl Browser {
             PageEvent::OpenRequested { url } => {
                 eprintln!("onyx: refused page request to open {}", url.scheme())
             }
+            // Only the tab in front may open another app; a hidden tab can't pop up a question.
+            PageEvent::OpenExternal { url, clicked } if shown => {
+                external::open(self.window.mtm(), &url, clicked)
+            }
+            PageEvent::OpenExternal { .. } => {}
         }
     }
 }

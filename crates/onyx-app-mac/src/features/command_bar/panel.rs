@@ -251,6 +251,8 @@ pub struct Panel {
     /// Frames of the enabled items, by their number in the rows given.
     hits: RefCell<Vec<(NSRect, usize)>>,
     ink: Cell<Ink>,
+    /// UTF-16 length of the typed text while a completion follows it, selected.
+    completed: Cell<Option<usize>>,
     _delegate: Retained<FieldDelegate>,
     fonts: RefCell<Fonts>,
 }
@@ -341,6 +343,7 @@ impl Panel {
             body: RefCell::default(),
             hits: RefCell::default(),
             ink: Cell::new(Ink { light: true }),
+            completed: Cell::new(None),
             _delegate: delegate,
             fonts: RefCell::new(fonts),
         }
@@ -359,8 +362,54 @@ impl Panel {
         format!("field {:?}; editor {editor:?}", self.field.stringValue().to_string())
     }
 
+    /// What the user typed: the field's text, less a completion still selected after it.
     pub fn text(&self) -> String {
-        self.field.stringValue().to_string()
+        let full = self.field.stringValue().to_string();
+        let Some(n) = self.completed.get() else {
+            return full;
+        };
+        let units: Vec<u16> = full.encode_utf16().collect();
+        let selected = self.field.currentEditor().map(|e| e.selectedRange());
+        match selected {
+            Some(r) if r.location == n && r.length > 0 && r.location + r.length == units.len() => {
+                String::from_utf16_lossy(&units[..n])
+            }
+            _ => full,
+        }
+    }
+
+    /// Self-test: the field's whole text and how much of it is selected (UTF-16 units).
+    pub(crate) fn raw(&self) -> (String, usize) {
+        let sel = self.field.currentEditor().map_or(0, |e| e.selectedRange().length);
+        (self.field.stringValue().to_string(), sel)
+    }
+
+    /// Self-test: the field editor, so a key can be sent with the bar's borrow released (the
+    /// text-changed callback borrows it again).
+    pub(crate) fn editor(&self) -> Option<Retained<objc2_app_kit::NSText>> {
+        self.field.currentEditor()
+    }
+
+    /// Puts `full` in the field with everything after the first `typed_len` UTF-16 units
+    /// selected, so the next key types over it and Backspace removes it. Only when the caret is
+    /// at the end and no input method is composing.
+    pub fn complete(&self, full: &str, typed_len: usize) {
+        let Some(editor) = self.field.currentEditor() else {
+            return;
+        };
+        let r = editor.selectedRange();
+        // SAFETY: -[NSTextView hasMarkedText] is public API on the field editor.
+        let composing: bool = unsafe { msg_send![&*editor, hasMarkedText] };
+        if composing || r.location != editor.string().length() || r.length != 0 {
+            return;
+        }
+        let total = full.encode_utf16().count();
+        if typed_len >= total {
+            return;
+        }
+        self.field.setStringValue(&NSString::from_str(full));
+        editor.setSelectedRange(NSRange::new(typed_len, total - typed_len));
+        self.completed.set(Some(typed_len));
     }
 
     /// Recolours the panel for a space.
@@ -413,6 +462,7 @@ impl Panel {
 
     /// Shows the panel over `parent` with `text` in the field, focused.
     pub fn show(&self, parent: &NSWindow, text: &str, select_all: bool) {
+        self.completed.set(None);
         self.field.setStringValue(&NSString::from_str(text));
         if !self.panel.isVisible() {
             // SAFETY: both windows are alive; the child is removed again in `hide`.
@@ -739,6 +789,17 @@ impl Panel {
         }
         *self.body.borrow_mut() = body;
         self.panel.invalidateShadow();
+    }
+}
+
+/// Self-test: types `text` (or, empty, presses Backspace) in the field editor, as keys do.
+pub(crate) fn send_key(editor: &objc2_app_kit::NSText, text: &str) {
+    if text.is_empty() {
+        // SAFETY: -[NSResponder deleteBackward:] on the field editor, main thread.
+        let _: () = unsafe { msg_send![editor, deleteBackward: std::ptr::null::<AnyObject>()] };
+    } else {
+        // SAFETY: -[NSTextView insertText:] takes an NSString and replaces the selection.
+        let _: () = unsafe { msg_send![editor, insertText: &*NSString::from_str(text)] };
     }
 }
 

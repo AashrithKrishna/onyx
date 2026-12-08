@@ -391,6 +391,12 @@ fn media_cards() -> Vec<Step> {
             mt::feed(win(), Some(second), c);
             let tabs = mt::tabs(win());
             let snap = mt::snapshot(win(), a);
+            // A picture of the card itself, for a person to look at.
+            let dir = with(|r| r.dir.clone());
+            mt::card(win(), a, |c| {
+                c.view.layoutSubtreeIfNeeded();
+                super::snap::view(&c.view, &dir.join("media-card.png"));
+            });
             expect(
                 tabs.len() >= 2
                     && tabs.contains(&a)
@@ -404,6 +410,15 @@ fn media_cards() -> Vec<Step> {
                     }),
                 format!("two cards; first shows {snap:?}"),
                 format!("tabs {tabs:?}, first {snap:?}"),
+            )
+        }),
+        step("stream-a", "media: every card button sits in a hover box; the title area goes to the tab", 300, || {
+            let a = super::id("media_a").unwrap();
+            let (boxed, bare) = mt::card(win(), a, |c| c.hover_boxes()).unwrap_or((0, 99));
+            expect(
+                boxed >= 6 && bare == 0,
+                format!("{boxed} buttons in hover boxes, none bare"),
+                format!("{boxed} boxed, {bare} bare"),
             )
         }),
         step("stream-a", "media: the playing tab's card comes first", 100, || {

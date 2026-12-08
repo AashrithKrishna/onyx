@@ -189,8 +189,21 @@ define_class!(
             let Some(b) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
             let space = p.spaces.columns.borrow().get(b.tag() as usize).map(|c| c.space);
             if let Some(space) = space {
-                let _ = cx.controller.borrow_mut().switch_space(space);
-                super::close();
+                super::go_to_space(&cx, space);
+            }
+        }
+
+        /// A click on a space column's table: an empty part (no row) goes to that space.
+        #[unsafe(method(columnClicked:))]
+        fn column_clicked(&self, sender: Option<&AnyObject>) {
+            let (Some(p), Some(cx)) = (panel(), context()) else { return };
+            let Some(t) = sender.and_then(|s| s.downcast_ref::<NSTableView>()) else { return };
+            if t.clickedRow() >= 0 {
+                return;
+            }
+            let space = p.spaces.column_of(t).map(|i| p.spaces.columns.borrow()[i].space);
+            if let Some(space) = space {
+                super::go_to_space(&cx, space);
             }
         }
 

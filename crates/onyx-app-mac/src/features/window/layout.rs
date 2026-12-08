@@ -2,10 +2,11 @@
 //! (address field in the sidebar, in a top toolbar, or the sidebar starting hidden).
 //! `onyx_core::layout::plan` decides; this moves the views.
 
+use crate::features::tab_strip::STRIP_HEIGHT;
 use objc2::rc::Retained;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use onyx_core::layout::{
-    Edge, LayoutMode, LayoutSettings, SIDEBAR_MAX, SIDEBAR_MIN, clamp_width, plan,
+    Edge, LayoutMode, LayoutSettings, SIDEBAR_MAX, SIDEBAR_MIN, TabLayout, clamp_width, plan,
 };
 use onyx_settings::Registry;
 
@@ -17,6 +18,8 @@ pub(crate) const TOOLBAR_HEIGHT: f64 = 46.0;
 pub(crate) const SIDE_PANEL: &str = "onyx.side-panel";
 /// A side panel's width when the window has room for it.
 pub(crate) const SIDE_PANEL_WIDTH: f64 = 340.0;
+/// Height of the toolbar under the tab strip (Chrome's two rows).
+const CHROME_TOOLBAR: f64 = 40.0;
 /// Height of the strip the traffic lights occupy over the page.
 const LIGHTS_HEIGHT: f64 = 30.0;
 /// Clear space kept between the zoom button's right edge and the first control beside it.
@@ -58,6 +61,7 @@ pub(crate) fn read(settings: &Registry) -> LayoutSettings {
     };
     LayoutSettings {
         mode: LayoutMode::from_setting(&text("layout.mode").unwrap_or_default()),
+        tabs: TabLayout::from_setting(&text("layout.tabs").unwrap_or_default()),
         sidebar_right: settings
             .value_json("layout.sidebar_right")
             .and_then(|v| v.as_bool())
@@ -93,18 +97,24 @@ impl Browser {
     pub(crate) fn apply_layout(&self, settings: &Registry) {
         self.sidebar.drop_frame_constraints();
         self.apply_chrome(settings);
-        let p = plan(&read(settings), false);
-        let (mode, edge) = (read(settings).mode, p.sidebar_edge);
+        let ls = read(settings);
+        let p = plan(&ls, false);
+        let (mode, edge) = (ls.mode, p.sidebar_edge);
         self.place_sidebar(edge);
-        self.place_toolbar(p.top_toolbar && mode == LayoutMode::SidebarToolbar);
+        // The strip first: the toolbar sits below it.
+        self.place_strip(p.tabs_on_top, ls.tabs == TabLayout::Horizontal);
+        self.place_toolbar((p.top_toolbar && mode == LayoutMode::SidebarToolbar) || p.tabs_on_top);
+        self.arrange_toolbar(p.tabs_on_top);
+        self.sidebar.set_tabs_listed(p.sidebar_lists_tabs);
         self.set_sidebar_width(p.sidebar_width);
         // Collapsed mode starts (and stays, until turned off) with the sidebar hidden; compact
         // mode owns the hidden state while it is on.
         let compact = crate::features::split_view::compact::is_on(&self.cx);
-        let hide = mode == LayoutMode::CollapsedSidebar || compact;
+        let hide = !p.sidebar_visible || compact;
         // Only a change of mode or of wanting it hidden moves the sidebar: any other layout
         // setting changing leaves a sidebar the user hid by hand (Cmd-S) alone.
-        let mode_changed = self.layout_mode.replace(Some(mode)) != Some(mode);
+        let tabs_changed = self.layout_tabs.replace(Some(ls.tabs)) != Some(ls.tabs);
+        let mode_changed = (self.layout_mode.replace(Some(mode)) != Some(mode)) | tabs_changed;
         let hide_changed = self.layout_hidden.replace(hide) != hide;
         if mode_changed || hide_changed {
             set_chrome(
@@ -151,6 +161,21 @@ impl Browser {
         self.split.splitView().layoutSubtreeIfNeeded();
     }
 
+    /// The tab strip along the top of the page area (`on`), with the pinned tabs, space switcher
+    /// and favourites when `extras` (the sidebar has them otherwise).
+    fn place_strip(&self, on: bool, extras: bool) {
+        let strip = self.sidebar.strip();
+        if on && let Some(holder) = parent_of(&self.content) {
+            strip.attach(&holder);
+        } else if !on {
+            strip.detach();
+        }
+        strip.set_extras(extras);
+        if let Some(c) = self.toolbar_top.borrow().as_ref() {
+            c.setConstant(if on { STRIP_HEIGHT } else { 0.0 });
+        }
+    }
+
     /// The address field and navigation buttons in a toolbar over the page (`on`), or in the
     /// sidebar's top row (off).
     fn place_toolbar(&self, on: bool) {
@@ -166,10 +191,16 @@ impl Browser {
             self.toolbar.addArrangedSubview(&self.pill);
             holder.addSubview(&self.toolbar);
             let c = |a: Retained<objc2_app_kit::NSLayoutConstraint>| a.setActive(true);
-            c(self
-                .toolbar
-                .topAnchor()
-                .constraintEqualToAnchor(&holder.topAnchor()));
+            let top = self.toolbar.topAnchor().constraintEqualToAnchor_constant(
+                &holder.topAnchor(),
+                if self.sidebar.strip().is_shown() {
+                    STRIP_HEIGHT
+                } else {
+                    0.0
+                },
+            );
+            c(top.clone());
+            *self.toolbar_top.borrow_mut() = Some(top);
             c(self
                 .toolbar
                 .leadingAnchor()
@@ -188,6 +219,152 @@ impl Browser {
         }
     }
 
+    /// Gives every hover box under `v` the width of its button plus 4 (once).
+    fn fix_box_widths(v: &objc2_app_kit::NSView) {
+        use objc2_app_kit::NSUserInterfaceItemIdentification as Id;
+        let tag = objc2_foundation::ns_string!("chrome-fixed");
+        if v.downcast_ref::<crate::features::sidebar::hover_box::HoverBox>()
+            .is_some()
+            && !Id::identifier(v).is_some_and(|i| &*i == tag)
+            && let Some(inner) = v.subviews().firstObject()
+        {
+            Id::setIdentifier(v, Some(tag));
+            let c = v
+                .widthAnchor()
+                .constraintEqualToAnchor_constant(&inner.widthAnchor(), 4.0);
+            c.setPriority(760.0);
+            c.setActive(true);
+        }
+        for s in v.subviews().iter() {
+            Self::fix_box_widths(&s);
+        }
+    }
+
+    /// Marks `v` and everything under it as needing layout again.
+    fn relayout(v: &objc2_app_kit::NSView) {
+        v.setNeedsUpdateConstraints(true);
+        v.setNeedsLayout(true);
+        for s in v.subviews().iter() {
+            Self::relayout(&s);
+        }
+    }
+
+    /// Chrome's second row (`chrome`, under the tab strip): back, forward and reload, the
+    /// address field filling what is left, then the features' items, all in the one row, on
+    /// the selected tab's tone so the tab joins it. Otherwise the toolbar as it was.
+    fn arrange_toolbar(&self, chrome: bool) {
+        use objc2_app_kit::{
+            NSLayoutAttribute, NSLayoutConstraintOrientation, NSStackViewDistribution,
+            NSStackViewGravity,
+        };
+        if parent_of(&self.toolbar).is_none() {
+            return;
+        }
+        let top = self.sidebar.top_row();
+        let in_top = parent_of(&self.pill)
+            .is_some_and(|p| std::ptr::eq(&*p, &**top as &objc2_app_kit::NSView));
+        let height = |v: &objc2_app_kit::NSView, h: f64| {
+            for c in v.constraints().iter() {
+                if c.firstAttribute() == NSLayoutAttribute::Height
+                    && c.secondAttribute() == NSLayoutAttribute::NotAnAttribute
+                {
+                    c.setConstant(h);
+                }
+            }
+        };
+        if chrome != in_top {
+            self.pill.removeFromSuperview();
+            if chrome {
+                // After back, forward and reload (the trailing gravity's first three).
+                top.insertView_atIndex_inGravity(&self.pill, 3, NSStackViewGravity::Trailing);
+                top.setCustomSpacing_afterView(6.0, &self.pill);
+            } else {
+                self.toolbar.addArrangedSubview(&self.pill);
+            }
+            let (distribution, hug) = if chrome {
+                (NSStackViewDistribution::Fill, 1.0)
+            } else {
+                (NSStackViewDistribution::GravityAreas, 250.0)
+            };
+            top.setDistribution(distribution);
+            self.toolbar.setDistribution(distribution);
+            self.pill.setContentHuggingPriority_forOrientation(
+                hug,
+                NSLayoutConstraintOrientation::Horizontal,
+            );
+            height(&self.pill, if chrome { 30.0 } else { 34.0 });
+        }
+        if chrome {
+            // Only the address field stretches; the buttons keep their size. (A box has no
+            // natural width of its own, so hugging says nothing for it: its width follows its
+            // button's, a little above the 750 pt minimum it has.)
+            for v in top.arrangedSubviews().iter() {
+                Self::fix_box_widths(&v);
+            }
+            for v in top.arrangedSubviews().iter() {
+                if !std::ptr::eq(&*v, &*self.pill as &objc2_app_kit::NSView) {
+                    v.setContentHuggingPriority_forOrientation(
+                        750.0,
+                        NSLayoutConstraintOrientation::Horizontal,
+                    );
+                }
+            }
+            // The stack builds its stretch constraints when the distribution is set, from the
+            // priorities as they are then.
+            for stack in [&top, &self.toolbar] {
+                stack.setDistribution(NSStackViewDistribution::GravityAreas);
+                stack.setDistribution(NSStackViewDistribution::Fill);
+            }
+        }
+        height(
+            &self.toolbar,
+            if chrome {
+                CHROME_TOOLBAR
+            } else {
+                TOOLBAR_HEIGHT
+            },
+        );
+        Self::relayout(&self.toolbar);
+        // The toolbar's own fill, behind everything in it.
+        let mtm = objc2::MainThreadMarker::new().expect("main thread");
+        let id = objc2_foundation::ns_string!("toolbar-fill");
+        let have = self.toolbar.subviews().iter().find(|v| {
+            objc2_app_kit::NSUserInterfaceItemIdentification::identifier(&**v)
+                .is_some_and(|i| &*i == id)
+        });
+        match (chrome, have) {
+            (true, None) => {
+                let fill = look::rounded_box(
+                    mtm,
+                    &look::color(super::theme_look::Tone::Selected),
+                    0.0,
+                    NSSize::ZERO,
+                );
+                objc2_app_kit::NSUserInterfaceItemIdentification::setIdentifier(&*fill, Some(id));
+                fill.setTranslatesAutoresizingMaskIntoConstraints(false);
+                self.toolbar.addSubview_positioned_relativeTo(
+                    &fill,
+                    objc2_app_kit::NSWindowOrderingMode::Below,
+                    None,
+                );
+                for (a, b) in [
+                    (fill.leadingAnchor(), self.toolbar.leadingAnchor()),
+                    (fill.trailingAnchor(), self.toolbar.trailingAnchor()),
+                ] {
+                    a.constraintEqualToAnchor(&b).setActive(true);
+                }
+                for (a, b) in [
+                    (fill.topAnchor(), self.toolbar.topAnchor()),
+                    (fill.bottomAnchor(), self.toolbar.bottomAnchor()),
+                ] {
+                    a.constraintEqualToAnchor(&b).setActive(true);
+                }
+            }
+            (false, Some(v)) => v.removeFromSuperview(),
+            _ => {}
+        }
+    }
+
     /// Insets of the page and the toolbar: the page's gap sits on the side away from the sidebar's
     /// divider, below the toolbar, and clear of the traffic lights wherever the sidebar is not.
     pub(crate) fn update_insets(&self) {
@@ -200,7 +377,10 @@ impl Browser {
         // The traffic lights sit over the page when the sidebar is on the right or hidden.
         let lights_over_page = hidden || edge == Edge::Right;
         let toolbar = parent_of(&self.toolbar).is_some();
-        let top = if toolbar {
+        let strip = self.sidebar.strip().is_shown();
+        let top = if strip {
+            STRIP_HEIGHT + CHROME_TOOLBAR
+        } else if toolbar {
             TOOLBAR_HEIGHT
         } else if lights_over_page {
             LIGHTS_HEIGHT
@@ -237,7 +417,9 @@ impl Browser {
         ));
         if let Some(p) = panel {
             // Below the toolbar, and clear of the traffic lights when they sit over it.
-            let panel_top = if toolbar {
+            let panel_top = if strip {
+                STRIP_HEIGHT + CHROME_TOOLBAR
+            } else if toolbar {
                 TOOLBAR_HEIGHT
             } else if panel_left {
                 LIGHTS_HEIGHT
@@ -258,20 +440,54 @@ impl Browser {
                     },
             );
         }
+        // Everything that fills the page area (the shown page, its paper, cover and overlays)
+        // follows it, whatever the autoresizing did on the way here.
+        let fill = objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable
+            | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable;
+        let area = self.content.bounds();
+        for v in self.content.subviews().iter() {
+            if v.autoresizingMask().contains(fill) && v.frame() != area {
+                v.setFrame(area);
+            }
+        }
         // Wherever the traffic lights really are (not where one Mac put them): the toolbar's
         // controls start after the zoom button when it sits over the toolbar, else 8 pt in.
-        let left = if toolbar {
+        let left = if toolbar && !strip {
             self.lights_inset_in(&self.toolbar).max(8.0)
         } else {
             8.0
         };
+        let pad = if strip { 5.0 } else { 6.0 };
         self.toolbar.setEdgeInsets(objc2_foundation::NSEdgeInsets {
-            top: 6.0,
+            top: pad,
             left,
-            bottom: 6.0,
+            bottom: pad,
             right: 8.0,
         });
+        if strip {
+            let view = self.sidebar.strip().view();
+            self.sidebar
+                .strip()
+                .set_lights_inset(self.lights_inset_in(&view));
+        }
         self.update_lights_row();
+    }
+
+    /// Whether a swipe beginning at `point` (window coordinates) in the top bars is the space
+    /// swipe's: over the tab strip while its tabs fit, or over the toolbar below it.
+    pub(crate) fn swipe_in_top_bars(&self, point: NSPoint) -> bool {
+        let strip = self.sidebar.strip();
+        if !strip.is_shown() {
+            return false;
+        }
+        let p = self.toolbar.convertPoint_fromView(point, None);
+        let b = self.toolbar.bounds();
+        strip.claims_swipe(point)
+            || (!self.toolbar.isHiddenOrHasHiddenAncestor()
+                && p.x >= 0.0
+                && p.y >= 0.0
+                && p.x < b.size.width
+                && p.y < b.size.height)
     }
 
     /// The right edge of the three window buttons in `view`'s coordinates; `None` in full screen
@@ -431,7 +647,7 @@ impl Browser {
         let now = self.side.isCollapsed();
         let was = self.was_collapsed.replace(now);
         if by_drag && now && !was {
-            self.toast("Sidebar hidden. Press Cmd-S to show it.");
+            self.toast("Sidebar hidden. Press Cmd-Ctrl-S to show it.");
         }
     }
 

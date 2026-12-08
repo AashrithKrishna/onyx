@@ -402,6 +402,7 @@ pub fn contribute_all() {
         }),
     );
     super::contribute(Tab::Shortcuts, Box::new(super::shortcuts::body));
+    super::contribute(Tab::Layout, Box::new(crate::features::tab_strip::settings_body));
     super::contribute(
         Tab::Advanced,
         Box::new(|cx| {

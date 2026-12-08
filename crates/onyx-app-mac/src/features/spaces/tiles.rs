@@ -4,6 +4,7 @@
 
 use std::cell::{Cell, RefCell};
 
+use objc2::AnyThread as _;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
 use objc2::{DefinedClass, Message, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -36,6 +37,8 @@ const DRAG_SLOP: f64 = 4.0;
 pub struct TileIvars {
     down: RefCell<Option<Retained<NSEvent>>>,
     dragging: Cell<bool>,
+    /// The close box shown while the pointer is over the tile (a favourite with an open page).
+    close: RefCell<Option<Retained<objc2_app_kit::NSView>>>,
 }
 
 define_class!(
@@ -82,6 +85,20 @@ define_class!(
             self.begin_drag(&down);
         }
 
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _event: &NSEvent) {
+            if let Some(c) = self.ivars().close.borrow().as_ref() {
+                c.setHidden(false);
+            }
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _event: &NSEvent) {
+            if let Some(c) = self.ivars().close.borrow().as_ref() {
+                c.setHidden(true);
+            }
+        }
+
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, _event: &NSEvent) {
             self.highlight(false);
@@ -117,6 +134,28 @@ impl TileButton {
         this.setIdentifier(Some(&NSString::from_str(cmd)));
         objc2_app_kit::NSAccessibility::setAccessibilityLabel(&**this, Some(&NSString::from_str(label)));
         this
+    }
+
+    /// Puts `close` (a hover box) in the tile's top-right corner, shown only while hovered.
+    pub(super) fn set_close(&self, close: &objc2_app_kit::NSView) {
+        close.setHidden(true);
+        self.addSubview(close);
+        close.topAnchor().constraintEqualToAnchor_constant(&self.topAnchor(), 3.0).setActive(true);
+        close.trailingAnchor().constraintEqualToAnchor_constant(&self.trailingAnchor(), -3.0).setActive(true);
+        // SAFETY: tracking areas hold their owner weakly; the tile owns the area through its view.
+        let area = unsafe {
+            objc2_app_kit::NSTrackingArea::initWithRect_options_owner_userInfo(
+                objc2_app_kit::NSTrackingArea::alloc(),
+                objc2_foundation::NSRect::ZERO,
+                objc2_app_kit::NSTrackingAreaOptions::MouseEnteredAndExited
+                    | objc2_app_kit::NSTrackingAreaOptions::ActiveInKeyWindow
+                    | objc2_app_kit::NSTrackingAreaOptions::InVisibleRect,
+                Some(self as &AnyObject),
+                None,
+            )
+        };
+        self.addTrackingArea(&area);
+        *self.ivars().close.borrow_mut() = Some(close.retain());
     }
 
     fn item_id(&self) -> Option<Uuid> {

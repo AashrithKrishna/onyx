@@ -172,6 +172,11 @@ fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
         }
         // Handled by `spaces` (registered through `register_context`).
         ContextAction::OpenInSpace(..) => {}
+        ContextAction::OpenInBackground(url) => {
+            if matches!(url.scheme(), "http" | "https") {
+                let _ = cx.controller.borrow_mut().open_from_link(tab, url.clone());
+            }
+        }
         // Until step 12 registers a window for these, they open a tab, as before.
         ContextAction::OpenInNewWindow(url) | ContextAction::OpenInLittleWindow(url) => {
             if matches!(url.scheme(), "http" | "https") {

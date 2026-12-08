@@ -193,6 +193,16 @@ pub fn register_unowned(reg: &mut Registry) {
     );
     add(
         r,
+        "ui.launch_intro",
+        true,
+        "Opening animation",
+        &["intro", "launch", "startup", "splash", "animation"],
+        None,
+        "",
+        true,
+    );
+    add(
+        r,
         "ui.haptics",
         true,
         "Haptics",
@@ -231,6 +241,25 @@ pub fn register_unowned(reg: &mut Registry) {
         &["toolbar", "sidebar", "layout"],
         Some(Widget::Popup(LAYOUT_MODE)),
         "",
+        true,
+    );
+    // Where the tabs are listed: "vertical", "horizontal" or "both". The Layout tab's three
+    // preview cards set it (a custom widget, so no second control is generated).
+    add(
+        r,
+        "layout.tabs",
+        "vertical".to_string(),
+        "Tab layout",
+        &[
+            "tabs",
+            "horizontal",
+            "vertical",
+            "strip",
+            "sidebar",
+            "layout",
+        ],
+        Some(Widget::Custom),
+        "Vertical sidebar, horizontal tabs along the top, or both.",
         true,
     );
     add(
@@ -280,7 +309,7 @@ pub fn register_unowned(reg: &mut Registry) {
         "Drag the sidebar to resize or close it",
         &["sidebar", "resize", "drag", "hide"],
         None,
-        "Off keeps the sidebar at its width; Cmd-S still hides it.",
+        "Off keeps the sidebar at its width; Cmd-Ctrl-S still hides it.",
         true,
     );
     add(

@@ -8,6 +8,7 @@ mod address;
 pub(crate) mod chrome;
 pub(crate) mod handoff;
 pub(crate) mod layout;
+pub(crate) mod load_cue;
 pub(crate) mod look;
 pub(crate) mod sheet;
 pub(crate) mod theme_look;
@@ -188,6 +189,37 @@ pub fn set_chrome(cx: &AppContext, sidebar: ChromeMode, animate: bool) {
     b.update_insets();
 }
 pub use crate::features::shell::open_window;
+
+/// The web address inside a `.webloc` (a plist with a `URL` key) or `.url` (`URL=` in an
+/// `[InternetShortcut]` section); only http and https, never a script or another file.
+pub(crate) fn shortcut_target(path: &std::path::Path) -> Option<Url> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    // A real, small file only: a pipe or a huge file must not freeze the window.
+    if !matches!(ext.as_str(), "webloc" | "url")
+        || !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
+    {
+        return None;
+    }
+    let text = std::fs::read(path).ok()?;
+    let raw = if ext == "webloc" {
+        // macOS reads both the XML and the binary plist forms Safari and Finder write.
+        use objc2_foundation::{NSDictionary, NSString};
+        let file = NSString::from_str(path.to_str()?);
+        // SAFETY: a class method on NSDictionary with a path string; it returns nil on failure.
+        let dict: Option<objc2::rc::Retained<NSDictionary<NSString, objc2::runtime::AnyObject>>> = unsafe {
+            objc2::msg_send![objc2::class!(NSDictionary), dictionaryWithContentsOfFile: &*file]
+        };
+        let value = dict?.objectForKey(&NSString::from_str("URL"))?;
+        value.downcast::<NSString>().ok()?.to_string()
+    } else {
+        String::from_utf8_lossy(&text)
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("URL=").map(str::to_owned))?
+    };
+    Url::parse(raw.trim())
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+}
 pub(crate) use layout::set_test_lights_spread;
 
 /// The normal window: URLs from the system, favicons and the save check go here.
@@ -232,6 +264,7 @@ pub struct Browser {
     pub(crate) field: Retained<AddressField>,
     pub(crate) back: Retained<NSButton>,
     pub(crate) forward: Retained<NSButton>,
+    pub(crate) reload: Retained<NSButton>,
     /// The address field's rounded background; brighter while editing.
     pub(crate) pill: Retained<objc2_app_kit::NSBox>,
     pub(crate) backdrop: Retained<look::Backdrop>,
@@ -247,6 +280,9 @@ pub struct Browser {
     pub(crate) toolbar: Retained<NSStackView>,
     /// The mode last applied, the width the layout wants and whether we are moving the divider.
     pub(crate) layout_mode: Cell<Option<onyx_core::layout::LayoutMode>>,
+    /// The tab layout last applied, and the toolbar's top edge (below the tab strip when shown).
+    pub(crate) layout_tabs: Cell<Option<onyx_core::layout::TabLayout>>,
+    pub(crate) toolbar_top: RefCell<Option<Retained<objc2_app_kit::NSLayoutConstraint>>>,
     pub(crate) width_wanted: Cell<f64>,
     pub(crate) applying_width: Cell<bool>,
     pub(crate) width_saved: Cell<u64>,
@@ -448,7 +484,7 @@ impl Browser {
             controller.clone(),
             &typography,
             favicons.clone(),
-            &[&*back as &NSView, &forward, &reload],
+            &[&*back as &NSView, &forward, &*reload],
             &pill,
         );
         let preview = Preview::new(mtm, &typography, preview_delay_ms);
@@ -584,6 +620,7 @@ impl Browser {
             field,
             back,
             forward,
+            reload,
             pill,
             backdrop,
             notice,
@@ -595,6 +632,8 @@ impl Browser {
             side,
             toolbar,
             layout_mode: Cell::new(None),
+            layout_tabs: Cell::new(None),
+            toolbar_top: RefCell::new(None),
             width_wanted: Cell::new(f64::NAN),
             applying_width: Cell::new(false),
             width_saved: Cell::new(0),
@@ -783,6 +822,41 @@ impl Browser {
                 && crate::features::pdf::is_pdf_file(&u)
             {
                 self.open_tab(u);
+                continue;
+            }
+            // A local page another app opens (a dashboard's "board.html"): open the file itself.
+            // Typing a file address in the bar still only searches (see bar.rs).
+            // A link file (.webloc from Safari or Finder, .url from Windows): open the link inside.
+            if let Some(target) = Url::parse(s)
+                .ok()
+                .filter(|u| u.scheme() == "file")
+                .and_then(|u| u.to_file_path().ok())
+                .and_then(|p| shortcut_target(&p))
+            {
+                if !crate::features::new_tab_request(&self.cx, &target) {
+                    self.open_tab(target);
+                }
+                continue;
+            }
+            // A link file whose link is missing or not a web address is refused, not opened.
+            if Url::parse(s)
+                .ok()
+                .filter(|u| u.scheme() == "file")
+                .is_some_and(|u| {
+                    let p = u.path().to_ascii_lowercase();
+                    p.ends_with(".webloc") || p.ends_with(".url")
+                })
+            {
+                eprintln!("onyx: refused a link file with no web address: {s:?}");
+                continue;
+            }
+            if let Ok(u) = Url::parse(s)
+                && u.scheme() == "file"
+                && u.to_file_path().is_ok_and(|p| p.is_file())
+            {
+                if !crate::features::new_tab_request(&self.cx, &u) {
+                    self.open_tab(u);
+                }
                 continue;
             }
             if Url::parse(s).is_ok_and(|u| u.scheme() == "onyx") {
@@ -1048,5 +1122,31 @@ fn deliver_when_still(me: u64, event: Event, serial: u64) {
         if built {
             crate::features::pager::commit_built();
         }
+    }
+}
+
+#[cfg(test)]
+mod shortcut_tests {
+    use super::shortcut_target;
+
+    #[test]
+    fn reads_webloc_and_url_files_and_refuses_other_schemes() {
+        let d = tempfile::tempdir().unwrap();
+        let w = d.path().join("a.webloc");
+        std::fs::write(&w, r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>URL</key><string>https://example.com/x</string></dict></plist>"#).unwrap();
+        assert_eq!(
+            shortcut_target(&w).unwrap().as_str(),
+            "https://example.com/x"
+        );
+        let u = d.path().join("b.url");
+        std::fs::write(&u, "[InternetShortcut]\r\nURL=https://example.org/\r\n").unwrap();
+        assert_eq!(
+            shortcut_target(&u).unwrap().as_str(),
+            "https://example.org/"
+        );
+        let bad = d.path().join("c.url");
+        std::fs::write(&bad, "[InternetShortcut]\nURL=javascript:alert(1)\n").unwrap();
+        assert!(shortcut_target(&bad).is_none());
+        assert!(shortcut_target(&d.path().join("page.html")).is_none());
     }
 }

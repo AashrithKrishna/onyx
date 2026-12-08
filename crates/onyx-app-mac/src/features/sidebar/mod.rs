@@ -65,8 +65,6 @@ fn y() -> f64 {
 }
 /// The hover moon button's identifier prefix (the sidebar command it runs).
 const SLEEP_CMD: &str = "sleep:";
-/// Tag of a close button that shows only while the row is hovered.
-const HOVER_TAG: isize = 7101;
 /// The trailing slot a button takes in a row.
 const SLOT: f64 = 22.0;
 /// The titlebar's height: the top row's buttons line up with the traffic lights.
@@ -83,7 +81,7 @@ pub struct Sidebar {
     outline: Retained<Outline>,
     source: Retained<Source>,
     /// The "More" (…) button that holds what the narrow top row had to drop.
-    more: Retained<NSButton>,
+    more: Retained<NSView>,
     refreshing: Cell<bool>,
     /// The overflow item last chosen: shown in the row (so its popover has somewhere to open)
     /// until the menu is next used.
@@ -93,6 +91,8 @@ pub struct Sidebar {
     /// The features' items in the top row, each in a wrapper this sidebar hides when the row is
     /// too narrow (the item itself stays the feature's to hide and show).
     items: RefCell<Vec<(Retained<NSStackView>, Retained<NSView>)>>,
+    /// The horizontal tab strip (shown by the window in the horizontal and "both" layouts).
+    strip: crate::features::tab_strip::TabStrip,
 }
 
 impl Sidebar {
@@ -105,6 +105,8 @@ impl Sidebar {
         nav: &[&NSView],
         pill: &NSView,
     ) -> Sidebar {
+        let strip =
+            crate::features::tab_strip::TabStrip::new(mtm, controller.clone(), favicons.clone());
         let source = Source::new(mtm, controller, favicons);
         let top = NSStackView::new(mtm);
         top.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
@@ -125,7 +127,11 @@ impl Sidebar {
             top.setVisibilityPriority_forView(1000.0, &boxed);
         }
         // The "More" button ends the row: shown only when something dropped out of it.
-        let more = crate::features::spaces::bar::more_button(mtm);
+        let more: Retained<NSView> = Retained::into_super(hover_box::HoverBox::wrap(
+            mtm,
+            &crate::features::spaces::bar::more_button(mtm),
+        ));
+        more.setHidden(true);
         top.addView_inGravity(&more, NSStackViewGravity::Trailing);
         top.setVisibilityPriority_forView(1000.0, &more);
         // A narrow sidebar drops the features' items (lowest priority first), never clips one.
@@ -259,6 +265,18 @@ impl Sidebar {
             promoted: RefCell::new(None),
             dropped: RefCell::new(Vec::new()),
             items: RefCell::new(Vec::new()),
+            strip,
+        }
+    }
+
+    pub(crate) fn strip(&self) -> &crate::features::tab_strip::TabStrip {
+        &self.strip
+    }
+
+    /// Whether the outline lists the loose tabs; the rows change when it does.
+    pub(crate) fn set_tabs_listed(&self, on: bool) {
+        if self.source.ivars().tabs_listed.replace(on) != on {
+            self.reload_outline();
         }
     }
 
@@ -633,8 +651,9 @@ impl Sidebar {
                 cell.subviews()
                     .iter()
                     .find(|v| {
-                        v.identifier()
-                            .is_some_and(|i| i.to_string().starts_with("close:"))
+                        v.identifier().is_some_and(|i| {
+                            i.to_string().starts_with("box:") && i.to_string().contains("close:")
+                        })
                     })
                     .map(|v| (row, !v.isHidden()))
             })
@@ -717,6 +736,7 @@ impl Sidebar {
         if !outline {
             return;
         }
+        self.strip.reload();
         ivars.reloading.set(true);
         ivars.hovered.set(-1);
 
@@ -784,7 +804,7 @@ pub(crate) fn reload_soon() {
 }
 
 /// The hidden-until-hover "Put tab to sleep" button at a row's trailing end.
-fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSButton> {
+fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<hover_box::HoverBox> {
     // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
     let b = unsafe {
         NSButton::buttonWithImage_target_action(
@@ -799,18 +819,25 @@ fn moon_button(mtm: MainThreadMarker, id: Uuid, slots_in: f64) -> Retained<NSBut
     b.setIdentifier(Some(&NSString::from_str(&format!("{SLEEP_CMD}{id}"))));
     b.setToolTip(Some(&NSString::from_str("Put tab to sleep")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Put tab to sleep")));
-    b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT * (1.0 + slots_in), y() - 2.0),
-        NSSize::new(20.0, 20.0),
-    ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-    b.setHidden(true);
-    b
+    let boxed = hover_box::HoverBox::framed(
+        mtm,
+        &b,
+        NSRect::new(
+            NSPoint::new(200.0 - SLOT * (1.0 + slots_in), y() - 2.0),
+            NSSize::new(20.0, 20.0),
+        ),
+    );
+    boxed.setIdentifier(Some(&NSString::from_str(&format!(
+        "box:hover:{SLEEP_CMD}{id}"
+    ))));
+    boxed.setHidden(true);
+    boxed
 }
 
 /// The close button at a tab row's trailing end: always there when `always`, else hidden until
 /// the row is hovered.
-fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSButton> {
+fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<hover_box::HoverBox> {
     // SAFETY: the sidebar Target implements `run:` and lives for the whole app (targets are weak).
     let b = unsafe {
         NSButton::buttonWithImage_target_action(
@@ -825,16 +852,19 @@ fn close_button(mtm: MainThreadMarker, id: Uuid, always: bool) -> Retained<NSBut
     b.setIdentifier(Some(&NSString::from_str(&format!("close:{id}"))));
     b.setToolTip(Some(&NSString::from_str("Close tab")));
     b.setAccessibilityLabel(Some(&NSString::from_str("Close tab")));
-    b.setFrame(NSRect::new(
-        NSPoint::new(200.0 - SLOT, y() - 2.0),
-        NSSize::new(20.0, 20.0),
-    ));
     b.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
-    if !always {
-        b.setTag(HOVER_TAG);
-        b.setHidden(true);
-    }
-    b
+    let boxed = hover_box::HoverBox::framed(
+        mtm,
+        &b,
+        NSRect::new(
+            NSPoint::new(200.0 - SLOT, y() - 2.0),
+            NSSize::new(20.0, 20.0),
+        ),
+    );
+    let hover = if always { "" } else { "hover:" };
+    boxed.setIdentifier(Some(&NSString::from_str(&format!("box:{hover}close:{id}"))));
+    boxed.setHidden(!always);
+    boxed
 }
 
 /// `tabs.close_button`: whether a row's close button stays visible.
@@ -857,19 +887,12 @@ fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
     else {
         return;
     };
-    let is_moon = |v: &NSView| {
+    let named = |v: &NSView, prefix: &str| {
         v.identifier()
-            .is_some_and(|i| i.to_string().starts_with(SLEEP_CMD))
+            .is_some_and(|i| i.to_string().starts_with(prefix))
     };
-    let is_close = |v: &NSView| {
-        v.identifier()
-            .is_some_and(|i| i.to_string().starts_with("close:"))
-    };
-    let hover_only = |v: &NSView| {
-        is_moon(v)
-            || v.downcast_ref::<NSButton>()
-                .is_some_and(|b| b.tag() == HOVER_TAG)
-    };
+    let is_close = |v: &NSView| named(v, "box:close:") || named(v, "box:hover:close:");
+    let hover_only = |v: &NSView| named(v, "box:hover:");
     let views = cell.subviews();
     if !views.iter().any(|v| hover_only(&v)) {
         return;
@@ -902,7 +925,7 @@ fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
 }
 
 /// The title a row shows: a pinned tab's short name, else the display title, else the URL.
-fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
+pub(crate) fn row_title(c: &onyx_browser::Controller, item: &Item) -> String {
     if let Some(name) = crate::features::pinned_names::display_name(c, item) {
         return name;
     }
@@ -948,6 +971,8 @@ pub struct SourceIvars {
     /// The row being renamed in place, and whether Esc was pressed.
     renaming: Cell<Option<Uuid>>,
     cancelled: Cell<bool>,
+    /// Whether the outline lists the loose tabs (not in "both": the strip does).
+    tabs_listed: Cell<bool>,
 }
 
 define_class!(
@@ -998,7 +1023,7 @@ define_class!(
         #[unsafe(method(outlineView:numberOfChildrenOfItem:))]
         fn number_of_children(&self, _o: &NSOutlineView, item: Option<&AnyObject>) -> NSInteger {
             match item {
-                None => extras::top_rows(extras::shown("layout.show_new_tab_button")).len() as NSInteger,
+                None => extras::top_rows(extras::shown("layout.show_new_tab_button"), self.ivars().tabs_listed.get()).len() as NSInteger,
                 Some(item) => self.children(&key_of(item)).len() as NSInteger,
             }
         }
@@ -1011,7 +1036,7 @@ define_class!(
             item: Option<&AnyObject>,
         ) -> Retained<AnyObject> {
             let key = match item {
-                None => extras::top_rows(extras::shown("layout.show_new_tab_button"))[index as usize]
+                None => extras::top_rows(extras::shown("layout.show_new_tab_button"), self.ivars().tabs_listed.get())[index as usize]
                     .to_string(),
                 Some(item) => self
                     .children(&key_of(item))
@@ -1177,7 +1202,27 @@ define_class!(
             }
             if let Some(id) = id {
                 // Folders aren't selectable tabs; `select` refuses them.
-                let _ = self.ivars().controller.borrow_mut().select(id);
+                let picked = self.ivars().controller.borrow_mut().select(id).is_ok();
+                // The keyboard goes to the page, as in Safari and Chrome: otherwise F, Space or
+                // the arrows go to the sidebar (YouTube's F did nothing). After the click ends.
+                // Only for a click: arrow keys and VoiceOver keep moving through the sidebar.
+                let clicked = NSApplication::sharedApplication(self.mtm()).currentEvent().is_some_and(|e| {
+                    matches!(
+                        e.r#type(),
+                        objc2_app_kit::NSEventType::LeftMouseDown | objc2_app_kit::NSEventType::LeftMouseUp
+                    )
+                });
+                if picked && clicked && let Some(b) = self.browser() {
+                    let me = b.id;
+                    crate::later(0, move || {
+                        if let Some(b) = crate::features::window::find(me)
+                            && b.field.currentEditor().is_none()
+                            && let Some(page) = b.shown_page()
+                        {
+                            b.window.makeFirstResponder(Some(&page.ns_view()));
+                        }
+                    });
+                }
             }
         }
     }
@@ -1230,12 +1275,20 @@ define_class!(
 
         #[unsafe(method(newTab:))]
         fn new_tab(&self, _sender: Option<&AnyObject>) {
-            if let Some(b) = crate::features::window::browser() {
-                b.begin_new_tab();
-            }
+            open_new_tab_bar();
         }
     }
 );
+
+/// The "+ New tab" row: the floating command bar, the same as Cmd-T.
+pub(crate) fn open_new_tab_bar() {
+    if crate::features::window::browser()
+        .is_some_and(|b| crate::features::new_tab_intent(b.context()))
+    {
+        return;
+    }
+    crate::features::command_bar::open_bar();
+}
 
 impl Source {
     fn new(
@@ -1256,6 +1309,7 @@ impl Source {
             reloading: Cell::new(false),
             renaming: Cell::new(None),
             cancelled: Cell::new(false),
+            tabs_listed: Cell::new(true),
         });
         // SAFETY: NSObject's designated initialiser.
         unsafe { msg_send![super(this), init] }

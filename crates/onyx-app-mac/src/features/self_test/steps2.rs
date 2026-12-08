@@ -234,6 +234,33 @@ pub fn pages() -> Vec<Step> {
                 format!("{a} currentTime={t}"),
             )
         }),
+        step("pages", "a local page from another app opens as a page", 100, || {
+            let dir = std::env::temp_dir().join(format!("onyx-file-{}", std::process::id()));
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("board.html");
+            if std::fs::write(&path, "<html><head><title>Local board</title></head><body>ok</body></html>").is_err() {
+                return fail("couldn't write the test page");
+            }
+            let u = url::Url::from_file_path(&path).expect("file url").to_string();
+            b().open_urls(&[u]);
+            pass("asked")
+        }),
+        step("pages", "the local page loaded, not a web search", 2500, || {
+            eval("filetitle", "document.title + ' | ' + location.protocol");
+            pass("asked")
+        }),
+        step("pages", "local page verdict", 300, || {
+            let t = got("filetitle");
+            expect(t.contains("Local board") && t.contains("file:"), t.clone(), t)
+        }),
+        step("pages", "full screen is available to pages", 100, || {
+            eval("fsok", "String(document.fullscreenEnabled) + ' ' + String(!!document.documentElement.requestFullscreen) + ' ' + String(document.webkitFullscreenEnabled)");
+            pass("asked")
+        }),
+        step("pages", "full screen verdict", 400, || {
+            let t = got("fsok");
+            expect(t.starts_with("true true"), t.clone(), t)
+        }),
         step("pages", "zoom page", 100, || {
             open("/zoom", "Zoom");
             pass("opened")
@@ -1914,6 +1941,36 @@ pub fn library_bar() -> Vec<Step> {
                     "open={}; space names not shown: {missing:?}; texts {t:?}",
                     crate::features::library::is_open()
                 ),
+            )
+        }),
+        step("library", "an empty part of a space's column switches to it and closes the Library", 100, || {
+            let c = ctl();
+            let now = c.borrow().current_space();
+            let made = c.borrow_mut().new_space("Click space", "circle", "#7C7C7C", false);
+            let Ok(made) = made else { return fail("no new space") };
+            set_id("lib click made", made);
+            crate::features::library::open(Some(Spaces));
+            let other = c.borrow().tree().ordered_spaces().iter().position(|s| s.id == made);
+            let Some(i) = other else { return fail("no column") };
+            let want = crate::features::library::test_click_empty(i);
+            set_id("lib click space", want.unwrap_or_default());
+            set_id("lib click home", now);
+            expect(want.is_some(), "clicked", "no column")
+        }),
+        step("library", "the Library closed and that space is showing", 1200, || {
+            let c = ctl();
+            let (want, home) = (id("lib click space").unwrap_or_default(), id("lib click home").unwrap_or_default());
+            let at = c.borrow().current_space();
+            let closed = !crate::features::library::is_open();
+            let _ = c.borrow_mut().switch_space(home);
+            if let Some(made) = id("lib click made") {
+                let _ = c.borrow_mut().delete_space(made);
+            }
+            crate::features::library::open(Some(Spaces));
+            expect(
+                at == want && closed,
+                "switched to that space and the Library closed",
+                format!("space {at} (wanted {want}), library closed {closed}"),
             )
         }),
         step("library", "History section", 100, || {

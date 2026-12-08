@@ -20,10 +20,11 @@ pub(super) fn shown(key: &str) -> bool {
 }
 
 /// The outline's top-level rows, in order: "New tab" only while its switch is on.
-pub(super) fn top_rows(new_tab: bool) -> Vec<&'static str> {
+/// With the loose tabs on the tab strip (`listed` off) only the pinned section stays.
+pub(super) fn top_rows(new_tab: bool, listed: bool) -> Vec<&'static str> {
     [PINNED, CLEAR, TABS_LABEL, NEW_TAB, TABS]
         .into_iter()
-        .filter(|k| new_tab || *k != NEW_TAB)
+        .filter(|k| (new_tab || *k != NEW_TAB) && (listed || *k == PINNED))
         .collect()
 }
 
@@ -184,8 +185,8 @@ mod tests {
 
     #[test]
     fn new_tab_row_leaves_when_its_switch_is_off() {
-        assert_eq!(top_rows(true).len(), 5);
-        assert!(!top_rows(false).contains(&NEW_TAB));
-        assert_eq!(top_rows(false)[0], PINNED);
+        assert_eq!(top_rows(true, true).len(), 5);
+        assert!(!top_rows(false, true).contains(&NEW_TAB));
+        assert_eq!(top_rows(false, true)[0], PINNED);
     }
 }

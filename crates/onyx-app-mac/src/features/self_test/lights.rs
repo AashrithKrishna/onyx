@@ -3,7 +3,7 @@
 //! wider than this Mac's (as another macOS version or display scaling makes them).
 
 use objc2::{AnyThread, Message};
-use objc2_app_kit::{NSControl, NSView, NSWindowButton};
+use objc2_app_kit::{NSControl, NSUserInterfaceItemIdentification as _, NSView, NSWindowButton};
 use objc2_foundation::{NSRect, NSSize};
 
 use super::steps::{b, cx};
@@ -343,6 +343,88 @@ fn top_button_steps() -> Vec<Step> {
                 before.is_some() && before != during && before == after && dead_ok,
                 "the highlight appears on hover and goes away; a disabled button shows none",
                 format!("before {before:?}, during {during:?}, after {after:?}, disabled ok {dead_ok}"),
+            )
+        }),
+        step("window buttons", "every small icon button sits in a hover box", 300, || {
+            let _ = super::steps::rows(); // makes the row views
+            // A second tab, so there is an awake background tab with a moon.
+            super::steps::open("/p?t=Other", "Other");
+            let _ = super::steps::rows();
+            let want = ["prev", "next", "downloads", "new-space", "more", "space:", "close:", "sleep:"];
+            let mut seen: Vec<String> = Vec::new();
+            let mut bare: Vec<String> = Vec::new();
+            fn walk(v: &NSView, want: &[&str], seen: &mut Vec<String>, bare: &mut Vec<String>) {
+                if let Some(bt) = v.downcast_ref::<objc2_app_kit::NSButton>()
+                    && let Some(id) = bt.identifier().map(|i| i.to_string())
+                    && let Some(kind) = want.iter().find(|w| id.starts_with(**w))
+                {
+                    // SAFETY: a getter on the main thread.
+                    let mut up = unsafe { bt.superview() };
+                    let mut boxed = false;
+                    while let Some(p) = up {
+                        if p.downcast_ref::<HoverBox>().is_some() {
+                            boxed = true;
+                            break;
+                        }
+                        // SAFETY: as above.
+                        up = unsafe { p.superview() };
+                    }
+                    if boxed {
+                        seen.push((*kind).to_string());
+                    } else {
+                        bare.push(id);
+                    }
+                }
+                for s in v.subviews().iter() {
+                    walk(&s, want, seen, bare);
+                }
+            }
+            walk(&b().sidebar.view(), &want, &mut seen, &mut bare);
+            // (Previous, next, space buttons and More exist only with several spaces or a narrow row.)
+            let missing: Vec<&&str> = want
+                .iter()
+                .filter(|w| ["downloads", "new-space", "close:"].contains(*w) && !seen.iter().any(|s| s == **w))
+                .collect();
+            expect(
+                bare.is_empty() && missing.is_empty(),
+                format!("{} buttons in hover boxes: {}", seen.len(), want.join(", ")),
+                format!("bare: {bare:?}; none found for {missing:?}"),
+            )
+        }),
+        step("window buttons", "a page to load", 500, || {
+            super::steps::open("/p?t=Reload", "Reload");
+            pass("opened")
+        }),
+        step("window buttons", "while the shown page loads the reload button is a stop button and a progress line runs along the page top; both go when it ends", 200, || {
+            use crate::features::window::load_cue::{line_state, stopping};
+            let Some(tab) = b().shown() else { return fail("no shown tab") };
+            let was = stopping(&b());
+            b().handle(tab, onyx_engine::PageEvent::LoadStarted);
+            let on = stopping(&b());
+            let line = line_state(&b());
+            b().handle(tab, onyx_engine::PageEvent::LoadFinished);
+            let off = !stopping(&b());
+            let faded = line_state(&b()).is_some_and(|(_, a)| a == 0.0);
+            expect(
+                !was && on && line.is_some_and(|(w, a)| w > 0.0 && a == 1.0) && off && faded,
+                "stop mark and line on LoadStarted, arrow and no line on LoadFinished",
+                format!("before {was}, on {on}, line {line:?}, arrow back {off}, faded {faded}"),
+            )
+        }),
+        step("window buttons", "the stop button stops the load, and with Reduce Motion on the line goes at once", 200, || {
+            use crate::features::window::load_cue::{line_state, stopping};
+            let Some(tab) = b().shown() else { return fail("no shown tab") };
+            super::other_macs::set_accessibility(false, false, true);
+            b().handle(tab, onyx_engine::PageEvent::LoadStarted);
+            let on = stopping(&b());
+            let stopped = b().stop_loading();
+            let off = !stopping(&b());
+            let gone = line_state(&b()).is_some_and(|(_, a)| a == 0.0);
+            super::other_macs::set_accessibility(false, false, false);
+            expect(
+                on && stopped && off && gone,
+                "stop_loading puts the arrow back and hides the line",
+                format!("stop shown {on}, stopped {stopped}, arrow {off}, line gone {gone}"),
             )
         }),
     ]

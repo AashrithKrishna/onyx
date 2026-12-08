@@ -113,6 +113,28 @@ pub fn open(tab: Option<LibraryTab>) {
     }
 }
 
+/// Closes the Library and switches to `space`: the pager's own animated switch runs as the
+/// Library slides away.
+pub fn go_to_space(cx: &AppContext, space: Uuid) {
+    close();
+    let _ = cx.controller.borrow_mut().switch_space(space);
+}
+
+/// Self-test hook: a click on the empty part of space column `index` (the table's own action
+/// with no row under the pointer). Answers the column's space.
+pub fn test_click_empty(index: usize) -> Option<Uuid> {
+    let p = panel()?;
+    // Copied out first: the click switches spaces, which may rebuild the columns.
+    let (table, space) = {
+        let cols = p.spaces.columns.borrow();
+        let col = cols.get(index)?;
+        (col.table.clone(), col.space)
+    };
+    // SAFETY: the table's own action and target, as a click on empty space sends them.
+    unsafe { table.sendAction_to(table.action(), table.target().as_deref()) };
+    Some(space)
+}
+
 pub fn close() {
     if let Some(p) = panel() {
         p.settle(false, 0.0);

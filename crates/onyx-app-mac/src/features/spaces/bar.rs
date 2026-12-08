@@ -3,6 +3,7 @@
 //! space), and the space, profile and row menus. Every control sends a command string to
 //! [`run`]: buttons carry it as their identifier, menu items as their represented object.
 
+use crate::features::sidebar::hover_box::HoverBox;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -67,7 +68,7 @@ fn clear(stack: &NSStackView) {
 }
 
 /// A borderless button that runs `cmd`.
-fn command_button(mtm: MainThreadMarker, image: &NSImage, cmd: &str, label: &str) -> Retained<NSButton> {
+pub(crate) fn command_button(mtm: MainThreadMarker, image: &NSImage, cmd: &str, label: &str) -> Retained<NSButton> {
     // SAFETY: `Target` implements `run:` and lives for the whole app (thread-local).
     let b = unsafe {
         NSButton::buttonWithImage_target_action(image, Some(target(mtm).as_ref()), Some(sel!(run:)), mtm)
@@ -263,7 +264,6 @@ pub(crate) fn more_button(mtm: MainThreadMarker) -> Retained<NSButton> {
     for a in [b.widthAnchor(), b.heightAnchor()] {
         a.constraintEqualToConstant(crate::features::sidebar::hover_box::BUTTON).setActive(true);
     }
-    b.setHidden(true);
     b
 }
 
@@ -336,13 +336,11 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
     }
     clear(parts.bottom);
     let mut built: Vec<BottomEntry> = Vec::new();
+    // (Each button is the box's whole face: its size stays, with the top row's hover highlight.)
     let bar_button = |name: &str, cmd: &str, label: &str| {
         let b = command_button(mtm, &symbol(name, label), cmd, label);
         b.setContentTintColor(Some(&color(Tone::Ink2)));
-        for a in [b.widthAnchor(), b.heightAnchor()] {
-            a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
-        }
-        b
+        (HoverBox::wrap_sized(mtm, &b, SPACE_BUTTON), b)
     };
     if !private && spaces.len() > 1 {
         // Previous, the spaces and next sit in a strip that scrolls sideways when they do not
@@ -352,7 +350,7 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
         strip.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
         strip.setSpacing(2.0);
         strip.setTranslatesAutoresizingMaskIntoConstraints(false);
-        strip.addView_inGravity(&bar_button("chevron.left", "prev", "Previous space"), NSStackViewGravity::Leading);
+        strip.addView_inGravity(&bar_button("chevron.left", "prev", "Previous space").0, NSStackViewGravity::Leading);
         for (i, s) in spaces.iter().enumerate() {
             let on = s.id == space;
             let image = icons::image(&s.icon_value(), 15.0, &dir, false);
@@ -364,14 +362,14 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
             let chip = rounded_box(mtm, &fill, 8.0, NSSize::ZERO);
             chip.setContentView(Some(&b));
             let drop = DropView::new(mtm, &format!("drop-space:{}:", s.id), &format!("space:{}", s.id));
-            pin(&chip, &drop);
+            pin(&HoverBox::wrap_sized(mtm, &chip, SPACE_BUTTON), &drop);
             for a in [drop.widthAnchor(), drop.heightAnchor()] {
                 a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
             }
             strip.addView_inGravity(&drop, NSStackViewGravity::Leading);
             built.push(BottomEntry { id: s.id, name: s.name.clone(), chip, button: b });
         }
-        strip.addView_inGravity(&bar_button("chevron.right", "next", "Next space"), NSStackViewGravity::Leading);
+        strip.addView_inGravity(&bar_button("chevron.right", "next", "Next space").0, NSStackViewGravity::Leading);
         let scroll = crate::features::sidebar::PlainScroll::new(mtm);
         scroll.setHasHorizontalScroller(false);
         scroll.setHasVerticalScroller(false);
@@ -405,12 +403,12 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
             }
         });
     }
-    let downloads = bar_button("arrow.down.circle", "downloads", "Downloads");
+    let (downloads_box, downloads) = bar_button("arrow.down.circle", "downloads", "Downloads");
     // The ring and count of what is downloading sit on this button.
     crate::features::downloads::bar::attach(mtm, parts.bottom, &downloads);
-    parts.bottom.addView_inGravity(&downloads, NSStackViewGravity::Trailing);
+    parts.bottom.addView_inGravity(&downloads_box, NSStackViewGravity::Trailing);
     if !private {
-        parts.bottom.addView_inGravity(&bar_button("plus", "new-space", "New space"), NSStackViewGravity::Trailing);
+        parts.bottom.addView_inGravity(&bar_button("plus", "new-space", "New space").0, NSStackViewGravity::Trailing);
     }
     BOTTOM.with(|b| *b.borrow_mut() = Some((key, built)));
 }
@@ -454,6 +452,13 @@ fn favorite_tile(mtm: MainThreadMarker, c: &Controller, item: &Item, on: bool, f
         Some(&handler),
     );
     b.setAccessibilityCustomActions(Some(&NSArray::from_retained_slice(&[action])));
+    // An open page gets a close box on hover: it unloads the page, the favourite stays.
+    if browser().is_some_and(|w| w.is_awake(item.id)) {
+        let x = command_button(mtm, &symbol("xmark", "Close tab"), &format!("close-fav:{}", item.id), "Close tab");
+        x.setContentTintColor(Some(&color(Tone::Ink2)));
+        x.setToolTip(Some(ns_string!("Close tab")));
+        b.set_close(&HoverBox::wrap_sized(mtm, &x, 20.0));
+    }
     let fill = color(if on { Tone::Glass2 } else { Tone::Glass });
     let tile = rounded_box(mtm, &fill, 11.0, NSSize::ZERO);
     tile.setContentView(Some(&b));
@@ -485,7 +490,7 @@ fn more_tile(mtm: MainThreadMarker, more: usize) -> Retained<NSView> {
 
 // MARK: - Menus
 
-fn item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, cmd: &str) -> Retained<NSMenuItem> {
+pub(crate) fn item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, cmd: &str) -> Retained<NSMenuItem> {
     // SAFETY: `Target` implements `run:`; it reads the represented object back as an NSString.
     let i = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -513,7 +518,7 @@ fn submenu(mtm: MainThreadMarker, menu: &NSMenu, title: &str) -> Retained<NSMenu
     sub
 }
 
-fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+pub(crate) fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let m = NSMenu::new(mtm);
     m.setAutoenablesItems(false);
     m
@@ -626,17 +631,22 @@ pub(crate) fn to_folder(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, ids: 
     item(mtm, m, title, &format!("folder-with:{joined}"));
 }
 
+/// One item per profile (the space's own ticked); picking one sets the space's profile.
+fn profile_items(mtm: MainThreadMarker, sub: &NSMenu, c: &Controller, space: Uuid) {
+    let mine = c.tree().store_of(space);
+    for p in c.tree().profiles() {
+        let i = item(mtm, sub, &p.name, &format!("profile:{space}:{}", p.id));
+        i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
+        i.setState(if Some(p.id) == mine { 1 } else { 0 });
+    }
+}
+
 fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
     item(mtm, &m, "Rename…", &format!("rename-space:{space}"));
     item(mtm, &m, "Change icon…", &format!("space-icon:{space}"));
     let sub = submenu(mtm, &m, "Profile");
-    let mine = c.tree().store_of(space);
-    for p in c.tree().profiles() {
-        let i = item(mtm, &sub, &p.name, &format!("profile:{space}:{}", p.id));
-        i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
-        i.setState(if Some(p.id) == mine { 1 } else { 0 });
-    }
+    profile_items(mtm, &sub, c, space);
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
@@ -661,6 +671,19 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     m
 }
 
+/// "Tab layout ▸": vertical sidebar, horizontal tabs or both, the current one ticked. On the
+/// sidebar's and the tab strip's menus.
+pub(crate) fn layout_menu(mtm: MainThreadMarker, m: &NSMenu) {
+    let now = crate::context::context()
+        .map(|cx| crate::features::window::layout::read(&cx.settings.borrow()).tabs)
+        .unwrap_or_default();
+    let sub = submenu(mtm, m, "Tab layout");
+    for t in onyx_core::layout::TabLayout::ALL {
+        let i = item(mtm, &sub, t.title(), &format!("layout-tabs:{}", t.as_setting()));
+        i.setState(if t == now { 1 } else { 0 });
+    }
+}
+
 /// Right-click on the sidebar's empty space (Zen's sidebar menu).
 pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let m = menu(mtm);
@@ -683,12 +706,7 @@ pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
             }
         }
         let sub = submenu(mtm, &m, "Set profile");
-        let mine = c.tree().store_of(space);
-        for p in c.tree().profiles() {
-            let i = item(mtm, &sub, &p.name, &format!("profile:{space}:{}", p.id));
-            i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
-            i.setState(if Some(p.id) == mine { 1 } else { 0 });
-        }
+        profile_items(mtm, &sub, &c, space);
         sub.addItem(&NSMenuItem::separatorItem(mtm));
         item(mtm, &sub, "Manage profiles…", "profiles");
     }
@@ -703,6 +721,23 @@ pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
         .and_then(|cx| cx.settings.borrow().value_json("layout.sidebar_right").and_then(|v| v.as_bool()))
         .unwrap_or(false);
     item(mtm, &m, "Tabs on the right", "palette:toggle-tabs-on-right").setState(if right { 1 } else { 0 });
+    layout_menu(mtm, &m);
+    m
+}
+
+/// The tab strip's space switcher: every space, the current one ticked, and "New space".
+fn spaces_menu(mtm: MainThreadMarker, c: &Controller) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    let current = c.current_space();
+    for s in c.tree().ordered_spaces() {
+        let i = item(mtm, &m, &s.name, &format!("space:{}", s.id));
+        i.setImage(Some(&icons::image(&s.icon_value(), 16.0, &icons_dir(), false)));
+        i.setState(if s.id == current { 1 } else { 0 });
+    }
+    if !c.is_private() {
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+        item(mtm, &m, "New space", "new-space");
+    }
     m
 }
 
@@ -775,6 +810,9 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
                 item(mtm, &m, "Edit pinned URL…", &format!("edit-url:{id}"));
                 item(mtm, &m, "Replace with current URL", &format!("replace-home:{id}"));
                 item(mtm, &m, "Open in new tab", &format!("open-new:{id}"));
+                if b.is_awake(id) {
+                    item(mtm, &m, "Close tab", &format!("close-fav:{id}"));
+                }
                 if matches!(section, Some(Parent::Favorites { .. })) {
                     item(mtm, &m, "Remove from favourites", &format!("fav-remove:{id}"));
                 } else {
@@ -894,6 +932,24 @@ pub fn run(cmd: &str) {
         DispatchQueue::main().exec_async(move || {
             crate::features::command_bar::run_palette(&id);
         });
+        return;
+    }
+    if let Some(layout) = cmd.strip_prefix("layout-tabs:") {
+        if let Some(cx) = crate::context::context() {
+            crate::features::settings_ui::set(&cx, "layout.tabs", layout.into());
+        }
+        return;
+    }
+    if cmd == "profile-switcher" {
+        let m = menu(b.window.mtm());
+        let c = b.controller.borrow();
+        profile_items(b.window.mtm(), &m, &c, c.current_space());
+        pop_up(&m, &b.sidebar.header_view());
+        return;
+    }
+    if cmd == "spaces-menu" {
+        let m = spaces_menu(b.window.mtm(), &b.controller.borrow());
+        pop_up(&m, &b.sidebar.strip().switcher());
         return;
     }
     if cmd == "select-all-tabs" {
@@ -1120,6 +1176,13 @@ pub fn run(cmd: &str) {
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
+        // A favourite's page unloads and the favourite stays (the one on screen steps aside first).
+        ("close-fav", Some(id)) => {
+            if ctl.borrow().selected() == Some(id) {
+                ctl.borrow_mut().select_other_than(id);
+            }
+            b.perform_close_outcomes(vec![CloseOutcome::Unload(id)]);
+        }
         ("reload-tab", Some(id)) => {
             use onyx_engine::PageView;
             let page = b.pages.borrow().get(id);
@@ -1295,7 +1358,7 @@ pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Optio
     dst.window.makeKeyAndOrderFront(None);
 }
 
-fn pop_up(menu: &NSMenu, view: &NSView) {
+pub(crate) fn pop_up(menu: &NSMenu, view: &NSView) {
     menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, view.bounds().size.height + 4.0), Some(view));
 }
 

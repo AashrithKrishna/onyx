@@ -34,8 +34,10 @@ pub enum ContextAction {
     OpenInPeek(Url),
     OpenInSplit(Url),
     OpenInLittleWindow(Url),
-    /// The engine's own "Open Link in New Window".
+    /// The engine's own "Open Link in New Window", shown as "Open Link in New Tab".
     OpenInNewWindow(Url),
+    /// "Open Link in Background Tab": the tab opens without taking you away from the page.
+    OpenInBackground(Url),
     /// "Open link in space": the link and the id of the space (as the router named it).
     OpenInSpace(Url, String),
     /// Selected text, trimmed, at most 1,000 characters, never empty.

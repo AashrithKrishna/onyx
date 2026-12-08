@@ -240,6 +240,26 @@ pub fn import_picture(path: &Path, icons_dir: &Path) -> Result<Uuid, String> {
 }
 
 fn downscaled_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let out = downscaled_rep(bytes, PICTURE_PIXELS)?;
+    let none: &[&NSBitmapImageRepPropertyKey] = &[];
+    let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
+    // SAFETY: an empty property dictionary is valid for PNG.
+    let data =
+        unsafe { out.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
+    Some(data.to_vec())
+}
+
+/// `bytes` (any image) as an image at most `max_px` on its longer side, with the full-size decode
+/// dropped: for small displays of big pictures (tab previews), so memory holds only the small one.
+pub(crate) fn thumbnail(bytes: &[u8], max_px: f64) -> Option<Retained<NSImage>> {
+    let rep = downscaled_rep(bytes, max_px)?;
+    let size = NSSize::new(rep.pixelsWide() as f64 / 2.0, rep.pixelsHigh() as f64 / 2.0);
+    let image = NSImage::initWithSize(NSImage::alloc(), size);
+    image.addRepresentation(&rep);
+    Some(image)
+}
+
+fn downscaled_rep(bytes: &[u8], max_px: f64) -> Option<Retained<NSBitmapImageRep>> {
     let image =
         NSImage::initWithData(NSImage::alloc(), &objc2_foundation::NSData::with_bytes(bytes))?;
     // Pixel size from the bitmap, not the point size (a 144 dpi file reports half).
@@ -248,7 +268,7 @@ fn downscaled_png(bytes: &[u8]) -> Option<Vec<u8>> {
     if w <= 0.0 || h <= 0.0 {
         return None;
     }
-    let k = (PICTURE_PIXELS / w.max(h)).min(1.0);
+    let k = (max_px / w.max(h)).min(1.0);
     let (pw, ph) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
     // SAFETY: null planes ask AppKit to allocate the buffer; the sizes describe 8-bit RGBA.
     let out: Retained<NSBitmapImageRep> = unsafe {
@@ -278,12 +298,7 @@ fn downscaled_png(bytes: &[u8]) -> Option<Vec<u8>> {
     );
     ctx.flushGraphics();
     NSGraphicsContext::restoreGraphicsState_class();
-    let none: &[&NSBitmapImageRepPropertyKey] = &[];
-    let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
-    // SAFETY: an empty property dictionary is valid for PNG.
-    let data =
-        unsafe { out.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }?;
-    Some(data.to_vec())
+    Some(out)
 }
 
 /// Pictures in `icons_dir` that no space or profile uses.
@@ -360,6 +375,27 @@ mod tests {
             import_picture(&f, &dir.path().join("Icons")),
             Err(PICTURE_ERROR.to_string())
         );
+    }
+
+    #[test]
+    fn thumbnail_keeps_only_the_small_size() {
+        // SAFETY: as in `downscaled_png`.
+        let rep: Retained<NSBitmapImageRep> = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), 3000, 2000, 8, 4, true, false,
+                NSDeviceRGBColorSpace, 0, 0,
+            )
+        }
+        .unwrap();
+        let none: &[&NSBitmapImageRepPropertyKey] = &[];
+        let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
+        // SAFETY: as above.
+        let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
+            .unwrap();
+        let small = thumbnail(&png.to_vec(), 480.0).unwrap();
+        let px = small.representations().firstObject().unwrap();
+        assert_eq!((px.pixelsWide(), px.pixelsHigh()), (480, 320));
+        assert_eq!(small.representations().count(), 1, "only the small bitmap is held");
     }
 
     #[test]

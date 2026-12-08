@@ -53,6 +53,7 @@ impl Feature for Layout {
         if matches!(
             key,
             "layout.mode"
+                | "layout.tabs"
                 | "layout.sidebar_right"
                 | "layout.sidebar_width"
                 | "layout.content_gap"

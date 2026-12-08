@@ -57,6 +57,8 @@ pub struct CountRow {
     pub history: usize,
     pub extensions: usize,
     pub state: RowState,
+    /// Why a source couldn't be read, in plain words for the person (no paths or titles).
+    pub reason: Option<&'static str>,
 }
 
 impl CountRow {
@@ -70,6 +72,7 @@ impl CountRow {
             history: 0,
             extensions: 0,
             state,
+            reason: None,
         }
     }
 
@@ -118,11 +121,23 @@ pub fn read_selected(
 }
 
 fn failed(source: Source, state: RowState) -> Prepared {
+    let reason = match state {
+        RowState::NotFound => Some("no data was found on this Mac. Open it once, then try again"),
+        RowState::Failed => Some("its data couldn't be read"),
+        _ => None,
+    };
+    failed_because(source, state, reason)
+}
+
+fn failed_because(source: Source, state: RowState, reason: Option<&'static str>) -> Prepared {
     Prepared {
         source,
         bundle: None,
         nook: None,
-        row: CountRow::empty(source, state),
+        row: CountRow {
+            reason,
+            ..CountRow::empty(source, state)
+        },
     }
 }
 
@@ -179,7 +194,7 @@ fn read_one(env: &Env, nook_dir: &Path, source: Source, now_unix: i64) -> Prepar
             Err(ImportError::NotFound(_)) => failed(source, RowState::NotFound),
             Err(e) => {
                 eprintln!("onyx: couldn't read {}: {}", kind.name(), category(&e));
-                failed(source, RowState::Failed)
+                failed_because(source, RowState::Failed, Some(advice(&e)))
             }
         },
     }
@@ -194,6 +209,17 @@ fn category(e: &ImportError) -> &'static str {
         ImportError::Io { .. } => "read error",
         ImportError::Malformed { .. } => "unreadable data",
         ImportError::Sqlite(_) => "database error",
+    }
+}
+
+/// What to tell the person about an error: what went wrong and what to try.
+fn advice(e: &ImportError) -> &'static str {
+    match e {
+        ImportError::Sqlite(_) | ImportError::Io { .. } => {
+            "its files were busy or unreadable. Quit that browser completely and try again"
+        }
+        ImportError::Malformed { .. } => "its data is in a format Onyx doesn't understand yet",
+        _ => category(e),
     }
 }
 
@@ -536,6 +562,20 @@ mod tests {
 
     fn read(h: &Home, sources: &[Source]) -> Vec<Prepared> {
         read_selected(&h.env(), &h.nook(), sources, NOW, &|_| {})
+    }
+
+    #[test]
+    fn a_missing_or_unreadable_browser_says_why() {
+        let p = failed(Source::Browser(BrowserKind::Chrome), RowState::NotFound);
+        assert!(p.row.reason.is_some_and(|r| r.contains("no data")));
+        let busy = advice(&ImportError::Sqlite(rusqlite::Error::InvalidQuery));
+        assert!(busy.contains("Quit that browser"));
+        assert!(
+            failed(Source::Browser(BrowserKind::Chrome), RowState::Ready)
+                .row
+                .reason
+                .is_none()
+        );
     }
 
     fn row<'a>(p: &'a [Prepared], id: &str) -> &'a CountRow {
