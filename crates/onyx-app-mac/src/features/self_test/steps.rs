@@ -193,6 +193,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::stream_a::steps());
     v.extend(super::stream_r1::steps());
     v.extend(super::popups::steps());
+    v.extend(super::page_keys::steps());
     v.extend(super::d_tools::steps());
     v.extend(super::mem::steps());
     v.extend(super::pdf::steps());

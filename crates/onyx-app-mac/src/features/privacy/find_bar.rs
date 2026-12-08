@@ -382,6 +382,9 @@ impl FindUi {
             p.clear_find();
         }
         self.hide();
+        if let Some(b) = crate::features::window::browser() {
+            b.focus_page();
+        }
     }
 
     /// Hides the bar without touching a page (the tab it was for is gone or changed).

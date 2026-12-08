@@ -166,6 +166,11 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
                  <script>addEventListener('message',e=>{document.title='got:'+e.data})</script>",
             ),
         ),
+        "/keys" => (
+            html,
+            String::new(),
+            page("Keys", "<script>window.__keys='';addEventListener('keydown',e=>{window.__keys+=e.key})</script>"),
+        ),
         "/popup-child" => (
             html,
             String::new(),

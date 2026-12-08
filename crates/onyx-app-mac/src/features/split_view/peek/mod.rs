@@ -161,6 +161,9 @@ pub(crate) fn close_window(window: u64) {
     }
     // Dropping the page ends it; nothing was ever written for it.
     OPEN.with(|m| m.borrow_mut().remove(&window));
+    if let Some(b) = find(window) {
+        b.focus_page();
+    }
 }
 
 /// Turns Peek's live page into a tab beside the opener (no reload), returning the tab.

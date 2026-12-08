@@ -393,6 +393,29 @@ impl Browser {
         page
     }
 
+    /// Gives the shown page the keyboard (F, K, Space, arrows on YouTube) after an overlay closes
+    /// or Esc leaves the address field. A text field being typed in keeps it.
+    pub(crate) fn focus_page(&self) {
+        let typing = self
+            .window
+            .firstResponder()
+            .is_some_and(|r| r.downcast_ref::<objc2_app_kit::NSText>().is_some());
+        if self.hosted.borrow().is_some() || typing {
+            return;
+        }
+        if let Some(page) = self.shown_page() {
+            let view = page.ns_view();
+            if !self
+                .window
+                .firstResponder()
+                .and_then(|r| r.downcast_ref::<NSView>().map(|v| v.isDescendantOf(&view)))
+                .unwrap_or(false)
+            {
+                self.window.makeFirstResponder(Some(&view));
+            }
+        }
+    }
+
     fn attach(&self, page: &WebKitPage) {
         let view = page.ns_view();
         view.setHidden(false);

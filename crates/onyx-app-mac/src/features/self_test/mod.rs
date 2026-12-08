@@ -21,6 +21,7 @@ mod steps2;
 mod stream_a;
 mod stream_c;
 mod popups;
+mod page_keys;
 mod stream_r1;
 mod r2_sidebar;
 mod r2_system;

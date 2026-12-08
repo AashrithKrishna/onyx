@@ -445,6 +445,7 @@ impl Bar {
         self.view = None;
         self.panel.hide();
         b.window.makeKeyAndOrderFront(None);
+        b.focus_page();
     }
 
     /// The synchronous pass, then the page-text and suggestion jobs for the same token.
@@ -1689,6 +1690,15 @@ impl Feature for CommandBar {
     }
 
     fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
+        // Esc in the address field is "done typing": the page gets the keys back.
+        if event.r#type() == objc2_app_kit::NSEventType::KeyDown
+            && event.keyCode() == 53
+            && let Some(b) = browser().filter(|b| b.field.currentEditor().is_some())
+        {
+            b.field.abortEditing();
+            b.focus_page();
+            return true;
+        }
         browser().is_some_and(|b| handle_event(event, &b))
     }
 

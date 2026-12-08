@@ -139,6 +139,9 @@ pub fn close() {
     if let Some(p) = panel() {
         p.settle(false, 0.0);
     }
+    if let Some(b) = crate::features::window::browser() {
+        b.focus_page();
+    }
 }
 
 /// Self-test hook: types `query` into the Library-wide search and answers with what it found
