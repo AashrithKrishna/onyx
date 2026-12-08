@@ -247,6 +247,9 @@ pub struct Browser {
     pub(crate) toolbar: Retained<NSStackView>,
     /// The mode last applied, the width the layout wants and whether we are moving the divider.
     pub(crate) layout_mode: Cell<Option<onyx_core::layout::LayoutMode>>,
+    /// The tab layout last applied, and the toolbar's top edge (below the tab strip when shown).
+    pub(crate) layout_tabs: Cell<Option<onyx_core::layout::TabLayout>>,
+    pub(crate) toolbar_top: RefCell<Option<Retained<objc2_app_kit::NSLayoutConstraint>>>,
     pub(crate) width_wanted: Cell<f64>,
     pub(crate) applying_width: Cell<bool>,
     pub(crate) width_saved: Cell<u64>,
@@ -595,6 +598,8 @@ impl Browser {
             side,
             toolbar,
             layout_mode: Cell::new(None),
+            layout_tabs: Cell::new(None),
+            toolbar_top: RefCell::new(None),
             width_wanted: Cell::new(f64::NAN),
             applying_width: Cell::new(false),
             width_saved: Cell::new(0),

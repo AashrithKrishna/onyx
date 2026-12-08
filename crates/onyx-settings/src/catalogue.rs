@@ -82,6 +82,7 @@ pub static REQUIRED: &[Required] = &[
     r("Nest tabs from links", "tabs.nest_from_links", PREFS, "4", true),
     // Layout
     r("Layout", "layout.mode", UNOWNED, "10", false),
+    r("Tab layout", "layout.tabs", UNOWNED, "10", true),
     r("Sidebar on the right", "layout.sidebar_right", UNOWNED, "10", false),
     r("Sidebar width", "layout.sidebar_width", UNOWNED, "10", false),
     r("Expand sidebar on hover", "layout.sidebar_expand_on_hover", UNOWNED, "10", false),

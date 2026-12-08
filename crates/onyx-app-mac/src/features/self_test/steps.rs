@@ -194,6 +194,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::pdf::steps());
     v.extend(super::lights::steps());
     v.extend(super::other_macs::steps());
+    v.extend(super::tab_strip::steps());
     // Last, so it covers every check before it.
     v.push(super::stream_c::focus_check());
     v

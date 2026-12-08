@@ -67,7 +67,7 @@ fn clear(stack: &NSStackView) {
 }
 
 /// A borderless button that runs `cmd`.
-fn command_button(mtm: MainThreadMarker, image: &NSImage, cmd: &str, label: &str) -> Retained<NSButton> {
+pub(crate) fn command_button(mtm: MainThreadMarker, image: &NSImage, cmd: &str, label: &str) -> Retained<NSButton> {
     // SAFETY: `Target` implements `run:` and lives for the whole app (thread-local).
     let b = unsafe {
         NSButton::buttonWithImage_target_action(image, Some(target(mtm).as_ref()), Some(sel!(run:)), mtm)
@@ -485,7 +485,7 @@ fn more_tile(mtm: MainThreadMarker, more: usize) -> Retained<NSView> {
 
 // MARK: - Menus
 
-fn item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, cmd: &str) -> Retained<NSMenuItem> {
+pub(crate) fn item(mtm: MainThreadMarker, menu: &NSMenu, title: &str, cmd: &str) -> Retained<NSMenuItem> {
     // SAFETY: `Target` implements `run:`; it reads the represented object back as an NSString.
     let i = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
@@ -513,7 +513,7 @@ fn submenu(mtm: MainThreadMarker, menu: &NSMenu, title: &str) -> Retained<NSMenu
     sub
 }
 
-fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
+pub(crate) fn menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let m = NSMenu::new(mtm);
     m.setAutoenablesItems(false);
     m
@@ -661,6 +661,19 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     m
 }
 
+/// "Tab layout ▸": vertical sidebar, horizontal tabs or both, the current one ticked. On the
+/// sidebar's and the tab strip's menus.
+pub(crate) fn layout_menu(mtm: MainThreadMarker, m: &NSMenu) {
+    let now = crate::context::context()
+        .map(|cx| crate::features::window::layout::read(&cx.settings.borrow()).tabs)
+        .unwrap_or_default();
+    let sub = submenu(mtm, m, "Tab layout");
+    for t in onyx_core::layout::TabLayout::ALL {
+        let i = item(mtm, &sub, t.title(), &format!("layout-tabs:{}", t.as_setting()));
+        i.setState(if t == now { 1 } else { 0 });
+    }
+}
+
 /// Right-click on the sidebar's empty space (Zen's sidebar menu).
 pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
     let m = menu(mtm);
@@ -703,6 +716,23 @@ pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
         .and_then(|cx| cx.settings.borrow().value_json("layout.sidebar_right").and_then(|v| v.as_bool()))
         .unwrap_or(false);
     item(mtm, &m, "Tabs on the right", "palette:toggle-tabs-on-right").setState(if right { 1 } else { 0 });
+    layout_menu(mtm, &m);
+    m
+}
+
+/// The tab strip's space switcher: every space, the current one ticked, and "New space".
+fn spaces_menu(mtm: MainThreadMarker, c: &Controller) -> Retained<NSMenu> {
+    let m = menu(mtm);
+    let current = c.current_space();
+    for s in c.tree().ordered_spaces() {
+        let i = item(mtm, &m, &s.name, &format!("space:{}", s.id));
+        i.setImage(Some(&icons::image(&s.icon_value(), 16.0, &icons_dir(), false)));
+        i.setState(if s.id == current { 1 } else { 0 });
+    }
+    if !c.is_private() {
+        m.addItem(&NSMenuItem::separatorItem(mtm));
+        item(mtm, &m, "New space", "new-space");
+    }
     m
 }
 
@@ -894,6 +924,17 @@ pub fn run(cmd: &str) {
         DispatchQueue::main().exec_async(move || {
             crate::features::command_bar::run_palette(&id);
         });
+        return;
+    }
+    if let Some(layout) = cmd.strip_prefix("layout-tabs:") {
+        if let Some(cx) = crate::context::context() {
+            crate::features::settings_ui::set(&cx, "layout.tabs", layout.into());
+        }
+        return;
+    }
+    if cmd == "spaces-menu" {
+        let m = spaces_menu(b.window.mtm(), &b.controller.borrow());
+        pop_up(&m, &b.sidebar.strip().switcher());
         return;
     }
     if cmd == "select-all-tabs" {
@@ -1295,7 +1336,7 @@ pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Optio
     dst.window.makeKeyAndOrderFront(None);
 }
 
-fn pop_up(menu: &NSMenu, view: &NSView) {
+pub(crate) fn pop_up(menu: &NSMenu, view: &NSView) {
     menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, view.bounds().size.height + 4.0), Some(view));
 }
 

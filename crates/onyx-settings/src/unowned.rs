@@ -233,6 +233,25 @@ pub fn register_unowned(reg: &mut Registry) {
         "",
         true,
     );
+    // Where the tabs are listed: "vertical", "horizontal" or "both". The Layout tab's three
+    // preview cards set it (a custom widget, so no second control is generated).
+    add(
+        r,
+        "layout.tabs",
+        "vertical".to_string(),
+        "Tab layout",
+        &[
+            "tabs",
+            "horizontal",
+            "vertical",
+            "strip",
+            "sidebar",
+            "layout",
+        ],
+        Some(Widget::Custom),
+        "Vertical sidebar, horizontal tabs along the top, or both.",
+        true,
+    );
     add(
         r,
         "layout.sidebar_right",

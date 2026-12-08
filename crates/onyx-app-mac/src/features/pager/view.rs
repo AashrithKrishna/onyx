@@ -188,11 +188,17 @@ impl SpacePager {
     }
 
     fn width(&self) -> f64 {
-        self.sidebar.bounds().size.width
+        // A hidden sidebar (horizontal tabs) still sets the swipe's pace.
+        let w = self.sidebar.bounds().size.width;
+        if w < 1.0 { onyx_core::layout::SIDEBAR_DEFAULT } else { w }
     }
 
     /// Whether `point` (in window coordinates) is over the visible sidebar.
     pub fn contains(&self, point: NSPoint) -> bool {
+        // With the tab strip along the top, a swipe over it or the toolbar belongs here too.
+        if crate::features::window::normal().is_some_and(|b| b.swipe_in_top_bars(point)) {
+            return true;
+        }
         if self.sidebar.isHiddenOrHasHiddenAncestor() {
             return false;
         }
