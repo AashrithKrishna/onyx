@@ -325,6 +325,58 @@ fn keys() -> Vec<Step> {
                 format!("hits {before} -> {after}; stop {stop}"),
             )
         }),
+        step("keys", "Ctrl+N goes to space N, and a number with no such space does nothing", 400, || {
+            let first = ctl().borrow().current_space();
+            let Ok(second) = ctl().borrow_mut().new_space("Keys B", "", "#445566", false) else {
+                return fail("could not make a second space");
+            };
+            let _ = ctl().borrow_mut().switch_space(first);
+            let at = |n: usize| ctl().borrow().tree().ordered_spaces().get(n).map(|s| s.id);
+            let go = crate::features::command_bar::test_key(Action::GoToSpace2);
+            let on_second = ctl().borrow().current_space() == at(1).unwrap_or_default();
+            let back = crate::features::command_bar::test_key(Action::GoToSpace1);
+            let on_first = ctl().borrow().current_space() == at(0).unwrap_or_default();
+            let none = crate::features::command_bar::test_key(Action::GoToSpace9);
+            let _ = ctl().borrow_mut().switch_space(first);
+            with(|r| r.strs.insert("keys_second", second.to_string()));
+            expect(
+                go && on_second && back && on_first && !none,
+                "Go to space 2 and 1 switch; space 9 is ignored",
+                format!("go {go}, on 2nd {on_second}, back {back}, on 1st {on_first}, 9 handled {none}"),
+            )
+        }),
+        step("keys", "next and previous space keys step through the spaces", 300, || {
+            let first = ctl().borrow().current_space();
+            let run = crate::features::command_bar::run_palette;
+            run("next-space");
+            let moved = ctl().borrow().current_space() != first;
+            run("previous-space");
+            let home = ctl().borrow().current_space() == first;
+            let r = onyx_core::shortcuts::Registry::defaults();
+            let bound = |a| r.bindings().iter().any(|(x, _)| *x == a);
+            expect(
+                moved && home && bound(Action::NextSpace) && bound(Action::PreviousSpace),
+                "next then previous returns to the first space",
+                format!("moved {moved}, home {home}"),
+            )
+        }),
+        step("keys", "the profile switcher lists the profiles, and picking one sets the space's profile", 300, || {
+            let space = ctl().borrow().current_space();
+            let Some(mine) = ctl().borrow().tree().store_of(space) else { return fail("space has no profile") };
+            if ctl().borrow_mut().set_profile(space, None, Some("Keys profile")).is_err() {
+                return fail("could not make a profile");
+            }
+            let other = ctl().borrow().tree().store_of(space);
+            let listed = ctl().borrow().tree().profiles().len();
+            crate::features::spaces::bar::run(&format!("profile:{space}:{mine}"));
+            let back = ctl().borrow().tree().store_of(space) == Some(mine);
+            let handled = onyx_browser::commands::CommandRegistry.get("switch-profile").is_some();
+            expect(
+                other != Some(mine) && listed >= 2 && back && handled,
+                "picking a profile from the menu command sets it",
+                format!("other {other:?}, profiles {listed}, back {back}, key handled {handled}"),
+            )
+        }),
     ]
 }
 

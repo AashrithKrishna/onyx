@@ -395,56 +395,36 @@ fn top_button_steps() -> Vec<Step> {
             super::steps::open("/p?t=Reload", "Reload");
             pass("opened")
         }),
-        step("window buttons", "the reload arrow turns while the shown page loads, and stops when it finishes", 200, || {
-            use crate::features::window::reload_spin::active;
+        step("window buttons", "while the shown page loads the reload button is a stop button and a progress line runs along the page top; both go when it ends", 200, || {
+            use crate::features::window::load_cue::{line_state, stopping};
             let Some(tab) = b().shown() else { return fail("no shown tab") };
-            let was = active(&b().reload);
+            let was = stopping(&b());
             b().handle(tab, onyx_engine::PageEvent::LoadStarted);
-            let on = active(&b().reload);
-            let kind = b().reload.layer().and_then(|l| {
-                // SAFETY: a plain lookup; the animation is a property animation we added.
-                unsafe { l.animationForKey(&objc2_foundation::NSString::from_str("onyx.reload")) }
-                    .and_then(|a| a.downcast::<objc2_quartz_core::CAPropertyAnimation>().ok())
-                    .and_then(|a| a.keyPath())
-                    .map(|k| k.to_string())
-            });
-            // Laying out while it turns must not move the button.
-            if let Some(v) = b().window.contentView() {
-                v.layoutSubtreeIfNeeded();
-            }
-            let moved = b().reload.layer().is_some_and(|l| {
-                let (f, v) = (l.frame(), b().reload.frame());
-                (f.origin.x - v.origin.x).abs() > 0.5 || (f.origin.y - v.origin.y).abs() > 0.5
-            });
-            b().handle(tab, onyx_engine::PageEvent::LoadStarted);
-            b().handle(tab, onyx_engine::PageEvent::LoadFailed { url: None, reason: String::new() });
-            let off = !active(&b().reload);
+            let on = stopping(&b());
+            let line = line_state(&b());
+            b().handle(tab, onyx_engine::PageEvent::LoadFinished);
+            let off = !stopping(&b());
+            let faded = line_state(&b()).is_some_and(|(_, a)| a == 0.0);
             expect(
-                !was && on && !moved && off && kind.as_deref() == Some("transform"),
-                "turns on LoadStarted, stays put, stops on LoadFailed",
-                format!("before {was}, on {on}, kind {kind:?}, moved {moved}, stopped {off}"),
+                !was && on && line.is_some_and(|(w, a)| w > 0.0 && a == 1.0) && off && faded,
+                "stop mark and line on LoadStarted, arrow and no line on LoadFinished",
+                format!("before {was}, on {on}, line {line:?}, arrow back {off}, faded {faded}"),
             )
         }),
-        step("window buttons", "with Reduce Motion on, the reload button pulses instead of turning", 200, || {
-            use crate::features::window::reload_spin::active;
+        step("window buttons", "the stop button stops the load, and with Reduce Motion on the line goes at once", 200, || {
+            use crate::features::window::load_cue::{line_state, stopping};
             let Some(tab) = b().shown() else { return fail("no shown tab") };
-            b().handle(tab, onyx_engine::PageEvent::LoadFinished);
             super::other_macs::set_accessibility(false, false, true);
             b().handle(tab, onyx_engine::PageEvent::LoadStarted);
-            let kind = b().reload.layer().and_then(|l| {
-                // SAFETY: as above.
-                unsafe { l.animationForKey(&objc2_foundation::NSString::from_str("onyx.reload")) }
-                    .and_then(|a| a.downcast::<objc2_quartz_core::CAPropertyAnimation>().ok())
-                    .and_then(|a| a.keyPath())
-                    .map(|k| k.to_string())
-            });
-            b().handle(tab, onyx_engine::PageEvent::LoadFinished);
-            let off = !active(&b().reload);
+            let on = stopping(&b());
+            let stopped = b().stop_loading();
+            let off = !stopping(&b());
+            let gone = line_state(&b()).is_some_and(|(_, a)| a == 0.0);
             super::other_macs::set_accessibility(false, false, false);
             expect(
-                off && kind.as_deref() == Some("opacity"),
-                "an opacity pulse, gone when loading ends",
-                format!("kind {kind:?}, stopped {off}"),
+                on && stopped && off && gone,
+                "stop_loading puts the arrow back and hides the line",
+                format!("stop shown {on}, stopped {stopped}, arrow {off}, line gone {gone}"),
             )
         }),
     ]

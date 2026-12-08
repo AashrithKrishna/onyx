@@ -92,8 +92,8 @@ define_class!(
 
         #[unsafe(method(reload:))]
         fn reload(&self, _sender: Option<&AnyObject>) {
-            if let Some(page) = browser().and_then(|b| b.shown_page()) {
-                page.reload();
+            if let Some(b) = browser() {
+                b.reload_or_stop();
             }
         }
 

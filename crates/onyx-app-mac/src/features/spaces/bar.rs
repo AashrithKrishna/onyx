@@ -631,17 +631,22 @@ pub(crate) fn to_folder(mtm: MainThreadMarker, c: &Controller, m: &NSMenu, ids: 
     item(mtm, m, title, &format!("folder-with:{joined}"));
 }
 
+/// One item per profile (the space's own ticked); picking one sets the space's profile.
+fn profile_items(mtm: MainThreadMarker, sub: &NSMenu, c: &Controller, space: Uuid) {
+    let mine = c.tree().store_of(space);
+    for p in c.tree().profiles() {
+        let i = item(mtm, sub, &p.name, &format!("profile:{space}:{}", p.id));
+        i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
+        i.setState(if Some(p.id) == mine { 1 } else { 0 });
+    }
+}
+
 fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
     item(mtm, &m, "Rename…", &format!("rename-space:{space}"));
     item(mtm, &m, "Change icon…", &format!("space-icon:{space}"));
     let sub = submenu(mtm, &m, "Profile");
-    let mine = c.tree().store_of(space);
-    for p in c.tree().profiles() {
-        let i = item(mtm, &sub, &p.name, &format!("profile:{space}:{}", p.id));
-        i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
-        i.setState(if Some(p.id) == mine { 1 } else { 0 });
-    }
+    profile_items(mtm, &sub, c, space);
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
@@ -701,12 +706,7 @@ pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
             }
         }
         let sub = submenu(mtm, &m, "Set profile");
-        let mine = c.tree().store_of(space);
-        for p in c.tree().profiles() {
-            let i = item(mtm, &sub, &p.name, &format!("profile:{space}:{}", p.id));
-            i.setImage(Some(&icons::image(&p.icon, 16.0, &icons_dir(), true)));
-            i.setState(if Some(p.id) == mine { 1 } else { 0 });
-        }
+        profile_items(mtm, &sub, &c, space);
         sub.addItem(&NSMenuItem::separatorItem(mtm));
         item(mtm, &sub, "Manage profiles…", "profiles");
     }
@@ -938,6 +938,13 @@ pub fn run(cmd: &str) {
         if let Some(cx) = crate::context::context() {
             crate::features::settings_ui::set(&cx, "layout.tabs", layout.into());
         }
+        return;
+    }
+    if cmd == "profile-switcher" {
+        let m = menu(b.window.mtm());
+        let c = b.controller.borrow();
+        profile_items(b.window.mtm(), &m, &c, c.current_space());
+        pop_up(&m, &b.sidebar.header_view());
         return;
     }
     if cmd == "spaces-menu" {
