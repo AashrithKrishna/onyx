@@ -412,9 +412,17 @@ define_class!(
             self.offer(info)
         }
 
+        #[unsafe(method(draggingExited:))]
+        fn dragging_exited(&self, _info: Option<&ProtocolObject<dyn NSDraggingInfo>>) {
+            if let Some(strip) = self.ivars().strip.borrow().upgrade() {
+                strip.show_marker(None);
+            }
+        }
+
         #[unsafe(method(performDragOperation:))]
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
             let Some(strip) = self.ivars().strip.borrow().upgrade() else { return Bool::NO };
+            strip.show_marker(None);
             let x = if self.ivars().gap.get() {
                 f64::MAX
             } else {
@@ -440,13 +448,22 @@ impl StripSheet {
 
     /// What a drag over here would do: move one of our tabs, or open a link.
     fn offer(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
-        if !crate::features::spaces::bar::dragged_ids(info).is_empty() {
+        let op = if !crate::features::spaces::bar::dragged_ids(info).is_empty() {
             NSDragOperation::Move
         } else if crate::features::sidebar::dropped_url(&info.draggingPasteboard()).is_some() {
             NSDragOperation::Copy
         } else {
             NSDragOperation::None
+        };
+        if let Some(strip) = self.ivars().strip.borrow().upgrade() {
+            let x = if self.ivars().gap.get() {
+                f64::MAX
+            } else {
+                self.convertPoint_fromView(info.draggingLocation(), None).x
+            };
+            strip.show_marker((op != NSDragOperation::None).then_some(x));
         }
+        op
     }
 
     /// Points the sheet at its strip (the strip is built after its views).

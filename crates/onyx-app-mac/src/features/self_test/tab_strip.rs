@@ -195,6 +195,21 @@ pub fn steps() -> Vec<Step> {
                 format!("strip {} rows {keys:?}", br.sidebar.strip().is_shown()),
             )
         }),
+        step(SECTION, "picture: the drop marker while dragging over the strip", 600, || {
+            set_layout("horizontal");
+            let br = b();
+            let strip = br.sidebar.strip();
+            let ids = loose();
+            let Some(v) = strip.tab_view(ids[1]) else { return fail("no tab view") };
+            // Just past the middle of the second tab: the marker sits between it and the third.
+            strip.show_drop_marker(Some(v.frame().origin.x + v.frame().size.width / 2.0 + 1.0));
+            pass("marker shown")
+        }),
+        step(SECTION, "picture: drop marker taken", 100, || {
+            shot("strip-drop-marker");
+            b().sidebar.strip().show_drop_marker(None);
+            pass("taken")
+        }),
         step(SECTION, "selecting on the strip selects the tab", 300, || {
             set_layout("horizontal");
             let ids = loose();

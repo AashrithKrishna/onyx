@@ -73,6 +73,8 @@ pub(super) struct Inner {
     extras: Cell<bool>,
     last_selected: Cell<Option<Uuid>>,
     observers: RefCell<Vec<DragObserver>>,
+    /// The thin accent line that shows where a dragged tab or link would land.
+    marker: Retained<NSView>,
 }
 
 pub struct TabStrip {
@@ -163,6 +165,7 @@ impl TabStrip {
             extras: Cell::new(false),
             last_selected: Cell::new(None),
             observers: RefCell::new(Vec::new()),
+            marker: NSView::new(mtm),
         });
         inner.doc.set_strip(Rc::downgrade(&inner));
         for v in inner.root.arrangedSubviews().iter() {
@@ -270,6 +273,11 @@ impl TabStrip {
         self.inner.entries.borrow().iter().map(|e| e.id).collect()
     }
 
+    /// Shows the drop marker where a drag at `x` would land (self-test); `None` hides it.
+    pub fn show_drop_marker(&self, x: Option<f64>) {
+        self.inner.show_marker(x);
+    }
+
     /// A tab's view (for the self-test).
     pub fn tab_view(&self, id: Uuid) -> Option<Retained<StripTab>> {
         let entries = self.inner.entries.borrow();
@@ -324,6 +332,34 @@ impl Inner {
         let c = self.controller.borrow();
         c.tree().item(id)?;
         Some(crate::features::sidebar::tab_pasteboard_item(&c, id))
+    }
+
+    /// Shows the drop marker where a drag at `x` (doc coordinates, `f64::MAX` for the gap) would
+    /// land, or hides it.
+    pub(super) fn show_marker(&self, x: Option<f64>) {
+        let m = &self.marker;
+        let Some(x) = x else {
+            m.removeFromSuperview();
+            return;
+        };
+        let entries = self.entries.borrow();
+        let k = entries.iter().filter(|e| e.view.frame().origin.x + e.view.frame().size.width / 2.0 < x).count();
+        let edge = match (k.checked_sub(1).and_then(|i| entries.get(i)), entries.get(k)) {
+            (Some(prev), _) => prev.view.frame().origin.x + prev.view.frame().size.width,
+            (None, Some(next)) => next.view.frame().origin.x,
+            (None, None) => 0.0,
+        };
+        let h = self.doc.bounds().size.height;
+        m.setFrame(NSRect::new(NSPoint::new((edge - 1.0).max(0.0), 6.0), NSSize::new(2.0, (h - 12.0).max(0.0))));
+        m.setWantsLayer(true);
+        if let Some(layer) = m.layer() {
+            layer.setBackgroundColor(Some(&crate::features::window::look::accent().CGColor()));
+            layer.setCornerRadius(1.0);
+        }
+        // SAFETY: reads the superview of a view only this strip touches, on the main thread.
+        if unsafe { m.superview() }.is_none() {
+            self.doc.addSubview(m);
+        }
     }
 
     /// A tab or link let go at `x` (in the tabs' own coordinates): the tab moves there, the link
