@@ -24,12 +24,12 @@ use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, msg_send};
+use objc2::msg_send;
 use objc2_app_kit::{
     NSAppearance, NSApplication, NSEvent, NSEventMask, NSEventModifierFlags, NSEventType,
-    NSImage, NSPasteboard, NSPasteboardTypeString,
+    NSPasteboard, NSPasteboardTypeString,
 };
-use objc2_foundation::{NSData, NSString};
+use objc2_foundation::NSString;
 use onyx_browser::bar::{
     ActionResult, BarContext, BarIndex, BarMode, BarOutcome, BarSession, BarView, ResultAction,
     ResultRef, Target, row_subtitle,
@@ -1320,7 +1320,7 @@ fn present_card(generation: u64) {
             .map(|&id| {
                 let (title, url) = tab_info(&c, id);
                 let snapshot = pages.cache().snapshot(id).and_then(|jpeg| {
-                    NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&jpeg))
+                    crate::features::spaces::icons::thumbnail(&jpeg, 640.0)
                 });
                 CardTile {
                     title,
