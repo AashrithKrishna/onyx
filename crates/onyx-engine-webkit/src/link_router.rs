@@ -9,6 +9,7 @@ use crate::menu::OnyxWebView;
 
 pub(crate) fn mods(flags: NSEventModifierFlags) -> ClickMods {
     ClickMods {
+        middle: false,
         cmd: flags.contains(NSEventModifierFlags::Command),
         opt: flags.contains(NSEventModifierFlags::Option),
         ctrl: flags.contains(NSEventModifierFlags::Control),
@@ -25,8 +26,12 @@ pub(crate) fn routable(
     button: isize,
     flags: NSEventModifierFlags,
 ) -> Option<ClickMods> {
-    (kind == WKNavigationType::LinkActivated && main_or_new_frame && matches!(button, 0 | 1))
-        .then(|| mods(flags))
+    (kind == WKNavigationType::LinkActivated && main_or_new_frame && matches!(button, 0..=2)).then(
+        || ClickMods {
+            middle: button == 2,
+            ..mods(flags)
+        },
+    )
 }
 
 /// Asks the web view's router about a link click. True means cancel the navigation.
@@ -77,7 +82,15 @@ mod tests {
             Some(ClickMods::default())
         );
         assert_eq!(routable(link, false, 0, opt), None, "subframe link");
-        assert_eq!(routable(link, true, 2, opt), None, "middle button");
+        assert_eq!(
+            routable(link, true, 2, NSEventModifierFlags::empty()),
+            Some(ClickMods {
+                middle: true,
+                ..ClickMods::default()
+            }),
+            "middle button"
+        );
+        assert_eq!(routable(link, true, 3, opt), None, "other button");
         assert_eq!(
             routable(WKNavigationType::FormSubmitted, true, 0, opt),
             None

@@ -9,6 +9,8 @@ pub struct ClickMods {
     pub opt: bool,
     pub ctrl: bool,
     pub shift: bool,
+    /// The middle button.
+    pub middle: bool,
 }
 
 /// A main-frame link click.

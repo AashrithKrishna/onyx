@@ -81,6 +81,19 @@ pub fn route(
     }
 }
 
+/// Cmd-click and middle-click open a background tab; Cmd-Shift-click a foreground one.
+/// `Some(true)` means foreground. Anything with Option or Control is not ours.
+pub fn tab_click(cmd: bool, opt: bool, ctrl: bool, shift: bool, middle: bool) -> Option<bool> {
+    if opt || ctrl {
+        return None;
+    }
+    match (cmd, middle) {
+        (true, _) => Some(shift),
+        (false, true) => Some(false),
+        _ => None,
+    }
+}
+
 pub struct LinkKeys {
     pub peek: Key<String>,
     pub split: Key<String>,
@@ -145,6 +158,16 @@ pub fn register(r: &mut Registry) -> (LinkKeys, PeekKeys) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tab_clicks() {
+        use super::tab_click;
+        assert_eq!(tab_click(true, false, false, false, false), Some(false));
+        assert_eq!(tab_click(true, false, false, true, false), Some(true));
+        assert_eq!(tab_click(false, false, false, false, true), Some(false));
+        assert_eq!(tab_click(false, false, false, false, false), None);
+        assert_eq!(tab_click(true, true, false, false, false), None);
+    }
+
     use super::*;
 
     const NONE: Mods = Mods {

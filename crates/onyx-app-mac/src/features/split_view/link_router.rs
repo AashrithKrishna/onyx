@@ -126,6 +126,12 @@ impl LinkRouter for TabRouter {
         }
         let action = self.decide(&b.cx, click);
         if action == ClickAction::Default || handler(action).is_none() {
+            let m = click.mods;
+            if let Some(foreground) = onyx_browser::click::tab_click(m.cmd, m.opt, m.ctrl, m.shift, m.middle) {
+                let (url, tab) = (click.url.clone(), self.tab);
+                later(self.window, move |cx| open_tab(cx, url, tab, foreground));
+                return LinkDecision::Handled;
+            }
             return LinkDecision::Default;
         }
         let (click, tab) = (click.clone(), self.tab);
@@ -154,6 +160,14 @@ impl LinkRouter for TabRouter {
         find(self.window)
             .and_then(|b| peek_setting(&b.cx, |p, s| s.get(&p.context_search)))
             .unwrap_or(false)
+    }
+}
+
+/// Opens `url` as a tab after `opener`; selects it when `foreground`.
+fn open_tab(cx: &AppContext, url: url::Url, opener: Uuid, foreground: bool) {
+    let opened = cx.controller.borrow_mut().open_from_link(opener, url);
+    if let (Ok(new), true) = (opened, foreground) {
+        let _ = cx.controller.borrow_mut().select(new);
     }
 }
 
