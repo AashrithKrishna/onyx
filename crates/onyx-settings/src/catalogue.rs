@@ -119,6 +119,7 @@ pub static REQUIRED: &[Required] = &[
     r("Downloads popup position", "downloads.popup_position", STEP13, "13", true),
     // Feel
     r("Haptics", "ui.haptics", UNOWNED, "10", false),
+    r("Opening animation", "ui.launch_intro", UNOWNED, "1.2.3", true),
     r("Window vibrancy", "ui.window_vibrancy", UNOWNED, "10", false),
     r("Window material", "ui.window_material", UNOWNED, "10", false),
     // Appearance

@@ -3,6 +3,7 @@
 //! `onyx-onboarding`; the page in `resources/welcome`, shown by `onyx-engine-webkit`'s `LocalPage`.
 
 pub mod import;
+pub mod intro;
 pub mod welcome;
 
 use std::rc::Rc;
@@ -38,6 +39,13 @@ impl Feature for ImportTour {
             DispatchQueue::main().exec_async(|| {
                 if let Some(cx) = normal_cx() {
                     welcome::show(cx, false);
+                }
+            });
+        } else if intro::wanted(cx) {
+            // The opening animation, while the first page loads behind it.
+            DispatchQueue::main().exec_async(|| {
+                if let Some(cx) = normal_cx() {
+                    intro::show(&cx);
                 }
             });
         }

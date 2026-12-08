@@ -211,7 +211,11 @@ impl WebKitPage {
         // SAFETY: WebKit initialiser and setters on the main thread.
         let config = unsafe {
             let c = WKSnapshotConfiguration::new(MainThreadMarker::from(&*self.view));
-            let points = if full { self.view.frame().size.width } else { pixels / scale };
+            let points = if full {
+                self.view.frame().size.width
+            } else {
+                pixels / scale
+            };
             c.setSnapshotWidth(Some(&NSNumber::new_f64(points)));
             c.setAfterScreenUpdates(false);
             c

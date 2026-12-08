@@ -193,6 +193,16 @@ pub fn register_unowned(reg: &mut Registry) {
     );
     add(
         r,
+        "ui.launch_intro",
+        true,
+        "Opening animation",
+        &["intro", "launch", "startup", "splash", "animation"],
+        None,
+        "",
+        true,
+    );
+    add(
+        r,
         "ui.haptics",
         true,
         "Haptics",

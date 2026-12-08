@@ -8,8 +8,8 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
-    NSAccessibility, NSImageScaling, NSImageView, NSLayoutAttribute, NSLineBreakMode,
-    NSPopover, NSPopoverBehavior, NSStackView, NSStackViewGravity, NSTextField,
+    NSAccessibility, NSImageScaling, NSImageView, NSLayoutAttribute, NSLineBreakMode, NSPopover,
+    NSPopoverBehavior, NSStackView, NSStackViewGravity, NSTextField,
     NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 use objc2_foundation::{NSEdgeInsets, NSRect, NSRectEdge, NSString, ns_string};
@@ -206,7 +206,8 @@ impl Preview {
 
     pub fn set_snapshot(&self, jpeg: Option<Vec<u8>>) {
         // Small preview: decode down to its own size (the file is a full-size page picture).
-        let image = jpeg.and_then(|j| crate::features::spaces::icons::thumbnail(&j, SNAPSHOT_PIXELS));
+        let image =
+            jpeg.and_then(|j| crate::features::spaces::icons::thumbnail(&j, SNAPSHOT_PIXELS));
         self.image.setImage(image.as_deref());
         self.image.setHidden(image.is_none());
         if self.popover.isShown() {
