@@ -93,6 +93,17 @@ pub enum Action {
     Home,
     NewBoost,
     OpenSettings,
+    /// Cmd-Shift-Delete: opens the Privacy cleanup sheet.
+    ClearBrowsingData,
+    /// Cmd-O: a file chooser; each chosen file opens as a tab.
+    OpenFile,
+    /// Ctrl-M: mutes or unmutes the tab.
+    ToggleMuteTab,
+    // The four below are menu items with no default key; they exist so they can be given one.
+    ClearCookiesAndRefresh,
+    ExpandAllFolders,
+    InstallExtension,
+    SpaceSettings,
     /// System-wide (with `shortcuts.global_enabled`): brings Onyx to the front.
     GlobalShowOnyx,
     /// System-wide: brings Onyx forward and opens the command bar for a new tab.
@@ -123,6 +134,9 @@ pub const GO_TO_SPACE: [Action; 9] = [
     Action::GoToSpace8,
     Action::GoToSpace9,
 ];
+
+/// AppKit's key-equivalent character for the Delete (backspace) key.
+pub const DELETE_KEY: char = '\u{8}';
 
 /// AppKit's key-equivalent characters for the arrow keys.
 pub const LEFT_ARROW: char = '\u{F702}';
@@ -179,6 +193,15 @@ impl Binding {
         }
     }
 }
+
+/// No key: an action that is only a menu item until the user gives it one.
+pub const NO_KEY: Binding = Binding {
+    key: '\0',
+    cmd: false,
+    opt: false,
+    ctrl: false,
+    shift: false,
+};
 
 /// The modifier that, with a digit key, switches space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -321,7 +344,15 @@ impl Registry {
                         ..Binding::cmd('s')
                     },
                 ),
-                (ExpandPeek, Binding::cmd('o')),
+                // Cmd-O is Open file.
+                (ExpandPeek, Binding::cmd_shift('o')),
+                (ClearBrowsingData, Binding::cmd_shift(DELETE_KEY)),
+                (OpenFile, Binding::cmd('o')),
+                (ToggleMuteTab, Binding::ctrl('m')),
+                (ClearCookiesAndRefresh, NO_KEY),
+                (ExpandAllFolders, NO_KEY),
+                (InstallExtension, NO_KEY),
+                (SpaceSettings, NO_KEY),
                 (NewWindow, Binding::cmd('n')),
                 (NewUnsyncedWindow, Binding::cmd_opt('n')),
                 (PromoteLittleWindow, Binding::cmd_shift('p')),
@@ -420,7 +451,7 @@ impl Registry {
         let mut out = Vec::new();
         for (i, (a, ba)) in self.bindings.iter().enumerate() {
             for (b, bb) in &self.bindings[i + 1..] {
-                if ba == bb {
+                if ba == bb && ba.key != '\0' {
                     out.push((*a, *b));
                 }
             }
@@ -466,12 +497,30 @@ mod tests {
             NewEmptySplit,
             ToggleCompact,
             ExpandPeek,
+            ClearBrowsingData,
+            OpenFile,
+            ToggleMuteTab,
             NewWindow,
             NewUnsyncedWindow,
             PromoteLittleWindow,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
+        assert!(r.conflicts().is_empty());
+    }
+
+    #[test]
+    fn new_keys_are_free_and_unbound_actions_do_not_conflict() {
+        let r = Registry::defaults();
+        let key = |a| r.bindings().iter().find(|(x, _)| *x == a).unwrap().1;
+        assert_eq!(key(Action::OpenFile), Binding::cmd('o'));
+        assert_ne!(key(Action::ExpandPeek), key(Action::OpenFile));
+        assert_eq!(key(Action::ToggleMuteTab), Binding::ctrl('m'));
+        assert_eq!(
+            key(Action::ClearBrowsingData),
+            Binding::cmd_shift(DELETE_KEY)
+        );
+        assert_eq!(key(Action::SpaceSettings), NO_KEY);
         assert!(r.conflicts().is_empty());
     }
 

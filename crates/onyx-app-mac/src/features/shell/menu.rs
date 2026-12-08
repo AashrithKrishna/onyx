@@ -14,6 +14,7 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
     let actions = browser.actions();
     let bar = NSMenu::new(mtm);
     let app_menu = submenu(mtm, &bar, "Onyx");
+    super::super::system::services_menu(mtm, &app_menu);
     add(mtm, &app_menu, "Hide Onyx", Some(sel!(hide:)), "h", None);
     add(
         mtm,

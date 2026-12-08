@@ -276,6 +276,7 @@ features! {
     about,
     ax_smoke,
     options,
+    system,
     layout,
     tab_strip,
     customize,
