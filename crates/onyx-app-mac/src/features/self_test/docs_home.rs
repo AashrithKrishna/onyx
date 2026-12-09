@@ -60,7 +60,7 @@ pub fn steps() -> Vec<Step> {
             let canvas_w = h.root.frame().size.width;
             let bad: Vec<_> = h.parts().into_iter().filter(|(_, r)| r.size.width <= 0.0 || r.size.height <= 0.0 || r.origin.x < 0.0 || r.origin.x + r.size.width > canvas_w + 0.5).map(|(n, _)| n).collect();
             let addr = address();
-            expect(bad.is_empty() && addr == "Onyx Docs", "all parts inside, address \"Onyx Docs\"", format!("outside or empty: {bad:?}, address {addr:?}"))
+            expect(bad.is_empty() && addr == "Onyx Docs", "all parts inside, address \"Onyx Docs\"", format!("outside or empty: {bad:?}, address {addr:?}, width {canvas_w}, parts {:?}", h.parts().iter().map(|(n, r)| (*n, r.origin.x, r.size.width)).collect::<Vec<_>>()))
         }),
         shot_step("docs-home-light", false, 1280.0, 800.0),
         shot_step("docs-home-dark", true, 1280.0, 800.0),

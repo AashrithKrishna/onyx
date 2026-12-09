@@ -250,6 +250,7 @@ fn icon_button(mtm: MainThreadMarker, name: &str, label: &str, side: f64, pt: f6
     // SAFETY: an immutable extern static.
     let weight = unsafe { objc2_app_kit::NSFontWeightRegular };
     b.setSymbolConfiguration(Some(&objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(pt, weight)));
+    b.setImageScaling(objc2_app_kit::NSImageScaling::ScaleProportionallyDown);
     b.setContentTintColor(Some(&rgb(0x5f6368)));
     b.setFrame(frame(0.0, 0.0, side, side));
     b.setAccessibilityLabel(Some(&NSString::from_str(label)));
@@ -726,18 +727,20 @@ fn doc_card(s: &State, e: &Entry, now: i64, off: i64) -> Retained<NSView> {
 fn doc_row(s: &State, e: &Entry, now: i64, off: i64, sort: Sort) -> Retained<NSView> {
     let (cx, mtm) = (&*s.cx, s.cx.mtm);
     let b = Card::new(mtm, true);
+    // Laid out at 1000 wide; the date and ⋮ keep their distance from the right edge when resized.
+    b.setFrame(frame(0.0, 0.0, 1000.0, ROW));
     let content = b.contentView().expect("box content view");
     let fixed = NSAutoresizingMaskOptions::ViewMinXMargin;
     let icon = doc_icon(mtm, 24.0);
     icon.setFrame(frame(16.0, 12.0, 24.0, 24.0));
     content.addSubview(&icon);
     let date = label(cx, &home::when(now, home::listed_at(e, sort), off), 14.0, Weight::Regular, 0x5f6368);
-    date.setFrame(frame(0.0, 14.0, 120.0, 20.0));
+    date.setFrame(frame(1000.0 - 16.0 - 24.0 - 12.0 - 120.0, 14.0, 120.0, 20.0));
     date.setAutoresizingMask(fixed);
     date.setAccessibilityElement(false);
     let title = label(cx, &e.title, 14.0, Weight::Medium, 0x202124);
     title.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
-    title.setFrame(frame(56.0, 14.0, 300.0, 20.0));
+    title.setFrame(frame(56.0, 14.0, 1000.0 - 56.0 - 200.0, 20.0));
     title.setAutoresizingMask(NSAutoresizingMaskOptions::ViewWidthSizable);
     title.setAccessibilityElement(false);
     content.addSubview(&title);
@@ -753,7 +756,7 @@ fn doc_row(s: &State, e: &Entry, now: i64, off: i64, sort: Sort) -> Retained<NSV
     unsafe { btn.setMenu(Some(&menu)) };
     content.addSubview(&btn);
     let more = kebab(s, &menu, &e.title);
-    more.setFrame(frame(0.0, 12.0, 24.0, 24.0));
+    more.setFrame(frame(1000.0 - 16.0 - 24.0, 12.0, 24.0, 24.0));
     more.setAutoresizingMask(fixed);
     content.addSubview(&more);
     Retained::into_super(Retained::into_super(b))
@@ -763,8 +766,8 @@ fn doc_row(s: &State, e: &Entry, now: i64, off: i64, sort: Sort) -> Retained<NSV
 fn arrange(s: &State) {
     let canvas = &s.canvas;
     let w = canvas.frame().size.width;
-    let col = (w - 32.0).clamp(200.0, MAX_COL);
-    let x0 = ((w - col) / 2.0).max(16.0_f64.min(w / 4.0));
+    let col = (w - 48.0).clamp(200.0, MAX_COL);
+    let x0 = ((w - col) / 2.0).max(24.0_f64.min(w / 4.0));
     s.bar.setFrame(frame(0.0, 0.0, w, BAR));
     s.logo.setFrame(frame(16.0, 12.0, 40.0, 40.0));
     s.name.sizeToFit();
@@ -776,7 +779,7 @@ fn arrange(s: &State) {
     let px = ((w - pw) / 2.0).max(left).min(w - pw - 16.0).max(0.0);
     s.pill.setFrame(frame(px, 8.0, pw, 48.0));
     s.magnifier.setFrame(frame(px + 16.0, 20.0, 24.0, 24.0));
-    s.search.setFrame(frame(px + 52.0, 20.0, (pw - 52.0 - 16.0).max(40.0), 24.0));
+    s.search.setFrame(frame(px + 52.0, 22.0, (pw - 52.0 - 16.0).max(40.0), 24.0));
 
     // The band.
     let mut y = BAR + 16.0;
