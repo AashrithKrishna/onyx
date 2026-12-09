@@ -1341,12 +1341,14 @@ name = "onyx-app-mac"
 version = "1.2.8"
 dependencies = [
  "block2",
+ "core-foundation",
  "dispatch2",
  "libc",
  "objc2",
  "objc2-app-kit",
  "objc2-core-graphics",
  "objc2-foundation",
+ "objc2-local-authentication",
  "objc2-quartz-core",
  "objc2-web-kit",
  "onyx-adblock",
@@ -1362,6 +1364,7 @@ dependencies = [
  "onyx-importers",
  "onyx-live",
  "onyx-onboarding",
+ "onyx-passwords",
  "onyx-privacy",
  "onyx-security",
  "onyx-settings",
@@ -1374,6 +1377,7 @@ dependencies = [
  "tempfile",
  "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
