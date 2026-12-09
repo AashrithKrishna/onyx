@@ -1311,7 +1311,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "onyx-adblock"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "adblock",
  "base64 0.22.1",
@@ -1327,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-ai"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1338,7 +1338,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-app-mac"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "block2",
  "core-foundation",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-browser"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-core",
  "onyx-history",
@@ -1401,7 +1401,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-core"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "idna",
  "proptest",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-diagnostics"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-store",
  "serde_json",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-docktile"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "objc2",
  "objc2-app-kit",
@@ -1436,7 +1436,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-downloads"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "libc",
  "onyx-store",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-engine"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1459,7 +1459,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-engine-webkit"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1483,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-extensions-mac"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "base64 0.22.1",
  "block2",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-history"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "percent-encoding",
  "rusqlite",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-importers"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "lz4_flex",
  "onyx-core",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-live"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-core",
  "onyx-store",
@@ -1550,7 +1550,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-onboarding"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-browser",
  "onyx-core",
@@ -1569,7 +1569,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-passwords"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-privacy"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-store",
  "serde",
@@ -1603,7 +1603,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-security"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "libc",
  "onyx-adblock",
@@ -1619,7 +1619,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-settings"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-browser",
  "onyx-security",
@@ -1629,7 +1629,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-store"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-core",
  "serde",
@@ -1641,7 +1641,7 @@ dependencies = [
 
 [[package]]
 name = "onyx-tweaks"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "onyx-core",
  "onyx-settings",
@@ -2306,7 +2306,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "spike-drm"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2321,7 +2321,7 @@ dependencies = [
 
 [[package]]
 name = "spike-ext-across-stores"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "spike-option-digit"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2347,7 +2347,7 @@ dependencies = [
 
 [[package]]
 name = "spike-safe-browsing"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -2893,7 +2893,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "1.2.8"
+version = "1.3.0"
 dependencies = [
  "anyhow",
  "libc",
