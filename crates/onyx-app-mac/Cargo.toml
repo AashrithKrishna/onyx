@@ -28,6 +28,8 @@ onyx-tweaks = { path = "../onyx-tweaks" }
 onyx-diagnostics = { path = "../onyx-diagnostics" }
 onyx-extensions-mac = { path = "../onyx-extensions-mac" }
 security-framework = "3"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+secrecy = "0.10"
 core-foundation = "0.10"
 zeroize = "1"
 onyx-passwords = { path = "../onyx-passwords" }

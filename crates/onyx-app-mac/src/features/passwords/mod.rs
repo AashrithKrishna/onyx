@@ -13,6 +13,7 @@ pub mod lock;
 pub mod page;
 pub mod save_bar;
 pub mod script;
+pub mod service;
 
 use std::sync::OnceLock;
 
@@ -136,16 +137,57 @@ pub fn register(r: &mut Settings) {
     let _ = KEYS.set(k);
 }
 
+/// Settings, Privacy: the Passwords row.
+fn settings_card(mtm: objc2::MainThreadMarker) -> objc2::rc::Retained<objc2_app_kit::NSView> {
+    use crate::features::boosts::fn_target::FnTarget;
+    use crate::features::settings_ui::window as sw;
+    use objc2_app_kit::NSAccessibility as _;
+    use objc2_foundation::NSString;
+    thread_local! {
+        static TARGET: std::cell::OnceCell<objc2::rc::Retained<FnTarget>> = const { std::cell::OnceCell::new() };
+    }
+    // SAFETY: a button whose target and action `FnTarget::bind` sets next.
+    let button = unsafe { objc2_app_kit::NSButton::buttonWithTitle_target_action(&NSString::from_str("Open Passwords…"), None, None, mtm) };
+    button.setAccessibilityLabel(Some(&NSString::from_str("Open Passwords")));
+    TARGET.with(|t| {
+        let t = t.get_or_init(|| FnTarget::new(mtm));
+        t.bind(&button, |_| {
+            if let Some(cx) = crate::context::context() {
+                let _ = page::show(&cx);
+            }
+        });
+    });
+    let row = sw::simple_row(mtm, "Saved passwords", "See, add, import and export your passwords, and check which ones are weak, reused or leaked.", &[&button]);
+    sw::titled_card(mtm, "Passwords", &[row])
+}
+
 impl Feature for Passwords {
     fn register_settings(&self, settings: &mut Settings) {
         register(settings);
+    }
+
+    fn install(&self, cx: &AppContext) {
+        service::install(cx);
+        // The Settings window's Privacy tab gets a button that opens the Passwords window.
+        crate::features::settings_ui::contribute(Tab::Privacy, Box::new(|cx| settings_card(cx.mtm)));
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
         match action {
             SHOW => page::show(cx),
             FILL => fill_menu::fill(cx),
+            "settings.changed:passwords.idle_lock_mins" => {
+                service::apply_settings(cx);
+                false
+            }
             _ => false,
+        }
+    }
+
+    fn on_window_event(&self, _cx: &AppContext, event: crate::features::WindowEvent) {
+        // The last window closing drops the key (this window is still listed while it closes).
+        if event == crate::features::WindowEvent::WillClose && crate::features::window::windows().len() <= 1 {
+            lock::on_last_window_closed();
         }
     }
 }

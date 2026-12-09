@@ -13,6 +13,13 @@ pub trait VaultKeyStore: Send + Sync {
     fn delete(&self) -> Result<()>;
 }
 
+/// A new random 256-bit vault key from the OS random source.
+pub fn new_key() -> Result<[u8; 32]> {
+    let mut k = [0u8; 32];
+    crate::random_bytes(&mut k)?;
+    Ok(k)
+}
+
 #[derive(Default)]
 pub struct MemoryKeyStore(Mutex<Option<[u8; 32]>>);
 

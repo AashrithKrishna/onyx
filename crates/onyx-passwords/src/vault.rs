@@ -399,6 +399,18 @@ impl Vault {
         Ok(v)
     }
 
+    /// The recovery-wrapped key of the vault at `path`, read without the vault key: the
+    /// recovery path needs it before any key exists. Nothing in the file is decrypted.
+    pub fn read_recovery_wrapped_key(path: &Path) -> Result<Vec<u8>> {
+        let conn = connect(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        meta_get(&conn, "recovery_wrapped_key")
+            .map_err(|_| Error::Corrupt)?
+            .ok_or(Error::Corrupt)
+    }
+
     /// Copies the vault file to `<path>.bak-v<version>` before a migration.
     fn backup(&self) -> Result<()> {
         let mut name = self.path.clone().into_os_string();
