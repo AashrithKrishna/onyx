@@ -32,17 +32,6 @@ impl Template {
         }
     }
 
-    /// The SF Symbol on the template's card.
-    pub fn symbol(self) -> &'static str {
-        match self {
-            Template::Blank => "plus",
-            Template::Notes => "note.text",
-            Template::Letter => "envelope",
-            Template::Essay => "text.alignleft",
-            Template::Todo => "checklist",
-        }
-    }
-
     /// The doc's title (`None`: Blank keeps "Untitled doc").
     pub fn title(self) -> Option<&'static str> {
         match self {
@@ -86,6 +75,78 @@ impl Entry {
 /// Newest first; equal times keep a stable order by id.
 pub fn sort_recent(v: &mut [Entry]) {
     v.sort_by(|a, b| b.last_used().cmp(&a.last_used()).then(a.id.cmp(&b.id)));
+}
+
+/// How the recent docs are ordered (the "Last opened by me ▾" menu).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sort {
+    Opened,
+    Modified,
+    Title,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::Opened, Sort::Modified, Sort::Title];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Sort::Opened => "Last opened by me",
+            Sort::Modified => "Last modified by me",
+            Sort::Title => "Title",
+        }
+    }
+}
+
+/// The docs ordered by `sort` (Title is A to Z, any case).
+pub fn sorted(mut v: Vec<Entry>, sort: Sort) -> Vec<Entry> {
+    match sort {
+        Sort::Opened => sort_recent(&mut v),
+        Sort::Modified => v.sort_by(|a, b| b.edited.cmp(&a.edited).then(a.id.cmp(&b.id))),
+        Sort::Title => v.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()).then(a.id.cmp(&b.id))),
+    }
+    v
+}
+
+/// The time a doc is listed under for `sort` (Title has none).
+pub fn listed_at(e: &Entry, sort: Sort) -> i64 {
+    if sort == Sort::Modified { e.edited } else { e.last_used() }
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// "Today", "Previous 7 days" or "Earlier" for a doc used at `then_ms`; `offset_ms` is the local
+/// time zone's offset from UTC.
+pub fn group_of(now_ms: i64, then_ms: i64, offset_ms: i64) -> &'static str {
+    let day = |t: i64| (t + offset_ms).div_euclid(DAY_MS);
+    match day(now_ms) - day(then_ms) {
+        ..=0 => "Today",
+        1..=7 => "Previous 7 days",
+        _ => "Earlier",
+    }
+}
+
+/// "20:31" for today, "Dec 8" for another day this year, "Dec 8, 2025" for an earlier year.
+pub fn when(now_ms: i64, then_ms: i64, offset_ms: i64) -> String {
+    let civil = |t: i64| {
+        // Howard Hinnant's days-to-civil.
+        let z = (t + offset_ms).div_euclid(DAY_MS) + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        (yoe + era * 400 + i64::from(m <= 2), m, d)
+    };
+    let (y, m, d) = civil(then_ms);
+    if group_of(now_ms, then_ms, offset_ms) == "Today" {
+        let mins = (then_ms + offset_ms).rem_euclid(DAY_MS) / 60_000;
+        return format!("{:02}:{:02}", mins / 60, mins % 60);
+    }
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let month = MONTHS[(m - 1) as usize];
+    if civil(now_ms).0 == y { format!("{month} {d}") } else { format!("{month} {d}, {y}") }
 }
 
 fn opened_path(cx: &AppContext) -> std::path::PathBuf {
@@ -141,36 +202,6 @@ fn entry_id(p: &Path) -> Option<Uuid> {
     Uuid::parse_str(p.file_stem()?.to_str()?).ok()
 }
 
-/// The first `lines` non-empty lines of `plain` after the title line, each cut at `max` characters,
-/// joined by newlines.
-pub fn preview(plain: &str, lines: usize, max: usize) -> String {
-    plain
-        .lines()
-        .map(|l| l.replace('\u{fffc}', " "))
-        .map(|l| l.trim().to_owned())
-        .filter(|l| !l.is_empty())
-        .skip(1)
-        .take(lines)
-        .map(|l| if l.chars().count() > max { format!("{}…", l.chars().take(max).collect::<String>().trim_end()) } else { l })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// "just now", "5 min ago", "3 h ago", "2 days ago", "4 weeks ago".
-pub fn ago(now_ms: i64, then_ms: i64) -> String {
-    let s = (now_ms - then_ms).max(0) / 1000;
-    match s {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", s / 60),
-        3600..=86_399 => format!("{} h ago", s / 3600),
-        86_400..=1_209_599 => {
-            let d = s / 86_400;
-            format!("{d} day{} ago", if d == 1 { "" } else { "s" })
-        }
-        _ => format!("{} weeks ago", s / 604_800),
-    }
-}
-
 /// Whether a doc titled `title` matches the search `query` (every word, any case).
 pub fn matches(title: &str, query: &str) -> bool {
     let t = title.to_lowercase();
@@ -196,29 +227,13 @@ mod tests {
     #[test]
     fn every_template_has_a_name_and_text_except_blank() {
         for t in Template::ALL {
-            assert!(!t.name().is_empty() && !t.symbol().is_empty());
+            assert!(!t.name().is_empty());
             assert_eq!(t.markdown().is_empty(), t == Template::Blank);
             assert_eq!(t.title().is_none(), t == Template::Blank);
         }
         assert_eq!(Template::ALL.len(), 5);
         assert!(Template::Notes.markdown().starts_with("# Meeting notes"));
         assert!(Template::Todo.markdown().contains("- [ ] "));
-    }
-
-    #[test]
-    fn previews_skip_the_title_and_cut_long_lines() {
-        let p = preview("Title\n\nfirst line\n  second \n\nthird\nfourth", 3, 8);
-        assert_eq!(p, "first li…\nsecond\nthird");
-        assert_eq!(preview("Only a title", 3, 20), "");
-    }
-
-    #[test]
-    fn times_read_naturally() {
-        assert_eq!(ago(1_000_000, 1_000_000), "just now");
-        assert_eq!(ago(1_000_000, 1_000_000 - 5 * 60_000), "5 min ago");
-        assert_eq!(ago(10_000_000, 10_000_000 - 3 * 3_600_000), "3 h ago");
-        assert_eq!(ago(900_000_000, 900_000_000 - 86_400_000), "1 day ago");
-        assert_eq!(ago(9_000_000_000, 9_000_000_000 - 3 * 604_800_000), "3 weeks ago");
     }
 
     #[test]
@@ -234,5 +249,32 @@ mod tests {
         assert_eq!(entry_id(Path::new(&format!("/x/{id}.json"))), Some(id));
         assert_eq!(entry_id(Path::new("/x/opened.json")), None);
         assert_eq!(entry_id(Path::new(&format!("/x/{id}.rtfd"))), None);
+    }
+
+    #[test]
+    fn docs_group_by_local_day_and_show_a_clock_or_date() {
+        let ms = |d: i64, h: i64, m: i64| d * DAY_MS + (h * 60 + m) * 60_000;
+        // 2026-12-09 is day 20_796 since the epoch; zone +5:30.
+        let off = 330 * 60_000;
+        let now = ms(20_796, 15, 30); // 21:00 local
+        assert_eq!(group_of(now, ms(20_796, 14, 0), off), "Today");
+        assert_eq!(group_of(now, ms(20_795, 19, 0), off), "Today"); // 00:30 local on the 9th
+        assert_eq!(group_of(now, ms(20_795, 17, 0), off), "Previous 7 days");
+        assert_eq!(group_of(now, ms(20_780, 0, 0), off), "Earlier");
+        assert_eq!(when(now, ms(20_796, 15, 1), off), "20:31");
+        assert_eq!(when(now, ms(20_795, 0, 0), off), "Dec 8");
+        assert_eq!(when(now, ms(20_301, 0, 0), off), "Aug 1, 2025");
+    }
+
+    #[test]
+    fn sorting_by_title_or_modified() {
+        let mut a = e(1, 10, 0);
+        a.title = "banana".into();
+        let mut b = e(2, 20, 0);
+        b.title = "Apple".into();
+        let by = |s| sorted(vec![a.clone(), b.clone()], s).iter().map(|x| x.id.as_u128()).collect::<Vec<_>>();
+        assert_eq!(by(Sort::Title), [2, 1]);
+        assert_eq!(by(Sort::Modified), [2, 1]);
+        assert_eq!(by(Sort::Opened), [2, 1]);
     }
 }

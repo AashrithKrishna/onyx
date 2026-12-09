@@ -7,7 +7,7 @@ use objc2_foundation::NSSize;
 
 use super::steps::{b, cx};
 use super::*;
-use crate::features::docs::{self, home::Template, home_view, sidebar};
+use crate::features::docs::{self, home::{Sort, Template}, home_view, sidebar};
 
 fn address() -> String {
     b().field.stringValue().to_string().replace("\u{203a}", ">")
@@ -111,6 +111,39 @@ pub fn steps() -> Vec<Step> {
             let some = h.shown_titles();
             h.search_for("");
             expect(all.iter().any(|t| t == "Meeting notes") && none.is_empty() && some.len() == 1, "grid and search right", format!("all {all:?}, none {none:?}, meeting {some:?}"))
+        }),
+        step("docs home", "three more docs from templates, for the grid and list shots", 900, || {
+            for t in [Template::Letter, Template::Essay, Template::Todo] {
+                home_view::create(&b(), t);
+            }
+            pass("made three docs")
+        }),
+        step("docs home", "back to the home", 700, || {
+            docs::open_home(&b());
+            pass("home")
+        }),
+        step("docs home", "tiles are 144x186 and the top bar is 64 tall", 300, || {
+            let Some(h) = shown_home() else { return fail("not on the home") };
+            let parts = h.parts();
+            let tile = parts.iter().find(|(n, _)| *n == "template row").map(|(_, r)| (r.size.width, r.size.height));
+            let logo = parts.iter().find(|(n, _)| *n == "logo").map(|(_, r)| (r.size.width, r.size.height, r.origin.y));
+            expect(tile == Some((144.0, 186.0)) && logo == Some((40.0, 40.0, 12.0)), "tile and logo sizes right", format!("tile {tile:?}, logo {logo:?}"))
+        }),
+        shot_step("docs-home-1440-light", false, 1440.0, 900.0),
+        shot_step("docs-home-1440-dark", true, 1440.0, 900.0),
+        shot_step("docs-home-1280-light", false, 1280.0, 800.0),
+        shot_step("docs-home-1280-dark", true, 1280.0, 800.0),
+        shot_step("docs-home-1000-light", false, 1000.0, 700.0),
+        step("docs home", "the list view, whole window", 500, || {
+            let Some(h) = shown_home() else { return fail("not on the home") };
+            size(1280.0, 800.0);
+            app_look(Some(false));
+            h.show(true, Sort::Opened);
+            shot("docs-home-list");
+            h.show(false, Sort::Title);
+            shot("docs-home-grid-title");
+            h.show(false, Sort::Opened);
+            pass("took the list and the title-sorted grid")
         }),
         step("docs home", "the sidebar section is absent in a private window", 300, || {
             let Some(w) = crate::features::window::open_window(crate::features::window::SyncKind::Private, None) else {
