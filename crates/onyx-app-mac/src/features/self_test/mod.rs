@@ -10,6 +10,7 @@ mod docs_io;
 mod mem;
 mod other_macs;
 mod docs;
+mod docs_ed;
 mod pdf;
 mod downloads_ui;
 mod hide;

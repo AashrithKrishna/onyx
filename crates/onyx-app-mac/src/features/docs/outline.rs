@@ -40,8 +40,7 @@ pub fn panel_scroll(cx: &AppContext, width: f64) -> (Retained<NSScrollView>, Ret
     let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(width, 400.0)));
     scroll.setHasVerticalScroller(true);
     scroll.setAutohidesScrollers(true);
-    scroll.setDrawsBackground(true);
-    scroll.setBackgroundColor(&NSColor::controlBackgroundColor());
+    scroll.setDrawsBackground(false);
     let canvas = Canvas::alloc(mtm).set_ivars(());
     // SAFETY: NSView's designated initialiser.
     let canvas: Retained<Canvas> = unsafe { objc2::msg_send![super(canvas), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(width, 400.0))] };
@@ -78,7 +77,7 @@ pub fn label(cx: &AppContext, text: &str, secondary: bool, wrap_width: f64) -> R
 
 impl Outline {
     pub fn build(cx: &AppContext, _target: &Target) -> Outline {
-        let (view, canvas, stack) = panel_scroll(cx, 220.0);
+        let (view, canvas, stack) = panel_scroll(cx, super::editor::OUTLINE_WIDTH);
         view.setHidden(true);
         view.setAccessibilityLabel(Some(&NSString::from_str("Document outline")));
         Outline { view, canvas, stack, shown: RefCell::new(Vec::new()), headings: RefCell::new(Vec::new()) }
@@ -89,7 +88,7 @@ impl Outline {
         let list = headings_of(ed);
         let key: Vec<(u8, String)> = list.iter().map(|h| (h.level, h.title.clone())).collect();
         *self.headings.borrow_mut() = list;
-        if *self.shown.borrow() == key {
+        if *self.shown.borrow() == key && self.stack.arrangedSubviews().count() > 0 {
             return;
         }
         for v in self.stack.arrangedSubviews().iter() {
@@ -97,8 +96,11 @@ impl Outline {
             v.removeFromSuperview();
         }
         let cx = &ed.cx;
+        let head = label(cx, "Outline", false, 150.0);
+        head.setFont(Some(&cx.typography.font(Text::Label, Weight::Semibold)));
+        self.stack.addArrangedSubview(&head);
         if key.is_empty() {
-            let l = label(cx, "Headings you add to the doc appear here.", true, 196.0);
+            let l = label(cx, "Headings you add to the doc appear here.", true, 150.0);
             self.stack.addArrangedSubview(&l);
         }
         for (i, (level, title)) in key.iter().enumerate() {
@@ -117,11 +119,11 @@ impl Outline {
             b.setAccessibilityLabel(Some(&NSString::from_str(&format!("Go to {title}"))));
             b.setToolTip(Some(&NSString::from_str(title)));
             b.setTranslatesAutoresizingMaskIntoConstraints(false);
-            b.widthAnchor().constraintEqualToConstant(200.0).setActive(true);
+            b.widthAnchor().constraintEqualToConstant(150.0).setActive(true);
             self.stack.addArrangedSubview(&b);
         }
         *self.shown.borrow_mut() = key;
-        fit_panel(&self.canvas, &self.stack, 220.0);
+        fit_panel(&self.canvas, &self.stack, super::editor::OUTLINE_WIDTH);
     }
 }
 
