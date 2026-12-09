@@ -195,8 +195,9 @@ fn lists_and_more() -> Vec<Step> {
             select(&e, "a link");
             format::set_link(&e, "example.com");
             let link = format::link_at_selection(&e);
+            let widths = format::image_widths(&e);
             expect(
-                blocks >= 9 && img && link.starts_with("https://example.com"),
+                blocks >= 9 && img && widths.iter().all(|w| *w <= 672.0) && link.starts_with("https://example.com"),
                 format!("table of {blocks} lines, a picture, link {link:?}"),
                 format!("lines {blocks}, image {img}, link {link:?}"),
             )
@@ -223,8 +224,22 @@ fn save_and_reopen() -> Vec<Step> {
             let added = comments::add(&e, "Check this wording");
             let n = e.meta.borrow().comments.len();
             let dir = with(|r| r.dir.clone());
-            e.relayout();
+            // The panels narrowed the page area: lay out, then let the editor react as its
+            // frame-change observer does, then draw.
+            for _ in 0..3 {
+                e.container.layoutSubtreeIfNeeded();
+                e.relayout();
+            }
+            // The snapshot path draws AppKit's hover-only "services rollover" views (the pills)
+            // and a layer cache of the page; hide the first and redraw the second.
+            for v in e.text.subviews().iter() {
+                v.setHidden(true);
+            }
+            e.text.setWantsLayer(false);
+            e.text.setNeedsDisplay(true);
+            e.container.displayIfNeeded();
             snap::view(&e.container, &dir.join("docs-full.png"));
+            e.text.setWantsLayer(true);
             expect(added && n == 1, "one comment", format!("added {added}, {n} comments"))
         }),
         step("docs core", "the toolbar close-up", 100, || {
@@ -408,7 +423,19 @@ fn wiring() -> Vec<Step> {
             let dir = with(|r| r.dir.clone());
             e.show_comments(true);
             e.relayout();
+            for _ in 0..3 {
+                e.container.layoutSubtreeIfNeeded();
+                e.relayout();
+            }
+            // The hover-only services rollover views would be drawn into the snapshot.
+            for v in e.text.subviews().iter() {
+                v.setHidden(true);
+            }
+            e.text.setWantsLayer(false);
+            e.text.setNeedsDisplay(true);
+            e.container.displayIfNeeded();
             snap::view(&e.container, &dir.join("docs-wired.png"));
+            e.text.setWantsLayer(true);
             if let Some(d) = e.toolbar.view.documentView() {
                 snap::view(&d, &dir.join("docs-wired-toolbar.png"));
             }

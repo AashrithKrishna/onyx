@@ -1192,10 +1192,34 @@ pub fn fit_images(tv: &NSTextView, column: f64) {
                 continue;
             }
             let k = (column / size.width).min(1.0);
-            let _: () = msg_send![&*a, setBounds: objc2_foundation::NSRect::new(objc2_foundation::NSPoint::ZERO, objc2_foundation::NSSize::new((size.width * k).floor(), (size.height * k).floor()))];
+            let fit = objc2_foundation::NSSize::new((size.width * k).floor(), (size.height * k).floor());
+            // The attachment cell draws the image at the image's own size, so the image is resized too.
+            img.setSize(fit);
+            let _: () = msg_send![&*a, setImage: &*img];
+            let _: () = msg_send![&*a, setBounds: objc2_foundation::NSRect::new(objc2_foundation::NSPoint::ZERO, fit)];
             layout.invalidateLayoutForCharacterRange_actualCharacterRange(range, std::ptr::null_mut());
         }
     }
+}
+
+/// Every picture's bounds width, for tests.
+pub fn image_widths(ed: &Editor) -> Vec<f64> {
+    let Some(st) = storage(ed) else { return vec![] };
+    (0..st.length())
+        .filter_map(|i| {
+            let a = attr_at(&st, &k_attach(), i)?;
+            // SAFETY: NSTextAttachment bounds and file name.
+            unsafe {
+                let fw: Option<Retained<AnyObject>> = msg_send![&*a, fileWrapper];
+                let name: Option<Retained<NSString>> = fw.and_then(|f| msg_send![&*f, preferredFilename]);
+                if name.is_some_and(|n| n.to_string().starts_with(CHECK_NAME)) {
+                    return None;
+                }
+                let b: objc2_foundation::NSRect = msg_send![&*a, bounds];
+                Some(b.size.width)
+            }
+        })
+        .collect()
 }
 
 /// The first table cell's (border width, whether its border has a colour) in the text, for tests.

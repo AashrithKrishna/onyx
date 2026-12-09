@@ -255,7 +255,7 @@ impl Editor {
         text.setRichText(true);
         text.setImportsGraphics(true);
         text.setAllowsUndo(true);
-        text.setAllowsImageEditing(true);
+        text.setAllowsImageEditing(false); // true shows the Markup pill on every picture and checkbox
         text.setUsesFindBar(true);
         text.setIncrementalSearchingEnabled(true);
         text.setContinuousSpellCheckingEnabled(true);
