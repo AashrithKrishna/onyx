@@ -8,7 +8,7 @@ use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
     NSView,
 };
-use objc2_foundation::{NSRange, NSSize};
+use objc2_foundation::{NSPoint, NSRange, NSSize};
 
 use super::steps::{b, ctl, cx};
 use super::*;
@@ -87,20 +87,12 @@ fn check_screen(e: &Editor) -> Outcome {
     need("header", &e.header.view);
     need("title", &e.header.title);
     need("share", &e.header.share);
-    need("status", &e.status_view());
     for (i, m) in e.header.menu_buttons.iter().enumerate() {
         need(&format!("menu {i}"), m);
     }
-    // The page may run on below the window (it scrolls): only its width must fit.
-    if let Some(c) = b().window.contentView() {
-        let r = c.convertRect_fromView(e.text.bounds(), Some(&e.text));
-        if r.size.width <= 0.0
-            || r.origin.x < 0.0
-            || r.origin.x + r.size.width > c.bounds().size.width
-            || e.text.isHiddenOrHasHiddenAncestor()
-        {
-            problems.push(format!("page: {r:?}"));
-        }
+    // The page is fixed at 816: a narrow window scrolls it sideways, so only its visibility is checked.
+    if e.text.isHiddenOrHasHiddenAncestor() {
+        problems.push("page hidden".into());
     }
     let (out, com) = e.panels_visible();
     // The page never overlaps a panel.
@@ -114,13 +106,20 @@ fn check_screen(e: &Editor) -> Outcome {
         .window()
         .and_then(|w| w.contentView())
         .map(|c| c.convertRect_fromView(e.scroll.bounds(), Some(&e.scroll)));
+    // The page is fixed: it either fits or the canvas scrolls (the scroll view is never narrower).
     if let (Some(p), Some(s)) = (page, scroll)
-        && (p.origin.x < s.origin.x - 0.5
-            || p.origin.x + p.size.width > s.origin.x + s.size.width + 0.5)
+        && s.size.width >= 848.0
+        && (p.origin.x < s.origin.x - 0.5 || p.origin.x + p.size.width > s.origin.x + s.size.width + 0.5)
     {
-        problems.push(format!(
-            "page {p:?} sticks out of {s:?} (outline {out}, comments {com})"
-        ));
+        problems.push(format!("page {p:?} sticks out of {s:?} (outline {out}, comments {com})"));
+    }
+    // A floating panel never overlaps the page.
+    let page_c = e.container.convertRect_fromView(e.text.bounds(), Some(&e.text));
+    for (name, shown, f) in [("outline", out, e.outline.view.frame()), ("comments", com, e.comments.view.frame())] {
+        let over = f.origin.x < page_c.origin.x + page_c.size.width && f.origin.x + f.size.width > page_c.origin.x;
+        if shown && over && !(name == "outline" && e.outline_overlaid()) {
+            problems.push(format!("{name} {f:?} overlaps page {page_c:?}"));
+        }
     }
     expect(
         problems.is_empty(),
@@ -137,7 +136,8 @@ fn check_zoomed(e: &Editor) -> Result<String, String> {
     let visible_mid = bounds.origin.x + bounds.size.width / 2.0;
     let page_mid = page.origin.x + page.size.width / 2.0;
     let mut bad = Vec::new();
-    if (page_mid - visible_mid).abs() > 2.0 {
+    // A window narrower than the page scrolls instead of centring it.
+    if bounds.size.width >= 816.0 + 32.0 && (page_mid - visible_mid).abs() > 2.0 {
         bad.push(format!(
             "page midX {page_mid} vs visible midX {visible_mid}"
         ));
@@ -147,8 +147,8 @@ fn check_zoomed(e: &Editor) -> Result<String, String> {
     {
         bad.push(format!("ruler {ruler:?} vs page {page:?}"));
     }
-    if (ruler.origin.y + ruler.size.height - page.origin.y).abs() > 2.0 || ruler.origin.y > 20.0 {
-        bad.push(format!("ruler y {ruler:?} vs page {page:?}"));
+    if (ruler.origin.y - bounds.origin.y.max(0.0)).abs() > 2.0 || (ruler.size.height - 24.0).abs() > 0.5 {
+        bad.push(format!("ruler {ruler:?} is not 24 tall at the top of what shows ({bounds:?})"));
     }
     if bad.is_empty() {
         Ok(format!(
@@ -399,6 +399,106 @@ pub fn steps() -> Vec<Step> {
                 }
             },
         ),
+        step("docs editor", "set up three pages in a 1440 window (light)", 700, || {
+            let Some(e) = ed() else {
+                return fail("no editor");
+            };
+            appearance(false);
+            e.show_comments(false);
+            resize(1440.0, 900.0);
+            // Enough lines for three sheets, whatever the line height is.
+            for n in (60..600).step_by(6) {
+                let text: String = (1..=n).map(|i| format!("Line {i} of the three page check\n\n")).collect();
+                e.replace_all(&import::from_markdown(&text));
+                if e.sheet_frames().len() >= 3 {
+                    break;
+                }
+            }
+            e.show_ruler(true);
+            e.relayout();
+            pass("1440x900")
+        }),
+        step(
+            "docs editor",
+            "three pages of text make three sheets 12 px apart, centred, with no line in a page break",
+            200,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                if let Some(d) = e.scroll.documentView() {
+                    d.scrollPoint(NSPoint::new(0.0, 0.0));
+                }
+                e.stick_ruler();
+                shot("docs-ed-1440-3pages-light");
+                let sheets = e.sheet_frames();
+                let mut bad = Vec::new();
+                if sheets.len() != 3 {
+                    bad.push(format!("{} sheets, wanted 3", sheets.len()));
+                }
+                for w in sheets.windows(2) {
+                    let gap = w[1].origin.y - (w[0].origin.y + w[0].size.height);
+                    if (gap - 12.0).abs() > 0.5 {
+                        bad.push(format!("gap {gap}"));
+                    }
+                }
+                if sheets.iter().any(|s| (s.size.width - 816.0).abs() > 0.5 || (s.size.height - 1056.0).abs() > 0.5) {
+                    bad.push("a sheet is not 816x1056".into());
+                }
+                // The word count is off by default and shows from View.
+                let hidden = e.status_view().isHidden();
+                e.show_words(true);
+                if !hidden || inside(&e.status_view()).is_err() {
+                    bad.push("the word count is not hidden by default or does not show".into());
+                }
+                e.show_words(false);
+                let n = e.lines_in_bands();
+                if n > 0 {
+                    bad.push(format!("{n} lines inside a page break"));
+                }
+                let b = e.scroll.contentView().bounds();
+                let (page, visible_mid) = (e.text.frame(), b.origin.x + b.size.width / 2.0);
+                if (page.origin.x + page.size.width / 2.0 - visible_mid).abs() > 2.0 {
+                    bad.push(format!("page {page:?} is not centred in {b:?}"));
+                }
+                // The outline floats in the margin if it clears the page, else hides behind its button.
+                let (out, _) = e.panels_visible();
+                let page_c = e.container.convertRect_fromView(e.text.bounds(), Some(&e.text));
+                let o = e.outline.view.frame();
+                if out && o.origin.x + o.size.width > page_c.origin.x {
+                    bad.push(format!("outline {o:?} overlaps page {page_c:?}"));
+                }
+                // Scrolled down, the ruler stays on top and the gap between sheets shows.
+                if let Some(d) = e.scroll.documentView() {
+                    d.scrollPoint(NSPoint::new(0.0, 900.0));
+                }
+                e.stick_ruler();
+                shot("docs-ed-1440-3pages-scrolled");
+                if (e.ruler_frame().origin.y - e.scroll.contentView().bounds().origin.y).abs() > 2.0 {
+                    bad.push("the ruler did not stay on top".into());
+                }
+                if let Some(d) = e.scroll.documentView() {
+                    d.scrollPoint(NSPoint::new(0.0, 0.0));
+                }
+                expect(bad.is_empty(), "3 sheets, gaps 12, no line in a break, centred, outline clear", bad.join("; "))
+            },
+        ),
+        step("docs editor", "the three pages in a dark Mac and a 1280 and a 1000 window", 900, || {
+            let Some(e) = ed() else {
+                return fail("no editor");
+            };
+            appearance(true);
+            shot("docs-ed-1440-3pages-dark");
+            resize(1280.0, 800.0);
+            shot("docs-ed-1280-3pages-dark");
+            appearance(false);
+            shot("docs-ed-1280-3pages-light");
+            resize(1000.0, 700.0);
+            shot("docs-ed-1000-3pages-light");
+            let r = check_screen(&e);
+            resize(1280.0, 800.0);
+            r
+        }),
         step(
             "docs editor",
             "the ruler can be hidden from View",

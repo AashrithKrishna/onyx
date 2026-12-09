@@ -1,6 +1,6 @@
-//! The editor of one doc tab: a TextKit 1 `NSTextView` on a white page that is centred in a grey
-//! canvas (as Google Docs does), with the toolbar above, the outline on the left, comment notes on
-//! the right and a word count below. TextKit 1 is explicit (storage, layout manager, container,
+//! The editor of one doc tab: a TextKit 1 `NSTextView` over real Letter pages (816x1056 sheets with
+//! a gap between, as Google Docs draws them), centred in a canvas under a sticky ruler. The outline
+//! floats over the canvas' left margin and comment notes sit right of the page. TextKit 1 is explicit (storage, layout manager, container,
 //! view) because tables need `NSTextTable`, which TextKit 2 does not draw.
 
 use std::cell::{Cell, RefCell};
@@ -28,15 +28,23 @@ use crate::features::window::for_context;
 
 /// The page: 8.5 in wide at 96 dpi, with Google Docs' one-inch margins.
 pub const PAGE_WIDTH: f64 = 816.0;
-const MARGIN_X: f64 = 72.0;
-const MARGIN_Y: f64 = 64.0;
-const GUTTER: f64 = 28.0;
+pub const PAGE_HEIGHT: f64 = 1056.0;
+/// One inch on every side.
+pub const MARGIN: f64 = 96.0;
+/// The grey gap between two sheets.
+pub const PAGE_GAP: f64 = 12.0;
+/// Room for text on one sheet.
+pub const TEXT_HEIGHT: f64 = PAGE_HEIGHT - 2.0 * MARGIN;
+const COLUMN: f64 = PAGE_WIDTH - 2.0 * MARGIN;
 const SAVE_DELAY_MS: u64 = 2000;
-pub const OUTLINE_WIDTH: f64 = 176.0;
+pub const OUTLINE_WIDTH: f64 = 220.0;
 pub const COMMENTS_WIDTH: f64 = 176.0;
-/// The page is never squeezed below this: the side panels fold away first.
-const MIN_PAGE: f64 = 600.0;
-const TOP_GAP: f64 = 18.0;
+const SIDE: f64 = 16.0;
+/// The ruler is 24 tall (the old 18 plus 6).
+const RULER_H: f64 = header::RULER_HEIGHT + 6.0;
+const CANVAS: u32 = 0xf9fbfd;
+/// The `docPanel:` tag of the outline button (outline rows use their index).
+pub const OUTLINE_TAG: isize = -1;
 
 pub struct TargetIvars {
     hi: Cell<u64>,
@@ -102,7 +110,11 @@ define_class!(
             // SAFETY: a button.
             let tag: isize = sender.map_or(0, |s| unsafe { msg_send![s, tag] });
             if let Some(e) = ed(self) {
-                outline::click(&e, tag);
+                if tag == OUTLINE_TAG {
+                    e.toggle_outline_overlay();
+                } else {
+                    outline::click(&e, tag);
+                }
             }
         }
 
@@ -235,6 +247,34 @@ define_class!(
     }
 );
 
+define_class!(
+    /// One white page: a 1 px #c7c7c7 border and a faint shadow.
+    // SAFETY: NSView may be subclassed; no ivars.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocSheet"]
+    pub struct Sheet;
+
+    impl Sheet {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            let b = self.bounds();
+            header::hex(0xc7c7c7).setFill();
+            objc2_app_kit::NSBezierPath::fillRect(b);
+            NSColor::whiteColor().setFill();
+            objc2_app_kit::NSBezierPath::fillRect(NSRect::new(
+                NSPoint::new(1.0, 1.0),
+                NSSize::new(b.size.width - 2.0, b.size.height - 2.0),
+            ));
+        }
+
+        #[unsafe(method(isFlipped))]
+        fn is_flipped(&self) -> bool {
+            true
+        }
+    }
+);
+
 pub struct Editor {
     pub tab: Uuid,
     pub doc: Uuid,
@@ -252,14 +292,18 @@ pub struct Editor {
     status: Retained<NSTextField>,
     pub header: header::Header,
     ruler: Retained<header::Ruler>,
+    sheets: RefCell<Vec<Retained<Sheet>>>,
+    /// The button that opens the outline when the window is too narrow to float it beside the page.
+    outline_button: Retained<objc2_app_kit::NSButton>,
+    outline_open: Cell<bool>,
+    comments_lead: Retained<NSLayoutConstraint>,
+    panels: Cell<(bool, bool)>,
     want_outline: Cell<bool>,
     want_comments: Cell<bool>,
     want_ruler: Cell<bool>,
     want_words: Cell<bool>,
     /// The title was typed by the user: editing the text no longer changes it.
     title_locked: Cell<bool>,
-    outline_width: Retained<NSLayoutConstraint>,
-    comments_width: Retained<NSLayoutConstraint>,
     pub meta: RefCell<Meta>,
     dirty: Cell<bool>,
     generation: Cell<u64>,
@@ -296,8 +340,8 @@ impl Editor {
         let storage = NSTextStorage::new();
         let layout = NSLayoutManager::new();
         storage.addLayoutManager(&layout);
-        let tc = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(PAGE_WIDTH - 2.0 * MARGIN_X, f64::MAX));
-        tc.setWidthTracksTextView(true);
+        let tc = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(COLUMN, f64::MAX));
+        tc.setWidthTracksTextView(false);
         layout.addTextContainer(&tc);
         let text = NSTextView::initWithFrame_textContainer(
             NSTextView::alloc(mtm),
@@ -322,11 +366,10 @@ impl Editor {
         text.setUsesInspectorBar(false);
         text.setVerticallyResizable(false);
         text.setHorizontallyResizable(false);
-        text.setTextContainerInset(NSSize::new(MARGIN_X, MARGIN_Y));
-        text.setDrawsBackground(true);
-        // The page stays paper-white in dark mode too, as in Google Docs: its text is drawn
-        // with the light appearance so saved colours mean the same in both.
-        text.setBackgroundColor(&NSColor::whiteColor());
+        text.setTextContainerInset(NSSize::new(MARGIN, MARGIN));
+        // The sheets behind it are the paper, so the gaps between pages show the canvas. The page stays
+        // white in dark mode too, as in Google Docs: its text is drawn with the light appearance.
+        text.setDrawsBackground(false);
         text.setInsertionPointColor(Some(&NSColor::blackColor()));
         // SAFETY: NSAppearance lookup by name.
         unsafe {
@@ -342,16 +385,6 @@ impl Editor {
             let _: () = msg_send![&*text, setDelegate: &*target];
             let _: () = msg_send![&*storage, setDelegate: &*target];
         }
-        if let Some(layer) = text.layer() {
-            // SAFETY: CALayer shadow properties.
-            unsafe {
-                let _: () = msg_send![&*layer, setShadowOpacity: 0.28f32];
-                let _: () = msg_send![&*layer, setShadowRadius: 5.0f64];
-                let _: () = msg_send![&*layer, setShadowOffset: NSSize::new(0.0, -1.5)];
-                let _: () = msg_send![&*layer, setMasksToBounds: false];
-            }
-        }
-
         let canvas = Canvas::alloc(mtm).set_ivars(());
         // SAFETY: NSView's designated initialiser.
         let canvas: Retained<Canvas> = unsafe { msg_send![super(canvas), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(900.0, 700.0))] };
@@ -359,12 +392,12 @@ impl Editor {
 
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(600.0, 600.0)));
         scroll.setHasVerticalScroller(true);
-        scroll.setHasHorizontalScroller(false);
+        scroll.setHasHorizontalScroller(true);
         scroll.setAutohidesScrollers(true);
         scroll.setDrawsBackground(true);
-        scroll.setBackgroundColor(&NSColor::underPageBackgroundColor());
-        scroll.setDocumentView(Some(&canvas));
+                scroll.setDocumentView(Some(&canvas));
         scroll.setPostsFrameChangedNotifications(true);
+        scroll.contentView().setPostsBoundsChangedNotifications(true);
 
         let status = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         status.setFont(Some(&cx.typography.font(Text::Caption, Weight::Regular)));
@@ -378,9 +411,28 @@ impl Editor {
         let cm = comments::Panel::build(cx, &target);
         let ruler = header::Ruler::new(mtm);
         canvas.addSubview(&ruler);
-        scroll.setBackgroundColor(&header::hex(0xf1f3f4));
+        scroll.setBackgroundColor(&header::hex(CANVAS));
 
-        for v in [&*hd.view, &*tb.view as &NSView, &*ol.view, &*cm.view, &*scroll as &NSView, &*status as &NSView] {
+        let outline_button = {
+            let img = objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str("list.bullet.indent"),
+                Some(&NSString::from_str("Show document outline")),
+            );
+            // SAFETY: `docHeader:` is on `Target`, which the editor keeps alive.
+            let btn = unsafe {
+                match &img {
+                    Some(i) => objc2_app_kit::NSButton::buttonWithImage_target_action(i, Some(&*target as &AnyObject), Some(sel!(docPanel:)), mtm),
+                    None => objc2_app_kit::NSButton::buttonWithTitle_target_action(&NSString::from_str("Outline"), Some(&*target as &AnyObject), Some(sel!(docPanel:)), mtm),
+                }
+            };
+            btn.setBordered(false);
+            btn.setTag(OUTLINE_TAG);
+            btn.setToolTip(Some(&NSString::from_str("Show document outline")));
+            btn.setAccessibilityLabel(Some(&NSString::from_str("Show document outline")));
+            btn.setHidden(true);
+            btn
+        };
+        for v in [&*hd.view, &*tb.view as &NSView, &*scroll as &NSView, &*ol.view, &*cm.view, &*outline_button as &NSView, &*status as &NSView] {
             v.setTranslatesAutoresizingMaskIntoConstraints(false);
             container.addSubview(v);
         }
@@ -395,22 +447,28 @@ impl Editor {
         tbv.leadingAnchor().constraintEqualToAnchor_constant(&c.leadingAnchor(), 12.0).setActive(true);
         tbv.trailingAnchor().constraintEqualToAnchor_constant(&c.trailingAnchor(), -12.0).setActive(true);
         tbv.heightAnchor().constraintEqualToConstant(toolbar::HEIGHT).setActive(true);
-        status.trailingAnchor().constraintEqualToAnchor_constant(&c.trailingAnchor(), -16.0).setActive(true);
+        status.trailingAnchor().constraintEqualToAnchor_constant(&c.trailingAnchor(), -SIDE).setActive(true);
         status.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant(&c.leadingAnchor(), 14.0).setActive(true);
-        status.bottomAnchor().constraintEqualToAnchor_constant(&c.bottomAnchor(), -4.0).setActive(true);
+        status.bottomAnchor().constraintEqualToAnchor_constant(&c.bottomAnchor(), -8.0).setActive(true);
         status.heightAnchor().constraintEqualToConstant(18.0).setActive(true);
-        for v in [&*ol.view, &*scroll as &NSView, &*cm.view] {
-            v.topAnchor().constraintEqualToAnchor_constant(&tbv.bottomAnchor(), 6.0).setActive(true);
-            v.bottomAnchor().constraintEqualToAnchor(&status.topAnchor()).setActive(true);
+        scroll.topAnchor().constraintEqualToAnchor_constant(&tbv.bottomAnchor(), 6.0).setActive(true);
+        scroll.bottomAnchor().constraintEqualToAnchor(&c.bottomAnchor()).setActive(true);
+        scroll.leadingAnchor().constraintEqualToAnchor(&c.leadingAnchor()).setActive(true);
+        scroll.trailingAnchor().constraintEqualToAnchor(&c.trailingAnchor()).setActive(true);
+        // The panels float over the canvas: the outline in the left margin, comments right of the page.
+        for v in [&*ol.view, &*cm.view] {
+            v.topAnchor().constraintEqualToAnchor_constant(&scroll.topAnchor(), RULER_H + 16.0).setActive(true);
+            v.bottomAnchor().constraintEqualToAnchor_constant(&scroll.bottomAnchor(), -SIDE).setActive(true);
         }
-        ol.view.leadingAnchor().constraintEqualToAnchor(&c.leadingAnchor()).setActive(true);
-        let outline_width = ol.view.widthAnchor().constraintEqualToConstant(OUTLINE_WIDTH);
-        outline_width.setActive(true);
-        scroll.leadingAnchor().constraintEqualToAnchor(&ol.view.trailingAnchor()).setActive(true);
-        scroll.trailingAnchor().constraintEqualToAnchor(&cm.view.leadingAnchor()).setActive(true);
-        cm.view.trailingAnchor().constraintEqualToAnchor(&c.trailingAnchor()).setActive(true);
-        let comments_width = cm.view.widthAnchor().constraintEqualToConstant(0.0);
-        comments_width.setActive(true);
+        ol.view.leadingAnchor().constraintEqualToAnchor_constant(&c.leadingAnchor(), SIDE).setActive(true);
+        ol.view.widthAnchor().constraintEqualToConstant(OUTLINE_WIDTH).setActive(true);
+        let comments_lead = cm.view.leadingAnchor().constraintEqualToAnchor_constant(&c.leadingAnchor(), 0.0);
+        comments_lead.setActive(true);
+        cm.view.widthAnchor().constraintEqualToConstant(COMMENTS_WIDTH).setActive(true);
+        outline_button.leadingAnchor().constraintEqualToAnchor_constant(&c.leadingAnchor(), 12.0).setActive(true);
+        outline_button.topAnchor().constraintEqualToAnchor_constant(&scroll.topAnchor(), RULER_H + 16.0).setActive(true);
+        outline_button.widthAnchor().constraintEqualToConstant(32.0).setActive(true);
+        outline_button.heightAnchor().constraintEqualToConstant(32.0).setActive(true);
         ol.view.setHidden(false);
 
         let meta = store::load_meta(cx, doc);
@@ -432,13 +490,16 @@ impl Editor {
             status,
             header: hd,
             ruler,
+            sheets: RefCell::new(Vec::new()),
+            outline_button,
+            outline_open: Cell::new(false),
+            comments_lead,
+            panels: Cell::new((false, false)),
             want_outline: Cell::new(true),
             want_comments: Cell::new(false),
             want_ruler: Cell::new(true),
-            want_words: Cell::new(true),
+            want_words: Cell::new(false),
             title_locked: Cell::new(false),
-            outline_width,
-            comments_width,
             meta: RefCell::new(meta),
             dirty: Cell::new(false),
             generation: Cell::new(0),
@@ -514,6 +575,22 @@ impl Editor {
             )
         };
         self.observers.borrow_mut().push(token);
+        let weak = Rc::downgrade(self);
+        let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<NSNotification>| {
+            if let Some(e) = weak.upgrade() {
+                e.stick_ruler();
+            }
+        });
+        // SAFETY: as above.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str("NSViewBoundsDidChangeNotification")),
+                Some(&self.scroll.contentView()),
+                None,
+                &block,
+            )
+        };
+        self.observers.borrow_mut().push(token);
     }
 
     /// A copy of the text (what import, export and share read).
@@ -541,63 +618,163 @@ impl Editor {
         self.sync_title(false);
     }
 
-    /// Shows the side panels the user wants, unless the window is too narrow for the page.
-    fn apply_panels(&self) {
-        let w = self.container.frame().size.width;
-        let (mut out, mut com) = (self.want_outline.get(), self.want_comments.get());
-        let room = |o: bool, c: bool| w - if o { OUTLINE_WIDTH } else { 0.0 } - if c { COMMENTS_WIDTH } else { 0.0 } - 2.0 * GUTTER;
-        if room(out, com) < MIN_PAGE {
-            com = false;
-        }
-        if room(out, com) < MIN_PAGE {
-            out = false;
-        }
-        let (ow, cw) = (if out { OUTLINE_WIDTH } else { 0.0 }, if com { COMMENTS_WIDTH } else { 0.0 });
-        if (self.outline_width.constant() - ow).abs() > 0.5 || (self.comments_width.constant() - cw).abs() > 0.5 {
-            self.outline_width.setConstant(ow);
-            self.comments_width.setConstant(cw);
-            self.outline.view.setHidden(!out);
-            self.comments.view.setHidden(!com);
-            self.container.layoutSubtreeIfNeeded();
-        }
+    /// Shows the panels the user wants where the page leaves room: the outline floats in the canvas'
+    /// left margin and the comments sit right of the page. A narrow window hides the outline behind
+    /// a button that opens it over the page. `page_left` is the page's left edge in this view's points.
+    fn apply_panels(&self, page_left: f64) {
+        let mag = self.scroll.magnification().max(0.1);
+        let width = self.container.frame().size.width;
+        let page_right = page_left + PAGE_WIDTH * mag;
+        let clears = page_left >= 2.0 * SIDE + OUTLINE_WIDTH;
+        let out = self.want_outline.get() && (clears || self.outline_open.get());
+        let com = self.want_comments.get() && width - page_right >= COMMENTS_WIDTH + 2.0 * SIDE;
+        self.panels.set((out, com));
+        self.outline.view.setHidden(!out);
+        self.comments.view.setHidden(!com);
+        self.outline_button.setHidden(!self.want_outline.get() || clears);
+        // Over the page the outline needs a paper of its own.
+        let over = out && !clears;
+        self.outline.view.setDrawsBackground(over);
+        self.outline.view.setBackgroundColor(&NSColor::whiteColor());
+        self.comments_lead.setConstant((page_right + SIDE).max(SIDE));
     }
 
-    /// Lays the page out: centred, as wide as fits, as tall as the text.
+    /// Opens or closes the outline over the page (a narrow window).
+    fn toggle_outline_overlay(&self) {
+        self.outline_open.set(!self.outline_open.get());
+        self.relayout();
+    }
+
+    /// The text container's exclusion bands and the sheets: one band between each two pages, so text
+    /// flows over the page break. Returns the page count.
+    fn paginate(&self, c: &NSTextContainer, l: &NSLayoutManager) -> usize {
+        let per_page = TEXT_HEIGHT + 2.0 * MARGIN + PAGE_GAP;
+        let set = |pages: usize| {
+            let bands: Vec<Retained<objc2_app_kit::NSBezierPath>> = (0..pages.saturating_sub(1))
+                .map(|n| {
+                    let y = n as f64 * per_page + TEXT_HEIGHT;
+                    objc2_app_kit::NSBezierPath::bezierPathWithRect(NSRect::new(
+                        NSPoint::new(-MARGIN, y),
+                        NSSize::new(COLUMN + 2.0 * MARGIN, per_page - TEXT_HEIGHT),
+                    ))
+                })
+                .collect();
+            c.setExclusionPaths(&objc2_foundation::NSArray::from_retained_slice(&bands));
+            l.ensureLayoutForTextContainer(c);
+            l.usedRectForTextContainer(c).size.height
+        };
+        let needed = |h: f64| if h <= TEXT_HEIGHT { 1 } else { 1 + ((h - TEXT_HEIGHT) / per_page).ceil() as usize };
+        let mut pages = c.exclusionPaths().count() + 1;
+        for _ in 0..12 {
+            let n = needed(set(pages));
+            if n == pages {
+                break;
+            }
+            pages = n;
+        }
+        pages
+    }
+
+    /// Lays the pages out: a fixed Letter sheet, centred in the canvas, as many as the text needs.
     pub fn relayout(&self) {
         if self.laying_out.replace(true) {
             return;
         }
-        self.apply_panels();
         let vis = self.scroll.contentView().bounds().size;
-        let width = (vis.width - 2.0 * GUTTER).clamp(280.0, PAGE_WIDTH);
-        let inset_x = if width < PAGE_WIDTH { (MARGIN_X * width / PAGE_WIDTH).max(24.0) } else { MARGIN_X };
-        self.text.setTextContainerInset(NSSize::new(inset_x, MARGIN_Y));
-        let ruler_h = if self.want_ruler.get() { header::RULER_HEIGHT } else { 0.0 };
-        let top = TOP_GAP + ruler_h;
-        let min_h = (vis.height - top - GUTTER).max(560.0);
-        let used = match (layout_of_view(&self.text), container_of_view(&self.text)) {
+        let ruler_h = if self.want_ruler.get() { RULER_H } else { 0.0 };
+        let top = ruler_h + SIDE;
+        let pages = match (layout_of_view(&self.text), container_of_view(&self.text)) {
             (Some(l), Some(c)) => {
-                // The container is as wide as the page minus its margins.
-                let column = width - 2.0 * inset_x;
-                c.setContainerSize(NSSize::new(column, f64::MAX));
-                if (self.fit_width.get() - column).abs() > 0.5 {
-                    self.fit_width.set(column);
-                    format::fit_images(&self.text, column);
+                if (self.fit_width.get() - COLUMN).abs() > 0.5 {
+                    self.fit_width.set(COLUMN);
+                    format::fit_images(&self.text, COLUMN);
                 }
-                l.ensureLayoutForTextContainer(&c);
-                l.usedRectForTextContainer(&c).size.height
+                self.paginate(&c, &l)
             }
-            _ => 0.0,
+            _ => 1,
         };
-        let height = (used + 2.0 * MARGIN_Y).max(min_h);
-        let canvas_w = vis.width.max(width + 2.0 * GUTTER);
-        let x = ((canvas_w - width) / 2.0).floor();
-        self.canvas.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(canvas_w, height + top + GUTTER)));
-        self.text.setFrame(NSRect::new(NSPoint::new(x, top), NSSize::new(width, height)));
+        let stack = pages as f64 * PAGE_HEIGHT + (pages - 1) as f64 * PAGE_GAP;
+        let canvas_w = vis.width.max(PAGE_WIDTH + 2.0 * SIDE);
+        let x = ((canvas_w - PAGE_WIDTH) / 2.0).floor();
+        let canvas_h = (top + stack + 2.0 * PAGE_GAP).max(vis.height);
+        self.canvas.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(canvas_w, canvas_h)));
+        self.text.setFrame(NSRect::new(NSPoint::new(x, top), NSSize::new(PAGE_WIDTH, stack)));
+        {
+            let mut sheets = self.sheets.borrow_mut();
+            while sheets.len() < pages {
+                let s = Sheet::alloc(self.cx.mtm).set_ivars(());
+                // SAFETY: NSView's designated initialiser.
+                let s: Retained<Sheet> = unsafe { msg_send![super(s), initWithFrame: NSRect::ZERO] };
+                s.setWantsLayer(true);
+                if let Some(layer) = s.layer() {
+                    // SAFETY: CALayer shadow properties.
+                    unsafe {
+                        let _: () = msg_send![&*layer, setShadowOpacity: 0.12f32];
+                        let _: () = msg_send![&*layer, setShadowRadius: 2.0f64];
+                        let _: () = msg_send![&*layer, setShadowOffset: NSSize::new(0.0, -1.0)];
+                        let _: () = msg_send![&*layer, setMasksToBounds: false];
+                    }
+                }
+                s.setAccessibilityElement(false);
+                self.canvas.addSubview_positioned_relativeTo(&s, objc2_app_kit::NSWindowOrderingMode::Below, Some(&self.text));
+                sheets.push(s);
+            }
+            for s in sheets.drain(pages..) {
+                s.removeFromSuperview();
+            }
+            for (n, s) in sheets.iter().enumerate() {
+                s.setFrame(NSRect::new(NSPoint::new(x, top + n as f64 * (PAGE_HEIGHT + PAGE_GAP)), NSSize::new(PAGE_WIDTH, PAGE_HEIGHT)));
+            }
+        }
         self.ruler.setHidden(ruler_h == 0.0);
-        self.ruler.setFrame(NSRect::new(NSPoint::new(x, TOP_GAP), NSSize::new(width, header::RULER_HEIGHT)));
-        self.ruler.set_margin(inset_x);
+        self.ruler.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(PAGE_WIDTH, RULER_H)));
+        self.stick_ruler();
+        let mag = self.scroll.magnification().max(0.1);
+        let bx = self.scroll.contentView().bounds().origin.x;
+        self.apply_panels((x - bx) * mag);
         self.laying_out.set(false);
+    }
+
+    /// The ruler stays at the top of what shows, as Google's does.
+    pub fn stick_ruler(&self) {
+        let mut f = self.ruler.frame();
+        let y = self.scroll.contentView().bounds().origin.y.max(0.0);
+        if (f.origin.y - y).abs() > 0.1 {
+            f.origin.y = y;
+            self.ruler.setFrame(f);
+        }
+    }
+
+    /// Whether the outline is open over the page (a narrow window) rather than beside it.
+    pub fn outline_overlaid(&self) -> bool {
+        self.panels.get().0 && !self.outline_button.isHidden()
+    }
+
+    /// The sheets' frames in the canvas (for the self-test).
+    pub fn sheet_frames(&self) -> Vec<NSRect> {
+        self.sheets.borrow().iter().map(|s| s.frame()).collect()
+    }
+
+    /// How many line fragments lie inside a page break's excluded band (should be none).
+    pub fn lines_in_bands(&self) -> usize {
+        let (Some(l), Some(c)) = (layout_of_view(&self.text), container_of_view(&self.text)) else { return 0 };
+        let per_page = TEXT_HEIGHT + 2.0 * MARGIN + PAGE_GAP;
+        let bands = c.exclusionPaths().count();
+        let (mut at, mut bad) = (0, 0);
+        let total = l.numberOfGlyphs();
+        while at < total {
+            let mut range = NSRange::new(0, 0);
+            // SAFETY: `range` is a valid out pointer.
+            let r = unsafe { l.lineFragmentRectForGlyphAtIndex_effectiveRange_withoutAdditionalLayout(at, &mut range as *mut NSRange, false) };
+            for n in 0..bands {
+                let (lo, hi) = (n as f64 * per_page + TEXT_HEIGHT, (n + 1) as f64 * per_page);
+                if r.origin.y + r.size.height > lo + 0.5 && r.origin.y < hi - 0.5 {
+                    bad += 1;
+                }
+            }
+            at = range.location + range.length.max(1);
+        }
+        bad
     }
 
     /// Everything that depends on the text: the page's height, the word count, the title, the
@@ -777,7 +954,7 @@ impl Editor {
 
     /// Whether the panels are on screen now (they fold away when the window is narrow).
     pub fn panels_visible(&self) -> (bool, bool) {
-        (self.outline_width.constant() > 0.0, self.comments_width.constant() > 0.0)
+        self.panels.get()
     }
 
     /// Finder actions: 1 show the find bar, 2 next, 3 previous, 12 show replace.

@@ -1251,7 +1251,7 @@ pub fn fit_images(tv: &NSTextView, column: f64) {
             if size.width < 1.0 || size.height < 1.0 {
                 continue;
             }
-            let k = (column / size.width).min(1.0);
+            let k = (column / size.width).min(super::editor::TEXT_HEIGHT / size.height).min(1.0);
             let fit = objc2_foundation::NSSize::new((size.width * k).floor(), (size.height * k).floor());
             // The attachment cell draws the image at the image's own size, so the image is resized too.
             img.setSize(fit);

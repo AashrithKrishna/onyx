@@ -83,64 +83,82 @@ impl Fill {
 }
 
 define_class!(
-    /// The ruler above the page: inch marks and numbers across the text column.
-    // SAFETY: NSView may be subclassed; the ivar needs no special Drop handling.
+    /// The ruler above the page: 24 tall, the page's width, with the margins shaded, inch numbers,
+    /// ticks at 1/8 inch and the indent markers.
+    // SAFETY: NSView may be subclassed; no ivars.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OnyxDocRuler"]
-    #[ivars = Cell<f64>]
     pub struct Ruler;
 
     impl Ruler {
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let b = self.bounds();
+            let margin = 96.0;
             hex(0xffffff).setFill();
             NSBezierPath::fillRect(b);
+            hex(0xe8eaed).setFill();
+            NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(margin, b.size.height)));
+            NSBezierPath::fillRect(NSRect::new(NSPoint::new(b.size.width - margin, 0.0), NSSize::new(margin, b.size.height)));
             hex(0xdadce0).setFill();
             NSBezierPath::fillRect(NSRect::new(NSPoint::ZERO, NSSize::new(b.size.width, 1.0)));
-            let margin = self.ivars().get();
-            let ink = hex(0x80868b);
-            ink.setFill();
-            let font = objc2_app_kit::NSFont::systemFontOfSize(9.0);
+            let ink = hex(0x5f6368);
+            let font = objc2_app_kit::NSFont::systemFontOfSize(10.0);
             let attrs: Retained<NSDictionary<NSString, AnyObject>> = {
                 let f: Retained<AnyObject> = Retained::into_super(font).into();
                 let c: Retained<AnyObject> = Retained::into_super(ink.clone()).into();
                 NSDictionary::from_retained_objects(&[&*NSString::from_str("NSFont"), &*NSString::from_str("NSColor")], &[f, c])
             };
-            let column = b.size.width - 2.0 * margin;
-            let eighths = (column / 12.0).floor() as i64;
-            for i in 0..=eighths {
+            let mid = b.size.height / 2.0;
+            let eighths = ((b.size.width - 2.0 * margin) / 12.0).floor() as i64;
+            for i in -8..=eighths + 8 {
                 let x = (margin + i as f64 * 12.0).floor();
-                let h = if i % 8 == 0 { 6.0 } else if i % 4 == 0 { 5.0 } else { 3.0 };
-                NSBezierPath::fillRect(NSRect::new(NSPoint::new(x, 1.0), NSSize::new(1.0, h)));
-                if i % 8 == 0 && i > 0 {
-                    let label = NSString::from_str(&(i / 8).to_string());
-                    // SAFETY: NSString drawing in the current graphics context.
-                    unsafe {
-                        let _: () = msg_send![&*label, drawAtPoint: NSPoint::new(x - 2.5, 7.0), withAttributes: &*attrs];
-                    }
+                if x < 1.0 || x > b.size.width - 1.0 {
+                    continue;
                 }
+                if i % 8 == 0 {
+                    // An inch: its number (the margin's own edge is the zero).
+                    if i > 0 && i <= eighths {
+                        let label = NSString::from_str(&(i / 8).to_string());
+                        // SAFETY: NSString drawing in the current graphics context.
+                        unsafe {
+                            let _: () = msg_send![&*label, drawAtPoint: NSPoint::new(x - 3.0, mid - 6.0), withAttributes: &*attrs];
+                        }
+                    }
+                    continue;
+                }
+                let h = if i % 4 == 0 { 8.0 } else { 4.0 };
+                ink.setFill();
+                NSBezierPath::fillRect(NSRect::new(NSPoint::new(x, mid - h / 2.0), NSSize::new(1.0, h)));
             }
+            // Indent markers: first line (down) at the top, left and right indents (up) at the bottom.
+            hex(0x1a73e8).setFill();
+            let tri = |x: f64, y: f64, up: bool| {
+                let p = NSBezierPath::bezierPath();
+                let d = if up { 6.0 } else { -6.0 };
+                p.moveToPoint(NSPoint::new(x - 5.0, y));
+                p.lineToPoint(NSPoint::new(x + 5.0, y));
+                p.lineToPoint(NSPoint::new(x, y + d));
+                p.closePath();
+                p.fill();
+            };
+            tri(margin, b.size.height - 3.0, false);
+            tri(margin, 2.0, true);
+            tri(b.size.width - margin, 2.0, true);
         }
     }
 );
 
 impl Ruler {
     pub fn new(mtm: objc2::MainThreadMarker) -> Retained<Ruler> {
-        let this = Self::alloc(mtm).set_ivars(Cell::new(72.0));
+        let this = Self::alloc(mtm).set_ivars(());
         // SAFETY: NSView's designated initialiser.
         let r: Retained<Ruler> = unsafe {
-            msg_send![super(this), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(816.0, RULER_HEIGHT))]
+            msg_send![super(this), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(816.0, RULER_HEIGHT + 6.0))]
         };
         r.setAccessibilityElement(false);
         r
-    }
-
-    pub fn set_margin(&self, m: f64) {
-        if (self.ivars().replace(m) - m).abs() > 0.1 {
-            self.setNeedsDisplay(true);
-        }
     }
 }
 
