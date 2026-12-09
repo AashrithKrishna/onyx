@@ -258,7 +258,13 @@ pub fn labels() -> Vec<&'static str> {
 }
 
 fn all_actions() -> Vec<Action> {
-    Registry::defaults().bindings().iter().map(|(a, _)| *a).collect()
+    Registry::defaults()
+        .bindings()
+        .iter()
+        .map(|(a, _)| *a)
+        // Hidden with Onyx Docs until its redesign (1.3.2).
+        .filter(|a| crate::features::docs::ENABLED || *a != Action::NewDoc)
+        .collect()
 }
 
 fn name(a: Action) -> String {

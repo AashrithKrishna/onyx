@@ -48,6 +48,10 @@ pub static FEATURE: Docs = Docs;
 pub const NEW: &str = "docs.new";
 /// The `docs.versions` action: the version history sheet of the shown doc.
 pub const VERSIONS: &str = "docs.versions";
+/// Onyx Docs is hidden until its redesign (1.3.2): no menus, commands, shortcuts or file
+/// opening reach it. The code stays for the rebuild and its self-tests.
+pub const ENABLED: bool = false;
+
 /// The `docs.export.<ext>` actions (File > Export doc as).
 const EXPORTS: [(&str, &str, export::Format); 4] = [
     ("docs.export.docx", "Word (.docx)", export::Format::Docx),
@@ -286,6 +290,9 @@ mod menu_target {
 
 impl Feature for Docs {
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
+        if !ENABLED {
+            return Vec::new();
+        }
         let defaults = onyx_core::shortcuts::Registry::defaults();
         let (key, modifiers) = defaults
             .bindings()
@@ -321,6 +328,9 @@ impl Feature for Docs {
     }
 
     fn space_menu(&self, cx: &AppContext, space: Uuid, menu: &NSMenu) {
+        if !ENABLED {
+            return;
+        }
         if cx.controller.try_borrow().is_ok_and(|c| c.is_private()) {
             return;
         }
@@ -341,6 +351,9 @@ impl Feature for Docs {
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
         use crate::features::privacy::{capture, find_bar};
         let Some(b) = for_context(cx) else { return false };
+        if action == NEW && !ENABLED && !crate::features::self_test::instant() {
+            return true;
+        }
         if action == NEW {
             new_doc(&b);
             return true;

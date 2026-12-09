@@ -674,7 +674,7 @@ define_class!(
 pub(crate) fn drag_entered(info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
     let paths = dropped_paths(info);
     let pdf = |p: &std::path::PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf"));
-    if store::theme_path(&paths).is_some() || paths.iter().any(pdf) || paths.iter().any(|p| crate::features::docs::import::is_doc_file(p)) {
+    if store::theme_path(&paths).is_some() || paths.iter().any(pdf) || paths.iter().any(|p| crate::features::docs::ENABLED && crate::features::docs::import::is_doc_file(p)) {
         NSDragOperation::Copy
     } else {
         NSDragOperation::None
@@ -690,7 +690,7 @@ pub(crate) fn perform_drop(mtm: MainThreadMarker, info: &ProtocolObject<dyn NSDr
         return true;
     }
     // Word, Markdown and RTF files become new docs.
-    let docs = paths.iter().filter(|p| crate::features::docs::import::open_path(p)).count();
+    let docs = paths.iter().filter(|p| crate::features::docs::ENABLED && crate::features::docs::import::open_path(p)).count();
     if docs > 0 {
         return true;
     }

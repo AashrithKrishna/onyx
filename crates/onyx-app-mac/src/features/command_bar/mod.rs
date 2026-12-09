@@ -135,7 +135,14 @@ fn search_sets(cx: &AppContext) -> &'static SearchSets {
     })
 }
 static COMMANDS: CommandRegistry = CommandRegistry;
-static SUPPORTED: LazyLock<HashSet<&'static str>> = LazyLock::new(supported);
+static SUPPORTED: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
+    let mut s = supported();
+    // Hidden until the Docs redesign (1.3.2).
+    if !crate::features::docs::ENABLED {
+        s.remove("new-doc");
+    }
+    s
+});
 
 thread_local! {
     static KEYS: OnceCell<BarKeys> = const { OnceCell::new() };
