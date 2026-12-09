@@ -65,6 +65,7 @@ pub enum UiCommand {
 
 const UI_COMMANDS: [(&str, UiCommand); 51] = [
     ("customize", UiCommand::Action("customize.open")),
+    ("new-doc", UiCommand::Action("docs.new")),
     ("passwords", UiCommand::Action("passwords.show")),
     ("import-passwords", UiCommand::Action("passwords.import")),
     ("add-bookmark", UiCommand::Key(Action::AddBookmark)),

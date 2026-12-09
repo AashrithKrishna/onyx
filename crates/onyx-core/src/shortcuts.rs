@@ -118,6 +118,8 @@ pub enum Action {
     FillPassword,
     /// No default key: opens the Passwords page.
     ShowPasswords,
+    /// Ctrl-Cmd-N: a new doc (Cmd-Opt-N is the unsynced window).
+    NewDoc,
 }
 
 /// The actions Cmd+1 to Cmd+8 run, in order.
@@ -330,6 +332,13 @@ impl Registry {
                 // Cmd-\ is 1Password's and Cmd-Shift-L is the Library, so fill is Cmd-Opt-L.
                 (FillPassword, Binding::cmd_opt('l')),
                 (ShowPasswords, NO_KEY),
+                (
+                    NewDoc,
+                    Binding {
+                        ctrl: true,
+                        ..Binding::cmd('n')
+                    },
+                ),
                 (ShowDownloads, Binding::cmd_shift('j')),
                 (ShowHistory, Binding::cmd('y')),
                 (SplitGrid, Binding::cmd_opt('g')),

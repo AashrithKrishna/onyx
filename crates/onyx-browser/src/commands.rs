@@ -234,6 +234,13 @@ const COMMANDS: &[Command] = &[
         Nothing,
     ),
     cmd(
+        "new-doc",
+        "New doc",
+        &["document", "write", "text"],
+        Some(Action::NewDoc),
+        Nothing,
+    ),
+    cmd(
         "pin-tab",
         "Pin Tab",
         &[],

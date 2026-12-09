@@ -259,6 +259,7 @@ features! {
     import_tour,
     little_window,
     pdf,
+    docs,
     privacy,
     ai,
     live,
@@ -328,6 +329,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 35);
+        assert_eq!(FEATURES.len(), 36);
     }
 }

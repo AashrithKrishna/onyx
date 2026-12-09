@@ -8,6 +8,7 @@
 mod d_tools;
 mod mem;
 mod other_macs;
+mod docs;
 mod pdf;
 mod downloads_ui;
 mod hide;

@@ -134,6 +134,7 @@ pub fn label(a: Action) -> &'static str {
         GlobalNewTab => "New tab from any app",
         FillPassword => "Fill password",
         ShowPasswords => "Show passwords",
+        NewDoc => "New doc",
     }
 }
 
