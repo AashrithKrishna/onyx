@@ -11,17 +11,18 @@ use objc2::runtime::AnyObject;
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility as _;
 use objc2_app_kit::{
-    NSBezelStyle, NSBezierPath, NSButton, NSColor, NSControlStateValueOn, NSFontTraitMask, NSImage,
-    NSImageScaling, NSImageSymbolConfiguration, NSLayoutConstraint, NSMenu, NSMenuItem, NSOpenPanel, NSStackView,
+    NSBezelStyle, NSBezierPath, NSButton, NSColor, NSControlStateValueOn, NSImage,
+    NSImageScaling, NSImageSymbolConfiguration, NSLayoutConstraint, NSMenu, NSOpenPanel, NSStackView,
     NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 use onyx_core::fonts::{Role, Weight};
 
 use super::editor::{Editor, Target};
-use super::format::{self, ListKind, Style};
 use super::toolbar::TbButton;
-use super::{comments, store, toolbar, versions};
+use super::{store, toolbar, versions};
+#[path = "gmenus.rs"]
+pub mod gmenus;
 use crate::context::AppContext;
 
 pub const HEIGHT: f64 = 64.0;
@@ -85,17 +86,18 @@ impl Fill {
 define_class!(
     /// The ruler above the page: 24 tall, the page's width, with the margins shaded, inch numbers,
     /// ticks at 1/8 inch and the indent markers.
-    // SAFETY: NSView may be subclassed; no ivars.
+    // SAFETY: NSView may be subclassed; the one ivar is the margin.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OnyxDocRuler"]
+    #[ivars = Cell<f64>]
     pub struct Ruler;
 
     impl Ruler {
         #[unsafe(method(drawRect:))]
         fn draw_rect(&self, _dirty: NSRect) {
             let b = self.bounds();
-            let margin = 96.0;
+            let margin = self.ivars().get();
             hex(0xffffff).setFill();
             NSBezierPath::fillRect(b);
             hex(0xe8eaed).setFill();
@@ -152,7 +154,7 @@ define_class!(
 
 impl Ruler {
     pub fn new(mtm: objc2::MainThreadMarker) -> Retained<Ruler> {
-        let this = Self::alloc(mtm).set_ivars(());
+        let this = Self::alloc(mtm).set_ivars(Cell::new(96.0));
         // SAFETY: NSView's designated initialiser.
         let r: Retained<Ruler> = unsafe {
             msg_send![super(this), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(816.0, RULER_HEIGHT + 6.0))]
@@ -570,232 +572,9 @@ pub fn title_entered(ed: &Rc<Editor>) {
     ed.focus();
 }
 
-// Menu item tags (docMenuItem:).
-const NEW: isize = 1;
-const IMPORT: isize = 2;
-const COPY: isize = 3;
-const EXPORT_DOCX: isize = 4;
-const EXPORT_PDF: isize = 5;
-const EXPORT_MD: isize = 6;
-const SHARE_ITEM: isize = 7;
-const VERSIONS: isize = 8;
-const PRINT: isize = 9;
-const UNDO: isize = 10;
-const REDO: isize = 11;
-const FIND: isize = 12;
-const VIEW_OUTLINE: isize = 13;
-const VIEW_COMMENTS: isize = 14;
-const VIEW_RULER: isize = 15;
-const VIEW_WORDS: isize = 16;
-const INSERT_IMAGE: isize = 17;
-const INSERT_TABLE: isize = 18;
-const INSERT_LINK: isize = 19;
-const INSERT_CHECKLIST: isize = 20;
-const INSERT_COMMENT: isize = 21;
-const STYLE: isize = 30; // + index into Style::ALL (7)
-const BOLD: isize = 40;
-const ITALIC: isize = 41;
-const UNDERLINE: isize = 42;
-const STRIKE: isize = 43;
-const ALIGN: isize = 44; // + 0 left, 1 centre, 2 right, 3 justify
-const SPACING: isize = 50; // + index into SPACINGS
-const BULLETS: isize = 60;
-const NUMBERS: isize = 61;
-const CLEAR: isize = 62;
-const WORD_COUNT: isize = 70;
-const SHORTCUTS: isize = 71;
-
-const SPACINGS: [(&str, f64); 4] = [
-    ("Single", 1.0),
-    ("1.15", 1.15),
-    ("1.5", 1.5),
-    ("Double", 2.0),
-];
-
-const SHORTCUT_LIST: &str = "Bold  \u{2318}B\nItalic  \u{2318}I\nUnderline  \u{2318}U\nStrikethrough  \u{21E7}\u{2318}X\nLink  \u{2318}K\nUndo  \u{2318}Z\nRedo  \u{21E7}\u{2318}Z\nFind  \u{2318}F\nNormal text  \u{2325}\u{2318}0\nHeading 1 to 3  \u{2325}\u{2318}1 to 3\nAlign left, centre, right, justify  \u{21E7}\u{2318}L, E, R, J\nHeading, bullet or checklist while typing  # , - or [ ] then a space";
-
-struct MenuBuilder<'a> {
-    menu: Retained<NSMenu>,
-    ed: &'a Editor,
-}
-
-impl MenuBuilder<'_> {
-    fn item(&self, title: &str, tag: isize, key: &str, shift: bool, checked: bool) {
-        let item = self.new_item(title, Some(sel!(docMenuItem:)), key, shift);
-        item.setTag(tag);
-        // SAFETY: `docMenuItem:` is on `Target`, which the editor keeps alive.
-        unsafe { item.setTarget(Some(&self.ed.target)) };
-        item.setState(isize::from(checked));
-        self.menu.addItem(&item);
-    }
-
-    fn new_item(
-        &self,
-        title: &str,
-        action: Option<objc2::runtime::Sel>,
-        key: &str,
-        shift: bool,
-    ) -> Retained<NSMenuItem> {
-        // SAFETY: a plain menu item.
-        let item = unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(self.ed.cx.mtm),
-                &NSString::from_str(title),
-                action,
-                &NSString::from_str(key),
-            )
-        };
-        let mut m = objc2_app_kit::NSEventModifierFlags::Command;
-        if shift {
-            m |= objc2_app_kit::NSEventModifierFlags::Shift;
-        }
-        item.setKeyEquivalentModifierMask(m);
-        item
-    }
-
-    /// An item the responder chain answers (cut, copy, paste, select all).
-    fn standard(&self, title: &str, action: objc2::runtime::Sel, key: &str) {
-        self.menu
-            .addItem(&self.new_item(title, Some(action), key, false));
-    }
-
-    fn sub(&self, title: &str, build: impl FnOnce(&MenuBuilder)) {
-        let item = self.new_item(title, None, "", false);
-        let inner = MenuBuilder {
-            menu: NSMenu::initWithTitle(NSMenu::alloc(self.ed.cx.mtm), &NSString::from_str(title)),
-            ed: self.ed,
-        };
-        inner.menu.setAutoenablesItems(false);
-        build(&inner);
-        item.setSubmenu(Some(&inner.menu));
-        self.menu.addItem(&item);
-    }
-
-    fn line(&self) {
-        self.menu
-            .addItem(&NSMenuItem::separatorItem(self.ed.cx.mtm));
-    }
-}
-
 /// The menu named by row button `index`, popped up under `button`.
 pub fn open_menu(ed: &Rc<Editor>, index: usize, button: &NSView) {
-    let name = MENUS.get(index).copied().unwrap_or("File");
-    let b = MenuBuilder {
-        menu: NSMenu::initWithTitle(NSMenu::alloc(ed.cx.mtm), &NSString::from_str(name)),
-        ed,
-    };
-    b.menu.setAutoenablesItems(false);
-    match name {
-        "File" => {
-            b.item("New doc", NEW, "", false, false);
-            b.item("Open or import\u{2026}", IMPORT, "", false, false);
-            b.item("Make a copy", COPY, "", false, false);
-            b.line();
-            b.sub("Export as", |m| {
-                m.item("Word (.docx)", EXPORT_DOCX, "", false, false);
-                m.item("PDF", EXPORT_PDF, "", false, false);
-                m.item("Markdown (.md)", EXPORT_MD, "", false, false);
-            });
-            b.item("Share\u{2026}", SHARE_ITEM, "", false, false);
-            b.item("Version history\u{2026}", VERSIONS, "", false, false);
-            b.line();
-            b.item("Print\u{2026}", PRINT, "p", false, false);
-        }
-        "Edit" => {
-            b.item("Undo", UNDO, "z", false, false);
-            b.item("Redo", REDO, "z", true, false);
-            b.line();
-            b.standard("Cut", sel!(cut:), "x");
-            b.standard("Copy", sel!(copy:), "c");
-            b.standard("Paste", sel!(paste:), "v");
-            b.standard("Select all", sel!(selectAll:), "a");
-            b.line();
-            b.item("Find\u{2026}", FIND, "f", false, false);
-        }
-        "View" => {
-            b.item("Outline", VIEW_OUTLINE, "", false, ed.outline_shown());
-            b.item("Comments", VIEW_COMMENTS, "", false, ed.comments_shown());
-            b.item("Ruler", VIEW_RULER, "", false, ed.ruler_shown());
-            b.item("Word count", VIEW_WORDS, "", false, ed.words_shown());
-        }
-        "Insert" => {
-            b.item("Image\u{2026}", INSERT_IMAGE, "", false, false);
-            b.item("Table\u{2026}", INSERT_TABLE, "", false, false);
-            b.item("Link\u{2026}", INSERT_LINK, "k", false, false);
-            b.item("Checklist", INSERT_CHECKLIST, "", false, false);
-            b.item("Comment\u{2026}", INSERT_COMMENT, "", false, false);
-        }
-        "Format" => {
-            let style = format::style_of_selection(ed);
-            b.sub("Styles", |m| {
-                for (i, s) in Style::ALL.into_iter().enumerate() {
-                    m.item(s.name(), STYLE + i as isize, "", false, style == s);
-                }
-            });
-            b.line();
-            b.item("Bold", BOLD, "b", false, format::is_bold(ed));
-            b.item("Italic", ITALIC, "i", false, format::is_italic(ed));
-            b.item("Underline", UNDERLINE, "u", false, format::is_underline(ed));
-            b.item("Strikethrough", STRIKE, "x", true, format::is_strike(ed));
-            b.line();
-            let align = format::alignment(ed);
-            b.sub("Align", |m| {
-                for (i, (name, a)) in [
-                    ("Left", NSTextAlignment::Left),
-                    ("Centre", NSTextAlignment::Center),
-                    ("Right", NSTextAlignment::Right),
-                    ("Justified", NSTextAlignment::Justified),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    m.item(
-                        name,
-                        ALIGN + i as isize,
-                        "",
-                        false,
-                        align == a || (i == 0 && align == NSTextAlignment::Natural),
-                    );
-                }
-            });
-            let ls = format::line_spacing(ed);
-            b.sub("Line spacing", |m| {
-                for (i, (name, v)) in SPACINGS.iter().enumerate() {
-                    m.item(name, SPACING + i as isize, "", false, (v - ls).abs() < 0.03);
-                }
-            });
-            let list = format::list_kind_of_caret(ed);
-            b.sub("Lists", |m| {
-                m.item(
-                    "Bulleted list",
-                    BULLETS,
-                    "",
-                    false,
-                    list == Some(ListKind::Bullet),
-                );
-                m.item(
-                    "Numbered list",
-                    NUMBERS,
-                    "",
-                    false,
-                    list == Some(ListKind::Number),
-                );
-                m.item(
-                    "Checklist",
-                    INSERT_CHECKLIST,
-                    "",
-                    false,
-                    format::is_checklist(ed),
-                );
-            });
-            b.line();
-            b.item("Clear formatting", CLEAR, "", false, false);
-        }
-        "Tools" => b.item("Word count\u{2026}", WORD_COUNT, "", false, false),
-        _ => b.item("Keyboard shortcuts", SHORTCUTS, "", false, false),
-    }
-    b.menu
-        .popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, 0.0), Some(button));
+    gmenus::open(ed, index, button);
 }
 
 /// Words, characters and characters without spaces of the doc.
@@ -817,109 +596,20 @@ pub fn counts(text: &str) -> (usize, usize, usize) {
 
 /// A menu item was chosen.
 pub fn menu_item(ed: &Rc<Editor>, tag: isize) {
-    let cx = ed.cx.clone();
-    match tag {
-        NEW => {
-            crate::features::dispatch_action(&cx, super::NEW);
+    if (MOVE_TO..MOVE_TO + 50).contains(&tag) {
+        let id = ed.cx.controller.borrow().tree().ordered_spaces().get((tag - MOVE_TO) as usize).map(|s| s.id.to_string());
+        if let Some(id) = id {
+            ed.meta.borrow_mut().space = id;
+            store::save_meta(&ed.cx, ed.doc, &ed.meta.borrow());
+            super::sidebar::refresh_all();
         }
-        IMPORT => import_panel(ed),
-        COPY => {
-            let title = format!("Copy of {}", ed.meta.borrow().title);
-            store::new_doc_from(&cx, &ed.text_copy(), &title);
-        }
-        EXPORT_DOCX => {
-            crate::features::dispatch_action(&cx, "docs.export.docx");
-        }
-        EXPORT_PDF => {
-            crate::features::dispatch_action(&cx, "docs.export.pdf");
-        }
-        EXPORT_MD => {
-            crate::features::dispatch_action(&cx, "docs.export.md");
-        }
-        SHARE_ITEM => toolbar::share(ed),
-        VERSIONS => versions::show(ed),
-        PRINT => ed.print(),
-        UNDO => ed.text.undoManager().iter().for_each(|u| u.undo()),
-        REDO => ed.text.undoManager().iter().for_each(|u| u.redo()),
-        FIND => {
-            ed.focus();
-            ed.finder(1);
-        }
-        VIEW_OUTLINE => ed.show_outline(!ed.outline_shown()),
-        VIEW_COMMENTS => ed.show_comments(!ed.comments_shown()),
-        VIEW_RULER => ed.show_ruler(!ed.ruler_shown()),
-        VIEW_WORDS => ed.show_words(!ed.words_shown()),
-        INSERT_IMAGE => toolbar::image_panel(ed),
-        INSERT_TABLE => toolbar::table_sheet(ed),
-        INSERT_LINK => toolbar::link_sheet(ed),
-        INSERT_CHECKLIST => format::toggle_checklist(ed),
-        INSERT_COMMENT => comments::add_sheet(ed),
-        t if (STYLE..STYLE + Style::ALL.len() as isize).contains(&t) => format::set_style(ed, Style::ALL[(t - STYLE) as usize]),
-        t if (MOVE_TO..MOVE_TO + 50).contains(&t) => {
-            let id = ed.cx.controller.borrow().tree().ordered_spaces().get((t - MOVE_TO) as usize).map(|s| s.id.to_string());
-            if let Some(id) = id {
-                ed.meta.borrow_mut().space = id;
-                store::save_meta(&ed.cx, ed.doc, &ed.meta.borrow());
-                super::sidebar::refresh_all();
-            }
-        }
-        BOLD => format::toggle_trait(ed, NSFontTraitMask::BoldFontMask),
-        ITALIC => format::toggle_trait(ed, NSFontTraitMask::ItalicFontMask),
-        UNDERLINE => format::toggle_underline(ed),
-        STRIKE => format::toggle_strike(ed),
-        t if (ALIGN..ALIGN + 4).contains(&t) => {
-            let a = [
-                NSTextAlignment::Left,
-                NSTextAlignment::Center,
-                NSTextAlignment::Right,
-                NSTextAlignment::Justified,
-            ][(t - ALIGN) as usize];
-            format::set_alignment(ed, a);
-        }
-        t if (SPACING..SPACING + 4).contains(&t) => {
-            format::set_line_spacing(ed, SPACINGS[(t - SPACING) as usize].1)
-        }
-        BULLETS => format::toggle_list(ed, ListKind::Bullet),
-        NUMBERS => format::toggle_list(ed, ListKind::Number),
-        CLEAR => clear_formatting(ed),
-        WORD_COUNT => {
-            let (w, c, bare) = counts(&ed.text.string().to_string());
-            let detail = format!("Words: {w}\nCharacters: {c}\nCharacters without spaces: {bare}");
-            crate::features::window::sheet::notice(cx.mtm, "Word count", Some(&detail));
-        }
-        SHORTCUTS => crate::features::window::sheet::notice(
-            cx.mtm,
-            "Keyboard shortcuts",
-            Some(SHORTCUT_LIST),
-        ),
-        _ => {}
-    }
-    if !matches!(tag, NEW | IMPORT | PRINT | FIND | WORD_COUNT | SHORTCUTS) {
         ed.focus();
+        return;
     }
-    toolbar::sync(ed);
+    gmenus::act(ed, tag);
 }
 
-/// Back to plain text: normal style, no colours, no bold, italic, underline or strikethrough.
-fn clear_formatting(ed: &Rc<Editor>) {
-    format::set_style(ed, Style::Normal);
-    format::set_text_color(ed, None);
-    format::set_highlight(ed, None);
-    if format::is_bold(ed) {
-        format::toggle_trait(ed, NSFontTraitMask::BoldFontMask);
-    }
-    if format::is_italic(ed) {
-        format::toggle_trait(ed, NSFontTraitMask::ItalicFontMask);
-    }
-    if format::is_underline(ed) {
-        format::toggle_underline(ed);
-    }
-    if format::is_strike(ed) {
-        format::toggle_strike(ed);
-    }
-}
-
-fn import_panel(ed: &Editor) {
+pub(super) fn import_panel(ed: &Editor) {
     let panel = NSOpenPanel::openPanel(ed.cx.mtm);
     panel.setCanChooseFiles(true);
     panel.setCanChooseDirectories(false);

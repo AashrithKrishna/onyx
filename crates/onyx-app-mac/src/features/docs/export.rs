@@ -23,6 +23,8 @@ pub enum Format {
     Pdf,
     Markdown,
     Text,
+    Rtf,
+    Html,
 }
 
 impl Format {
@@ -32,6 +34,8 @@ impl Format {
             Format::Pdf => "pdf",
             Format::Markdown => "md",
             Format::Text => "txt",
+            Format::Rtf => "rtf",
+            Format::Html => "html",
         }
     }
 }
@@ -536,7 +540,20 @@ pub fn data_for(attr: &NSAttributedString, format: Format) -> Result<Vec<u8>, St
         Format::Pdf => to_pdf(attr, Page::for_locale()),
         Format::Markdown => Ok(to_markdown(attr).into_bytes()),
         Format::Text => Ok(to_text(attr).into_bytes()),
+        Format::Rtf => styled_data(attr, "NSRTF"),
+        Format::Html => styled_data(attr, "NSHTML"),
     }
+}
+
+/// The text as Apple's Rich Text ("NSRTF") or web page ("NSHTML") data.
+fn styled_data(attr: &NSAttributedString, kind: &str) -> Result<Vec<u8>, String> {
+    let key = NSString::from_str("DocumentType");
+    let val = NSString::from_str(kind);
+    let dict: Retained<NSDictionary<NSString, NSString>> = NSDictionary::from_slices(&[&*key], &[&*val]);
+    // SAFETY: NSAttributedString's dataFromRange:documentAttributes:error:.
+    let data: Result<Retained<objc2_foundation::NSData>, Retained<objc2_foundation::NSError>> =
+        unsafe { objc2::msg_send![attr, dataFromRange: full(attr), documentAttributes: &*dict, error: _] };
+    data.map(|d| d.to_vec()).map_err(|e| e.localizedDescription().to_string())
 }
 
 /// Writes through a temporary file next to the target, then renames, so a failed export never

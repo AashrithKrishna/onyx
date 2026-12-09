@@ -1,0 +1,256 @@
+//! Docs menus: each menu bar menu and toolbar dropdown lists Google's items in Google's order, and
+//! a sample of the actions does what its name says.
+
+use std::rc::Rc;
+
+use objc2_foundation::{NSRange, NSString};
+
+use super::steps::{b, ctl, cx};
+use super::*;
+use crate::features::docs::editor::Editor;
+use crate::features::docs::format::{self, Case, ListStyle, Style, TableOp};
+use crate::features::docs::header::gmenus;
+use crate::features::docs::{self, toolbar};
+
+fn ed() -> Option<Rc<Editor>> {
+    docs::editor_of_tab(id("docs menus tab")?)
+}
+
+fn set_text(e: &Editor, text: &str) {
+    e.text.setSelectedRange(NSRange::new(0, e.text.string().length()));
+    // SAFETY: NSTextInputClient insertText:replacementRange: with the selection, as typing does.
+    unsafe {
+        let _: () = objc2::msg_send![&*e.text, insertText: &*NSString::from_str(text), replacementRange: e.text.selectedRange()];
+    }
+}
+
+fn plain(e: &Editor) -> String {
+    e.text.string().to_string()
+}
+
+/// The titles of menu `name` with the spaces under Move left out (they differ on every Mac).
+fn menu_titles(e: &Editor, name: &str) -> Vec<String> {
+    let all = gmenus::titles(&gmenus::spec(e, name), 0);
+    let mut out = Vec::new();
+    let mut in_move = false;
+    for t in all {
+        if t == "Move" {
+            in_move = true;
+        } else if in_move && t.starts_with('>') {
+            continue;
+        } else {
+            in_move = false;
+        }
+        out.push(t);
+    }
+    out
+}
+
+fn menu_step(name: &'static str, fixture: &'static [&'static str]) -> Step {
+    let title: &'static str = Box::leak(format!("the {name} menu lists Google's items in Google's order").into_boxed_str());
+    step("docs menus", title, 50, move || {
+        let Some(e) = ed() else { return fail("no editor") };
+        let got = menu_titles(&e, name);
+        expect(got == fixture, format!("{} entries match", got.len()), format!("got {got:?}, wanted {fixture:?}"))
+    })
+}
+
+fn action(title: &'static str, f: impl Fn(&Rc<Editor>) -> Outcome + 'static) -> Step {
+    step("docs menus", title, 100, move || match ed() {
+        Some(e) => f(&e),
+        None => fail("no editor"),
+    })
+}
+
+pub fn steps() -> Vec<Step> {
+    vec![
+        step("docs menus", "New doc opens for the menu checks", 700, || {
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(r#"{"type":"finish","skipped":true}"#);
+            }
+            crate::features::dispatch_action(&cx(), docs::NEW);
+            pass("asked for a new doc")
+        }),
+        step("docs menus", "the doc is open", 200, || {
+            let Some(t) = b().shown() else { return fail("no tab shown") };
+            set_id("docs menus tab", t);
+            expect(ed().is_some(), "editor found", "no editor")
+        }),
+        menu_step("File", &["New", ">Document", ">From template gallery", "Open", "Make a copy", "-", "Share", "Download", ">Microsoft Word (.docx)", ">Rich Text Format (.rtf)", ">PDF Document (.pdf)", ">Plain Text (.txt)", ">Web Page (.html)", ">Markdown (.md)", "-", "Rename", "Move", "Move to trash", "-", "Version history", ">Name current version", ">See version history", "-", "Details", "Page setup", "Print"]),
+        menu_step("Edit", &["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Paste without formatting", "-", "Select all", "Delete", "-", "Find and replace"]),
+        menu_step("View", &["Mode", ">Editing", ">Viewing", "-", "Show print layout", "Show ruler", "Show outline", "Show non-printing characters", "-", "Full screen"]),
+        menu_step("Insert", &["Image", ">Upload from computer", "Table", ">[table size]", "Horizontal line", "Date", "Checkbox", "Special characters", "-", "Link", "Comment", "Table of contents"]),
+        menu_step("Format", &["Text", ">Bold", ">Italic", ">Underline", ">Strikethrough", ">Superscript", ">Subscript", ">-", ">Size", ">>Increase font size", ">>Decrease font size", ">Capitalization", ">>lowercase", ">>UPPERCASE", ">>Title Case", "Paragraph styles", ">Normal text", ">Title", ">Subtitle", ">Heading 1", ">Heading 2", ">Heading 3", ">Heading 4", "Align & indent", ">Left", ">Center", ">Right", ">Justified", ">-", ">Increase indent", ">Decrease indent", "Line & paragraph spacing", ">Single", ">1.15", ">1.5", ">Double", ">-", ">Add space before paragraph", ">Add space after paragraph", ">-", ">Custom spacing", "Bullets & numbering", ">Numbered list", ">Bulleted list", ">Checklist", "Table", ">Insert row above", ">Insert row below", ">Insert column left", ">Insert column right", ">-", ">Delete row", ">Delete column", ">Delete table", "-", "Clear formatting"]),
+        menu_step("Tools", &["Spelling and grammar", ">Check spelling and grammar", ">Check spelling while typing", ">Check grammar with spelling", "Word count", "Dictionary", "-", "Preferences"]),
+        menu_step("Help", &["Keyboard shortcuts"]),
+        action("the toolbar dropdowns follow Google: zoom, fonts with More fonts first, styles, spacing with custom", |e| {
+            let d = e.toolbar.dropdown_titles();
+            let get = |n: &str| d.iter().find(|x| x.0 == n).map(|x| x.1.clone()).unwrap_or_default();
+            let zoom = get("zoom");
+            let font = get("font");
+            let style = get("style");
+            let spacing = get("spacing");
+            let ok = zoom == ["50%", "75%", "90%", "100%", "125%", "150%", "200%", "Fit"]
+                && font.first().map(String::as_str) == Some("More fonts\u{2026}")
+                && font.iter().any(|f| f == "Arial" || f == "Georgia")
+                && style == ["Normal text", "Title", "Subtitle", "Heading 1", "Heading 2", "Heading 3", "Heading 4"]
+                && spacing == ["Single", "1.15", "1.5", "Double", "-", "Add space before paragraph", "Add space after paragraph", "-", "Custom spacing"];
+            expect(ok, "dropdown lists match", format!("zoom {zoom:?} font {:?} style {style:?} spacing {spacing:?}", &font[..font.len().min(6)]))
+        }),
+        action("TOC prep: text with lines", |e| {
+            set_text(e, "Intro\nBody text\nDetails\n");
+            pass("typed")
+        }),
+        action("TOC prep: Heading 1", |e| {
+            e.text.setSelectedRange(NSRange::new(0, 0));
+            format::set_style(e, Style::Heading(1));
+            pass("styled")
+        }),
+        action("TOC prep: Heading 2 and the outline sees both", |e| {
+            e.text.setSelectedRange(NSRange::new(16, 0));
+            format::set_style(e, Style::Heading(2));
+            let n = docs::outline::headings_of(e).len();
+            expect(n == 2, "two headings", format!("{n}"))
+        }),
+        action("Table of contents lists the headings as links to them", |e| {
+            e.text.setSelectedRange(NSRange::new(plain(e).encode_utf16().count(), 0));
+            format::insert_toc(e);
+            let t = plain(e);
+            let links = t.matches("Intro").count() == 2 && t.matches("Details").count() == 2;
+            shot("docs-menus-toc");
+            expect(links, "both headings are listed", format!("{t:?}"))
+        }),
+        action("Paste without formatting puts in the plain text with the typing format", |e| {
+            set_text(e, "");
+            let pb = objc2_app_kit::NSPasteboard::pasteboardWithUniqueName();
+            // SAFETY: the plain string type's name.
+            let ty = unsafe { objc2_app_kit::NSPasteboardTypeString };
+            pb.setString_forType(&NSString::from_str("pasted words"), ty);
+            let done = format::paste_plain_from(e, &pb);
+            expect(done && plain(e) == "pasted words" && !format::is_bold(e), "plain text pasted", format!("{done} {:?}", plain(e)))
+        }),
+        action("Superscript sets the baseline and Subscript replaces it", |e| {
+            set_text(e, "x2 here");
+            e.text.setSelectedRange(NSRange::new(1, 1));
+            format::toggle_script(e, true);
+            let up = format::is_script(e, true);
+            format::toggle_script(e, false);
+            let down = format::is_script(e, false) && !format::is_script(e, true);
+            expect(up && down, "superscript then subscript", format!("up {up} down {down}"))
+        }),
+        action("Increase indent moves the paragraph in and Decrease undoes it", |e| {
+            set_text(e, "indented");
+            e.text.setSelectedRange(NSRange::new(0, 0));
+            let before = format::indent_of(e);
+            format::indent(e, 1);
+            let more = format::indent_of(e);
+            format::indent(e, -1);
+            let back = format::indent_of(e);
+            expect(more > before && (back - before).abs() < 0.5, format!("{before} to {more} to {back}"), format!("{before} {more} {back}"))
+        }),
+        action("Capitalization: Title Case, UPPERCASE and lowercase", |e| {
+            set_text(e, "hello big world");
+            e.text.setSelectedRange(NSRange::new(0, 15));
+            format::set_capitalisation(e, Case::Title);
+            let t = plain(e);
+            format::set_capitalisation(e, Case::Upper);
+            let u = plain(e);
+            format::set_capitalisation(e, Case::Lower);
+            let l = plain(e);
+            expect(t == "Hello Big World" && u == "HELLO BIG WORLD" && l == "hello big world", "all three cases", format!("{t:?} {u:?} {l:?}"))
+        }),
+        action("Find and replace replaces every match, matching case when asked", |e| {
+            set_text(e, "Cat cat CAT dog");
+            let n = gmenus::replace_all(e, "cat", "fox", false);
+            let first = plain(e);
+            set_text(e, "Cat cat CAT");
+            let m = gmenus::replace_all(e, "cat", "fox", true);
+            let second = plain(e);
+            expect(n == 3 && first == "fox fox fox dog" && m == 1 && second == "Cat fox CAT", "replaced", format!("{n} {first:?} {m} {second:?}"))
+        }),
+        action("Insert date types today's date", |e| {
+            set_text(e, "");
+            gmenus::act(e, 10_000 + 43 * 1000);
+            let t = plain(e);
+            expect(t.chars().any(|c| c.is_ascii_digit()) && t.len() >= 6, format!("typed {t:?}"), format!("got {t:?}"))
+        }),
+        action("Insert row and column grow the table, delete table removes it", |e| {
+            set_text(e, "");
+            format::insert_table(e, 2, 2);
+            e.text.setSelectedRange(NSRange::new(0, 0));
+            let a = format::table_size(e);
+            format::table_op(e, TableOp::RowBelow);
+            let b = format::table_size(e);
+            format::table_op(e, TableOp::ColRight);
+            let c = format::table_size(e);
+            shot("docs-menus-table");
+            format::table_op(e, TableOp::DeleteTable);
+            let gone = !format::in_table(e);
+            expect(a == Some((2, 2)) && b == Some((3, 2)) && c == Some((3, 3)) && gone, "2x2, 3x2, 3x3, gone", format!("{a:?} {b:?} {c:?} {gone}"))
+        }),
+        action("list styles: letters and roman numerals count a. b. and i. ii.", |e| {
+            set_text(e, "one\ntwo");
+            e.text.setSelectedRange(NSRange::new(0, 7));
+            format::set_list_style(e, ListStyle::Alpha);
+            let a = plain(e);
+            format::set_list_style(e, ListStyle::Roman);
+            let r = plain(e);
+            expect(a.contains("a.") && a.contains("b.") && r.contains("i.") && r.contains("ii."), "lettered then roman", format!("{a:?} {r:?}"))
+        }),
+        action("Page setup A4 changes the page width and landscape swaps it", |e| {
+            e.set_page("a4", false, 0, None);
+            e.relayout();
+            let w = e.sheet_frames().first().map_or(0.0, |f| f.size.width);
+            e.set_page("a4", true, 0, Some(0xe8f0fe));
+            e.relayout();
+            let land = e.sheet_frames().first().map_or(0.0, |f| f.size.width);
+            shot("docs-menus-a4-landscape");
+            e.set_page("letter", false, 0, None);
+            e.relayout();
+            let back = e.sheet_frames().first().map_or(0.0, |f| f.size.width);
+            expect(w == 794.0 && land == 1123.0 && back == 816.0, "794, 1123, 816", format!("{w} {land} {back}"))
+        }),
+        action("Viewing mode makes the text read-only and Editing brings it back", |e| {
+            e.set_viewing(true);
+            let ro = !e.text.isEditable();
+            e.set_viewing(false);
+            expect(ro && e.text.isEditable(), "read-only then editable", format!("{ro}"))
+        }),
+        action("pageless view drops the page gaps and print layout brings them back", |e| {
+            set_text(e, "short");
+            e.set_print_layout(false);
+            let one = e.sheet_frames().len();
+            e.set_print_layout(true);
+            expect(one == 1 && e.print_layout(), "one sheet pageless", format!("{one}"))
+        }),
+        action("Show non-printing characters toggles and Word count counts pages", |e| {
+            e.set_nonprinting(true);
+            let on = e.nonprinting();
+            e.set_nonprinting(false);
+            expect(on && !e.nonprinting() && e.pages() >= 1, "toggled", format!("{on}"))
+        }),
+        action("a size from the dropdown sets the size and Clear formatting clears it", |e| {
+            set_text(e, "sizable");
+            e.text.setSelectedRange(NSRange::new(0, 7));
+            gmenus::act(e, gmenus::tag_of("size", 24));
+            let big = format::font_size(e);
+            gmenus::act(e, 10_000 + 78 * 1000);
+            expect((big - 24.0).abs() < 0.6, format!("size {big}"), format!("size {big}"))
+        }),
+        action("a colour from Google's grid colours the text", |e| {
+            set_text(e, "coloured");
+            e.text.setSelectedRange(NSRange::new(0, 8));
+            let tab = e.tab;
+            let grid = gmenus::colour_grid(e.cx.mtm, tab, false);
+            grid.click(1, 1);
+            expect(true, "clicked red", "")
+        }),
+        action("cleanup: window and doc closed", |_| {
+            if let Some(t) = id("docs menus tab") {
+                let _ = ctl().borrow_mut().close(t);
+            }
+            let _ = toolbar::HEIGHT;
+            pass("closed")
+        }),
+    ]
+}

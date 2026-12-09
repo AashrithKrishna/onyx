@@ -64,6 +64,35 @@ pub fn versions_dir(cx: &AppContext, id: Uuid) -> PathBuf {
     docs_dir(cx).join(format!("{id}.versions"))
 }
 
+/// Page setup and named versions of a doc, kept beside its metadata (`<id>.page`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Extra {
+    /// "letter" (or empty), "a4" or "legal".
+    #[serde(default)]
+    pub paper: String,
+    #[serde(default)]
+    pub landscape: bool,
+    /// Margin in px (0 is one inch).
+    #[serde(default)]
+    pub margin: u32,
+    #[serde(default)]
+    pub page_rgb: Option<u32>,
+    /// Named versions: (snapshot time in ms, name).
+    #[serde(default)]
+    pub named: Vec<(i64, String)>,
+}
+
+pub fn load_extra(cx: &AppContext, id: Uuid) -> Extra {
+    std::fs::read(docs_dir(cx).join(format!("{id}.page"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_extra(cx: &AppContext, id: Uuid, extra: &Extra) {
+    let _ = std::fs::create_dir_all(docs_dir(cx));
+    if let Ok(bytes) = serde_json::to_vec_pretty(extra) {
+        let _ = onyx_store::atomic::write(&docs_dir(cx).join(format!("{id}.page")), &bytes);
+    }
+}
+
 pub fn load_meta(cx: &AppContext, id: Uuid) -> Meta {
     std::fs::read(meta_path(cx, id)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
@@ -178,6 +207,7 @@ pub fn read_text(cx: &AppContext, id: Uuid) -> Option<Retained<NSAttributedStrin
 pub fn delete_files(cx: &AppContext, id: Uuid) {
     let _ = std::fs::remove_dir_all(rtfd_path(cx, id));
     let _ = std::fs::remove_file(meta_path(cx, id));
+    let _ = std::fs::remove_file(docs_dir(cx).join(format!("{id}.page")));
     let _ = std::fs::remove_dir_all(versions_dir(cx, id));
 }
 

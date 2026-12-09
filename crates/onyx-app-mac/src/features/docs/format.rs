@@ -4,13 +4,15 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{AnyThread, ClassType, msg_send, sel};
+use objc2::{AnyThread, ClassType, Message as _, msg_send, sel};
 use objc2_app_kit::NSStandardKeyBindingResponding as _;
 use objc2_app_kit::{
     NSColor, NSEvent, NSEventModifierFlags, NSFont, NSFontManager, NSFontTraitMask, NSMutableParagraphStyle,
     NSParagraphStyle, NSTextAlignment, NSTextStorage, NSTextView,
 };
 use objc2_foundation::{NSArray, NSAttributedString, NSNumber, NSRange, NSString, NSURL};
+
+use std::rc::Rc;
 
 use super::editor::Editor;
 
@@ -32,14 +34,14 @@ const CHECK_NAME: &str = "onyx-check";
 
 // MARK: - Attribute keys and small helpers
 
-fn ak(name: &str) -> Retained<NSString> {
+pub(super) fn ak(name: &str) -> Retained<NSString> {
     NSString::from_str(name)
 }
 
-fn k_font() -> Retained<NSString> {
+pub(super) fn k_font() -> Retained<NSString> {
     ak("NSFont")
 }
-fn k_para() -> Retained<NSString> {
+pub(super) fn k_para() -> Retained<NSString> {
     ak("NSParagraphStyle")
 }
 fn k_fg() -> Retained<NSString> {
@@ -54,7 +56,7 @@ fn k_under() -> Retained<NSString> {
 fn k_strike() -> Retained<NSString> {
     ak("NSStrikethrough")
 }
-fn k_link() -> Retained<NSString> {
+pub(super) fn k_link() -> Retained<NSString> {
     ak("NSLink")
 }
 fn k_attach() -> Retained<NSString> {
@@ -76,11 +78,11 @@ pub fn container_of_view(tv: &NSTextView) -> Option<Retained<objc2_app_kit::NSTe
     unsafe { tv.textContainer() }
 }
 
-fn storage(ed: &Editor) -> Option<Retained<NSTextStorage>> {
+pub(super) fn storage(ed: &Editor) -> Option<Retained<NSTextStorage>> {
     storage_of_view(&ed.text)
 }
 
-fn attr_at(st: &NSTextStorage, name: &NSString, at: usize) -> Option<Retained<AnyObject>> {
+pub(super) fn attr_at(st: &NSTextStorage, name: &NSString, at: usize) -> Option<Retained<AnyObject>> {
     if at >= st.length() {
         return None;
     }
@@ -97,7 +99,7 @@ pub fn paragraph_range(tv: &NSTextView, r: NSRange) -> NSRange {
     tv.string().paragraphRangeForRange(r)
 }
 
-fn typing(tv: &NSTextView) -> Retained<objc2_foundation::NSMutableDictionary<NSString, AnyObject>> {
+pub(super) fn typing(tv: &NSTextView) -> Retained<objc2_foundation::NSMutableDictionary<NSString, AnyObject>> {
     // SAFETY: a mutable copy of the typing attributes dictionary.
     unsafe {
         let d = tv.typingAttributes();
@@ -119,7 +121,7 @@ fn dict_set(d: &objc2_foundation::NSMutableDictionary<NSString, AnyObject>, k: &
     }
 }
 
-fn dict_get(d: &AnyObject, k: &NSString) -> Option<Retained<AnyObject>> {
+pub(super) fn dict_get(d: &AnyObject, k: &NSString) -> Option<Retained<AnyObject>> {
     // SAFETY: NSDictionary objectForKey:.
     unsafe { msg_send![d, objectForKey: k] }
 }
@@ -140,17 +142,17 @@ pub fn current_font(ed: &Editor) -> Retained<NSFont> {
     from_typing.unwrap_or_else(|| body_font(BODY_SIZE))
 }
 
-fn begin(ed: &Editor, r: NSRange) -> bool {
+pub(super) fn begin(ed: &Editor, r: NSRange) -> bool {
     ed.text.shouldChangeTextInRange_replacementString(r, None)
 }
 
-fn done(ed: &Editor) {
+pub(super) fn done(ed: &Editor) {
     ed.text.didChangeText();
 }
 
 /// Runs `f` on the attribute `name` of each run in `r`, writing back what it returns (`None`
 /// removes the attribute).
-fn map_runs(ed: &Editor, r: NSRange, name: &NSString, f: &dyn Fn(Option<Retained<AnyObject>>) -> Option<Retained<AnyObject>>) {
+pub(super) fn map_runs(ed: &Editor, r: NSRange, name: &NSString, f: &dyn Fn(Option<Retained<AnyObject>>) -> Option<Retained<AnyObject>>) {
     let Some(st) = storage(ed) else { return };
     if r.length == 0 {
         return;
@@ -236,7 +238,7 @@ pub fn set_family(ed: &Editor, family: &str) {
     map_fonts(ed, &|f| fm().convertFont_toFamily(f, &fam));
 }
 
-fn number(v: isize) -> Retained<AnyObject> {
+pub(super) fn number(v: isize) -> Retained<AnyObject> {
     Retained::into_super(Retained::into_super(NSNumber::new_isize(v))).into()
 }
 
@@ -274,7 +276,7 @@ pub fn toggle_strike(ed: &Editor) {
 }
 
 /// Sets (or, for `None`, removes) one attribute on the selection or the typing attributes.
-fn set_attr(ed: &Editor, name: &NSString, v: Option<Retained<AnyObject>>) {
+pub(super) fn set_attr(ed: &Editor, name: &NSString, v: Option<Retained<AnyObject>>) {
     let r = ed.text.selectedRange();
     if r.length == 0 {
         let t = typing(&ed.text);
@@ -302,7 +304,7 @@ pub fn set_highlight(ed: &Editor, c: Option<Retained<NSColor>>) {
 
 // MARK: - Paragraph styles
 
-fn mutable_style(existing: Option<Retained<AnyObject>>) -> Retained<NSMutableParagraphStyle> {
+pub(super) fn mutable_style(existing: Option<Retained<AnyObject>>) -> Retained<NSMutableParagraphStyle> {
     match existing {
         // SAFETY: the attribute is an NSParagraphStyle; its mutable copy is an NSMutableParagraphStyle.
         Some(s) => unsafe { msg_send![&*s, mutableCopy] },
@@ -310,7 +312,7 @@ fn mutable_style(existing: Option<Retained<AnyObject>>) -> Retained<NSMutablePar
     }
 }
 
-fn default_style() -> Retained<NSMutableParagraphStyle> {
+pub(super) fn default_style() -> Retained<NSMutableParagraphStyle> {
     let s = NSMutableParagraphStyle::new();
     s.setParagraphSpacing(0.0);
     s.setLineHeightMultiple(1.15);
@@ -366,7 +368,7 @@ pub fn edit_paragraphs(ed: &Editor, f: &dyn Fn(&NSMutableParagraphStyle)) {
     super::toolbar::sync(ed);
 }
 
-fn tv_typing_obj(tv: &NSTextView) -> Retained<AnyObject> {
+pub(super) fn tv_typing_obj(tv: &NSTextView) -> Retained<AnyObject> {
     // SAFETY: the typing attributes dictionary as an object.
     unsafe { Retained::cast_unchecked(tv.typingAttributes()) }
 }
@@ -523,9 +525,16 @@ pub fn set_style(ed: &Editor, style: Style) {
     set_typing(tv, &t);
     // Google's grey for Subtitle and Heading 3/4; other styles drop only those greys.
     let is_default_grey = |c: &AnyObject| {
-        // SAFETY: the foreground attribute is an NSColor; hex of its sRGB red tells the grey.
-        let r: f64 = unsafe { msg_send![c, redComponent] };
-        [0x66, 0x43].contains(&((r * 255.0).round() as u32))
+        // SAFETY: the foreground attribute is an NSColor; a catalogue colour (typed text carries the
+        // system text colour) has no red component until it is converted to sRGB.
+        unsafe {
+            let space: Retained<AnyObject> = msg_send![objc2::class!(NSColorSpace), sRGBColorSpace];
+            let rgb: Option<Retained<AnyObject>> = msg_send![c, colorUsingColorSpace: &*space];
+            rgb.is_some_and(|rgb| {
+                let r: f64 = msg_send![&*rgb, redComponent];
+                [0x66, 0x43].contains(&((r * 255.0).round() as u32))
+            })
+        }
     };
     if pr.length > 0 {
         map_runs(ed, pr, &k_fg(), &|cur| match style.colour() {
@@ -552,10 +561,10 @@ fn list_kind(style: &NSParagraphStyle) -> Option<ListKind> {
     let lists = style.textLists();
     let first = lists.firstObject()?;
     let f = first.markerFormat().to_string();
-    Some(if f.contains("decimal") { ListKind::Number } else { ListKind::Bullet })
+    Some(if f.contains("decimal") || f.contains("alpha") || f.contains("roman") { ListKind::Number } else { ListKind::Bullet })
 }
 
-fn kind_at(ed: &Editor, at: usize) -> Option<ListKind> {
+pub(super) fn kind_at(ed: &Editor, at: usize) -> Option<ListKind> {
     let s = storage(ed)?;
     let p = attr_at(&s, &k_para(), at)?.downcast::<NSParagraphStyle>().ok()?;
     list_kind(&p)
@@ -590,7 +599,7 @@ fn marker_len(s: &str) -> usize {
     0
 }
 
-fn text_list(kind: ListKind) -> Retained<AnyObject> {
+pub(super) fn text_list(kind: ListKind) -> Retained<AnyObject> {
     let fmt = NSString::from_str(if kind == ListKind::Bullet { BULLET_FORMAT } else { NUMBER_FORMAT });
     // SAFETY: NSTextList initialiser with a marker format.
     unsafe {
@@ -599,7 +608,7 @@ fn text_list(kind: ListKind) -> Retained<AnyObject> {
     }
 }
 
-fn apply_list_style(s: &NSMutableParagraphStyle, kind: Option<ListKind>, checklist: bool) {
+pub(super) fn apply_list_style(s: &NSMutableParagraphStyle, kind: Option<ListKind>, checklist: bool) {
     // SAFETY: NSMutableParagraphStyle setters.
     unsafe {
         match kind {
@@ -631,7 +640,7 @@ fn tab_stop(at: f64) -> Retained<AnyObject> {
 }
 
 /// Makes the paragraph at `p` a list item of `kind` (its old marker replaced).
-fn set_list(ed: &Editor, st: &NSTextStorage, p: NSRange, kind: Option<ListKind>) {
+pub(super) fn set_list(ed: &Editor, st: &NSTextStorage, p: NSRange, kind: Option<ListKind>) {
     let text = st.string().to_string();
     let utf16: Vec<u16> = text.encode_utf16().collect();
     let para = String::from_utf16_lossy(&utf16[p.location..(p.location + p.length).min(utf16.len())]);
@@ -678,7 +687,8 @@ pub fn renumber(ed: &Editor) {
             let para = String::from_utf16_lossy(&utf16[i..end]);
             let m = marker_len(&para);
             if m > 0 {
-                let want = format!("\t{n}.\t");
+                let fmt = attr_at(&st, &k_para(), i).and_then(|p| p.downcast::<NSParagraphStyle>().ok()).and_then(|p| p.textLists().firstObject()).map(|l| l.markerFormat().to_string()).unwrap_or_default();
+                let want = format!("\t{}\t", number_marker(numbering_of(&fmt), n));
                 if para[..para.char_indices().nth(m.min(para.chars().count())).map_or(para.len(), |x| x.0)] != want {
                     wanted.push((NSRange::new(i, m), want));
                 }
@@ -1139,6 +1149,9 @@ pub fn link_at_selection(ed: &Editor) -> String {
 pub fn open_link(ed: &Editor, link: &AnyObject) -> bool {
     // SAFETY: NSURL or NSString both answer `description`.
     let d: Retained<NSString> = unsafe { msg_send![link, description] };
+    if open_heading(ed, &d.to_string()) {
+        return true;
+    }
     let Ok(url) = url::Url::parse(&d.to_string()) else { return true };
     if matches!(url.scheme(), "http" | "https" | "mailto")
         && let Some(b) = crate::features::window::find(ed.window)
@@ -1297,12 +1310,9 @@ pub fn table_border(ed: &Editor) -> Option<(f64, bool)> {
     })
 }
 
-/// A `rows` x `cols` table of bordered cells at the caret.
-pub fn insert_table(ed: &Editor, rows: usize, cols: usize) {
-    let Some(st) = storage(ed) else { return };
-    let tv = &ed.text;
-    let sel = tv.selectedRange();
-    let font = current_font(ed);
+/// The cells of a table as paragraphs: one `"\n"`-ended cell per (row, column), with the bordered
+/// text block of its place. `cells[r][c]` is the cell's text, or empty.
+fn table_attr(font: &NSFont, rows: usize, cols: usize, cells: &[Vec<Option<Retained<NSAttributedString>>>]) -> Retained<objc2_foundation::NSMutableAttributedString> {
     let out = objc2_foundation::NSMutableAttributedString::new();
     // SAFETY: NSTextTable and NSTextTableBlock configuration.
     unsafe {
@@ -1325,14 +1335,29 @@ pub fn insert_table(ed: &Editor, rows: usize, cols: usize) {
                 style.setParagraphSpacing(0.0);
                 let blocks = NSArray::from_retained_slice(&[block]);
                 let _: () = msg_send![&*style, setTextBlocks: &*blocks];
-                let f: Retained<AnyObject> = Retained::cast_unchecked(font.clone());
+                let f: Retained<AnyObject> = Retained::cast_unchecked(font.retain());
                 let p: Retained<AnyObject> = Retained::cast_unchecked(style.clone());
-                let d = objc2_foundation::NSDictionary::from_retained_objects(&[&*k_font(), &*k_para()], &[f, p]);
-                let cell = NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str("\n"), Some(&d));
+                let d = objc2_foundation::NSDictionary::from_retained_objects(&[&*k_font(), &*k_para()], &[f, p.clone()]);
+                let cell = objc2_foundation::NSMutableAttributedString::initWithString_attributes(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str("\n"), Some(&d));
+                if let Some(Some(text)) = cells.get(r).and_then(|row| row.get(c)) {
+                    cell.insertAttributedString_atIndex(text, 0);
+                    let whole = NSRange::new(0, cell.length());
+                    let _: () = msg_send![&*cell, addAttribute: &*k_para(), value: &*p, range: whole];
+                }
                 out.appendAttributedString(&cell);
             }
         }
     }
+    out
+}
+
+/// A `rows` x `cols` table of bordered cells at the caret.
+pub fn insert_table(ed: &Editor, rows: usize, cols: usize) {
+    let Some(st) = storage(ed) else { return };
+    let tv = &ed.text;
+    let sel = tv.selectedRange();
+    let font = current_font(ed);
+    let out = table_attr(&font, rows, cols, &[]);
     // A plain line after it to type in.
     // SAFETY: attribute dictionary of a font and a paragraph style.
     let tail = unsafe {
@@ -1387,7 +1412,7 @@ pub fn trigger_for(prefix: &str) -> Option<Trigger> {
 
 /// Called before a change; true means the change was handled here and must not happen.
 pub fn before_typing(ed: &Editor, range: NSRange, replacement: Option<&str>) -> bool {
-    if replacement != Some(" ") || range.length != 0 {
+    if replacement != Some(" ") || range.length != 0 || !super::header::gmenus::pref("lists") {
         return false;
     }
     let tv = &ed.text;
@@ -1487,11 +1512,619 @@ pub fn command(ed: &Editor, command: Sel) -> bool {
     }
 }
 
+// MARK: - Menu commands (Format, Insert and Edit menus)
+
+/// The baseline shift of the selection: 1 superscript, -1 subscript, 0 none.
+fn script_value(ed: &Editor) -> isize {
+    let name = ak("NSSuperscript");
+    let r = ed.text.selectedRange();
+    let v = if r.length > 0 { storage(ed).and_then(|s| attr_at(&s, &name, r.location)) } else { dict_get(&tv_typing_obj(&ed.text), &name) };
+    v.and_then(|v| v.downcast::<NSNumber>().ok()).map_or(0, |n| n.integerValue())
+}
+
+pub fn is_script(ed: &Editor, up: bool) -> bool {
+    script_value(ed) == if up { 1 } else { -1 }
+}
+
+/// Superscript or subscript on the selection (or what is typed next); the same command again clears it.
+pub fn toggle_script(ed: &Editor, up: bool) {
+    let want = if up { 1 } else { -1 };
+    let on = script_value(ed) == want;
+    set_attr(ed, &ak("NSSuperscript"), if on { None } else { Some(number(want)) });
+}
+
+/// How [`recase`] changes letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Case {
+    Lower,
+    Upper,
+    Title,
+}
+
+/// `s` in another case, one letter for one letter (so formatting runs keep their places). Title
+/// case capitalises the first letter of each word and lowercases the rest.
+pub fn recase(s: &str, case: Case) -> String {
+    let mut start = true;
+    s.chars()
+        .map(|c| {
+            let one = |mut it: std::vec::IntoIter<char>| match (it.next(), it.next()) {
+                (Some(a), None) => a,
+                _ => c,
+            };
+            let lower = || one(c.to_lowercase().collect::<Vec<_>>().into_iter());
+            let upper = || one(c.to_uppercase().collect::<Vec<_>>().into_iter());
+            let out = match case {
+                Case::Lower => lower(),
+                Case::Upper => upper(),
+                Case::Title if start => upper(),
+                Case::Title => lower(),
+            };
+            start = !c.is_alphanumeric() && c != '\'' && c != '\u{2019}';
+            out
+        })
+        .collect()
+}
+
+/// Changes the case of the selected text.
+pub fn set_capitalisation(ed: &Editor, case: Case) {
+    let r = ed.text.selectedRange();
+    let Some(st) = storage(ed) else { return };
+    if r.length == 0 || r.location + r.length > st.length() {
+        return;
+    }
+    let old = st.string().substringWithRange(r).to_string();
+    let new = recase(&old, case);
+    if new == old || !begin(ed, r) {
+        return;
+    }
+    st.beginEditing();
+    // Letter by letter, so each keeps its own font, colour and link.
+    let mut at = r.location;
+    for (a, b) in old.chars().zip(new.chars()) {
+        let n = a.len_utf16();
+        if a != b && b.len_utf16() == n {
+            st.replaceCharactersInRange_withString(NSRange::new(at, n), &NSString::from_str(&b.to_string()));
+        }
+        at += n;
+    }
+    st.endEditing();
+    done(ed);
+    ed.text.setSelectedRange(r);
+}
+
+/// Indents (or outdents) the selected paragraphs by half an inch.
+pub fn indent(ed: &Editor, dir: i32) {
+    let d = if dir >= 0 { 48.0 } else { -48.0 };
+    edit_paragraphs(ed, &|s| {
+        s.setFirstLineHeadIndent((s.firstLineHeadIndent() + d).max(0.0));
+        s.setHeadIndent((s.headIndent() + d).max(0.0));
+    });
+}
+
+/// The indent of the paragraph at the caret (px).
+pub fn indent_of(ed: &Editor) -> f64 {
+    paragraph_style_at(ed).map_or(0.0, |s| s.headIndent())
+}
+
+/// Google's "add space" is 10 points.
+const SPACE_PT: f64 = 10.0;
+
+pub fn space_before(ed: &Editor) -> bool {
+    paragraph_style_at(ed).is_some_and(|s| s.paragraphSpacingBefore() > 0.5)
+}
+
+pub fn space_after(ed: &Editor) -> bool {
+    paragraph_style_at(ed).is_some_and(|s| s.paragraphSpacing() > 0.5)
+}
+
+/// Adds (or removes) the space before (`after` false) or after the selected paragraphs.
+pub fn toggle_space(ed: &Editor, after: bool) {
+    let on = if after { space_after(ed) } else { space_before(ed) };
+    let v = if on { 0.0 } else { SPACE_PT * PX };
+    edit_paragraphs(ed, &|s| if after { s.setParagraphSpacing(v) } else { s.setParagraphSpacingBefore(v) });
+}
+
+/// Line spacing (a multiple) and the space before and after paragraphs (points).
+pub fn set_spacing(ed: &Editor, line: f64, before_pt: f64, after_pt: f64) {
+    edit_paragraphs(ed, &|s| {
+        s.setLineHeightMultiple(line);
+        s.setParagraphSpacingBefore(before_pt * PX);
+        s.setParagraphSpacing(after_pt * PX);
+    });
+}
+
+/// (line, before pt, after pt) at the caret.
+pub fn spacing_values(ed: &Editor) -> (f64, f64, f64) {
+    let s = paragraph_style_at(ed);
+    (line_spacing(ed), s.as_ref().map_or(0.0, |s| s.paragraphSpacingBefore() / PX), s.as_ref().map_or(0.0, |s| s.paragraphSpacing() / PX))
+}
+
+/// Types `text` at the caret (replacing the selection) in the typing attributes.
+pub fn insert_plain(ed: &Editor, text: &str) {
+    let r = ed.text.selectedRange();
+    // SAFETY: NSTextInputClient insertText:replacementRange: as typing does.
+    unsafe {
+        let _: () = msg_send![&*ed.text, insertText: &*NSString::from_str(text), replacementRange: r];
+    }
+}
+
+fn at_line_start(ed: &Editor) -> bool {
+    let at = ed.text.selectedRange().location;
+    at == 0 || ed.text.string().substringWithRange(NSRange::new(at - 1, 1)).to_string() == "\n"
+}
+
+/// Pastes the pasteboard's plain text, without its fonts or colours.
+pub fn paste_plain_from(ed: &Editor, pb: &objc2_app_kit::NSPasteboard) -> bool {
+    // SAFETY: the plain string type's name.
+    let ty = unsafe { objc2_app_kit::NSPasteboardTypeString };
+    let Some(text) = pb.stringForType(ty) else { return false };
+    insert_plain(ed, &text.to_string());
+    true
+}
+
+/// A thin rule across the page (a line of box-drawing dashes), on a line of its own.
+pub fn insert_hrule(ed: &Editor, column: f64) {
+    let font = current_font(ed);
+    // SAFETY: attribute dictionary of a font.
+    let one = unsafe {
+        let f: Retained<AnyObject> = Retained::cast_unchecked(font);
+        NSAttributedString::initWithString_attributes(
+            NSAttributedString::alloc(),
+            &NSString::from_str("\u{2500}"),
+            Some(&objc2_foundation::NSDictionary::from_retained_objects(&[&*k_font()], &[f])),
+        )
+    };
+    // SAFETY: NSAttributedString's `size` (NSStringDrawing).
+    let w: objc2_foundation::NSSize = unsafe { msg_send![&*one, size] };
+    let n = ((column - 4.0) / w.width.max(1.0)).floor().max(4.0) as usize;
+    let line = "\u{2500}".repeat(n);
+    insert_plain(ed, &format!("{}{line}\n", if at_line_start(ed) { "" } else { "\n" }));
+}
+
+/// A link to heading `n` of the outline, kept as `onyx-heading://n`.
+pub const HEADING_SCHEME: &str = "onyx-heading";
+
+/// The table of contents: one linked line per heading, indented by level.
+pub fn insert_toc(ed: &Editor) {
+    let heads = super::outline::headings_of(ed);
+    let entries = super::header::gmenus::toc_entries(&heads.iter().map(|h| (h.level, h.title.clone())).collect::<Vec<_>>());
+    let out = objc2_foundation::NSMutableAttributedString::new();
+    let font = body_font(BODY_SIZE);
+    for (i, (indent, title)) in entries.iter().enumerate() {
+        let style = default_style();
+        style.setFirstLineHeadIndent(*indent as f64 * 18.0);
+        style.setHeadIndent(*indent as f64 * 18.0);
+        let url = NSURL::URLWithString(&NSString::from_str(&format!("{HEADING_SCHEME}://{i}")));
+        // SAFETY: attribute dictionary of a font, a paragraph style and a link.
+        let line = unsafe {
+            let f: Retained<AnyObject> = Retained::cast_unchecked(font.clone());
+            let p: Retained<AnyObject> = Retained::cast_unchecked(style);
+            let (k_f, k_p, k_l) = (k_font(), k_para(), k_link());
+            let mut keys = vec![&*k_f, &*k_p];
+            let mut vals = vec![f, p];
+            if let Some(u) = url {
+                keys.push(&*k_l);
+                vals.push(Retained::cast_unchecked(u));
+            }
+            NSAttributedString::initWithString_attributes(
+                NSAttributedString::alloc(),
+                &NSString::from_str(&format!("{title}\n")),
+                Some(&objc2_foundation::NSDictionary::from_retained_objects(&keys, &vals)),
+            )
+        };
+        out.appendAttributedString(&line);
+    }
+    if out.length() == 0 {
+        let note = NSAttributedString::initWithString(NSAttributedString::alloc(), &NSString::from_str("Add headings to the doc to build a table of contents.\n"));
+        out.appendAttributedString(&note);
+    }
+    let r = ed.text.selectedRange();
+    let Some(st) = storage(ed) else { return };
+    if !begin(ed, r) {
+        return;
+    }
+    let lead = usize::from(!at_line_start(ed));
+    if lead == 1 {
+        st.replaceCharactersInRange_withString(r, &NSString::from_str("\n"));
+    } else if r.length > 0 {
+        st.deleteCharactersInRange(r);
+    }
+    st.insertAttributedString_atIndex(&out, r.location + lead);
+    done(ed);
+    ed.text.setSelectedRange(NSRange::new(r.location + lead + out.length(), 0));
+}
+
+/// Follows an `onyx-heading://n` link (the table of contents) to its heading.
+fn open_heading(ed: &Editor, d: &str) -> bool {
+    let Some(n) = d.strip_prefix(&format!("{HEADING_SCHEME}://")).and_then(|n| n.trim_end_matches('/').parse::<isize>().ok()) else { return false };
+    super::outline::click(ed, n);
+    true
+}
+
+// MARK: Table edits
+
+/// Which edit of the table at the caret.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableOp {
+    RowAbove,
+    RowBelow,
+    ColLeft,
+    ColRight,
+    DeleteRow,
+    DeleteCol,
+    DeleteTable,
+}
+
+/// The table the caret is in: its paragraph range, its cells (row, column, text) and the caret's cell.
+struct Grid {
+    range: NSRange,
+    rows: usize,
+    cols: usize,
+    cells: Vec<(usize, usize, Retained<NSAttributedString>)>,
+    at: (usize, usize),
+}
+
+fn block_of(st: &NSTextStorage, at: usize) -> Option<(Retained<AnyObject>, usize, usize)> {
+    let p = attr_at(st, &k_para(), at)?.downcast::<NSParagraphStyle>().ok()?;
+    let b = p.textBlocks().firstObject()?;
+    // SAFETY: NSTextTableBlock accessors; `table` is the shared NSTextTable.
+    unsafe {
+        let table: Option<Retained<AnyObject>> = msg_send![&*b, table];
+        let (r, c): (usize, usize) = (msg_send![&*b, startingRow], msg_send![&*b, startingColumn]);
+        Some((table?, r, c))
+    }
+}
+
+fn grid_at_caret(ed: &Editor) -> Option<Grid> {
+    let st = storage(ed)?;
+    let tv = &ed.text;
+    let caret = tv.selectedRange().location.min(st.length().saturating_sub(1));
+    let (table, row, col) = block_of(&st, caret)?;
+    let same = |at: usize| block_of(&st, at).is_some_and(|(t, _, _)| std::ptr::eq(&*t as *const AnyObject, &*table as *const AnyObject));
+    let mut start = paragraph_range(tv, NSRange::new(caret, 0)).location;
+    while start > 0 && same(start - 1) {
+        start = paragraph_range(tv, NSRange::new(start - 1, 0)).location;
+    }
+    let mut end = start;
+    let mut cells = Vec::new();
+    while end < st.length() && same(end) {
+        let p = paragraph_range(tv, NSRange::new(end, 0));
+        let (_, r, c) = block_of(&st, end)?;
+        let content = NSRange::new(p.location, p.length.saturating_sub(1));
+        cells.push((r, c, st.attributedSubstringFromRange(content)));
+        end = (p.location + p.length).max(end + 1);
+    }
+    let rows = cells.iter().map(|c| c.0 + 1).max()?;
+    // SAFETY: NSTextTable's column count.
+    let cols: usize = unsafe { msg_send![&*table, numberOfColumns] };
+    Some(Grid { range: NSRange::new(start, end - start), rows, cols, cells, at: (row, col) })
+}
+
+/// Whether the caret is inside a table.
+pub fn in_table(ed: &Editor) -> bool {
+    storage(ed).is_some_and(|st| st.length() > 0 && block_of(&st, ed.text.selectedRange().location.min(st.length() - 1)).is_some())
+}
+
+/// Rows and columns of the table at the caret.
+pub fn table_size(ed: &Editor) -> Option<(usize, usize)> {
+    grid_at_caret(ed).map(|g| (g.rows, g.cols))
+}
+
+/// Inserts or deletes a row, a column or the table at the caret. False outside a table.
+pub fn table_op(ed: &Editor, op: TableOp) -> bool {
+    let Some(g) = grid_at_caret(ed) else { return false };
+    let Some(st) = storage(ed) else { return false };
+    let font = current_font(ed);
+    let (row, col) = g.at;
+    let (mut rows, mut cols) = (g.rows, g.cols);
+    let mut grid: Vec<Vec<Option<Retained<NSAttributedString>>>> = vec![vec![None; cols]; rows];
+    for (r, c, t) in &g.cells {
+        if let Some(slot) = grid.get_mut(*r).and_then(|x| x.get_mut(*c)) {
+            *slot = Some(t.clone());
+        }
+    }
+    #[allow(clippy::needless_late_init, reason = "each arm edits the grid too")]
+    let caret: (usize, usize);
+    match op {
+        TableOp::RowAbove => {
+            grid.insert(row, vec![None; cols]);
+            rows += 1;
+            caret = (row, col);
+        }
+        TableOp::RowBelow => {
+            grid.insert(row + 1, vec![None; cols]);
+            rows += 1;
+            caret = (row + 1, col);
+        }
+        TableOp::ColLeft | TableOp::ColRight => {
+            let at = if op == TableOp::ColLeft { col } else { col + 1 };
+            grid.iter_mut().for_each(|r| r.insert(at, None));
+            cols += 1;
+            caret = (row, at);
+        }
+        TableOp::DeleteRow if rows > 1 => {
+            grid.remove(row);
+            rows -= 1;
+            caret = (row.min(rows - 1), col);
+        }
+        TableOp::DeleteCol if cols > 1 => {
+            grid.iter_mut().for_each(|r| {
+                r.remove(col);
+            });
+            cols -= 1;
+            caret = (row, col.min(cols - 1));
+        }
+        TableOp::DeleteRow | TableOp::DeleteCol | TableOp::DeleteTable => {
+            if !begin(ed, g.range) {
+                return true;
+            }
+            st.deleteCharactersInRange(g.range);
+            done(ed);
+            ed.text.setSelectedRange(NSRange::new(g.range.location.min(st.length()), 0));
+            return true;
+        }
+    }
+    if !begin(ed, g.range) {
+        return true;
+    }
+    let new = table_attr(&font, rows, cols, &grid);
+    st.replaceCharactersInRange_withAttributedString(g.range, &new);
+    done(ed);
+    // The caret goes to the start of its cell.
+    let mut at = g.range.location;
+    for (r, line) in grid.iter().enumerate() {
+        for (c, cell) in line.iter().enumerate() {
+            if (r, c) == caret {
+                ed.text.setSelectedRange(NSRange::new(at, 0));
+                return true;
+            }
+            at += cell.as_ref().map_or(0, |t| t.length()) + 1;
+        }
+    }
+    true
+}
+
+// MARK: List styles
+
+/// How a list's markers look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListStyle {
+    Glyph(char),
+    Decimal,
+    Alpha,
+    Roman,
+}
+
+/// Google's bulleted and numbered list styles, in menu order.
+pub const LIST_STYLES: [(&str, ListStyle); 8] = [
+    ("\u{2022}  Disc", ListStyle::Glyph('\u{2022}')),
+    ("\u{25E6}  Circle", ListStyle::Glyph('\u{25E6}')),
+    ("\u{25AA}  Square", ListStyle::Glyph('\u{25AA}')),
+    ("\u{27A2}  Arrow", ListStyle::Glyph('\u{27A2}')),
+    ("\u{2713}  Check mark", ListStyle::Glyph('\u{2713}')),
+    ("1.  Numbers", ListStyle::Decimal),
+    ("a.  Letters", ListStyle::Alpha),
+    ("i.  Roman numerals", ListStyle::Roman),
+];
+
+/// The marker of item `n` (1-based) in a list of `style`.
+pub fn number_marker(style: ListStyle, n: usize) -> String {
+    match style {
+        ListStyle::Glyph(c) => c.to_string(),
+        ListStyle::Decimal => format!("{n}."),
+        ListStyle::Alpha => {
+            let mut n = n.max(1);
+            let mut s = String::new();
+            while n > 0 {
+                n -= 1;
+                s.insert(0, char::from(b'a' + (n % 26) as u8));
+                n /= 26;
+            }
+            format!("{s}.")
+        }
+        ListStyle::Roman => {
+            let (mut n, mut s) = (n.min(3999), String::new());
+            for (v, r) in [(1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"), (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")] {
+                while n >= v {
+                    s.push_str(r);
+                    n -= v;
+                }
+            }
+            format!("{s}.")
+        }
+    }
+}
+
+/// The numbering a marker format ("{lower-alpha}.", "{decimal}.") stands for.
+fn numbering_of(fmt: &str) -> ListStyle {
+    if fmt.contains("alpha") {
+        ListStyle::Alpha
+    } else if fmt.contains("roman") {
+        ListStyle::Roman
+    } else {
+        ListStyle::Decimal
+    }
+}
+
+/// Puts the selected paragraphs in a list of `style` (starting one when they are not in a list).
+pub fn set_list_style(ed: &Editor, style: ListStyle) {
+    let tv = &ed.text;
+    let bullet = matches!(style, ListStyle::Glyph(_));
+    let want = if bullet { ListKind::Bullet } else { ListKind::Number };
+    let pr = paragraph_range(tv, tv.selectedRange());
+    if kind_at(ed, pr.location) != Some(want) {
+        // A list of the other kind (or none) becomes this one: off, then on.
+        if kind_at(ed, pr.location).is_some() {
+            toggle_list(ed, if bullet { ListKind::Number } else { ListKind::Bullet });
+        }
+        toggle_list(ed, want);
+    }
+    let Some(st) = storage(ed) else { return };
+    let pr = paragraph_range(tv, tv.selectedRange());
+    if !begin(ed, pr) {
+        return;
+    }
+    st.beginEditing();
+    let mut i = pr.location;
+    let mut paras = Vec::new();
+    while i < pr.location + pr.length {
+        let p = paragraph_range(tv, NSRange::new(i, 0));
+        paras.push(p);
+        i = (p.location + p.length).max(i + 1);
+    }
+    let count = paras.len();
+    for p in paras.into_iter().rev() {
+        let para = st.attributedSubstringFromRange(p).string().to_string();
+        let old = marker_len(&para);
+        if old == 0 {
+            continue;
+        }
+        let marker = format!("\t{}\t", number_marker(if bullet { style } else { ListStyle::Decimal }, 1));
+        // SAFETY: the list's marker format, set on the paragraph's style.
+        unsafe {
+            let fmt = NSString::from_str(match style {
+                ListStyle::Alpha => "{lower-alpha}.",
+                ListStyle::Roman => "{lower-roman}.",
+                ListStyle::Decimal => NUMBER_FORMAT,
+                ListStyle::Glyph(_) => BULLET_FORMAT,
+            });
+            let a: objc2::rc::Allocated<AnyObject> = msg_send![objc2::class!(NSTextList), alloc];
+            let list: Retained<AnyObject> = msg_send![a, initWithMarkerFormat: &*fmt, options: 0usize];
+            let cur = mutable_style(attr_at(&st, &k_para(), p.location));
+            let arr = NSArray::from_retained_slice(&[list]);
+            let _: () = msg_send![&*cur, setTextLists: &*arr];
+            let _: () = msg_send![&*st, addAttribute: &*k_para(), value: &*cur, range: p];
+        }
+        let font = attr_at(&st, &k_font(), p.location);
+        st.replaceCharactersInRange_withString(NSRange::new(p.location, old), &NSString::from_str(&marker));
+        if let Some(f) = font {
+            // SAFETY: font attribute on the marker.
+            unsafe {
+                let _: () = msg_send![&*st, addAttribute: &*k_font(), value: &*f, range: NSRange::new(p.location, marker.encode_utf16().count())];
+            }
+        }
+    }
+    // Second pass over the new paragraph ranges: every item takes the style's list.
+    let (fmt, mut at) = (
+        match style {
+            ListStyle::Alpha => "{lower-alpha}.",
+            ListStyle::Roman => "{lower-roman}.",
+            ListStyle::Decimal => NUMBER_FORMAT,
+            ListStyle::Glyph(_) => BULLET_FORMAT,
+        },
+        pr.location,
+    );
+    for _ in 0..count {
+        if at >= st.length() {
+            break;
+        }
+        let p = paragraph_range(tv, NSRange::new(at, 0));
+        // SAFETY: the list's marker format on the paragraph's style.
+        unsafe {
+            let a: objc2::rc::Allocated<AnyObject> = msg_send![objc2::class!(NSTextList), alloc];
+            let list: Retained<AnyObject> = msg_send![a, initWithMarkerFormat: &*NSString::from_str(fmt), options: 0usize];
+            let cur = mutable_style(attr_at(&st, &k_para(), p.location));
+            let arr = NSArray::from_retained_slice(&[list]);
+            let _: () = msg_send![&*cur, setTextLists: &*arr];
+            let _: () = msg_send![&*st, addAttribute: &*k_para(), value: &*cur, range: p];
+        }
+        at = (p.location + p.length).max(at + 1);
+    }
+    st.endEditing();
+    renumber(ed);
+    done(ed);
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn recase_keeps_length_and_words() {
+        assert_eq!(recase("hello WORLD it's", Case::Title), "Hello World It's");
+        assert_eq!(recase("Mixed Case", Case::Lower), "mixed case");
+        assert_eq!(recase("Mixed case", Case::Upper), "MIXED CASE");
+        assert_eq!(recase("stra\u{df}e", Case::Upper).chars().count(), 6);
+    }
+
+    #[test]
+    fn list_markers_count_in_letters_and_numerals() {
+        assert_eq!(number_marker(ListStyle::Decimal, 3), "3.");
+        assert_eq!(number_marker(ListStyle::Alpha, 1), "a.");
+        assert_eq!(number_marker(ListStyle::Alpha, 27), "aa.");
+        assert_eq!(number_marker(ListStyle::Roman, 4), "iv.");
+        assert_eq!(number_marker(ListStyle::Roman, 1994), "mcmxciv.");
+        assert_eq!(numbering_of("{lower-alpha}."), ListStyle::Alpha);
+    }
+}
+
+
+/// Back to plain text: normal style, no colours, bold, italic, underline, strikethrough or scripts.
+pub fn clear_formatting(ed: &Editor) {
+    set_style(ed, Style::Normal);
+    set_text_color(ed, None);
+    set_highlight(ed, None);
+    if is_bold(ed) {
+        toggle_trait(ed, NSFontTraitMask::BoldFontMask);
+    }
+    if is_italic(ed) {
+        toggle_trait(ed, NSFontTraitMask::ItalicFontMask);
+    }
+    if is_underline(ed) {
+        toggle_underline(ed);
+    }
+    if is_strike(ed) {
+        toggle_strike(ed);
+    }
+    for up in [true, false] {
+        if is_script(ed, up) {
+            toggle_script(ed, up);
+        }
+    }
+}
+
+thread_local! {
+    /// The look copied by Paint format: font, colour, highlight, underline, strikethrough.
+    static PAINT: std::cell::RefCell<Vec<(&'static str, Retained<AnyObject>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[allow(dead_code, reason = "Paint format is called by the toolbar")]
+const PAINT_KEYS: [&str; 5] = ["NSFont", "NSColor", "NSBackgroundColor", "NSUnderline", "NSStrikethrough"];
+
+/// Paint format, step one: remembers the look of the selection (or of the caret).
+#[allow(dead_code, reason = "Paint format is called by the toolbar")]
+pub fn copy_format(ed: &Editor) {
+    let Some(st) = storage(ed) else { return };
+    let at = ed.text.selectedRange().location.min(st.length().saturating_sub(1));
+    let got: Vec<_> = PAINT_KEYS.iter().filter_map(|k| attr_at(&st, &ak(k), at).map(|v| (*k, v))).collect();
+    PAINT.with(|p| *p.borrow_mut() = got);
+}
+
+/// Whether a look is waiting to be applied.
+#[allow(dead_code, reason = "Paint format is called by the toolbar")]
+pub fn format_copied() -> bool {
+    PAINT.with(|p| !p.borrow().is_empty())
+}
+
+/// Paint format, step two: puts the remembered look on the selection (once).
+#[allow(dead_code, reason = "Paint format is called by the toolbar")]
+pub fn paste_format(ed: &Editor) {
+    let r = ed.text.selectedRange();
+    let look = PAINT.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    if r.length == 0 || look.is_empty() {
+        return;
+    }
+    for k in PAINT_KEYS {
+        let v = look.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
+        map_runs(ed, r, &ak(k), &|_| v.clone());
+    }
+}
+
 // MARK: - Keys
 
 /// The doc's key equivalents: Cmd-B, I, U, K, Shift-X, Opt-1 to 3 and 0, Z and Shift-Z.
 /// True when handled (the text view must be the first responder).
-pub fn key(ed: &Editor, event: &NSEvent) -> bool {
+pub fn key(ed: &Rc<Editor>, event: &NSEvent) -> bool {
     let is_first = ed.text.window().is_some_and(|w| w.firstResponder().is_some_and(|r| std::ptr::addr_eq(&*r as *const _, &*ed.text as *const _)));
     if !is_first {
         return false;
@@ -1513,11 +2146,12 @@ pub fn key(ed: &Editor, event: &NSEvent) -> bool {
         ("1", _, _, true) => set_style(ed, Style::Heading(1)),
         ("2", _, _, true) => set_style(ed, Style::Heading(2)),
         ("3", _, _, true) => set_style(ed, Style::Heading(3)),
+        ("4", _, _, true) => set_style(ed, Style::Heading(4)),
         ("l", _, true, _) => set_alignment(ed, NSTextAlignment::Left),
         ("e", _, true, _) => set_alignment(ed, NSTextAlignment::Center),
         ("r", _, true, _) => set_alignment(ed, NSTextAlignment::Right),
         ("j", _, true, _) => set_alignment(ed, NSTextAlignment::Justified),
-        _ => return false,
+        _ => return super::header::gmenus::key(ed, event),
     }
     true
 }

@@ -20,7 +20,7 @@ use objc2_foundation::{
 use onyx_core::fonts::{Text, Weight};
 use uuid::Uuid;
 
-use super::store::{self, Meta};
+use super::store::{self, Extra};
 use super::format::{container_of_view, layout_of_view, storage_of_view};
 use super::{comments, format, header, outline, toolbar, versions};
 use crate::context::AppContext;
@@ -35,7 +35,45 @@ pub const MARGIN: f64 = 96.0;
 pub const PAGE_GAP: f64 = 12.0;
 /// Room for text on one sheet.
 pub const TEXT_HEIGHT: f64 = PAGE_HEIGHT - 2.0 * MARGIN;
-const COLUMN: f64 = PAGE_WIDTH - 2.0 * MARGIN;
+/// The page as set up in File > Page setup (px at 96 dpi).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Geom {
+    pub w: f64,
+    pub h: f64,
+    pub margin: f64,
+}
+
+impl Geom {
+    /// Room for text across the page.
+    pub fn col(&self) -> f64 {
+        self.w - 2.0 * self.margin
+    }
+
+    /// Room for text down one page.
+    pub fn text_h(&self) -> f64 {
+        self.h - 2.0 * self.margin
+    }
+
+    /// The distance from the top of one page's text to the next's.
+    pub fn per_page(&self) -> f64 {
+        self.h + PAGE_GAP
+    }
+}
+
+/// The page size (px) of a paper name ("letter", "a4", "legal").
+pub fn paper_size(paper: &str, landscape: bool) -> (f64, f64) {
+    let (w, h) = match paper {
+        "a4" => (794.0, 1123.0),
+        "legal" => (816.0, 1344.0),
+        _ => (PAGE_WIDTH, PAGE_HEIGHT),
+    };
+    if landscape { (h, w) } else { (w, h) }
+}
+
+pub fn geom_of(meta: &Extra) -> Geom {
+    let (w, h) = paper_size(&meta.paper, meta.landscape);
+    Geom { w, h, margin: if meta.margin == 0 { MARGIN } else { f64::from(meta.margin) } }
+}
 const SAVE_DELAY_MS: u64 = 2000;
 pub const OUTLINE_WIDTH: f64 = 220.0;
 pub const COMMENTS_WIDTH: f64 = 176.0;
@@ -54,6 +92,13 @@ pub struct TargetIvars {
 impl TargetIvars {
     fn id(&self) -> Uuid {
         Uuid::from_u64_pair(self.hi.get(), self.lo.get())
+    }
+}
+
+impl Target {
+    /// The tab of the editor this target belongs to.
+    pub fn tab_id(&self) -> Uuid {
+        self.ivars().id()
     }
 }
 
@@ -142,6 +187,13 @@ define_class!(
             let tag: isize = sender.map_or(0, |s| unsafe { msg_send![s, tag] });
             if let Some(e) = ed(self) {
                 header::menu_item(&e, tag);
+            }
+        }
+
+        #[unsafe(method(docColor:))]
+        fn doc_color(&self, sender: Option<&AnyObject>) {
+            if let Some(e) = ed(self) {
+                header::gmenus::colour_chosen(&e, sender);
             }
         }
 
@@ -253,6 +305,7 @@ define_class!(
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OnyxDocSheet"]
+    #[ivars = Cell<u32>]
     pub struct Sheet;
 
     impl Sheet {
@@ -261,7 +314,7 @@ define_class!(
             let b = self.bounds();
             header::hex(0xc7c7c7).setFill();
             objc2_app_kit::NSBezierPath::fillRect(b);
-            NSColor::whiteColor().setFill();
+            header::hex(self.ivars().get()).setFill();
             objc2_app_kit::NSBezierPath::fillRect(NSRect::new(
                 NSPoint::new(1.0, 1.0),
                 NSSize::new(b.size.width - 2.0, b.size.height - 2.0),
@@ -302,9 +355,16 @@ pub struct Editor {
     want_comments: Cell<bool>,
     want_ruler: Cell<bool>,
     want_words: Cell<bool>,
+    /// View > Show print layout (off: one continuous page) and Mode > Viewing, and the control characters.
+    print_layout: Cell<bool>,
+    viewing: Cell<bool>,
+    /// The page count of the last layout.
+    page_count: Cell<usize>,
     /// The title was typed by the user: editing the text no longer changes it.
     title_locked: Cell<bool>,
-    pub meta: RefCell<Meta>,
+    pub meta: RefCell<store::Meta>,
+    /// Page setup and named versions.
+    pub extra: RefCell<Extra>,
     dirty: Cell<bool>,
     generation: Cell<u64>,
     laying_out: Cell<bool>,
@@ -340,7 +400,7 @@ impl Editor {
         let storage = NSTextStorage::new();
         let layout = NSLayoutManager::new();
         storage.addLayoutManager(&layout);
-        let tc = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(COLUMN, f64::MAX));
+        let tc = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(PAGE_WIDTH - 2.0 * MARGIN, f64::MAX));
         tc.setWidthTracksTextView(false);
         layout.addTextContainer(&tc);
         let text = NSTextView::initWithFrame_textContainer(
@@ -360,6 +420,7 @@ impl Editor {
         text.setAutomaticQuoteSubstitutionEnabled(true);
         text.setAutomaticDashSubstitutionEnabled(true);
         text.setAutomaticLinkDetectionEnabled(true);
+        header::gmenus::apply_prefs(&text);
         text.setAutomaticTextReplacementEnabled(true);
         text.setSmartInsertDeleteEnabled(true);
         text.setUsesRuler(false);
@@ -499,7 +560,11 @@ impl Editor {
             want_comments: Cell::new(false),
             want_ruler: Cell::new(true),
             want_words: Cell::new(false),
+            print_layout: Cell::new(true),
+            viewing: Cell::new(false),
+            page_count: Cell::new(1),
             title_locked: Cell::new(false),
+            extra: RefCell::new(store::load_extra(cx, doc)),
             meta: RefCell::new(meta),
             dirty: Cell::new(false),
             generation: Cell::new(0),
@@ -624,7 +689,7 @@ impl Editor {
     fn apply_panels(&self, page_left: f64) {
         let mag = self.scroll.magnification().max(0.1);
         let width = self.container.frame().size.width;
-        let page_right = page_left + PAGE_WIDTH * mag;
+        let page_right = page_left + self.geom().w * mag;
         let clears = page_left >= 2.0 * SIDE + OUTLINE_WIDTH;
         let out = self.want_outline.get() && (clears || self.outline_open.get());
         let com = self.want_comments.get() && width - page_right >= COMMENTS_WIDTH + 2.0 * SIDE;
@@ -648,14 +713,15 @@ impl Editor {
     /// The text container's exclusion bands and the sheets: one band between each two pages, so text
     /// flows over the page break. Returns the page count.
     fn paginate(&self, c: &NSTextContainer, l: &NSLayoutManager) -> usize {
-        let per_page = TEXT_HEIGHT + 2.0 * MARGIN + PAGE_GAP;
+        let g = self.geom();
+        let per_page = g.per_page();
         let set = |pages: usize| {
             let bands: Vec<Retained<objc2_app_kit::NSBezierPath>> = (0..pages.saturating_sub(1))
                 .map(|n| {
-                    let y = n as f64 * per_page + TEXT_HEIGHT;
+                    let y = n as f64 * per_page + g.text_h();
                     objc2_app_kit::NSBezierPath::bezierPathWithRect(NSRect::new(
-                        NSPoint::new(-MARGIN, y),
-                        NSSize::new(COLUMN + 2.0 * MARGIN, per_page - TEXT_HEIGHT),
+                        NSPoint::new(-g.margin, y),
+                        NSSize::new(g.col() + 2.0 * g.margin, per_page - g.text_h()),
                     ))
                 })
                 .collect();
@@ -663,7 +729,12 @@ impl Editor {
             l.ensureLayoutForTextContainer(c);
             l.usedRectForTextContainer(c).size.height
         };
-        let needed = |h: f64| if h <= TEXT_HEIGHT { 1 } else { 1 + ((h - TEXT_HEIGHT) / per_page).ceil() as usize };
+        if !self.print_layout.get() {
+            // Pageless: one long sheet, no bands.
+            set(1);
+            return 1;
+        }
+        let needed = |h: f64| if h <= g.text_h() { 1 } else { 1 + ((h - g.text_h()) / per_page).ceil() as usize };
         let mut pages = c.exclusionPaths().count() + 1;
         for _ in 0..12 {
             let n = needed(set(pages));
@@ -675,6 +746,68 @@ impl Editor {
         pages
     }
 
+    /// The page as set up (size, orientation, margins).
+    pub fn geom(&self) -> Geom {
+        geom_of(&self.extra.borrow())
+    }
+
+    /// How many pages the doc takes now.
+    pub fn pages(&self) -> usize {
+        self.page_count.get()
+    }
+
+    /// Page setup: paper ("letter", "a4", "legal"), orientation, margin (px) and page colour.
+    pub fn set_page(&self, paper: &str, landscape: bool, margin: u32, rgb: Option<u32>) {
+        {
+            let mut m = self.extra.borrow_mut();
+            m.paper = paper.to_owned();
+            m.landscape = landscape;
+            m.margin = margin;
+            m.page_rgb = rgb;
+        }
+        store::save_extra(&self.cx, self.doc, &self.extra.borrow());
+        self.fit_width.set(0.0);
+        self.relayout();
+    }
+
+    pub fn set_print_layout(&self, on: bool) {
+        self.print_layout.set(on);
+        self.relayout();
+    }
+
+    pub fn print_layout(&self) -> bool {
+        self.print_layout.get()
+    }
+
+    /// Mode > Viewing: the text can be read and selected but not changed.
+    pub fn set_viewing(&self, on: bool) {
+        self.viewing.set(on);
+        self.text.setEditable(!on);
+    }
+
+    pub fn viewing(&self) -> bool {
+        self.viewing.get()
+    }
+
+    /// Show non-printing characters: spaces, tabs and paragraph ends drawn as marks.
+    pub fn set_nonprinting(&self, on: bool) {
+        if let Some(l) = layout_of_view(&self.text) {
+            // SAFETY: NSLayoutManager's invisible-character switches.
+            unsafe {
+                let _: () = msg_send![&*l, setShowsInvisibleCharacters: on];
+                let _: () = msg_send![&*l, setShowsControlCharacters: on];
+            }
+            self.text.setNeedsDisplay(true);
+        }
+    }
+
+    pub fn nonprinting(&self) -> bool {
+        layout_of_view(&self.text).is_some_and(|l| {
+            // SAFETY: reads the switch.
+            unsafe { msg_send![&*l, showsInvisibleCharacters] }
+        })
+    }
+
     /// Lays the pages out: a fixed Letter sheet, centred in the canvas, as many as the text needs.
     pub fn relayout(&self) {
         if self.laying_out.replace(true) {
@@ -683,26 +816,40 @@ impl Editor {
         let vis = self.scroll.contentView().bounds().size;
         let ruler_h = if self.want_ruler.get() { RULER_H } else { 0.0 };
         let top = ruler_h + SIDE;
+        let g = self.geom();
         let pages = match (layout_of_view(&self.text), container_of_view(&self.text)) {
             (Some(l), Some(c)) => {
-                if (self.fit_width.get() - COLUMN).abs() > 0.5 {
-                    self.fit_width.set(COLUMN);
-                    format::fit_images(&self.text, COLUMN);
+                // Only when the page setup changed: resizing during an edit upsets the layout manager.
+                if (c.containerSize().width - g.col()).abs() > 0.5 {
+                    c.setContainerSize(NSSize::new(g.col(), f64::MAX));
+                }
+                if (self.text.textContainerInset().width - g.margin).abs() > 0.5 {
+                    self.text.setTextContainerInset(NSSize::new(g.margin, g.margin));
+                }
+                if (self.fit_width.get() - g.col()).abs() > 0.5 {
+                    self.fit_width.set(g.col());
+                    format::fit_images(&self.text, g.col());
                 }
                 self.paginate(&c, &l)
             }
             _ => 1,
         };
-        let stack = pages as f64 * PAGE_HEIGHT + (pages - 1) as f64 * PAGE_GAP;
-        let canvas_w = vis.width.max(PAGE_WIDTH + 2.0 * SIDE);
-        let x = ((canvas_w - PAGE_WIDTH) / 2.0).floor();
+        self.page_count.set(pages);
+        // Pageless: the one sheet is as tall as the text needs.
+        let sheet_h = match (self.print_layout.get(), layout_of_view(&self.text), container_of_view(&self.text)) {
+            (false, Some(l), Some(c)) => (l.usedRectForTextContainer(&c).size.height + 2.0 * g.margin).max(g.h),
+            _ => g.h,
+        };
+        let stack = (pages - 1) as f64 * (g.h + PAGE_GAP) + sheet_h;
+        let canvas_w = vis.width.max(g.w + 2.0 * SIDE);
+        let x = ((canvas_w - g.w) / 2.0).floor();
         let canvas_h = (top + stack + 2.0 * PAGE_GAP).max(vis.height);
         self.canvas.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(canvas_w, canvas_h)));
-        self.text.setFrame(NSRect::new(NSPoint::new(x, top), NSSize::new(PAGE_WIDTH, stack)));
+        self.text.setFrame(NSRect::new(NSPoint::new(x, top), NSSize::new(g.w, stack)));
         {
             let mut sheets = self.sheets.borrow_mut();
             while sheets.len() < pages {
-                let s = Sheet::alloc(self.cx.mtm).set_ivars(());
+                let s = Sheet::alloc(self.cx.mtm).set_ivars(Cell::new(0xffffff));
                 // SAFETY: NSView's designated initialiser.
                 let s: Retained<Sheet> = unsafe { msg_send![super(s), initWithFrame: NSRect::ZERO] };
                 s.setWantsLayer(true);
@@ -722,12 +869,18 @@ impl Editor {
             for s in sheets.drain(pages..) {
                 s.removeFromSuperview();
             }
+            let rgb = self.extra.borrow().page_rgb.unwrap_or(0xffffff);
             for (n, s) in sheets.iter().enumerate() {
-                s.setFrame(NSRect::new(NSPoint::new(x, top + n as f64 * (PAGE_HEIGHT + PAGE_GAP)), NSSize::new(PAGE_WIDTH, PAGE_HEIGHT)));
+                let h = if n + 1 == pages { sheet_h } else { g.h };
+                s.ivars().set(rgb);
+                s.setNeedsDisplay(true);
+                s.setFrame(NSRect::new(NSPoint::new(x, top + n as f64 * (g.h + PAGE_GAP)), NSSize::new(g.w, h)));
             }
         }
         self.ruler.setHidden(ruler_h == 0.0);
-        self.ruler.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(PAGE_WIDTH, RULER_H)));
+        self.ruler.ivars().set(g.margin);
+        self.ruler.setNeedsDisplay(true);
+        self.ruler.setFrame(NSRect::new(NSPoint::new(x, 0.0), NSSize::new(g.w, RULER_H)));
         self.stick_ruler();
         let mag = self.scroll.magnification().max(0.1);
         let bx = self.scroll.contentView().bounds().origin.x;
@@ -758,7 +911,8 @@ impl Editor {
     /// How many line fragments lie inside a page break's excluded band (should be none).
     pub fn lines_in_bands(&self) -> usize {
         let (Some(l), Some(c)) = (layout_of_view(&self.text), container_of_view(&self.text)) else { return 0 };
-        let per_page = TEXT_HEIGHT + 2.0 * MARGIN + PAGE_GAP;
+        let g = self.geom();
+        let per_page = g.per_page();
         let bands = c.exclusionPaths().count();
         let (mut at, mut bad) = (0, 0);
         let total = l.numberOfGlyphs();
@@ -767,7 +921,7 @@ impl Editor {
             // SAFETY: `range` is a valid out pointer.
             let r = unsafe { l.lineFragmentRectForGlyphAtIndex_effectiveRange_withoutAdditionalLayout(at, &mut range as *mut NSRange, false) };
             for n in 0..bands {
-                let (lo, hi) = (n as f64 * per_page + TEXT_HEIGHT, (n + 1) as f64 * per_page);
+                let (lo, hi) = (n as f64 * per_page + g.text_h(), (n + 1) as f64 * per_page);
                 if r.origin.y + r.size.height > lo + 0.5 && r.origin.y < hi - 0.5 {
                     bad += 1;
                 }

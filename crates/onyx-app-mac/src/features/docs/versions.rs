@@ -124,7 +124,10 @@ pub fn show(ed: &Rc<Editor>) {
     let pop = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(mtm), NSRect::new(NSPoint::new(0.0, 274.0), NSSize::new(460.0, 26.0)), false);
     pop.setAccessibilityLabel(Some(&NSString::from_str("Version")));
     for (ms, _) in versions.iter().rev() {
-        pop.addItemWithTitle(&NSString::from_str(&label_for(*ms)));
+        {
+            let name = ed.extra.borrow().named.iter().find(|(m, _)| m == ms).map(|(_, n)| format!(" ({n})")).unwrap_or_default();
+            pop.addItemWithTitle(&NSString::from_str(&format!("{}{name}", label_for(*ms))));
+        }
     }
     let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(460.0, 262.0)));
     scroll.setHasVerticalScroller(true);

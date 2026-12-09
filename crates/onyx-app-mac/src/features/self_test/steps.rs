@@ -213,6 +213,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::docs::steps());
     v.extend(super::docs_io::steps());
     v.extend(super::docs_tb::steps());
+    v.extend(super::docs_menus::steps());
     v.extend(super::docs_home::steps());
     v.extend(super::docs_ed::steps());
     v.extend(super::lights::steps());

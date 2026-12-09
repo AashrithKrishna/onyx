@@ -327,25 +327,53 @@ fn separator(mtm: MainThreadMarker) -> Retained<NSBox> {
     s
 }
 
-fn colour_menu(cx: &AppContext, target: &Target, base: isize, colours: &[(&str, f64, f64, f64)], none: &str) -> Retained<NSMenu> {
+/// The text colour or highlight menu: the reset entry, Google's colour grid and Custom.
+fn grid_menu(cx: &AppContext, target: &Target, none: &str, highlight: bool) -> Retained<NSMenu> {
+    use super::header::gmenus::{colour_grid, menu_item, tag_of};
     let menu = NSMenu::new(cx.mtm);
-    for (i, c) in std::iter::once(&(none, 0.0, 0.0, 0.0)).chain(colours.iter()).enumerate() {
-        let swatch = if i == 0 { String::new() } else { "\u{25A0}  ".to_owned() };
-        let title = format!("{swatch}{}", c.0);
-        let item = menu_item(cx, target, &title, base + i as isize);
-        if i > 0 {
-            // The square takes the colour, the name stays the menu's own.
-            let attr = objc2_foundation::NSMutableAttributedString::initWithString(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str(&title));
-            let col: Retained<AnyObject> = Retained::into_super(colour(*c)).into();
-            // SAFETY: foreground colour over the swatch glyph.
+    let code = if highlight { "highlight" } else { "text_colour" };
+    menu.addItem(&menu_item(target, cx.mtm, none, tag_of(code, 0), "", false, false));
+    let grid = NSMenuItem::new(cx.mtm);
+    grid.setView(Some(&colour_grid(cx.mtm, target.tab_id(), highlight)));
+    menu.addItem(&grid);
+    menu.addItem(&menu_item(target, cx.mtm, "Custom\u{2026}", tag_of(code, 1), "", false, false));
+    menu
+}
+
+/// The font menu: recent fonts, More fonts, Google's usual fonts (each in its own face), the system font.
+fn rebuild_font_menu(cx: &AppContext, target: &Target, menu: &NSMenu, families: &[String], recent: &[String]) {
+    menu.removeAllItems();
+    let item_for = |name: &str| -> Option<Retained<NSMenuItem>> {
+        let i = families.iter().position(|f| f == name)?;
+        let it = menu_item(cx, target, name, FONT_ITEM + i as isize);
+        if let Some(face) = objc2_app_kit::NSFont::fontWithName_size(&NSString::from_str(name), 14.0) {
+            let attr = objc2_foundation::NSMutableAttributedString::initWithString(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str(name));
+            // SAFETY: the item's own face over its title.
             unsafe {
-                let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSColor"), value: &*col, range: objc2_foundation::NSRange::new(0, 1)];
-                let _: () = msg_send![&*item, setAttributedTitle: &*attr];
+                let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSFont"), value: &*face, range: objc2_foundation::NSRange::new(0, name.encode_utf16().count())];
+                let _: () = msg_send![&*it, setAttributedTitle: &*attr];
             }
         }
-        menu.addItem(&item);
+        Some(it)
+    };
+    let recents: Vec<_> = recent.iter().filter_map(|n| item_for(n)).collect();
+    if !recents.is_empty() {
+        for r in &recents {
+            menu.addItem(r);
+        }
+        menu.addItem(&NSMenuItem::separatorItem(cx.mtm));
     }
-    menu
+    menu.addItem(&super::header::gmenus::menu_item(target, cx.mtm, "More fonts\u{2026}", super::header::gmenus::tag_of("font_more", 0), "", false, false));
+    menu.addItem(&NSMenuItem::separatorItem(cx.mtm));
+    for name in super::header::gmenus::COMMON_FONTS {
+        if let Some(i) = item_for(name) {
+            menu.addItem(&i);
+        }
+    }
+    menu.addItem(&NSMenuItem::separatorItem(cx.mtm));
+    if let Some(i) = item_for(SYSTEM_FONT) {
+        menu.addItem(&i);
+    }
 }
 
 fn list_menu(cx: &AppContext, target: &Target, items: &[(String, isize)]) -> Retained<NSMenu> {
@@ -486,6 +514,7 @@ pub struct Toolbar {
     font: Retained<TbButton>,
     font_menu: Retained<NSMenu>,
     families: Vec<String>,
+    recent_fonts: RefCell<Vec<String>>,
     zoom: Retained<TbButton>,
     zoom_menu: Retained<NSMenu>,
     size: Retained<NSTextField>,
@@ -551,6 +580,29 @@ impl Toolbar {
         let g = new_group(false);
         let style_items: Vec<(String, isize)> = Style::ALL.iter().enumerate().map(|(i, s)| (s.name().to_owned(), STYLE_ITEM + i as isize)).collect();
         let style_menu = list_menu(cx, target, &style_items);
+        for (i, item) in style_menu.itemArray().iter().enumerate() {
+            // Each entry is drawn in its own style, as Google's menu does.
+            let st = Style::ALL[i];
+            let px = match st {
+                Style::Normal => 13.0,
+                Style::Title => 24.0,
+                Style::Subtitle => 15.0,
+                Style::Heading(1) => 20.0,
+                Style::Heading(2) => 17.0,
+                Style::Heading(3) => 15.0,
+                Style::Heading(_) => 13.0,
+            };
+            let attr = objc2_foundation::NSMutableAttributedString::initWithString(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str(st.name()));
+            let font = super::header::docs_font(cx, px, Weight::Regular);
+            let col = hex(st.colour().unwrap_or(0x1f1f1f));
+            let range = objc2_foundation::NSRange::new(0, st.name().encode_utf16().count());
+            // SAFETY: font and colour attributes over the whole title.
+            unsafe {
+                let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSFont"), value: &*font, range: range];
+                let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSColor"), value: &*col, range: range];
+                let _: () = msg_send![&*item, setAttributedTitle: &*attr];
+            }
+        }
         let style_b = face_button(cx, "Paragraph style", Style::Normal.name(), 100.0, &style_menu);
         g.addArrangedSubview(&style_b);
         entries.push(vec![Entry::Sub("Style".into(), style_items)]);
@@ -561,7 +613,10 @@ impl Toolbar {
         let mut families = vec![SYSTEM_FONT.to_owned()];
         families.extend(NSFontManagerFamilies::all());
         let font_items: Vec<(String, isize)> = families.iter().enumerate().map(|(i, f)| (f.clone(), FONT_ITEM + i as isize)).collect();
-        let font_menu = list_menu(cx, target, &font_items);
+        let font_menu = NSMenu::new(cx.mtm);
+        let recent_fonts: RefCell<Vec<String>> = RefCell::default();
+        rebuild_font_menu(cx, target, &font_menu, &families, &[]);
+        let _ = &font_items;
         let font_b = face_button(cx, "Font", SYSTEM_FONT, 84.0, &font_menu);
         g.addArrangedSubview(&font_b);
         entries.push(vec![Entry::Sub("Font".into(), font_items)]);
@@ -603,6 +658,17 @@ impl Toolbar {
         boxed.widthAnchor().constraintEqualToConstant(30.0).setActive(true);
         boxed.heightAnchor().constraintEqualToConstant(22.0).setActive(true);
         g.addArrangedSubview(&boxed);
+        // The size presets (Google opens them from the box).
+        let size_menu = NSMenu::new(cx.mtm);
+        super::header::gmenus::fill_into(mtm, target, &size_menu, super::header::gmenus::SIZES.iter().map(|p| super::header::gmenus::size_node(*p)).collect());
+        let chevron = TbButton::new(mtm);
+        chevron.setAttributedTitle(&styled(cx, "\u{25BE}"));
+        // SAFETY: a menu the button keeps for its press.
+        unsafe { chevron.setMenu(Some(&size_menu)) };
+        label_it(&chevron, "Font size presets");
+        chevron.widthAnchor().constraintEqualToConstant(16.0).setActive(true);
+        chevron.heightAnchor().constraintEqualToConstant(28.0).setActive(true);
+        g.addArrangedSubview(&chevron);
         icon(&g, &mut buttons, 4, "plus", "Larger text", SIZE_UP);
         entries.push(vec![item("Smaller text", SIZE_DOWN), item("Larger text", SIZE_UP)]);
         groups.push(g);
@@ -612,9 +678,9 @@ impl Toolbar {
         icon(&g, &mut buttons, 5, "bold", "Bold", BOLD);
         icon(&g, &mut buttons, 5, "italic", "Italic", ITALIC);
         icon(&g, &mut buttons, 5, "underline", "Underline", UNDERLINE);
-        let text_menu = colour_menu(cx, target, TEXT_COLOUR, &PALETTE, "Automatic");
+        let text_menu = grid_menu(cx, target, "Reset", false);
         g.addArrangedSubview(&icon_menu(cx, "textformat", "Text colour", &text_menu));
-        let hi_menu = colour_menu(cx, target, HIGHLIGHT, &HIGHLIGHTS, "No highlight");
+        let hi_menu = grid_menu(cx, target, "None", true);
         g.addArrangedSubview(&icon_menu(cx, "highlighter", "Highlight colour", &hi_menu));
         let text_items: Vec<(String, isize)> =
             std::iter::once("Automatic").chain(PALETTE.iter().map(|c| c.0)).enumerate().map(|(i, n)| (n.to_owned(), TEXT_COLOUR + i as isize)).collect();
@@ -641,13 +707,19 @@ impl Toolbar {
         let g = new_group(false);
         let align_items: Vec<(String, isize)> =
             [("Align left", LEFT), ("Align centre", CENTRE), ("Align right", RIGHT), ("Justify", JUSTIFY)].iter().map(|(t, k)| ((*t).to_owned(), *k)).collect();
-        g.addArrangedSubview(&icon_menu(cx, "text.alignleft", "Align", &list_menu(cx, target, &align_items)));
+        let align_menu = NSMenu::new(cx.mtm);
+        super::header::gmenus::fill_into(mtm, target, &align_menu, super::header::gmenus::align_nodes());
+        g.addArrangedSubview(&icon_menu(cx, "text.alignleft", "Align", &align_menu));
         let spacing_items: Vec<(String, isize)> = SPACINGS.iter().enumerate().map(|(i, s)| (s.0.to_owned(), SPACING_ITEM + i as isize)).collect();
-        let spacing_menu = list_menu(cx, target, &spacing_items);
+        let spacing_menu = NSMenu::new(cx.mtm);
+        super::header::gmenus::fill_into(mtm, target, &spacing_menu, super::header::gmenus::spacing_nodes(None));
         g.addArrangedSubview(&icon_menu(cx, "arrow.up.and.down.text.horizontal", "Line spacing", &spacing_menu));
         icon(&g, &mut buttons, 7, "checklist", "Checklist", CHECKLIST);
         icon(&g, &mut buttons, 7, "list.bullet", "Bulleted list", BULLETS);
         icon(&g, &mut buttons, 7, "list.number", "Numbered list", NUMBERS);
+        let styles_menu = NSMenu::new(cx.mtm);
+        super::header::gmenus::fill_into(mtm, target, &styles_menu, super::header::gmenus::list_style_nodes());
+        g.addArrangedSubview(&icon_menu(cx, "list.bullet.below.rectangle", "List styles", &styles_menu));
         icon(&g, &mut buttons, 7, "tablecells", "Insert table", TABLE);
         entries.push(vec![
             Entry::Sub("Align".into(), align_items),
@@ -707,6 +779,7 @@ impl Toolbar {
             font: font_b,
             font_menu,
             families,
+            recent_fonts,
             zoom: zoom_b,
             zoom_menu,
             size,
@@ -726,6 +799,12 @@ impl Toolbar {
         let face = |b: &TbButton| b.attributedTitle().string().to_string().trim_end_matches(" \u{25BE}").to_owned();
         let sp = SPACINGS.iter().find(|(_, v)| (v - self.spacing_value.get()).abs() < 0.03).map_or("1.15", |s| s.0);
         [face(&self.style), face(&self.font), self.size.stringValue().to_string(), sp.to_owned()]
+    }
+
+    /// The titles of the style, font, zoom and line spacing dropdowns, for tests.
+    pub fn dropdown_titles(&self) -> Vec<(&'static str, Vec<String>)> {
+        let names = |m: &NSMenu| m.itemArray().iter().map(|i| if i.isSeparatorItem() { "-".to_owned() } else { i.title().to_string() }).collect::<Vec<_>>();
+        vec![("style", names(&self.style_menu)), ("font", names(&self.font_menu)), ("zoom", names(&self.zoom_menu)), ("spacing", names(&self.spacing_menu))]
     }
 
     /// Whether the toggle with `tag` shows as on (its tint), for tests.
@@ -862,7 +941,7 @@ pub fn sync(ed: &Editor) {
     let ls = format::line_spacing(ed);
     t.spacing_value.set(ls);
     let idx = SPACINGS.iter().position(|(_, v)| (v - ls).abs() < 0.03).unwrap_or(1);
-    mark(&t.spacing_menu, SPACING_ITEM + idx as isize);
+    mark(&t.spacing_menu, super::header::gmenus::tag_of("spacing", idx as isize));
     t.syncing.set(false);
 }
 
@@ -963,7 +1042,17 @@ pub fn popup(ed: &Rc<Editor>, tag: isize, index: usize, title: &str) {
                 out
             });
         }
-        FONT_POPUP => format::set_family(ed, title),
+        FONT_POPUP => {
+            format::set_family(ed, title);
+            let t = &ed.toolbar;
+            {
+                let mut r = t.recent_fonts.borrow_mut();
+                r.retain(|f| f != title);
+                r.insert(0, title.to_owned());
+                r.truncate(5);
+            }
+            rebuild_font_menu(&ed.cx, &ed.target, &t.font_menu, &t.families, &t.recent_fonts.borrow());
+        }
         SPACING_POPUP => format::set_line_spacing(ed, SPACINGS.get(index).map_or(1.15, |s| s.1)),
         _ => {}
     }
@@ -980,7 +1069,7 @@ pub fn size_typed(ed: &Rc<Editor>, text: &str) {
     sync(ed);
 }
 
-fn sheet_alert(cx: &AppContext, title: &str, info: &str, ok: &str, accessory: &NSView, done: impl FnOnce(isize) + 'static) {
+pub(super) fn sheet_alert(cx: &AppContext, title: &str, info: &str, ok: &str, accessory: &NSView, done: impl FnOnce(isize) + 'static) {
     let alert = NSAlert::new(cx.mtm);
     alert.setMessageText(&NSString::from_str(title));
     if !info.is_empty() {

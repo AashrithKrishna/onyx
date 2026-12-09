@@ -941,7 +941,7 @@ pub fn rename_doc(cx: &AppContext, id: Uuid, title: &str) {
     }
 }
 
-fn delete_sheet(window: u64, id: Uuid, title: &str) {
+pub(super) fn delete_sheet(window: u64, id: Uuid, title: &str) {
     let Some(b) = crate::features::window::find(window) else { return };
     let cx = b.cx.clone();
     let a = alert_text(&cx, &format!("Delete \u{201c}{title}\u{201d}?"), "The doc and its version history are deleted. This can't be undone.", "Delete");

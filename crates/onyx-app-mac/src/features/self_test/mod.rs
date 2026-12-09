@@ -7,6 +7,7 @@
 
 mod d_tools;
 mod docs_io;
+mod docs_menus;
 mod docs_tb;
 mod docs_home;
 mod mem;
