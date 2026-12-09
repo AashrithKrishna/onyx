@@ -346,7 +346,10 @@ fn confirm(host: &str, done: impl FnOnce(bool) + 'static) {
     let text = format!("This form sends to {host}. Fill anyway?");
     if testing() {
         ASKED.with(|a| a.borrow_mut().push(text));
-        let yes = CONFIRMS.with(|c| (!c.borrow().is_empty()).then(|| c.borrow_mut().remove(0))).unwrap_or(false);
+        let yes = CONFIRMS.with(|c| {
+            let mut c = c.borrow_mut();
+            (!c.is_empty()).then(|| c.remove(0))
+        }).unwrap_or(false);
         return done(yes);
     }
     let Some(mtm) = MainThreadMarker::new() else { return };

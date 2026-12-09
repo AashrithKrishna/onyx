@@ -244,7 +244,10 @@ fn present(req: Req, offer: Offer) {
     };
     if testing() {
         SHEETS.with(|s| s.borrow_mut().push((title, Retained::into_super(stack.clone()))));
-        let a = ANSWERS.with(|a| (!a.borrow().is_empty()).then(|| a.borrow_mut().remove(0)));
+        let a = ANSWERS.with(|a| {
+            let mut a = a.borrow_mut();
+            (!a.is_empty()).then(|| a.remove(0))
+        });
         if let Some(a) = a {
             finish(a.button, a.username.unwrap_or(username), a.password.unwrap_or_else(|| req.pass.expose_secret().to_owned()));
         }

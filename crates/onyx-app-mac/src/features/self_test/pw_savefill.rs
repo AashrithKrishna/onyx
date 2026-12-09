@@ -213,10 +213,14 @@ pub fn steps() -> Vec<Step> {
             expect(sheets() == before && saved().len() == 1, "no sheet in private", format!("{} sheets", sheets()))
         }),
         step(F, "a form that posts to another site opens", 100, || {
-            let port2 = with(|r| r.port2);
             open_form();
-            eval("pwsf-act", &format!("document.querySelector('form').action='http://127.0.0.1:{port2}/login-post'; 'ok'"));
             pass("opened")
+        }),
+        step(F, "its form is reported first", 2500, || expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form")),
+        step(F, "the form's action is pointed at another port", 100, || {
+            let port2 = with(|r| r.port2);
+            eval("pwsf-act", &format!("document.querySelector('form').action='http://127.0.0.1:{port2}/login-post'; 'ok'"));
+            pass("changed")
         }),
         step(F, "its other-site action is reported", 2500, || {
             let f = fill_menu::test_forms(tab());
