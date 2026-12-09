@@ -483,6 +483,55 @@ pub fn steps() -> Vec<Step> {
                 expect(bad.is_empty(), "3 sheets, gaps 12, no line in a break, centred, outline clear", bad.join("; "))
             },
         ),
+        step(
+            "docs editor",
+            "a table, a checklist and a bulleted list that reach a page break never put text in it",
+            1500,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                let mut bad = Vec::new();
+                for (what, k) in [("table", 0), ("checklist", 1), ("bullets", 2)] {
+                    // Vary where the block starts so some start, and some run over, the break.
+                    for lead in (28..44).step_by(2) {
+                        let mut md: String = (1..=lead).map(|i| format!("Line {i}\n\n")).collect();
+                        let items = |m: &str| (1..=14).map(|i| format!("{m} item {i}\n")).collect::<String>();
+                        match k {
+                            1 => md.push_str(&items("- [ ]")),
+                            2 => md.push_str(&items("-")),
+                            _ => {}
+                        }
+                        if k != 0 {
+                            md.push_str("\nafter");
+                        }
+                        e.replace_all(&import::from_markdown(&md));
+                        if k == 0 {
+                            let end = e.text.string().to_string().encode_utf16().count();
+                            e.text.setSelectedRange(NSRange::new(end, 0));
+                            format::insert_table(&e, 8, 2);
+                        }
+                        e.relayout();
+                        if lead == 34 {
+                            if let Some(d) = e.scroll.documentView() {
+                                d.scrollPoint(NSPoint::new(0.0, 650.0));
+                            }
+                            e.stick_ruler();
+                            shot(&format!("docs-ed-break-{what}"));
+                            if let Some(d) = e.scroll.documentView() {
+                                d.scrollPoint(NSPoint::new(0.0, 0.0));
+                            }
+                        }
+                        let n = e.lines_in_bands();
+                        if n > 0 {
+                            bad.push(format!("{what} after {lead} lines: {n} lines in a break"));
+                        }
+                    }
+                }
+                e.replace_all(&import::from_markdown("x"));
+                expect(bad.is_empty(), "no table, checklist or bullet text in a page break", bad.join("; "))
+            },
+        ),
         step("docs editor", "the three pages in a dark Mac and a 1280 and a 1000 window", 900, || {
             let Some(e) = ed() else {
                 return fail("no editor");
