@@ -23,11 +23,22 @@
     return out;
   };
 
-  // Something a person can see and click: a real size, opacity of at least a half all the way
-  // up, on screen, and not covered at its centre.
+  // Something a person can see and click: at least 8x8, opacity of at least a half all the way
+  // up, on screen, not cut off by an overflow:hidden/clip ancestor, and not covered at its
+  // centre. Limit: this only sees its own frame. A parent page can still make a cross-origin
+  // iframe transparent or cover it; wantMenu() therefore also requires the field to lie fully
+  // inside the frame viewport, and the app shows the frame's own origin in the menu.
   const visible = (el) => {
     const r = el.getBoundingClientRect();
-    if (!(r.width >= 1 && r.height >= 1)) return false;
+    if (!(r.width >= 8 && r.height >= 8)) return false;
+    for (let n = el.parentElement || (el.getRootNode() || {}).host; n; n = n.parentElement || (n.getRootNode() || {}).host) {
+      if (n === document.body || n === document.documentElement) break;
+      const cs = getComputedStyle(n);
+      if (/hidden|clip/.test(cs.overflowX + cs.overflowY)) {
+        const a = n.getBoundingClientRect();
+        if (Math.min(r.right, a.right) - Math.max(r.left, a.left) < 8 || Math.min(r.bottom, a.bottom) - Math.max(r.top, a.top) < 8) return false;
+      }
+    }
     if (getComputedStyle(el).visibility === "hidden") return false;
     let op = 1;
     for (let n = el; n && n.nodeType === 1; n = n.parentElement) op *= parseFloat(getComputedStyle(n).opacity);
@@ -89,21 +100,38 @@
     return out;
   };
 
-  const actionHost = (form) => {
+  // Where a submit of `form` would go, as an origin, when that is not this page's own origin
+  // (else ""). Uses the form's own `action` (already resolved against <base href>) through the
+  // prototype getter, so a field named "action" cannot shadow it, and every button's
+  // `formaction` (or only the submitter's, when it is known). Scheme and port count.
+  const getter = (proto, name) => Object.getOwnPropertyDescriptor(proto, name).get;
+  const formActionOf = getter(HTMLFormElement.prototype, "action");
+  const formElements = getter(HTMLFormElement.prototype, "elements");
+  const buttonAction = getter(HTMLButtonElement.prototype, "formAction");
+  const inputAction = getter(HTMLInputElement.prototype, "formAction");
+  const actionHost = (form, submitter) => {
     if (!form) return "";
     try {
-      const u = new URL(form.getAttribute("action") || "", location.href);
-      return /^https?:$/.test(u.protocol) && u.host !== location.host ? u.host : "";
-    } catch (_) {
-      return "";
-    }
+      const urls = [formActionOf.call(form)];
+      const withFormaction = submitter ? [submitter] : Array.from(formElements.call(form));
+      for (const b of withFormaction) {
+        if (!b.hasAttribute || !b.hasAttribute("formaction")) continue;
+        if (b instanceof HTMLButtonElement) urls.push(buttonAction.call(b));
+        else if (b instanceof HTMLInputElement) urls.push(inputAction.call(b));
+      }
+      for (const u of urls) {
+        const x = new URL(u);
+        if (/^https?:$/.test(x.protocol) && x.origin !== O) return x.origin;
+      }
+    } catch (_) {}
+    return "";
   };
 
   // Form presence, deduplicated; sent again only when it changes.
   let lastSig = "[]";
   const report = () => {
     const forms = analyze().slice(0, 8).map((g) => ({
-      k: g.kind, u: !!g.user, a: actionHost(g.form).slice(0, 255),
+      k: g.kind, u: !!g.user, a: actionHost(g.form),
     }));
     const sig = JSON.stringify(forms);
     if (sig === lastSig) return;
@@ -114,7 +142,7 @@
   const later = () => { clearTimeout(timer); timer = setTimeout(report, 250); };
   new MutationObserver(later).observe(document, {
     childList: true, subtree: true, attributes: true,
-    attributeFilter: ["style", "class", "hidden", "type", "autocomplete"],
+    attributeFilter: ["style", "class", "hidden", "type", "autocomplete", "action", "formaction", "href"],
   });
   addEventListener("DOMContentLoaded", later);
   addEventListener("load", later);
@@ -122,9 +150,12 @@
 
   // A fill-menu request needs a person: a trusted pointer or key event just before, so a page's
   // own focus() (whose focus event the browser also marks trusted) does nothing.
-  let lastUser = -1e9, lastMenu = [null, 0];
-  const mark = (e) => { if (e.isTrusted) lastUser = performance.now(); };
-  for (const t of ["pointerdown", "mousedown", "keydown", "touchstart"]) addEventListener(t, mark, true);
+  // (`state.lastUser` lives in the isolated world only; self-tests set it to stand in for a person.)
+  state.lastUser = -1e9;
+  let lastMenu = [null, 0];
+  const mark = (e) => { if (e.isTrusted) state.lastUser = performance.now(); };
+  const recent = () => performance.now() - state.lastUser < 1000;
+  for (const t of ["pointerdown", "mousedown", "keydown", "touchstart", "click"]) addEventListener(t, mark, true);
   const fieldKind = (el) => {
     for (const g of analyze()) {
       if (el === g.user) return "user";
@@ -136,12 +167,13 @@
   const wantMenu = (e) => {
     const el = e.target;
     if (!e.isTrusted || !(el instanceof HTMLInputElement)) return;
-    if (e.type === "focusin" && !(performance.now() - lastUser < 1000)) return;
+    if (e.type === "focusin" && !recent()) return;
     if (lastMenu[0] === el && performance.now() - lastMenu[1] < 400) return;
     const f = fieldKind(el);
     if (!f || !visible(el)) return;
     lastMenu = [el, performance.now()];
     const r = el.getBoundingClientRect();
+    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return;
     post({ t: "menu", f, x: r.left, y: r.top, w: r.width, h: r.height });
   };
   addEventListener("focusin", wantMenu, true);
@@ -195,6 +227,9 @@
   addEventListener("submit", (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
+    // requestSubmit() and button.click() make a "trusted" submit event too, so only a submit
+    // right after a real pointer or key event can become a save candidate.
+    if (!recent()) return;
     const g = analyze().find((x) => x.form === form);
     const c = g && collect(g);
     if (c) setTimeout(() => finish(c, g.user || c.el, e.defaultPrevented), 0);

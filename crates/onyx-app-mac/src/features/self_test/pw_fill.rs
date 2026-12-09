@@ -187,6 +187,12 @@ pub fn steps() -> Vec<Step> {
             expect(g == "ash|pw-test-1", "ash|pw-test-1", format!("got {g:?}"))
         }),
         step(F, "submitting the form is a real click", 100, || {
+            // A page-made click makes a "trusted" submit, so a save needs a person just before:
+            // mark one in the frame's isolated world, then click.
+            let page = b().shown_page().expect("page");
+            if let Some(f) = SEEN.with(|s| s.borrow().frames.iter().rev().find(|f| f.origin.is_main_frame).cloned()) {
+                super::pw_fix::touch(&page, &f.info);
+            }
             eval("pw-submit", "document.querySelector('button').click(); 'ok'");
             pass("clicked")
         }),

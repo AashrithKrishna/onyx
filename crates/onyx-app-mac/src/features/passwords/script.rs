@@ -58,7 +58,10 @@ pub enum FieldKind {
 pub struct FormInfo {
     pub kind: FormKind,
     pub has_username: bool,
-    /// The host the form posts to when it is not the page's own host, else empty.
+    /// Where the form posts to (an origin such as "https://pay.example") when that is not the
+    /// page's own site (a different scheme, port or registrable domain), else empty. The page
+    /// reports the resolved action (honouring `<base>` and a button's `formaction`); the site
+    /// comparison happens here, with the public suffix list.
     pub action_host: String,
 }
 
@@ -146,6 +149,19 @@ pub fn origin_string(o: &FrameOrigin) -> String {
     if o.port > 0 { format!("{}://{host}:{}", o.scheme, o.port) } else { format!("{}://{host}", o.scheme) }
 }
 
+/// The action origin the page reported, shown only if it is not the page's own site. Same
+/// scheme and port with the same registrable domain (or the same host) is the same site; an
+/// http action from an https page, another port or another domain is cross-site. A value that
+/// is not an http(s) origin is refused. The shown text is the parsed origin, never the raw string.
+fn cross_site_action(page: &FrameOrigin, action: &str) -> Result<String, Refused> {
+    if action.is_empty() {
+        return Ok(String::new());
+    }
+    let act = onyx_passwords::origin::Origin::parse(action).map_err(|_| Refused::Schema)?;
+    let me = onyx_passwords::origin::Origin::from_parts(&page.scheme, &page.host, page.port).map_err(|_| Refused::Opaque)?;
+    Ok(if onyx_passwords::origin::match_tier(&me, &act).is_some() { String::new() } else { act.to_string() })
+}
+
 /// Why a message was dropped.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -182,7 +198,7 @@ pub fn parse(body: &str, origin: &FrameOrigin) -> Result<(Event, String), Refuse
                 if f.a.len() > 255 {
                     return Err(Refused::Schema);
                 }
-                out.push(FormInfo { kind, has_username: f.u, action_host: f.a });
+                out.push(FormInfo { kind, has_username: f.u, action_host: cross_site_action(origin, &f.a)? });
             }
             (o, n, Event::Forms(out))
         }
@@ -362,6 +378,24 @@ mod tests {
         assert_eq!(parse(&b, &origin(80)).unwrap_err(), Refused::Schema);
         let b = msg(r#""t":"forms","forms":[],"p":"secret""#);
         assert_eq!(parse(&b, &origin(80)).unwrap_err(), Refused::Schema);
+    }
+
+    #[test]
+    fn action_site_check_treats_scheme_port_and_domain_changes_as_cross_site() {
+        let page = FrameOrigin { scheme: "https".into(), host: "www.example.com".into(), port: 0, is_main_frame: true };
+        let act = |a: &str| {
+            let b = format!(r#"{{"o":"https://www.example.com","n":"{N}","t":"forms","forms":[{{"k":"login","u":true,"a":"{a}"}}]}}"#);
+            let Event::Forms(f) = parse(&b, &page).unwrap().0 else { panic!() };
+            f[0].action_host.clone()
+        };
+        assert_eq!(act(""), "");
+        assert_eq!(act("https://www.example.com"), "");
+        assert_eq!(act("https://login.example.com"), "", "same registrable domain");
+        assert_eq!(act("http://www.example.com"), "http://www.example.com", "downgrade");
+        assert_eq!(act("https://www.example.com:8443"), "https://www.example.com:8443", "port change");
+        assert_eq!(act("https://evil.test"), "https://evil.test");
+        let b = format!(r#"{{"o":"https://www.example.com","n":"{N}","t":"forms","forms":[{{"k":"login","u":true,"a":"javascript:x"}}]}}"#);
+        assert_eq!(parse(&b, &page).unwrap_err(), Refused::Schema);
     }
 
     #[test]
