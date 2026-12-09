@@ -14,7 +14,16 @@ use objc2_foundation::{NSArray, NSAttributedString, NSNumber, NSRange, NSString,
 
 use super::editor::Editor;
 
-pub const BODY_SIZE: f64 = 14.0;
+/// Fonts are stored in CSS px (points x 4/3) so the page looks like Google Docs at 100%;
+/// the size box and .docx files speak points.
+pub const PX: f64 = 4.0 / 3.0;
+pub const BODY_PT: f64 = 11.0;
+pub const BODY_SIZE: f64 = BODY_PT * PX;
+
+/// Arial at `px`, or the system font where Arial is missing.
+pub fn body_font(px: f64) -> Retained<NSFont> {
+    NSFont::fontWithName_size(&NSString::from_str("Arial"), px).unwrap_or_else(|| NSFont::systemFontOfSize(px))
+}
 const NOT_FOUND: usize = usize::MAX >> 1;
 const OBJECT: char = '\u{fffc}';
 const BULLET_FORMAT: &str = "{disc}";
@@ -128,7 +137,7 @@ pub fn current_font(ed: &Editor) -> Retained<NSFont> {
     }
     let t = tv.typingAttributes();
     let from_typing = dict_get(&t, &k_font()).and_then(|f| f.downcast::<NSFont>().ok());
-    from_typing.unwrap_or_else(|| NSFont::systemFontOfSize(BODY_SIZE))
+    from_typing.unwrap_or_else(|| body_font(BODY_SIZE))
 }
 
 fn begin(ed: &Editor, r: NSRange) -> bool {
@@ -186,7 +195,7 @@ pub fn map_fonts(ed: &Editor, f: &dyn Fn(&NSFont) -> Retained<NSFont>) {
         return;
     }
     map_runs(ed, r, &k_font(), &|cur| {
-        let font = cur.and_then(|c| c.downcast::<NSFont>().ok()).unwrap_or_else(|| NSFont::systemFontOfSize(BODY_SIZE));
+        let font = cur.and_then(|c| c.downcast::<NSFont>().ok()).unwrap_or_else(|| body_font(BODY_SIZE));
         Some(Retained::into_super(Retained::into_super(f(&font))))
     });
 }
@@ -212,12 +221,13 @@ pub fn toggle_trait(ed: &Editor, t: NSFontTraitMask) {
     });
 }
 
+/// The selection's font size in points (the stored size is px).
 pub fn font_size(ed: &Editor) -> f64 {
-    current_font(ed).pointSize()
+    (current_font(ed).pointSize() / PX * 2.0).round() / 2.0
 }
 
 pub fn set_font_size(ed: &Editor, size: f64) {
-    let size = size.clamp(6.0, 200.0);
+    let size = size.clamp(6.0, 200.0) * PX;
     map_fonts(ed, &|f| fm().convertFont_toSize(f, size));
 }
 
@@ -302,7 +312,7 @@ fn mutable_style(existing: Option<Retained<AnyObject>>) -> Retained<NSMutablePar
 
 fn default_style() -> Retained<NSMutableParagraphStyle> {
     let s = NSMutableParagraphStyle::new();
-    s.setParagraphSpacing(6.0);
+    s.setParagraphSpacing(0.0);
     s.setLineHeightMultiple(1.15);
     s
 }
@@ -311,7 +321,7 @@ fn default_style() -> Retained<NSMutableParagraphStyle> {
 pub fn set_defaults(tv: &NSTextView) {
     let t = typing(tv);
     if dict_get(&t, &k_font()).is_none() {
-        dict_set(&t, &k_font(), &NSFont::systemFontOfSize(BODY_SIZE));
+        dict_set(&t, &k_font(), &body_font(BODY_SIZE));
     }
     if dict_get(&t, &k_para()).is_none() {
         dict_set(&t, &k_para(), &default_style());
@@ -402,50 +412,87 @@ fn ends_with_newline(s: &NSTextStorage) -> bool {
 pub enum Style {
     Normal,
     Title,
+    Subtitle,
     Heading(u8),
 }
 
 impl Style {
-    pub const ALL: [Style; 5] = [Style::Normal, Style::Title, Style::Heading(1), Style::Heading(2), Style::Heading(3)];
+    pub const ALL: [Style; 7] = [
+        Style::Normal,
+        Style::Title,
+        Style::Subtitle,
+        Style::Heading(1),
+        Style::Heading(2),
+        Style::Heading(3),
+        Style::Heading(4),
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Style::Normal => "Normal text",
             Style::Title => "Title",
+            Style::Subtitle => "Subtitle",
             Style::Heading(1) => "Heading 1",
             Style::Heading(2) => "Heading 2",
-            Style::Heading(_) => "Heading 3",
+            Style::Heading(3) => "Heading 3",
+            Style::Heading(_) => "Heading 4",
         }
     }
 
-    pub fn size(self) -> f64 {
+    /// Google Docs' size in points.
+    pub fn pt(self) -> f64 {
         match self {
-            Style::Normal => BODY_SIZE,
-            Style::Title => 30.0,
-            Style::Heading(1) => 24.0,
-            Style::Heading(2) => 19.0,
-            Style::Heading(_) => 16.0,
+            Style::Normal => BODY_PT,
+            Style::Title => 26.0,
+            Style::Subtitle => 15.0,
+            Style::Heading(1) => 20.0,
+            Style::Heading(2) => 16.0,
+            Style::Heading(3) => 14.0,
+            Style::Heading(_) => 12.0,
         }
     }
 
-    pub fn bold(self) -> bool {
-        matches!(self, Style::Heading(_))
+    /// The stored font size (px).
+    pub fn size(self) -> f64 {
+        self.pt() * PX
     }
 
-    /// The style a paragraph's first font says it has.
-    pub fn of_font(size: f64, bold: bool) -> Style {
+    /// Google's text colour for the style, if it has one.
+    pub fn colour(self) -> Option<u32> {
+        match self {
+            Style::Subtitle | Style::Heading(4) => Some(0x666666),
+            Style::Heading(3) => Some(0x434343),
+            _ => None,
+        }
+    }
+
+    /// (space before, space after) in points, as Google's defaults.
+    fn spacing_pt(self) -> (f64, f64) {
+        match self {
+            Style::Normal => (0.0, 0.0),
+            Style::Title => (0.0, 3.0),
+            Style::Subtitle => (0.0, 16.0),
+            Style::Heading(1) => (20.0, 6.0),
+            Style::Heading(2) => (18.0, 6.0),
+            Style::Heading(3) => (16.0, 4.0),
+            Style::Heading(_) => (14.0, 4.0),
+        }
+    }
+
+    /// The style a paragraph's first font (stored size, px) says it has. Weight does not matter:
+    /// Google's headings are regular.
+    pub fn of_font(size: f64) -> Style {
         Style::ALL
             .into_iter()
             .skip(1)
-            .find(|s| (s.size() - size).abs() < 0.5 && (s.bold() == bold || *s == Style::Title))
+            .find(|s| (s.size() - size).abs() < 0.5)
             .unwrap_or(Style::Normal)
     }
 }
 
-/// A heading level (1 to 3) of a paragraph whose first font has `size` and is `bold`, or 0.
-/// The docs importers and exporters use the same rule.
-pub fn heading_level(size: f64, bold: bool) -> u8 {
-    match Style::of_font(size, bold) {
+/// A heading level (1 to 4) of a paragraph whose first font has stored size `size` (px), or 0.
+pub fn heading_level(size: f64) -> u8 {
+    match Style::of_font(size) {
         Style::Heading(n) => n,
         _ => 0,
     }
@@ -453,7 +500,7 @@ pub fn heading_level(size: f64, bold: bool) -> u8 {
 
 pub fn style_of_selection(ed: &Editor) -> Style {
     let f = current_font(ed);
-    Style::of_font(f.pointSize(), has_trait(&f, NSFontTraitMask::BoldFontMask))
+    Style::of_font(f.pointSize())
 }
 
 pub fn set_style(ed: &Editor, style: Style) {
@@ -462,12 +509,11 @@ pub fn set_style(ed: &Editor, style: Style) {
     let pr = paragraph_range(tv, sel);
     let m = fm();
     let restyle = |f: &NSFont| {
-        let f = m.convertFont_toSize(f, style.size());
-        if style.bold() { m.convertFont_toHaveTrait(&f, NSFontTraitMask::BoldFontMask) } else { m.convertFont_toNotHaveTrait(&f, NSFontTraitMask::BoldFontMask) }
+        m.convertFont_toNotHaveTrait(&m.convertFont_toSize(f, style.size()), NSFontTraitMask::BoldFontMask)
     };
     if pr.length > 0 {
         map_runs(ed, pr, &k_font(), &|cur| {
-            let font = cur.and_then(|c| c.downcast::<NSFont>().ok()).unwrap_or_else(|| NSFont::systemFontOfSize(BODY_SIZE));
+            let font = cur.and_then(|c| c.downcast::<NSFont>().ok()).unwrap_or_else(|| body_font(BODY_SIZE));
             Some(Retained::into_super(Retained::into_super(restyle(&font))))
         });
     }
@@ -475,8 +521,22 @@ pub fn set_style(ed: &Editor, style: Style) {
     let cur = current_font(ed);
     dict_set(&t, &k_font(), &restyle(&cur));
     set_typing(tv, &t);
+    // Google's grey for Subtitle and Heading 3/4; other styles drop only those greys.
+    let is_default_grey = |c: &AnyObject| {
+        // SAFETY: the foreground attribute is an NSColor; hex of its sRGB red tells the grey.
+        let r: f64 = unsafe { msg_send![c, redComponent] };
+        [0x66, 0x43].contains(&((r * 255.0).round() as u32))
+    };
+    if pr.length > 0 {
+        map_runs(ed, pr, &k_fg(), &|cur| match style.colour() {
+            Some(c) => Some(Retained::into_super(Retained::into_super(super::header::hex(c)))),
+            None => cur.filter(|c| !is_default_grey(c)),
+        });
+    }
     edit_paragraphs(ed, &|s| {
-        s.setParagraphSpacingBefore(if matches!(style, Style::Heading(_) | Style::Title) { 10.0 } else { 0.0 });
+        let (before, after) = style.spacing_pt();
+        s.setParagraphSpacingBefore(before * PX);
+        s.setParagraphSpacing(after * PX);
     });
 }
 
@@ -804,7 +864,7 @@ fn insert_check(ed: &Editor, st: &NSTextStorage, at: usize, checked: bool) -> us
     let s = attachment_string(&a);
     let m = objc2_foundation::NSMutableAttributedString::initWithAttributedString(objc2_foundation::NSMutableAttributedString::alloc(), &s);
     m.appendAttributedString(&NSAttributedString::initWithString(NSAttributedString::alloc(), &NSString::from_str(" ")));
-    let font = attr_at(st, &k_font(), at.min(st.length().saturating_sub(1))).unwrap_or_else(|| Retained::into_super(Retained::into_super(NSFont::systemFontOfSize(BODY_SIZE))));
+    let font = attr_at(st, &k_font(), at.min(st.length().saturating_sub(1))).unwrap_or_else(|| Retained::into_super(Retained::into_super(body_font(BODY_SIZE))));
     // SAFETY: font over the checkbox and its space.
     unsafe {
         let _: () = msg_send![&*m, addAttribute: &*k_font(), value: &*font, range: NSRange::new(0, 2)];
@@ -1009,7 +1069,7 @@ pub fn export_copy(attr: &NSAttributedString) -> Retained<NSAttributedString> {
         }
         if checked.is_none() {
             let font = attr_at(&st, &k_font(), r.location).and_then(|f| f.downcast::<NSFont>().ok());
-            let level = font.map_or(0, |f| heading_level(f.pointSize(), has_trait(&f, NSFontTraitMask::BoldFontMask)));
+            let level = font.map_or(0, |f| heading_level(f.pointSize()));
             if level > 0 {
                 // SAFETY: a custom NSNumber attribute over the paragraph.
                 unsafe {
@@ -1486,11 +1546,13 @@ mod tests {
 
     #[test]
     fn styles_are_told_by_size_and_weight() {
-        assert_eq!(Style::of_font(14.0, false), Style::Normal);
-        assert_eq!(Style::of_font(24.0, true), Style::Heading(1));
-        assert_eq!(Style::of_font(30.0, false), Style::Title);
-        assert_eq!(heading_level(19.0, true), 2);
-        assert_eq!(heading_level(24.0, false), 0);
+        assert_eq!(Style::of_font(11.0 * PX), Style::Normal);
+        assert_eq!(Style::of_font(20.0 * PX), Style::Heading(1));
+        assert_eq!(Style::of_font(26.0 * PX), Style::Title);
+        assert_eq!(Style::of_font(15.0 * PX), Style::Subtitle);
+        assert_eq!(heading_level(16.0 * PX), 2);
+        assert_eq!(heading_level(12.0 * PX), 4);
+        assert_eq!(heading_level(30.0), 0);
     }
 
     #[test]

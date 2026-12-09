@@ -277,7 +277,7 @@ fn read_paragraphs(attr: &NSAttributedString) -> Vec<Para> {
             if first {
                 first = false;
                 let (size, ..) = font_info(&d);
-                p.size = size;
+                p.size = (size / super::format::PX * 2.0).round() / 2.0;
                 // SAFETY: the heading and checked attributes are NSNumbers when present.
                 {
                     p.heading = attr_of(&d, &key(HEADING_ATTR)).map_or(0, |n| num(&n) as u8);
@@ -333,7 +333,7 @@ fn read_paragraphs(attr: &NSAttributedString) -> Vec<Para> {
                 code,
                 strike,
                 underline,
-                size: (fsize * 2.0).round() / 2.0,
+                size: (fsize / super::format::PX * 2.0).round() / 2.0,
                 link: link_of(&d),
             };
             match p.runs.last_mut() {
@@ -414,6 +414,9 @@ fn body_size(paras: &[Para]) -> f64 {
 fn heading_level(p: &Para, base: f64) -> u8 {
     if p.heading > 0 {
         p.heading.min(6)
+    } else if base > 0.0 && (p.size - base).abs() >= 0.5 && super::format::heading_level(p.size * super::format::PX) > 0 {
+        // Exactly one of Google's heading sizes (20, 16, 14, 12 pt).
+        super::format::heading_level(p.size * super::format::PX)
     } else if base > 0.0 && p.size >= base * 1.6 {
         1
     } else if base > 0.0 && p.size >= base * 1.3 {
@@ -619,7 +622,7 @@ mod docx {
         if f.code {
             pr.push_str("<w:rFonts w:ascii=\"Menlo\" w:hAnsi=\"Menlo\" w:cs=\"Menlo\"/>");
         }
-        if f.bold && !heading {
+        if f.bold {
             pr.push_str("<w:b/>");
         }
         if f.italic {
@@ -812,11 +815,11 @@ mod docx {
         }
         rels.push_str("</Relationships>");
         let mut heads = String::new();
-        for (n, half_points) in [(1, 40), (2, 32), (3, 26), (4, 24), (5, 22), (6, 22)] {
-            heads.push_str(&format!("<w:style w:type=\"paragraph\" w:styleId=\"Heading{n}\"><w:name w:val=\"heading {n}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"80\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:b/><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr></w:style>", n - 1, half_points, half_points));
+        for (n, half_points) in [(1, 40), (2, 32), (3, 28), (4, 24), (5, 22), (6, 22)] {
+            heads.push_str(&format!("<w:style w:type=\"paragraph\" w:styleId=\"Heading{n}\"><w:name w:val=\"heading {n}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"80\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr></w:style>", n - 1, half_points, half_points));
         }
         let styles = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:styles {ns}><w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"120\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>{heads}<w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:rPr><w:color w:val=\"0563C1\"/><w:u w:val=\"single\"/></w:rPr></w:style></w:styles>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:styles {ns}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Arial\" w:hAnsi=\"Arial\" w:cs=\"Arial\"/><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"0\" w:line=\"276\" w:lineRule=\"auto\"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>{heads}<w:style w:type=\"character\" w:styleId=\"Hyperlink\"><w:name w:val=\"Hyperlink\"/><w:rPr><w:color w:val=\"0563C1\"/><w:u w:val=\"single\"/></w:rPr></w:style></w:styles>",
             c.body_half_points as u32, c.body_half_points as u32
         );
         let level = |kind: u8, l: usize| {

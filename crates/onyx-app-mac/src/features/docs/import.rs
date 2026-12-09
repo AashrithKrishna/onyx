@@ -13,6 +13,7 @@ use objc2_app_kit::*;
 use objc2_foundation::*;
 
 use super::export::{CHECKED_ATTR, HEADING_ATTR, key};
+use super::format;
 use crate::context::AppContext;
 
 /// Files bigger than this are refused (a Word file this large would stall the app).
@@ -210,10 +211,10 @@ impl Style {
     }
 }
 
-pub(super) const BODY: f64 = 14.0;
+pub(super) const BODY: f64 = format::BODY_SIZE;
 /// Heading sizes of H1 to H6: the editor's own (`format::Style`), so the outline and the style
 /// popup know imported headings.
-pub(super) const HEADING_SIZES: [f64; 6] = [24.0, 19.0, 16.0, 16.0, 14.7, 14.0];
+pub(super) const HEADING_SIZES: [f64; 6] = [20.0 * format::PX, 16.0 * format::PX, 14.0 * format::PX, 12.0 * format::PX, 11.0 * format::PX, 11.0 * format::PX];
 
 struct Builder {
     out: Retained<NSMutableAttributedString>,
@@ -234,7 +235,7 @@ impl Builder {
         let mut f = if mono {
             NSFont::monospacedSystemFontOfSize_weight(size, 0.0)
         } else {
-            NSFont::systemFontOfSize(size)
+            format::body_font(size)
         };
         let fm = NSFontManager::sharedFontManager(MainThreadMarker::new().expect("main thread"));
         if bold {
@@ -588,7 +589,7 @@ pub fn from_markdown(md: &str) -> Retained<NSAttributedString> {
             let mut st = Style::body();
             st.heading = hashes as u8;
             st.size = HEADING_SIZES[hashes - 1];
-            st.bold = true;
+            st.bold = hashes > 4;
             let mut v = vec![];
             inline_runs(t[hashes + 1..].trim(), &Fmt::default(), &mut v);
             b.para(&v, &st);
@@ -771,7 +772,7 @@ mod docx_read {
     use quick_xml::XmlVersion;
     use quick_xml::events::{BytesStart, Event};
 
-    use super::{BODY, Fmt, MAX_BYTES, Style};
+    use super::{Fmt, MAX_BYTES, Style};
 
     pub type Runs = Vec<(String, Fmt)>;
 
@@ -991,7 +992,8 @@ mod docx_read {
                         if let Some(h) = attr(e, "w:val").and_then(|v| v.parse::<f64>().ok())
                             && (h - base).abs() >= 1.0
                         {
-                            fmt.size = Some((BODY * h / base * 2.0).round() / 2.0);
+                            // Absolute: w:sz is half points, stored sizes are px.
+                            fmt.size = Some(h / 2.0 * crate::features::docs::format::PX);
                         }
                     }
                     "t" if is_start => in_text = true,
@@ -1056,11 +1058,12 @@ mod docx_read {
                         }
                         let heading = heading_of(&p_style);
                         let mut style = Style::body();
+                        style.size = base / 2.0 * crate::features::docs::format::PX;
                         if heading > 0 {
                             style.heading = heading;
                             style.size =
                                 super::HEADING_SIZES[usize::from(heading) - 1];
-                            style.bold = true;
+                            style.bold = heading > 4;
                         } else if !num_id.is_empty() && num_id != "0" {
                             let numbered =
                                 nums.get(&(num_id.clone(), ilvl)).copied().unwrap_or(false);

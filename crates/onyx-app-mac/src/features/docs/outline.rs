@@ -140,10 +140,11 @@ pub fn headings_of(ed: &Editor) -> Vec<Heading> {
         if !line.is_empty()
             && let Some((size, bold)) = font_at(&st, i)
         {
-            let level = match format::Style::of_font(size, bold) {
+            let _ = bold;
+            let level = match format::Style::of_font(size) {
                 format::Style::Title => Some(0),
                 format::Style::Heading(n) => Some(n),
-                format::Style::Normal => None,
+                format::Style::Subtitle | format::Style::Normal => None,
             };
             if let Some(level) = level {
                 out.push(Heading { level, title: line.chars().take(60).collect(), at: i });

@@ -61,6 +61,16 @@ pub fn steps() -> Vec<Step> {
                 Err(e) => fail(e),
             }
         }),
+        step("docs io", "an 11 pt body and a Heading 1 keep their point sizes through Word", 0, || {
+            let path = scratch().join("sample.docx");
+            let Ok(imp) = import::from_docx(&path) else { return fail("no docx") };
+            // SAFETY: attribute lookup inside the string, no range wanted.
+            let fm = |at: usize| unsafe { imp.attr.attribute_atIndex_effectiveRange(objc2_foundation::ns_string!("NSFont"), at, std::ptr::null_mut()) };
+            let size = |at: usize| fm(at).map(|f| unsafe { objc2::msg_send![&*f, pointSize] }).unwrap_or(0.0_f64) / crate::features::docs::format::PX;
+            let last = imp.attr.length().saturating_sub(3);
+            let (h, b) = (size(0), size(last));
+            expect((h - 20.0).abs() < 0.3 && (b - 11.0).abs() < 0.3, "heading 20 pt, body 11 pt", format!("heading {h}, body {b}"))
+        }),
         step("docs io", "a read-back Word file still has a heading and a real table", 0, || {
             let path = scratch().join("sample.docx");
             let Ok(imp) = import::from_docx(&path) else { return fail("no docx") };
