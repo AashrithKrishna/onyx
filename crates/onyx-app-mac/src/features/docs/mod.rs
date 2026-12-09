@@ -13,6 +13,7 @@
 
 pub mod comments;
 pub mod export;
+pub mod home;
 pub mod import;
 pub mod search;
 pub mod share;
@@ -48,9 +49,8 @@ pub static FEATURE: Docs = Docs;
 pub const NEW: &str = "docs.new";
 /// The `docs.versions` action: the version history sheet of the shown doc.
 pub const VERSIONS: &str = "docs.versions";
-/// Onyx Docs is hidden until its redesign (1.3.2): no menus, commands, shortcuts or file
-/// opening reach it. The code stays for the rebuild and its self-tests.
-pub const ENABLED: bool = false;
+/// Onyx Docs is on: menus, commands, shortcuts and file opening reach it.
+pub const ENABLED: bool = true;
 
 /// The `docs.export.<ext>` actions (File > Export doc as).
 const EXPORTS: [(&str, &str, export::Format); 4] = [
