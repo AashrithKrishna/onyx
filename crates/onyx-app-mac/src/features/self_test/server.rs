@@ -9,29 +9,78 @@ pub struct Hit {
     pub path: String,
     pub cookie: Option<String>,
     pub at: Option<std::time::Instant>,
+    /// The request method ("GET", "POST").
+    pub method: String,
+    /// The request body (POST), read in full by `Content-Length`.
+    pub body: Vec<u8>,
+    /// The port of the listener that took it (the first or the second).
+    pub port: u16,
 }
 
 pub type Hits = Arc<Mutex<Vec<Hit>>>;
 
-/// Starts the server on a free 127.0.0.1 port; returns it and the shared hit log.
-pub fn start() -> Option<(u16, Hits)> {
+/// Starts the server on two free 127.0.0.1 ports (two origins, for cross-origin iframe tests);
+/// returns both and the shared hit log.
+pub fn start() -> Option<(u16, u16, Hits)> {
+    let hits: Hits = Arc::default();
+    let first = listen(&hits)?;
+    let second = listen(&hits)?;
+    Some((first, second, hits))
+}
+
+fn listen(hits: &Hits) -> Option<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").ok()?;
     let port = listener.local_addr().ok()?.port();
-    let hits: Hits = Arc::default();
     let log = hits.clone();
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let log = log.clone();
-            std::thread::spawn(move || handle(stream, &log));
+            std::thread::spawn(move || handle(stream, &log, port));
         }
     });
-    Some((port, hits))
+    Some(port)
 }
 
-fn handle(mut s: TcpStream, log: &Hits) {
-    let mut buf = [0u8; 8192];
-    let n = s.read(&mut buf).unwrap_or(0);
-    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+/// Reads one request: the head, then `Content-Length` bytes of body (capped at 4 MiB).
+fn read_request(s: &mut TcpStream) -> (String, Vec<u8>) {
+    const CAP: usize = 4 << 20;
+    let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let head_end = loop {
+        if let Some(i) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break data.len(),
+            Ok(n) => data.extend_from_slice(&chunk[..n]),
+        }
+        if data.len() > CAP {
+            break data.len();
+        }
+    };
+    let head = String::from_utf8_lossy(&data[..head_end]).to_string();
+    let want = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-length").then(|| v.trim().parse::<usize>().ok())?
+        })
+        .unwrap_or(0)
+        .min(CAP);
+    while data.len() < head_end + want {
+        match s.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => data.extend_from_slice(&chunk[..n]),
+        }
+    }
+    let body = data.get(head_end..).unwrap_or_default().to_vec();
+    (head, body)
+}
+
+fn handle(mut s: TcpStream, log: &Hits, port: u16) {
+    let (head, body) = read_request(&mut s);
+    let method = head.split_whitespace().next().unwrap_or("GET").to_string();
     let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
     let cookie = head
         .lines()
@@ -44,6 +93,9 @@ fn handle(mut s: TcpStream, log: &Hits) {
         path: path.clone(),
         cookie,
         at: Some(std::time::Instant::now()),
+        method,
+        body: body.clone(),
+        port,
     });
     let (route, query) = path.split_once('?').unwrap_or((&path, ""));
     if route == "/tone.wav" {
@@ -72,13 +124,31 @@ fn handle(mut s: TcpStream, log: &Hits) {
         }
         return;
     }
-    let (ctype, extra, body) = respond(route, query);
+    let (ctype, extra, body) = respond(route, query, &body);
     let reply = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
         body.len()
     );
     let _ = s.write_all(reply.as_bytes());
     let _ = s.write_all(body.as_bytes());
+}
+
+const LOGIN_FORM: &str = "<form id=f method=post action=/login-post>\
+    <p><input name=username autocomplete=username placeholder=Username></p>\
+    <p><input type=password name=password autocomplete=current-password placeholder=Password></p>\
+    <button>Sign in</button></form>";
+
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// `key`'s value in a urlencoded body (no %-decoding beyond `+`; the test values are plain).
+fn form_value(body: &[u8], key: &str) -> String {
+    String::from_utf8_lossy(body)
+        .split('&')
+        .find_map(|kv| kv.strip_prefix(key)?.strip_prefix('='))
+        .unwrap_or_default()
+        .replace('+', " ")
 }
 
 fn page(title: &str, body: &str) -> String {
@@ -88,7 +158,7 @@ fn page(title: &str, body: &str) -> String {
     )
 }
 
-fn respond(route: &str, query: &str) -> (&'static str, String, String) {
+fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, String) {
     let html = "text/html; charset=utf-8";
     match route {
         "/setck" => (
@@ -193,6 +263,32 @@ fn respond(route: &str, query: &str) -> (&'static str, String, String) {
             page(
                 "Media",
                 "<audio id=a src=/tone.wav loop></audio><script>const a=document.getElementById('a');a.play().catch(e=>fetch('/b?playerr='+e.name));</script>",
+            ),
+        ),
+        // Password manager test pages (see `pw_skeleton.rs`). Forms post to their own origin.
+        "/login-form" => (html, String::new(), page("Sign in", LOGIN_FORM)),
+        "/login-post" => {
+            let user = form_value(post, "username");
+            (html, String::new(), page("Signed in", &format!("<p id=who>welcome {}</p>", escape(&user))))
+        }
+        // The other listener's login form in an iframe: `?p=<its port>`.
+        "/login-iframe" => {
+            let p: u16 = query.strip_prefix("p=").and_then(|p| p.parse().ok()).unwrap_or(0);
+            let body = format!("<iframe id=f src=\"http://127.0.0.1:{p}/login-form\" width=500 height=300></iframe>");
+            (html, String::new(), page("Framed sign in", &body))
+        }
+        // A visible form plus password fields a person cannot see: they must never be filled.
+        "/hidden-trap" => (
+            html,
+            String::new(),
+            page(
+                "Hidden trap",
+                "<form id=f method=post action=/login-post>\
+                 <input name=username autocomplete=username> <input type=password name=password autocomplete=current-password>\
+                 <input type=password name=trap1 style=\"display:none\">\
+                 <input type=password name=trap2 style=\"position:absolute;left:-9999px\">\
+                 <input type=password name=trap3 style=\"opacity:0;width:0;height:0\">\
+                 <button>Sign in</button></form>",
             ),
         ),
         "/zoom" => (
