@@ -304,9 +304,9 @@ impl Header {
         let ink = hex(0x1f1f1f);
 
         // The doc icon: Docs' blue page glyph, 40 x 40.
-        let icon = objc2_app_kit::NSImageView::imageViewWithImage(&symbol("doc.text.fill", "Document", 36.0).unwrap_or_default(), mtm);
+        let icon = objc2_app_kit::NSImageView::imageViewWithImage(&symbol("doc.text.fill", "Document", 26.0).unwrap_or_default(), mtm);
         icon.setContentTintColor(Some(&hex(0x4285f4)));
-        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyDown);
         icon.setAccessibilityElement(false);
 
         // The title: 18 px, editable, outlined on hover and while editing.
@@ -328,7 +328,7 @@ impl Header {
         }
 
         // Star, move and the cloud (its tooltip and pop-up are the save state), 20 px each.
-        let star = round_button(cx, target, "star", "Star", STAR, 28.0, 15.0);
+        let star = round_button(cx, target, "star", "Star", STAR, 28.0, 13.5);
         let move_to = round_button(cx, target, "folder", "Move", MOVE, 28.0, 15.0);
         let cloud = round_button(cx, target, "checkmark.icloud", "Saved to this Mac", CLOUD, 28.0, 15.0);
 
