@@ -14,9 +14,11 @@
 pub mod comments;
 pub mod export;
 pub mod home;
+pub mod home_view;
 pub mod import;
 pub mod search;
 pub mod share;
+pub mod sidebar;
 pub mod editor;
 pub mod format;
 pub mod outline;
@@ -48,6 +50,8 @@ pub static FEATURE: Docs = Docs;
 /// The `docs.new` action: a new, empty doc in a new tab.
 pub const NEW: &str = "docs.new";
 /// The `docs.versions` action: the version history sheet of the shown doc.
+/// The `docs.home` action: the Docs home in a tab.
+pub const HOME: &str = "docs.home";
 pub const VERSIONS: &str = "docs.versions";
 /// Onyx Docs is on: menus, commands, shortcuts and file opening reach it.
 pub const ENABLED: bool = true;
@@ -71,6 +75,56 @@ pub(crate) struct DocTab {
 
 thread_local! {
     static TABS: RefCell<HashMap<Uuid, Rc<DocTab>>> = RefCell::default();
+    /// The Docs home screens that exist, by tab: (window, view).
+    static HOMES: RefCell<HashMap<Uuid, (u64, Rc<home_view::Home>)>> = RefCell::default();
+}
+
+/// `onyx-doc:home`.
+pub fn home_url() -> Url {
+    Url::parse(&format!("{SCHEME}:home")).expect("a fixed address")
+}
+
+/// Whether an address is the Docs home's.
+pub fn is_home_url(url: &Url) -> bool {
+    url.scheme() == SCHEME && url.path() == "home"
+}
+
+/// The home screen shown in window `window`, if any.
+pub(crate) fn home_of_window(window: u64) -> Option<Rc<home_view::Home>> {
+    HOMES.with(|h| h.borrow().values().find(|(w, _)| *w == window).map(|(_, h)| h.clone()))
+}
+
+/// The home screen of tab `tab`, if it is showing.
+pub fn home_of_tab(tab: Uuid) -> Option<Rc<home_view::Home>> {
+    HOMES.with(|h| h.borrow().get(&tab).map(|(_, h)| h.clone()))
+}
+
+/// The Docs home: its tab if this window has one, else a new tab.
+pub fn open_home(b: &Browser) {
+    if private(b) {
+        return b.toast("Docs aren't available in private windows.");
+    }
+    match tab_where(b, is_home_url) {
+        Some(t) => {
+            let _ = b.controller.borrow_mut().select(t);
+        }
+        None => {
+            if let Err(e) = b.controller.borrow_mut().new_tab(home_url(), "Onyx Docs", SidebarSection::Tabs) {
+                eprintln!("onyx: couldn't open the Docs home: {e}");
+            }
+        }
+    }
+}
+
+/// What the address bar shows for a docs address: "Onyx Docs", and the doc's title after it.
+pub fn address_parts(b: &Browser, url: &Url) -> Option<(&'static str, Option<String>)> {
+    if is_home_url(url) {
+        return Some(("Onyx Docs", None));
+    }
+    let id = doc_id_of(url)?;
+    let live = tab_of_doc(b, id).and_then(editor_of).map(|e| e.meta.borrow().title.clone());
+    let title = live.unwrap_or_else(|| store::load_meta(&b.cx, id).title);
+    Some(("Onyx Docs", Some(if title.trim().is_empty() { "Untitled doc".to_owned() } else { title })))
 }
 
 pub(crate) fn doc_tab(tab: Uuid) -> Option<Rc<DocTab>> {
@@ -97,25 +151,33 @@ pub fn doc_shown(b: &Browser) -> bool {
 
 /// The tab of this window already showing doc `id`, if any.
 pub fn tab_of_doc(b: &Browser, id: Uuid) -> Option<Uuid> {
+    tab_where(b, |u| doc_id_of(u) == Some(id))
+}
+
+/// The first tab of this window whose address satisfies `want`.
+fn tab_where(b: &Browser, want: impl Fn(&Url) -> bool) -> Option<Uuid> {
     use onyx_core::model::Parent;
-    fn find(tree: &onyx_core::tree::TabTree, p: &Parent, id: Uuid) -> Option<Uuid> {
+    fn find(tree: &onyx_core::tree::TabTree, p: &Parent, want: &dyn Fn(&Url) -> bool) -> Option<Uuid> {
         tree.children(p).into_iter().find_map(|i| {
             if i.is_folder() {
-                find(tree, &Parent::Folder { item_id: i.id }, id)
+                find(tree, &Parent::Folder { item_id: i.id }, want)
             } else {
-                (i.url().and_then(doc_id_of) == Some(id)).then_some(i.id)
+                i.url().is_some_and(want).then_some(i.id)
             }
         })
     }
     let c = b.controller.borrow();
     let tree = c.tree();
     tree.ordered_spaces().into_iter().find_map(|s| {
-        [Parent::Tabs { space_id: s.id }, Parent::Pinned { space_id: s.id }, Parent::Favorites { space_id: s.id }].iter().find_map(|p| find(tree, p, id))
+        [Parent::Tabs { space_id: s.id }, Parent::Pinned { space_id: s.id }, Parent::Favorites { space_id: s.id }].iter().find_map(|p| find(tree, p, &want))
     })
 }
 
 /// Opens the doc `url` names: its tab if it has one, else a new tab (the command bar's doc results).
 pub fn open_url(b: &Browser, url: &Url) {
+    if is_home_url(url) {
+        return open_home(b);
+    }
     let Some(doc) = doc_id_of(url) else { return };
     if private(b) {
         return b.toast("Docs aren't available in private windows.");
@@ -148,7 +210,7 @@ pub fn doc_id_of(url: &Url) -> Option<Uuid> {
 
 /// Whether an address is a doc's.
 pub fn is_doc_url(url: &Url) -> bool {
-    doc_id_of(url).is_some()
+    doc_id_of(url).is_some() || is_home_url(url)
 }
 
 /// Opens a new tab for doc `id` in the window `cx` belongs to.
@@ -166,7 +228,12 @@ pub(crate) fn set_tab_title(cx: &AppContext, tab: Uuid, title: &str) {
     let Some(url) = url else { return };
     // The controller may be busy (a tree event is being handled): try again in a moment.
     let r = cx.controller.try_borrow_mut().map(|mut c| c.set_page(tab, url, title));
-    if r.is_err() {
+    if r.is_ok() {
+        // The address bar names the doc.
+        if let Some(b) = for_context(cx).filter(|b| b.shown() == Some(tab)) {
+            b.show_display();
+        }
+    } else {
         let title = title.to_owned();
         crate::later(50, move || {
             if let Some(cx) = crate::context::context() {
@@ -314,6 +381,7 @@ impl Feature for Docs {
             });
         let mut items = vec![
             MenuItem { menu: "File", title: "New doc".into(), key, modifiers, action: NEW },
+            MenuItem { menu: "File", title: "Onyx Docs home".into(), key: String::new(), modifiers: NSEventModifierFlags::empty(), action: HOME },
             MenuItem { menu: "File", title: "Version history…".into(), key: String::new(), modifiers: NSEventModifierFlags::empty(), action: VERSIONS },
         ];
         // " ▸ " makes the item part of a submenu (see `shell::menu`).
@@ -337,6 +405,13 @@ impl Feature for Docs {
         menu_target_item(cx.mtm, menu, "New doc", space);
     }
 
+    fn sidebar_sections(&self, _cx: &AppContext) -> Vec<Retained<NSView>> {
+        if !ENABLED {
+            return Vec::new();
+        }
+        crate::context::context().and_then(|c| sidebar::section(&c)).into_iter().collect()
+    }
+
     fn install(&self, _cx: &AppContext) {
         import::set_new_doc_handler(|cx, attr, title| {
             store::new_doc_from(cx, &format::from_import(&attr), title);
@@ -356,6 +431,10 @@ impl Feature for Docs {
         }
         if action == NEW {
             new_doc(&b);
+            return true;
+        }
+        if action == HOME {
+            open_home(&b);
             return true;
         }
         let Some(ed) = shown_editor(cx) else { return false };
@@ -388,8 +467,25 @@ impl Feature for Docs {
 
     fn page_content(&self, cx: &AppContext, tab: Uuid) -> Option<Retained<NSView>> {
         let b = for_context(cx)?;
+        let is_home = b.controller.borrow().tree().item(tab).and_then(|i| i.url().map(is_home_url)) == Some(true);
+        if is_home {
+            let existing = home_of_tab(tab);
+            let h = existing.clone().unwrap_or_else(|| home_view::Home::build(&b.cx, b.id));
+            if existing.is_some() {
+                h.reload();
+            }
+            HOMES.with(|m| m.borrow_mut().insert(tab, (b.id, h.clone())));
+            if b.shown() == Some(tab) || b.controller.borrow().selected() == Some(tab) {
+                b.back.setEnabled(false);
+                b.forward.setEnabled(false);
+                b.window.setTitle(&objc2_foundation::NSString::from_str("Onyx Docs"));
+            }
+            return Some(h.root.clone().into_super());
+        }
         let t = register(&b, tab)?;
         if t.editor.borrow().is_none() {
+            home::touch_opened(&b.cx, t.doc);
+            sidebar::refresh_for(&b.cx);
             let e = Editor::build(&b.cx, b.id, tab, t.doc);
             *t.editor.borrow_mut() = Some(e);
         }
@@ -426,6 +522,8 @@ impl Feature for Docs {
                 for t in asleep {
                     drop_editor(&t);
                 }
+                HOMES.with(|h| h.borrow_mut().retain(|id, (w, _)| *w != b.id || Some(*id) == *selected));
+                sidebar::refresh_for(cx);
             }
             Event::TreeChanged => {
                 let gone: Vec<Uuid> = TABS.with(|t| {
@@ -440,6 +538,8 @@ impl Feature for Docs {
                         drop_editor(&t);
                     }
                 }
+                HOMES.with(|h| h.borrow_mut().retain(|id, (w, _)| *w != b.id || cx.controller.try_borrow().is_ok_and(|c| c.tree().item(*id).is_some())));
+                sidebar::refresh_for(cx);
             }
             _ => {}
         }
@@ -450,6 +550,8 @@ impl Feature for Docs {
             return;
         }
         let Some(b) = for_context(cx) else { return };
+        HOMES.with(|h| h.borrow_mut().retain(|_, (w, _)| *w != b.id));
+        sidebar::forget_window(b.id);
         let mine: Vec<Uuid> = TABS.with(|t| t.borrow().iter().filter(|(_, t)| t.window == b.id).map(|(id, _)| *id).collect());
         for id in mine {
             if let Some(t) = TABS.with(|m| m.borrow_mut().remove(&id)) {
