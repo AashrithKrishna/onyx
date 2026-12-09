@@ -121,11 +121,11 @@ pub fn steps() -> Vec<Step> {
             let p = export::Page::for_locale();
             expect(matches!(p, export::Page::A4 | export::Page::Letter), format!("{p:?}"), "?")
         }),
-        step("docs io", "the share picker offers Email as Word, Email as PDF and the temp files are deleted after sharing", 0, || {
+        step("docs io", "the share picker offers Email as Word, Email as PDF, iCloud collaboration and the temp files are deleted after sharing", 0, || {
             let Some(cx) = crate::context::context() else { return fail("no context") };
             match share::selftest_cycle(cx.mtm, &sample(), "Self test doc") {
                 Ok((rows, existed, gone)) => expect(
-                    rows == ["Email as Word (.docx)", "Email as PDF"] && existed && gone,
+                    rows == ["Email as Word (.docx)", "Email as PDF", "Save to iCloud Drive and collaborate"] && existed && gone,
                     format!("{rows:?}; folder existed then was deleted"),
                     format!("{rows:?}; existed {existed}, gone {gone}"),
                 ),

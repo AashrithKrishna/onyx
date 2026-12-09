@@ -281,6 +281,17 @@ impl Toolbar {
         self.buttons.iter().find(|(t, _)| *t == tag).map(|(_, b)| b)
     }
 
+    /// What the style, font, size and spacing popups show now, for tests.
+    pub fn popup_values(&self) -> [String; 4] {
+        let t = |p: &NSPopUpButton| p.titleOfSelectedItem().map(|s| s.to_string()).unwrap_or_default();
+        [t(&self.style), t(&self.font), self.size.stringValue().to_string(), t(&self.spacing)]
+    }
+
+    /// The share button, where the share picker anchors.
+    pub fn share_anchor(&self) -> Option<Retained<NSView>> {
+        self.button(SHARE).map(|b| Retained::into_super(b.clone()).into_super())
+    }
+
     /// Whether the toggle with `tag` shows as on (its tint), for tests.
     pub fn is_on(&self, tag: isize) -> bool {
         self.button(tag).is_some_and(|b| b.state() == 1)
@@ -545,10 +556,7 @@ pub fn image_panel(ed: &Editor) {
     });
 }
 
-/// The share button: the docs sharing sheet. Another builder's `share::show(cx)` replaces this
-/// stub when its module is merged.
+/// The share button: the share picker (Word and PDF copies, mail, AirDrop) for this doc.
 pub fn share(ed: &Editor) {
-    if let Some(b) = crate::features::window::find(ed.window) {
-        b.toast("Sharing and export open here.");
-    }
+    super::share::show(&ed.cx);
 }

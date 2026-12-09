@@ -13,7 +13,7 @@ use objc2_foundation::{NSRange, NSString};
 use super::steps::{b, cx, ctl, open};
 use super::*;
 use crate::features::docs::editor::Editor;
-use crate::features::docs::{self, comments, format, outline, store, versions};
+use crate::features::docs::{self, comments, export, format, import, outline, search, share, store, versions};
 
 fn tab() -> Option<Uuid> {
     id("doc tab")
@@ -61,6 +61,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(lists_and_more());
     v.extend(save_and_reopen());
     v.extend(versions_comments());
+    v.extend(wiring());
     v
 }
 
@@ -186,6 +187,8 @@ fn lists_and_more() -> Vec<Step> {
             enter(&e);
             format::insert_table(&e, 3, 3);
             let blocks = plain(&e).matches('\n').count();
+            // The caret is in the table's first cell: the picture goes after the table.
+            e.text.setSelectedRange(NSRange::new(plain(&e).encode_utf16().count(), 0));
             let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/welcome/onyx.png");
             let img = format::insert_image(&e, &png);
             typ(&e, " a link");
@@ -220,6 +223,7 @@ fn save_and_reopen() -> Vec<Step> {
             let added = comments::add(&e, "Check this wording");
             let n = e.meta.borrow().comments.len();
             let dir = with(|r| r.dir.clone());
+            e.relayout();
             snap::view(&e.container, &dir.join("docs-full.png"));
             expect(added && n == 1, "one comment", format!("added {added}, {n} comments"))
         }),
@@ -330,6 +334,168 @@ fn versions_comments() -> Vec<Step> {
             if let Some(t) = tab() {
                 let _ = ctl().borrow_mut().close(t);
             }
+            pass("closed")
+        }),
+    ]
+}
+
+const WIRED: &str = "# Quarterly plan\n\nA paragraph with **bold words** and a [link to Onyx](https://example.com/onyx).\n\n- [ ] Open task\n- [x] Done task\n\n| Name | Role |\n| --- | --- |\n| Ada | Engineer |\n| Lin | Designer |\n\nThe end.\n";
+
+fn wtab() -> Option<Uuid> {
+    id("wired doc tab")
+}
+
+fn wed() -> Option<Rc<Editor>> {
+    docs::editor_of_tab(wtab()?)
+}
+
+fn scratch() -> std::path::PathBuf {
+    let d = std::env::temp_dir().join("onyx-docs-wiring-selftest");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// The pieces made apart now work together: import, export, share, search, borders, exclusions.
+fn wiring() -> Vec<Step> {
+    vec![
+        step("docs wiring", "a .docx opened in Onyx becomes a new doc tab", 800, || {
+            let bytes = match export::to_docx(&import::from_markdown(WIRED)) {
+                Ok(b) => b,
+                Err(e) => return fail(e),
+            };
+            let path = scratch().join("Quarterly plan.docx");
+            if std::fs::write(&path, bytes).is_err() {
+                return fail("temp write");
+            }
+            let handled = import::open_path(&path);
+            expect(handled, "handed to the editor", "open_path refused the .docx")
+        }),
+        step("docs wiring", "the imported doc shows its text, a bordered table and clickable checkboxes", 400, || {
+            let Some(t) = b().shown() else { return fail("no tab shown") };
+            set_id("wired doc tab", t);
+            let Some(e) = wed() else { return fail("no editor for the imported doc") };
+            let boxes = format::check_states(&e);
+            let border = format::table_border(&e);
+            let s = plain(&e);
+            expect(
+                docs::is_doc_tab(t) && s.contains("Quarterly plan") && s.contains("Ada") && boxes == [false, true] && border.is_some_and(|(w, c)| w >= 1.0 && c),
+                format!("imported; checkboxes {boxes:?}; table border {border:?}"),
+                format!("text {s:?}, checkboxes {boxes:?}, border {border:?}"),
+            )
+        }),
+        step("docs wiring", "a table made in the editor has visible borders on every edge", 200, || {
+            let Some(e) = wed() else { return fail("no editor") };
+            e.text.setSelectedRange(NSRange::new(plain(&e).encode_utf16().count(), 0));
+            enter(&e);
+            typ(&e, "Own table");
+            enter(&e);
+            format::insert_table(&e, 2, 3);
+            let border = format::table_border(&e);
+            expect(border.is_some_and(|(w, c)| w >= 1.0 && c), format!("border {border:?}"), format!("border {border:?}"))
+        }),
+        step("docs wiring", "a picture, a comment and the toolbar popups show their current values", 300, || {
+            let Some(e) = wed() else { return fail("no editor") };
+            e.text.setSelectedRange(NSRange::new(plain(&e).encode_utf16().count(), 0));
+            enter(&e);
+            let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/welcome/onyx.png");
+            let img = format::insert_image(&e, &png);
+            select(&e, "Quarterly plan");
+            let c = comments::add(&e, "Rename before sending");
+            select(&e, "Quarterly plan");
+            format::set_style(&e, format::Style::Heading(1));
+            crate::features::docs::toolbar::sync(&e);
+            let values = e.toolbar.popup_values();
+            let dir = with(|r| r.dir.clone());
+            e.show_comments(true);
+            e.relayout();
+            snap::view(&e.container, &dir.join("docs-wired.png"));
+            if let Some(d) = e.toolbar.view.documentView() {
+                snap::view(&d, &dir.join("docs-wired-toolbar.png"));
+            }
+            expect(
+                img && c && values.iter().all(|v| !v.is_empty()) && values[0].starts_with("Heading"),
+                format!("popups {values:?}"),
+                format!("image {img}, comment {c}, popups {values:?}"),
+            )
+        }),
+        step("docs wiring", "after a save the doc is found by its text, and the command bar opens its tab", 2500, || {
+            let Some(e) = wed() else { return fail("no editor") };
+            e.text.setSelectedRange(NSRange::new(plain(&e).encode_utf16().count(), 0));
+            typ(&e, " end");
+            e.save_now();
+            let c = cx();
+            let found = search::page_matches(&c.data_dir, "Quarterly");
+            let url = format!("onyx-doc:{}", e.doc);
+            let me = e.tab;
+            // From another tab: a result opens the doc's own tab, not a second one.
+            open("/p?t=Other", "Other");
+            let u = url::Url::parse(&url).expect("doc url");
+            docs::open_url(&b(), &u);
+            let sel = ctl().borrow().selected();
+            let n = ctl().borrow().tree().ordered_spaces().iter().map(|s| ctl().borrow().tree().children(&onyx_core::model::Parent::Tabs { space_id: s.id }).iter().filter(|i| i.url().is_some_and(|u| u.as_str() == url)).count()).sum::<usize>();
+            expect(
+                found.iter().any(|m| m.url == url) && sel == Some(me) && n == 1,
+                "found after saving; the result switched to the doc's tab",
+                format!("found {found:?}, selected {sel:?} (doc tab {me}), tabs for the doc {n}"),
+            )
+        }),
+        step("docs wiring", "share offers the open doc, and Export doc as writes Word, PDF, Markdown and text", 500, || {
+            let c = cx();
+            let Some((attr, title, anchor)) = share::provided(&c) else { return fail("the share provider returned no doc") };
+            let mut out = Vec::new();
+            for f in [export::Format::Docx, export::Format::Pdf, export::Format::Markdown, export::Format::Text] {
+                let path = scratch().join(format!("wired.{}", f.extension()));
+                match export::data_for(&attr, f).map(|d| export::write_atomic(&path, &d)) {
+                    Ok(Ok(())) => out.push(path),
+                    e => return fail(format!("{f:?}: {e:?}")),
+                }
+            }
+            let md = std::fs::read_to_string(&out[2]).unwrap_or_default();
+            let back = import::from_docx(&out[0]).map(|i| export::to_markdown(&i.attr)).unwrap_or_default();
+            let sized = out.iter().all(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 50));
+            let menu = crate::features::dispatch_action(&c, "docs.export.docx");
+            let sheet = b().window.attachedSheet();
+            let sheet_up = sheet.is_some();
+            if let Some(s) = sheet {
+                b().window.endSheet(&s);
+            }
+            expect(
+                title == "Quarterly plan" && anchor.is_some() && sized && menu && sheet_up && md.contains("# Quarterly plan") && md.contains("- [x] Done task") && md.contains("- [ ] Open task") && back.contains("# Quarterly plan") && back.contains("\u{2611} Done task"),
+                "the provider returned the doc and the menu action opened the save sheet; the files keep headings and checks",
+                format!("title {title:?}, anchor {}, sized {sized}, menu {menu}, sheet {sheet_up}, md {md:?}, back {back:?}", anchor.is_some()),
+            )
+        }),
+        step("docs wiring", "a doc tab cannot join a split view (a notice instead)", 200, || {
+            let Some(t) = wtab() else { return fail("no tab") };
+            let _ = ctl().borrow_mut().select(t);
+            let c = cx();
+            crate::features::split_view::split::split_with(&c, t);
+            let one = !crate::features::split_view::split::is_split(&c);
+            let note = b().toast.stringValue().to_string();
+            // And with a web tab as the other pane.
+            let other = open("/p?t=Other2", "Other2");
+            let _ = ctl().borrow_mut().select(t);
+            crate::features::split_view::split::split_with(&c, other);
+            let still = !crate::features::split_view::split::is_split(&c);
+            expect(one && still && note.contains("split"), format!("no split; notice {note:?}"), format!("split {} / {}, notice {note:?}", !one, !still))
+        }),
+        step("docs wiring", "New doc in a private window says so and makes no doc", 300, || {
+            let Some(w) = crate::features::window::open_window(crate::features::window::SyncKind::Private, None) else {
+                return fail("no private window");
+            };
+            let before = std::fs::read_dir(store::docs_dir(&cx())).map(|d| d.count()).unwrap_or(0);
+            docs::new_doc(&w);
+            let tabs = w.controller.borrow().selected().and_then(docs::doc_of_tab).is_some();
+            let note = w.toast.stringValue().to_string();
+            let after = std::fs::read_dir(store::docs_dir(&cx())).map(|d| d.count()).unwrap_or(0);
+            w.window.close();
+            expect(!tabs && before == after && note.contains("private"), format!("notice {note:?}"), format!("doc tab {tabs}, files {before} -> {after}, notice {note:?}"))
+        }),
+        step("docs wiring", "cleanup", 100, || {
+            if let Some(t) = wtab() {
+                let _ = ctl().borrow_mut().close(t);
+            }
+            let _ = std::fs::remove_dir_all(scratch());
             pass("closed")
         }),
     ]

@@ -1,7 +1,5 @@
 //! Exporting a document (an `NSAttributedString`) to Word, PDF, Markdown and plain text. Pure
 //! functions: nothing here knows about the editor. `export_doc` adds the Save panel sheet.
-// API for the editor; remove this line when it is merged and the editor calls it.
-#![allow(dead_code)]
 
 use std::path::Path;
 
@@ -63,6 +61,7 @@ impl Page {
     }
 }
 
+#[allow(dead_code, reason = "public API for the doc tools and the self-test")]
 pub(crate) fn full(attr: &NSAttributedString) -> NSRange {
     NSRange::new(0, attr.length())
 }

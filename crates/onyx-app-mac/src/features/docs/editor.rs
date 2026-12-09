@@ -211,6 +211,8 @@ pub struct Editor {
     dirty: Cell<bool>,
     generation: Cell<u64>,
     laying_out: Cell<bool>,
+    /// The column width the pictures were last sized for (0 forces a refit).
+    pub fit_width: Cell<f64>,
     last_title: RefCell<String>,
     snapshot_at: Cell<i64>,
     observers: RefCell<Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>>,
@@ -369,6 +371,7 @@ impl Editor {
             dirty: Cell::new(false),
             generation: Cell::new(0),
             laying_out: Cell::new(false),
+            fit_width: Cell::new(0.0),
             last_title: RefCell::new(String::new()),
             snapshot_at: Cell::new(store::now_ms()),
             observers: RefCell::new(Vec::new()),
@@ -430,6 +433,11 @@ impl Editor {
         }
     }
 
+    /// `text_copy` for export and sharing: headings and checklist items marked for the exporters.
+    pub fn export_copy(&self) -> Retained<NSAttributedString> {
+        format::export_copy(&self.text_copy())
+    }
+
     pub fn replace_all(&self, text: &NSAttributedString) {
         if let Some(s) = storage_of_view(&self.text) {
             self.suppress_anchor.set(true);
@@ -455,7 +463,12 @@ impl Editor {
         let used = match (layout_of_view(&self.text), container_of_view(&self.text)) {
             (Some(l), Some(c)) => {
                 // The container is as wide as the page minus its margins.
-                c.setContainerSize(NSSize::new(width - 2.0 * inset_x, f64::MAX));
+                let column = width - 2.0 * inset_x;
+                c.setContainerSize(NSSize::new(column, f64::MAX));
+                if (self.fit_width.get() - column).abs() > 0.5 {
+                    self.fit_width.set(column);
+                    format::fit_images(&self.text, column);
+                }
                 l.ensureLayoutForTextContainer(&c);
                 l.usedRectForTextContainer(&c).size.height
             }
@@ -538,6 +551,8 @@ impl Editor {
             return;
         }
         store::save_meta(&self.cx, self.doc, &self.meta.borrow());
+        let title = self.meta.borrow().title.clone();
+        super::search::index(&self.doc.to_string(), &title, &storage.string().to_string());
         if now - self.snapshot_at.get() >= versions::INTERVAL_MS {
             self.snapshot_at.set(now);
             versions::snapshot(&self.cx, self.doc);

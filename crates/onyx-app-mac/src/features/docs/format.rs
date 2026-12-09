@@ -921,6 +921,119 @@ pub fn check_states(ed: &Editor) -> Vec<bool> {
     (0..st.length()).filter_map(|i| check_state_at(&st, i)).collect()
 }
 
+// MARK: - Import and export copies
+
+/// An imported text made editable like the editor's own: checklist items (a "check" list with
+/// `export::CHECKED_ATTR`) become the editor's clickable boxes.
+pub fn from_import(attr: &NSAttributedString) -> Retained<NSAttributedString> {
+    use super::export::CHECKED_ATTR;
+    // SAFETY: NSTextStorage is an NSMutableAttributedString; this is its inherited initialiser.
+    let st: Retained<NSTextStorage> = unsafe { msg_send![NSTextStorage::alloc(), initWithAttributedString: attr] };
+    let ns = st.string();
+    let mut paras = Vec::new();
+    let mut i = 0;
+    while i < ns.length() {
+        let r = ns.paragraphRangeForRange(NSRange::new(i, 0));
+        if r.length == 0 {
+            break;
+        }
+        paras.push(r);
+        i = r.location + r.length;
+    }
+    for r in paras.iter().rev() {
+        let mut r = *r;
+        let Some(p) = attr_at(&st, &k_para(), r.location).and_then(|p| p.downcast::<NSParagraphStyle>().ok()) else { continue };
+        let is_check = p.textLists().firstObject().is_some_and(|l| l.markerFormat().to_string().contains("check"));
+        let mut checked = attr_at(&st, &NSString::from_str(CHECKED_ATTR), r.location)
+            .and_then(|n| n.downcast::<NSNumber>().ok())
+            .is_some_and(|n| n.integerValue() > 0);
+        // A Word checklist reads back as plain text starting with the box glyph and a space.
+        let head: Vec<u16> = ns.substringWithRange(NSRange::new(r.location, r.length.min(2))).to_string().encode_utf16().collect();
+        let glyph = !is_check && head.len() == 2 && head[1] == 0x20 && matches!(head[0], 0x2610 | 0x2611);
+        if !is_check && !glyph {
+            continue;
+        }
+        if glyph {
+            checked = head[0] == 0x2611;
+            st.deleteCharactersInRange(NSRange::new(r.location, 2));
+            r.length -= 2;
+        }
+        let style = mutable_style(Some(Retained::into_super(p).into()));
+        apply_list_style(&style, None, true);
+        let Some(a) = check_attachment(checked) else { continue };
+        let m = objc2_foundation::NSMutableAttributedString::initWithAttributedString(objc2_foundation::NSMutableAttributedString::alloc(), &attachment_string(&a));
+        m.appendAttributedString(&NSAttributedString::initWithString(NSAttributedString::alloc(), &NSString::from_str(" ")));
+        let font = attr_at(&st, &k_font(), r.location);
+        // SAFETY: font and paragraph style over the box and its space, then over the line.
+        unsafe {
+            if let Some(f) = &font {
+                let _: () = msg_send![&*m, addAttribute: &*k_font(), value: &**f, range: NSRange::new(0, 2)];
+            }
+            let _: () = msg_send![&*st, addAttribute: &*k_para(), value: &*style, range: r];
+        }
+        st.insertAttributedString_atIndex(&m, r.location);
+    }
+    NSAttributedString::initWithAttributedString(NSAttributedString::alloc(), &st)
+}
+
+// MARK: - Export copy
+
+/// A copy of `attr` ready for the exporters: each heading carries its level
+/// (`export::HEADING_ATTR`), and each checklist line loses its box picture and becomes a
+/// "check" list item carrying `export::CHECKED_ATTR`. The saved file is never touched.
+pub fn export_copy(attr: &NSAttributedString) -> Retained<NSAttributedString> {
+    use super::export::{CHECKED_ATTR, HEADING_ATTR};
+    // SAFETY: NSTextStorage is an NSMutableAttributedString; this is its inherited initialiser.
+    let st: Retained<NSTextStorage> = unsafe { msg_send![NSTextStorage::alloc(), initWithAttributedString: attr] };
+    let ns = st.string();
+    let mut paras = Vec::new();
+    let mut i = 0;
+    while i < ns.length() {
+        let r = ns.paragraphRangeForRange(NSRange::new(i, 0));
+        if r.length == 0 {
+            break;
+        }
+        paras.push(r);
+        i = r.location + r.length;
+    }
+    for r in paras.iter().rev() {
+        let mut r = *r;
+        let checked = check_state_at(&st, r.location);
+        if checked.is_some() {
+            let n = if r.length >= 2 { 2 } else { r.length };
+            st.deleteCharactersInRange(NSRange::new(r.location, n));
+            r.length -= n;
+            if r.length == 0 {
+                continue;
+            }
+        }
+        if checked.is_none() {
+            let font = attr_at(&st, &k_font(), r.location).and_then(|f| f.downcast::<NSFont>().ok());
+            let level = font.map_or(0, |f| heading_level(f.pointSize(), has_trait(&f, NSFontTraitMask::BoldFontMask)));
+            if level > 0 {
+                // SAFETY: a custom NSNumber attribute over the paragraph.
+                unsafe {
+                    let _: () = msg_send![&*st, addAttribute: &*NSString::from_str(HEADING_ATTR), value: &*number(isize::from(level)), range: r];
+                }
+            }
+        } else {
+            let style = mutable_style(attr_at(&st, &k_para(), r.location));
+            // SAFETY: a "check" marker list, and the checked flag, over the paragraph.
+            unsafe {
+                let list: Retained<AnyObject> = {
+                    let a: objc2::rc::Allocated<AnyObject> = msg_send![objc2::class!(NSTextList), alloc];
+                    msg_send![a, initWithMarkerFormat: &*NSString::from_str("{check}"), options: 0usize]
+                };
+                let arr = NSArray::from_retained_slice(&[list]);
+                let _: () = msg_send![&*style, setTextLists: &*arr];
+                let _: () = msg_send![&*st, addAttribute: &*k_para(), value: &*style, range: r];
+                let _: () = msg_send![&*st, addAttribute: &*NSString::from_str(CHECKED_ATTR), value: &*number(isize::from(checked == Some(true))), range: r];
+            }
+        }
+    }
+    NSAttributedString::initWithAttributedString(NSAttributedString::alloc(), &st)
+}
+
 // MARK: - Links, images, tables
 
 /// Links the selection (or inserts the address as text and links that).
@@ -1047,8 +1160,57 @@ pub fn insert_image(ed: &Editor, path: &std::path::Path) -> bool {
     if let Some(st) = storage(ed) {
         st.replaceCharactersInRange_withAttributedString(r, &s);
     }
+    ed.fit_width.set(0.0);
     done(ed);
     true
+}
+
+/// Sizes every picture to its own size or the text column, whichever is narrower, keeping its
+/// shape (the checkbox pictures keep theirs). Called when the column changes width.
+pub fn fit_images(tv: &NSTextView, column: f64) {
+    let (Some(st), Some(layout)) = (storage_of_view(tv), layout_of_view(tv)) else { return };
+    let mut i = 0;
+    while i < st.length() {
+        let mut range = NSRange::new(0, 0);
+        // SAFETY: attribute lookup inside the string; `range` is a valid out pointer.
+        let a: Option<Retained<AnyObject>> = unsafe { msg_send![&*st, attribute: &*k_attach(), atIndex: i, effectiveRange: &mut range as *mut NSRange] };
+        i = range.location + range.length.max(1);
+        let Some(a) = a else { continue };
+        // SAFETY: NSTextAttachment fileWrapper, its bytes as an NSImage, then the attachment's bounds.
+        unsafe {
+            let fw: Option<Retained<AnyObject>> = msg_send![&*a, fileWrapper];
+            let Some(fw) = fw else { continue };
+            let name: Option<Retained<NSString>> = msg_send![&*fw, preferredFilename];
+            if name.is_some_and(|n| n.to_string().starts_with(CHECK_NAME)) {
+                continue;
+            }
+            let data: Option<Retained<objc2_foundation::NSData>> = msg_send![&*fw, regularFileContents];
+            let Some(data) = data else { continue };
+            let Some(img) = objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &data) else { continue };
+            let size = img.size();
+            if size.width < 1.0 || size.height < 1.0 {
+                continue;
+            }
+            let k = (column / size.width).min(1.0);
+            let _: () = msg_send![&*a, setBounds: objc2_foundation::NSRect::new(objc2_foundation::NSPoint::ZERO, objc2_foundation::NSSize::new((size.width * k).floor(), (size.height * k).floor()))];
+            layout.invalidateLayoutForCharacterRange_actualCharacterRange(range, std::ptr::null_mut());
+        }
+    }
+}
+
+/// The first table cell's (border width, whether its border has a colour) in the text, for tests.
+pub fn table_border(ed: &Editor) -> Option<(f64, bool)> {
+    let st = storage(ed)?;
+    (0..st.length()).find_map(|i| {
+        let p = attr_at(&st, &k_para(), i)?.downcast::<NSParagraphStyle>().ok()?;
+        let b = p.textBlocks().firstObject()?;
+        // SAFETY: NSTextBlock border width and colour of the top edge (0 is NSRectEdgeMinX .. any edge).
+        unsafe {
+            let w: f64 = msg_send![&*b, widthForLayer: 0isize, edge: 1usize];
+            let c: Option<Retained<AnyObject>> = msg_send![&*b, borderColorForEdge: 1usize];
+            Some((w, c.is_some()))
+        }
+    })
 }
 
 /// A `rows` x `cols` table of bordered cells at the caret.

@@ -234,8 +234,23 @@ pub(crate) fn on_sidebar_click(cx: &AppContext, tab: Uuid, m: NSEventModifierFla
     if current.is_none_or(|c| c == tab) {
         return false;
     }
+    if refuse_doc(cx, &[tab]) {
+        return true;
+    }
     let result = Splits::split_with_current(&mut cx.controller.borrow_mut(), tab, Side::Right);
     report(cx, result.map(|_| ()));
+    true
+}
+
+/// A doc tab never joins a split: says so and returns true when `tab` or the shown tab is one.
+fn refuse_doc(cx: &AppContext, tabs: &[Uuid]) -> bool {
+    let shown = cx.controller.try_borrow().ok().and_then(|c| c.selected());
+    if !tabs.iter().chain(shown.iter()).any(|t| crate::features::docs::is_doc_tab(*t)) {
+        return false;
+    }
+    if let Some(b) = for_context(cx) {
+        b.toast("Docs can't open in split view.");
+    }
     true
 }
 
@@ -369,6 +384,9 @@ fn split_as(cx: &AppContext, grid: GridType) {
     let Some(sel) = cx.controller.borrow().selected() else {
         return;
     };
+    if refuse_doc(cx, &[]) {
+        return;
+    }
     if let Some(g) = current_group(cx) {
         Splits::set_grid(&mut cx.controller.borrow_mut(), g.id, grid);
         return;
@@ -376,6 +394,9 @@ fn split_as(cx: &AppContext, grid: GridType) {
     let Some(other) = recent_other(cx, sel) else {
         return;
     };
+    if refuse_doc(cx, &[other]) {
+        return;
+    }
     let result = Splits::split(&mut cx.controller.borrow_mut(), &[sel, other], grid);
     report(cx, result.map(|_| ()));
 }
@@ -384,6 +405,9 @@ fn new_empty_split(cx: &AppContext) {
     let Some(sel) = cx.controller.borrow().selected() else {
         return;
     };
+    if refuse_doc(cx, &[]) {
+        return;
+    }
     if group_len(cx) >= onyx_core::split::MAX_PANES {
         return report(cx, Err(SplitError::Full));
     }
@@ -430,6 +454,9 @@ pub(crate) fn open_in_split(cx: &AppContext, url: Url, opener: Uuid) {
 
 /// As `open_in_split`, with the new tab on `side` of the shown one.
 pub(crate) fn open_in_split_on(cx: &AppContext, url: Url, opener: Uuid, side: Side) {
+    if refuse_doc(cx, &[opener]) {
+        return;
+    }
     let opened = cx.controller.borrow_mut().open_from_link(opener, url);
     let Ok(new) = opened else {
         return;
@@ -446,6 +473,9 @@ pub(crate) fn split_with(cx: &AppContext, tab: Uuid) {
 
 /// As `split_with`, with `tab` on `side` of the shown tab.
 pub(crate) fn split_with_on(cx: &AppContext, tab: Uuid, side: Side) {
+    if refuse_doc(cx, &[tab]) {
+        return;
+    }
     let result = Splits::split_with_current(&mut cx.controller.borrow_mut(), tab, side);
     report(cx, result.map(|_| ()));
 }

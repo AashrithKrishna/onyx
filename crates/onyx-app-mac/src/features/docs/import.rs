@@ -1,7 +1,5 @@
 //! Opening Word, Markdown, RTF, HTML and text files as attributed strings. Pure functions plus
 //! `open_path`, which File > Open and drag-and-drop call to make a new doc.
-// API for the editor; remove this line when it is merged and the editor calls it.
-#![allow(dead_code)]
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -391,6 +389,7 @@ impl Builder {
     }
 }
 
+#[allow(dead_code, reason = "public API for the doc tools and the self-test")]
 /// Builds a table of plain-text cells (the first row is the header). The editor and the tests
 /// use it too.
 pub fn table_string(rows: &[Vec<&str>]) -> Retained<NSAttributedString> {

@@ -2,8 +2,6 @@
 //! ("Email as Word", "Email as PDF", "Save to iCloud Drive and collaborate"). Exports go in a
 //! temporary folder that is deleted when sharing finishes or is cancelled. Nothing is ever sent
 //! without the user choosing a service and pressing its own Send.
-// API for the editor; remove this line when it is merged and the editor calls it.
-#![allow(dead_code)]
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -28,7 +26,11 @@ type DocProvider = Box<
     )>,
 >;
 
+/// The doc being shared (for the "collaborate" row): its text, title and the button to anchor to.
+type Shared = (Retained<NSAttributedString>, String, Option<Retained<NSView>>);
+
 thread_local! {
+    static SHARED: RefCell<Option<Shared>> = const { RefCell::new(None) };
     static PROVIDER: RefCell<Option<DocProvider>> = const { RefCell::new(None) };
     /// The running share: its temp folder, and the delegate the services call back (services
     /// only hold their delegate weakly).
@@ -210,6 +212,20 @@ fn custom_services(_mtm: MainThreadMarker, dir: &Path) -> Vec<Retained<NSSharing
             ),
         );
     }
+    let label = "Save to iCloud Drive and collaborate";
+    let handler = RcBlock::new(move || {
+        let shared = SHARED.with(|c| c.borrow().clone());
+        if let (Some((attr, title, anchor)), Some(cx)) = (shared, crate::context::context()) {
+            collaborate(&cx, &attr, &title, anchor.as_deref());
+        }
+    });
+    out.push(NSSharingService::initWithTitle_image_alternateImage_handler(
+        NSSharingService::alloc(),
+        &NSString::from_str(label),
+        &symbol("icloud.and.arrow.up", label),
+        None,
+        &handler,
+    ));
     out
 }
 
@@ -258,6 +274,11 @@ pub fn export_pair(
     }
 }
 
+/// What the share button would share now (for the self-test): the text, title and anchor.
+pub fn provided(cx: &AppContext) -> Option<(Retained<NSAttributedString>, String, Option<Retained<NSView>>)> {
+    PROVIDER.with(|p| p.borrow().as_ref().and_then(|f| f(cx)))
+}
+
 /// The share button: shows the picker for the open doc (the editor registers it with
 /// `set_doc_provider`).
 pub fn show(cx: &AppContext) {
@@ -279,6 +300,7 @@ fn toast(cx: &AppContext, m: &str) {
 pub fn show_for(cx: &AppContext, attr: &NSAttributedString, title: &str, anchor: Option<&NSView>) {
     sweep_stale();
     finish();
+    SHARED.with(|c| *c.borrow_mut() = Some((NSAttributedString::initWithAttributedString(NSAttributedString::alloc(), attr), title.to_owned(), anchor.map(|a| a.retain()))));
     let (dir, _docx, pdf) = match export_pair(attr, title) {
         Ok(t) => t,
         Err(e) => return toast(cx, &format!("Onyx could not prepare the doc to share: {e}")),

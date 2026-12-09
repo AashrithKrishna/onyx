@@ -986,6 +986,8 @@ fn finish(b: &Browser, after: After) {
                 let _ = b.controller.borrow_mut().select(id);
             }
             BarOutcome::Open { url, .. } if crate::features::privacy::page_files::view_source_of(b, &url) => {}
+            // A doc opens its own tab (or the one it is already in), never in a web view.
+            BarOutcome::Open { url, .. } if crate::features::docs::is_doc_url(&url) => crate::features::docs::open_url(b, &url),
             BarOutcome::Open { url, target } => match (target, b.shown_page()) {
                 (Target::Current, Some(page)) => {
                     page.load(&url);

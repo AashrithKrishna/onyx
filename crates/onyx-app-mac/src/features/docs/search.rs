@@ -1,7 +1,5 @@
 //! Finding docs from the command bar: each doc's title and plain text sit in a `docs` full-text
 //! table in the history database (separate from page text), refreshed on every save.
-// API for the editor; remove this line when it is merged and the editor calls it.
-#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 
@@ -36,6 +34,7 @@ pub fn index(uuid: &str, title: &str, text: &str) {
     }
 }
 
+#[allow(dead_code, reason = "public API for the doc tools and the self-test")]
 /// Forgets a doc. Call it when the doc is deleted.
 pub fn remove(uuid: &str) {
     if let Some(dir) = data_dir() {

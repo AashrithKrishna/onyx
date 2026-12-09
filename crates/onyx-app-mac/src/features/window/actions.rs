@@ -233,6 +233,16 @@ define_class!(
             }
         }
 
+        /// "Export doc as" items are on only while a doc is shown; everything else always.
+        #[unsafe(method(validateMenuItem:))]
+        fn validate_menu_item(&self, item: &NSMenuItem) -> bool {
+            let docs_export = item
+                .representedObject()
+                .and_then(|o| o.downcast::<NSString>().ok())
+                .is_some_and(|a| a.to_string().starts_with("docs.export."));
+            !docs_export || browser().is_some_and(|b| crate::features::docs::doc_shown(&b))
+        }
+
         /// A feature's menu item: its action id is the item's represented object.
         #[unsafe(method(featureAction:))]
         fn feature_action(&self, sender: Option<&AnyObject>) {

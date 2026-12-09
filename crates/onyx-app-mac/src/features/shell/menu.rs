@@ -121,10 +121,30 @@ pub(super) fn main_menu(mtm: MainThreadMarker, browser: &Browser) -> Retained<NS
                     m
                 }
             };
+            // "Group ▸ Name" puts the item in a submenu called "Group".
+            let (menu, title) = match entry.title.split_once(" ▸ ") {
+                Some((group, name)) => {
+                    let existing = menu
+                        .itemWithTitle(&NSString::from_str(group))
+                        .and_then(|i| i.submenu());
+                    let sub = existing.unwrap_or_else(|| {
+                        let sub =
+                            NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(group));
+                        sub.setAutoenablesItems(true);
+                        let holder = NSMenuItem::new(mtm);
+                        holder.setTitle(&NSString::from_str(group));
+                        holder.setSubmenu(Some(&sub));
+                        menu.addItem(&holder);
+                        sub
+                    });
+                    (sub, name.to_owned())
+                }
+                None => (menu, entry.title.clone()),
+            };
             let item = add(
                 mtm,
                 &menu,
-                &entry.title,
+                &title,
                 Some(sel!(featureAction:)),
                 &entry.key,
                 Some(actions),

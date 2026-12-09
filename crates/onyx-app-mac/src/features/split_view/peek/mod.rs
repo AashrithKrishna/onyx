@@ -78,6 +78,10 @@ pub fn is_open(cx: &AppContext) -> bool {
 }
 
 pub fn open(cx: &AppContext, url: Url, opener: Uuid) {
+    // A doc is never shown in Peek.
+    if crate::features::docs::is_doc_url(&url) || crate::features::docs::is_doc_tab(opener) {
+        return;
+    }
     let Some(b) = for_context(cx) else {
         return;
     };

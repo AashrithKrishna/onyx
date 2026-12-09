@@ -11,8 +11,6 @@
 //! Public API for the other docs builders: `store::{text_of, replace_with, new_doc_from,
 //! current_doc}`.
 
-#![allow(dead_code, reason = "the public API is used by the docs import, export and share code")]
-
 pub mod comments;
 pub mod export;
 pub mod import;
@@ -50,6 +48,13 @@ pub static FEATURE: Docs = Docs;
 pub const NEW: &str = "docs.new";
 /// The `docs.versions` action: the version history sheet of the shown doc.
 pub const VERSIONS: &str = "docs.versions";
+/// The `docs.export.<ext>` actions (File > Export doc as).
+const EXPORTS: [(&str, &str, export::Format); 4] = [
+    ("docs.export.docx", "Word (.docx)", export::Format::Docx),
+    ("docs.export.pdf", "PDF", export::Format::Pdf),
+    ("docs.export.md", "Markdown", export::Format::Markdown),
+    ("docs.export.txt", "Plain text", export::Format::Text),
+];
 
 const SCHEME: &str = "onyx-doc";
 
@@ -79,6 +84,44 @@ pub fn doc_of_tab(tab: Uuid) -> Option<Uuid> {
 
 pub(crate) fn editor_of(tab: Uuid) -> Option<Rc<Editor>> {
     doc_tab(tab)?.editor.borrow().clone()
+}
+
+/// Whether the front window shows a doc (the Export doc as items are enabled then).
+pub fn doc_shown(b: &Browser) -> bool {
+    b.shown().is_some_and(is_doc_tab)
+}
+
+/// The tab of this window already showing doc `id`, if any.
+pub fn tab_of_doc(b: &Browser, id: Uuid) -> Option<Uuid> {
+    use onyx_core::model::Parent;
+    fn find(tree: &onyx_core::tree::TabTree, p: &Parent, id: Uuid) -> Option<Uuid> {
+        tree.children(p).into_iter().find_map(|i| {
+            if i.is_folder() {
+                find(tree, &Parent::Folder { item_id: i.id }, id)
+            } else {
+                (i.url().and_then(doc_id_of) == Some(id)).then_some(i.id)
+            }
+        })
+    }
+    let c = b.controller.borrow();
+    let tree = c.tree();
+    tree.ordered_spaces().into_iter().find_map(|s| {
+        [Parent::Tabs { space_id: s.id }, Parent::Pinned { space_id: s.id }, Parent::Favorites { space_id: s.id }].iter().find_map(|p| find(tree, p, id))
+    })
+}
+
+/// Opens the doc `url` names: its tab if it has one, else a new tab (the command bar's doc results).
+pub fn open_url(b: &Browser, url: &Url) {
+    let Some(doc) = doc_id_of(url) else { return };
+    if private(b) {
+        return b.toast("Docs aren't available in private windows.");
+    }
+    match tab_of_doc(b, doc) {
+        Some(t) => {
+            let _ = b.controller.borrow_mut().select(t);
+        }
+        None => b.open_tab(url.clone()),
+    }
 }
 
 /// Whether `tab` is a doc (shown or asleep).
@@ -262,10 +305,19 @@ impl Feature for Docs {
                 }
                 (b.key.to_string(), m)
             });
-        vec![
+        let mut items = vec![
             MenuItem { menu: "File", title: "New doc".into(), key, modifiers, action: NEW },
             MenuItem { menu: "File", title: "Version history…".into(), key: String::new(), modifiers: NSEventModifierFlags::empty(), action: VERSIONS },
-        ]
+        ];
+        // " ▸ " makes the item part of a submenu (see `shell::menu`).
+        items.extend(EXPORTS.iter().map(|(action, name, _)| MenuItem {
+            menu: "File",
+            title: format!("Export doc as ▸ {name}"),
+            key: String::new(),
+            modifiers: NSEventModifierFlags::empty(),
+            action,
+        }));
+        items
     }
 
     fn space_menu(&self, cx: &AppContext, space: Uuid, menu: &NSMenu) {
@@ -273,6 +325,17 @@ impl Feature for Docs {
             return;
         }
         menu_target_item(cx.mtm, menu, "New doc", space);
+    }
+
+    fn install(&self, _cx: &AppContext) {
+        import::set_new_doc_handler(|cx, attr, title| {
+            store::new_doc_from(cx, &format::from_import(&attr), title);
+        });
+        share::set_doc_provider(|cx| {
+            let ed = shown_editor(cx)?;
+            let title = ed.meta.borrow().title.clone();
+            Some((ed.export_copy(), title, ed.toolbar.share_anchor()))
+        });
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
@@ -283,6 +346,11 @@ impl Feature for Docs {
             return true;
         }
         let Some(ed) = shown_editor(cx) else { return false };
+        if let Some((_, _, format)) = EXPORTS.iter().find(|(a, _, _)| *a == action) {
+            let title = ed.meta.borrow().title.clone();
+            export::export_doc(cx, &ed.export_copy(), &title, *format);
+            return true;
+        }
         match action {
             VERSIONS => versions::show(&ed),
             capture::PRINT => ed.print(),

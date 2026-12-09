@@ -181,6 +181,7 @@ pub fn delete_files(cx: &AppContext, id: Uuid) {
 
 // MARK: - Public API for other features (import, export, share)
 
+#[allow(dead_code, reason = "public API for the doc tools and the self-test")]
 /// The text of the doc open in tab `tab`: a copy of the live editor's text, or the saved file
 /// when the tab is asleep. `None` for a tab that is not a doc.
 pub fn text_of(tab: Uuid) -> Option<Retained<NSAttributedString>> {
@@ -192,6 +193,7 @@ pub fn text_of(tab: Uuid) -> Option<Retained<NSAttributedString>> {
     read_text(&cx, t.doc)
 }
 
+#[allow(dead_code, reason = "public API for the doc tools and the self-test")]
 /// Replaces the whole text of the doc in tab `tab` (and saves it).
 pub fn replace_with(tab: Uuid, text: &NSAttributedString) {
     let Some(t) = super::doc_tab(tab) else { return };
@@ -218,6 +220,7 @@ pub fn new_doc_from(cx: &AppContext, text: &NSAttributedString, title: &str) -> 
     id
 }
 
+#[allow(dead_code, reason = "public API for the doc tools and the self-test")]
 /// The doc shown in the front window: its id and its text view.
 pub fn current_doc(cx: &AppContext) -> Option<(Uuid, Retained<NSTextView>)> {
     let b = crate::features::window::for_context(cx)?;
