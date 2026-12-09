@@ -65,7 +65,10 @@ pub fn open_web(cx: &AppContext, tab: Uuid, url: &Url) {
         let Some(b) = crate::features::window::find(window) else { return };
         let Some(page) = b.pages.borrow().get(tab) else { return };
         if onyx {
-            PENDING.with(|p| p.borrow_mut().insert(url.clone()));
+            // Onyx Docs reads .docx only: an old .doc just downloads.
+            if !url.path().to_ascii_lowercase().ends_with(".doc") {
+                PENDING.with(|p| p.borrow_mut().insert(url.clone()));
+            }
             page.download_url(&url);
         } else {
             page.load(&viewer_url(&url));
@@ -88,6 +91,7 @@ fn is_word(path: &Path) -> bool {
 pub fn open_file(path: &Path) -> bool {
     let Some(cx) = crate::context::context() else { return false };
     if !is_word(path) || onyx(&cx) {
+        // An old .doc that Onyx Docs can't read is left to the system's default app.
         return super::import::open_path(path);
     }
     // shortcut: Google opens a file only from the person's Drive, so Drive opens and the file is
