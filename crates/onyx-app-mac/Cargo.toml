@@ -28,13 +28,14 @@ onyx-tweaks = { path = "../onyx-tweaks" }
 onyx-diagnostics = { path = "../onyx-diagnostics" }
 onyx-extensions-mac = { path = "../onyx-extensions-mac" }
 security-framework = "3"
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+secrecy = "0.10"
 core-foundation = "0.10"
 zeroize = "1"
 onyx-passwords = { path = "../onyx-passwords" }
 objc2-local-authentication = { version = "=0.3.2", features = ["block2"] }
 uuid = "1"
 url = "2"
-secrecy = "0.10"
 percent-encoding = "2"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

@@ -43,6 +43,7 @@ pub fn handles(a: Action) -> bool {
                 | PasteAndGo
                 | AddBookmark
                 | ShowBookmarks
+                | ShowPasswords
                 | SwitchProfile
         )
 }
@@ -175,6 +176,7 @@ pub fn perform(b: &Browser, action: Action) -> bool {
             crate::features::library::open(Some(onyx_core::library::LibraryTab::Bookmarks));
             true
         }
+        ShowPasswords => crate::features::dispatch_action(&b.cx, crate::features::passwords::SHOW),
         GoToLastTab => select_nth(b, None),
         NextTab => b.controller.borrow_mut().step_tab(1).is_ok(),
         PreviousTab => b.controller.borrow_mut().step_tab(-1).is_ok(),

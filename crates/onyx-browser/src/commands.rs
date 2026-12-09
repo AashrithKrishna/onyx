@@ -479,6 +479,13 @@ const COMMANDS: &[Command] = &[
     ),
     cmd("open-history", "Open history", &["visited"], None, Nothing),
     cmd(
+        "passwords",
+        "Passwords",
+        &["logins", "credentials", "autofill", "keychain"],
+        None,
+        Nothing,
+    ),
+    cmd(
         "show-tour",
         "Show welcome tour",
         &["welcome", "help"],

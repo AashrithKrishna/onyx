@@ -50,6 +50,11 @@ fn origin_of(url: &str) -> Option<String> {
 /// Parses an exported CSV in any supported layout. Rows with no password or an unusable URL
 /// (android apps, empty) are skipped. A file with no URL and password columns is `Invalid`.
 pub fn import(data: &[u8]) -> Result<Vec<ImportRow>> {
+    import_counted(data).map(|(rows, _)| rows)
+}
+
+/// [`import`], and how many rows were skipped (no password or an unusable URL).
+pub fn import_counted(data: &[u8]) -> Result<(Vec<ImportRow>, usize)> {
     let data = data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data);
     let mut rdr = csv::ReaderBuilder::new()
         .flexible(true)
@@ -68,16 +73,15 @@ pub fn import(data: &[u8]) -> Result<Vec<ImportRow>> {
         col(&headers, TOTP),
     );
     let mut out = Vec::new();
+    let mut skipped = 0;
     for rec in rdr.records() {
         let rec = rec.map_err(|_| Error::Invalid("bad CSV row"))?;
         let get = |i: Option<usize>| i.and_then(|i| rec.get(i)).unwrap_or("");
         let password = get(Some(ip));
-        let Some(origin) = origin_of(get(Some(iu))) else {
+        let Some(origin) = origin_of(get(Some(iu))).filter(|_| !password.is_empty()) else {
+            skipped += 1;
             continue;
         };
-        if password.is_empty() {
-            continue;
-        }
         let totp = get(itotp).trim();
         out.push(ImportRow {
             origin,
@@ -87,7 +91,7 @@ pub fn import(data: &[u8]) -> Result<Vec<ImportRow>> {
             totp: (!totp.is_empty()).then(|| SecretString::from(totp.to_owned())),
         });
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 const FORMULA_LEAD: &[char] = &['=', '+', '-', '@', '\t', '\r'];
