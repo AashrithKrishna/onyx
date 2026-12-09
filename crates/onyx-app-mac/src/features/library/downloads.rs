@@ -63,7 +63,8 @@ pub fn body(cx: &AppContext, library: &Target) -> Retained<NSView> {
     let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
-    scroll.setDocumentView(Some(&list));
+    // The list is pinned to the scroll view's width; a bare document view drew zero wide.
+    style::list_in_scroll(mtm, &scroll, &list);
     let column = style::vstack(mtm, 12.0);
     column.addArrangedSubview(&bar);
     column.addArrangedSubview(&scroll);

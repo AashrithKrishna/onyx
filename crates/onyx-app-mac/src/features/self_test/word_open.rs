@@ -57,6 +57,21 @@ pub fn steps() -> Vec<Step> {
             set_mode("google");
             expect(text.contains("needle-word"), "Onyx Docs shows the downloaded file", format!("shown doc tab {doc:?}, text {text:?}"))
         }),
+        step("word open", "a Word file sent as a download stays a download in Google mode", 3000, || {
+            set_mode("google");
+            let Some(t) = id("word tab") else { return fail("no tab") };
+            let Some(p) = b().pages.borrow().get(t) else { return fail("no page") };
+            let _ = std::fs::remove_file(cx().data_dir.join("qa-downloads").join("qa-export.docx"));
+            p.load(&url("/export.docx"));
+            pass("loading /export.docx")
+        }),
+        step("word open", "the export landed in Downloads and no viewer opened", 4000, || {
+            let file = cx().data_dir.join("qa-downloads").join("qa-export.docx");
+            let now = id("word tab").and_then(|t| b().pages.borrow().get(t).and_then(|p| p.current_url()));
+            let viewer = now.as_ref().is_some_and(|u| u.as_str().contains("docs.google.com/viewer") && u.as_str().contains("export.docx"));
+            expect(file.exists() && !viewer, "saved qa-export.docx, tab not sent to the viewer", format!("file there {}, tab {now:?}", file.exists()))
+        })
+        .retry(3),
         step("word open", "the setting row in Settings", 500, || {
             crate::features::settings_ui::window::open_on(onyx_settings::Tab::General);
             // The whole General page, not just what fits in the window.

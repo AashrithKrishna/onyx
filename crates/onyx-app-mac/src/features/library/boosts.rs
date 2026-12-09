@@ -64,7 +64,8 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
-    scroll.setDocumentView(Some(&list));
+    // The list is pinned to the scroll view's width; a bare document view drew zero wide.
+    style::list_in_scroll(mtm, &scroll, &list);
     let new = {
         // SAFETY: a plain push button; the target is bound below.
         let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("New boost for this site"), None, None, mtm) };

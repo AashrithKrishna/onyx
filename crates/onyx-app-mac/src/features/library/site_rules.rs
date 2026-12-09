@@ -84,7 +84,8 @@ pub fn body(cx: &AppContext) -> Retained<NSView> {
     let scroll = crate::features::sidebar::PlainScroll::new(mtm);
     scroll.setDrawsBackground(false);
     scroll.setHasVerticalScroller(true);
-    scroll.setDocumentView(Some(&list));
+    // The list is pinned to the scroll view's width; a bare document view drew zero wide.
+    style::list_in_scroll(mtm, &scroll, &list);
     // SAFETY: a plain push button; the target is bound below.
     let add = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Add rule\u{2026}"), None, None, mtm) };
     add.setAccessibilityLabel(Some(&NSString::from_str("Add a site rule")));

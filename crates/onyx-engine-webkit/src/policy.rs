@@ -261,8 +261,12 @@ pub(crate) fn response(
         delegate.emit(onyx_engine::PageEvent::OpenPdf { url });
         return;
     }
-    // A Word document in the main frame goes to the host, attachment or not.
+    // A Word document link in the main frame goes to the host. One the site sends as a download
+    // (Content-Disposition: attachment: Google Docs' and Drive's exports, mail attachments, any
+    // Download button) stays a download: the person asked to save it, and a viewer can't fetch
+    // an address only their login can open.
     if delegate.word_handoff().get()
+        && !attachment
         // SAFETY: property getter on a live navigation response, on the main thread.
         && unsafe { response.isForMainFrame() }
         && let Some(url) = resp.URL().and_then(|u| to_url(&u))

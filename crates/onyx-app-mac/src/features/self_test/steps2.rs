@@ -2034,10 +2034,8 @@ pub fn library_bar() -> Vec<Step> {
                 shot("library-downloads");
                 let t = window_texts().join(" | ");
                 expect(
-                    t.contains("qa-download")
-                        && t.contains("bytes")
-                        && t.contains(", in qa-downloads"),
-                    "download listed with its name, size and folder",
+                    t.contains("qa-download") && t.contains("Done") && t.contains("bytes"),
+                    "download listed with its name, state and size",
                     format!(
                         "downloads text around the file: {}; start: {}",
                         t.find("qa-download")

@@ -128,6 +128,17 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
         let _ = s.write_all(&body);
         return;
     }
+    if route == "/export.docx" {
+        // Like Google Docs' File > Download > Word: the same file, sent as a download.
+        let body = WORD_DOCX.lock().unwrap().clone();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\nContent-Disposition: attachment; filename=\"qa-export.docx\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = s.write_all(head.as_bytes());
+        let _ = s.write_all(&body);
+        return;
+    }
     if route == "/sample.docx" {
         // A real Word file, made on the main thread by the "word open" steps.
         let body = WORD_DOCX.lock().unwrap().clone();
