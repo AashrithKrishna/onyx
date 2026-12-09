@@ -57,6 +57,9 @@ impl Browser {
 
     /// The full URL, for editing.
     fn show_full(&self) {
+        if let Some(text) = self.docs_label() {
+            return self.field.setStringValue(&NSString::from_str(&text));
+        }
         let full = self
             .current
             .borrow()
@@ -66,10 +69,31 @@ impl Browser {
         self.field.setStringValue(&NSString::from_str(&full));
     }
 
+    /// "Onyx Docs › title" when the shown tab is a doc or the Docs home.
+    fn docs_label(&self) -> Option<String> {
+        let url = self.current.borrow().clone()?;
+        let (name, title) = crate::features::docs::address_parts(self, &url)?;
+        Some(match title {
+            Some(t) => format!("{name} \u{203a} {t}"),
+            None => name.to_owned(),
+        })
+    }
+
     /// Host with the registrable domain in bold, then the rest of the URL.
     pub(crate) fn show_display(&self) {
         let text = NSMutableAttributedString::new();
-        if let Some(url) = self.current.borrow().as_ref() {
+        let docs = self
+            .current
+            .borrow()
+            .as_ref()
+            .and_then(|u| crate::features::docs::address_parts(self, u));
+        if let Some((name, title)) = docs {
+            // Onyx Docs, never the `onyx-doc:` address.
+            text.appendAttributedString(&self.styled(name, true));
+            if let Some(t) = title {
+                text.appendAttributedString(&self.styled(&format!(" \u{203a} {t}"), false));
+            }
+        } else if let Some(url) = self.current.borrow().as_ref() {
             let d = display(url);
             let full = self
                 .cx
