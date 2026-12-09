@@ -12,7 +12,7 @@
 //! `PDFCache/` (removed at launch and quit) so waking is cheap; a private window keeps them in
 //! memory only and writes nothing.
 
-mod kit;
+pub(crate) mod kit;
 pub mod viewer;
 
 use std::cell::{Cell, RefCell};

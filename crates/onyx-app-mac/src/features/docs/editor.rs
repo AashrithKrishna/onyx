@@ -697,6 +697,7 @@ impl Editor {
 
     /// `text_copy` for export and sharing: headings and checklist items marked for the exporters.
     pub fn export_copy(&self) -> Retained<NSAttributedString> {
+        super::export::set_decor(self.decor());
         format::export_copy(&self.text_copy())
     }
 
@@ -1215,12 +1216,24 @@ impl Editor {
         }
     }
 
-    /// Prints the doc (the print panel as a sheet on its window).
-    pub fn print(&self) {
-        // SAFETY: NSTextView prints itself; the operation shows its own panel.
-        unsafe {
-            let _: () = msg_send![&*self.text, print: std::ptr::null::<AnyObject>()];
+    /// The page setup as the exporters and the printer use it.
+    pub fn decor(&self) -> super::export::Decor {
+        let x = self.extra.borrow();
+        let g = geom_of(&x);
+        super::export::Decor {
+            header: x.header.clone(),
+            footer: x.footer.clone(),
+            numbers: x.page_numbers,
+            paper_pt: Some((g.w * 0.75, g.h * 0.75)),
+            margin_pt: Some(g.margin * 0.75),
         }
+    }
+
+    /// Prints the doc: the print panel (with its preview) as a sheet on its window, with the
+    /// header, footer and page numbers.
+    pub fn print(&self) {
+        let attr = self.export_copy();
+        super::export::print_doc(&attr, self.text.window().as_deref());
     }
 
     pub fn focus(&self) {

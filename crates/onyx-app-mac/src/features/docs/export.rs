@@ -5,7 +5,7 @@ use std::path::Path;
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{AnyThread, ClassType, MainThreadMarker, MainThreadOnly, msg_send};
+use objc2::{AnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::*;
 use objc2_foundation::*;
 
@@ -87,47 +87,135 @@ pub fn to_text(attr: &NSAttributedString) -> String {
 
 // MARK: - PDF
 
+/// The page setup a doc prints with: header and footer text, page numbers, paper (points) and margin.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Decor {
+    pub header: String,
+    pub footer: String,
+    pub numbers: bool,
+    pub paper_pt: Option<(f64, f64)>,
+    pub margin_pt: Option<f64>,
+}
+
+thread_local! {
+    /// The setup of the doc being exported or printed (set by `Editor::export_copy`).
+    static DECOR: std::cell::RefCell<Decor> = std::cell::RefCell::default();
+}
+
+pub fn set_decor(d: Decor) {
+    DECOR.with(|x| *x.borrow_mut() = d);
+}
+
+fn decor() -> Decor {
+    DECOR.with(|x| x.borrow().clone())
+}
+
+define_class!(
+    /// The off-screen text view a doc is printed from: it draws the header, footer and page number
+    /// of each page in the page border.
+    // SAFETY: NSTextView may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSTextView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocPrintView"]
+    #[ivars = Decor]
+    pub struct PrintView;
+
+    impl PrintView {
+        #[unsafe(method(drawPageBorderWithSize:))]
+        fn draw_border(&self, size: NSSize) {
+            let d = self.ivars();
+            let margin = d.margin_pt.unwrap_or(72.0);
+            let page = NSPrintOperation::currentOperation(self.mtm()).map_or(1, |o| o.currentPage());
+            let font = NSFont::systemFontOfSize(9.0);
+            let grey = NSColor::colorWithSRGBRed_green_blue_alpha(0.37, 0.39, 0.41, 1.0);
+            let attrs: Retained<NSDictionary<NSString, AnyObject>> = {
+                let f: Retained<AnyObject> = Retained::into_super(font).into();
+                let c: Retained<AnyObject> = Retained::into_super(grey).into();
+                NSDictionary::from_retained_objects(&[&*NSString::from_str("NSFont"), &*NSString::from_str("NSColor")], &[f, c])
+            };
+            let draw = |text: &str, right: bool, y: f64| {
+                if text.is_empty() {
+                    return;
+                }
+                let s = NSString::from_str(text);
+                // SAFETY: plain string measuring and drawing in the page border's context.
+                unsafe {
+                    let w: NSSize = msg_send![&*s, sizeWithAttributes: &*attrs];
+                    let x = if right { size.width - margin - w.width } else { margin };
+                    let _: () = msg_send![&*s, drawAtPoint: NSPoint::new(x, y), withAttributes: &*attrs];
+                }
+            };
+            draw(&d.header, false, size.height - margin / 2.0 - 4.0);
+            draw(&d.footer, false, margin / 2.0 - 4.0);
+            if d.numbers {
+                draw(&page.to_string(), true, margin / 2.0 - 4.0);
+            }
+        }
+    }
+);
+
+/// Runs the print panel (with its preview) for `attr`, with the header, footer and page numbers.
+pub fn print_doc(attr: &NSAttributedString, window: Option<&NSWindow>) {
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let d = decor();
+    let (view, info) = print_setup(mtm, attr, Page::for_locale(), &d);
+    info.setJobDisposition(unsafe { NSPrintSpoolJob });
+    let op = NSPrintOperation::printOperationWithView_printInfo(&view, &info);
+    op.setShowsPrintPanel(true);
+    match window {
+        // SAFETY: the operation runs as a sheet and finishes on its own.
+        Some(w) => unsafe { op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(w, None, None, std::ptr::null_mut()) },
+        None => {
+            op.runOperation();
+        }
+    }
+}
+
+/// The off-screen view of `attr`, laid out for the page, and the print info for it.
+fn print_setup(mtm: MainThreadMarker, attr: &NSAttributedString, page: Page, d: &Decor) -> (Retained<PrintView>, Retained<NSPrintInfo>) {
+    let (w, h) = d.paper_pt.unwrap_or_else(|| page.size());
+    let margin = d.margin_pt.unwrap_or(72.0);
+    let text_w = w - 2.0 * margin;
+    let storage = NSTextStorage::new();
+    storage.setAttributedString(attr);
+    let layout = NSLayoutManager::new();
+    storage.addLayoutManager(&layout);
+    let container = NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(text_w, 1.0e7));
+    container.setWidthTracksTextView(true);
+    layout.addTextContainer(&container);
+    let this = PrintView::alloc(mtm).set_ivars(d.clone());
+    // SAFETY: NSTextView's designated initialiser.
+    let view: Retained<PrintView> = unsafe {
+        msg_send![super(this), initWithFrame: NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(text_w, 100.0)), textContainer: &*container]
+    };
+    view.setVerticallyResizable(true);
+    view.setHorizontallyResizable(false);
+    view.setMinSize(NSSize::new(text_w, 0.0));
+    view.setMaxSize(NSSize::new(text_w, 1.0e7));
+    layout.ensureLayoutForTextContainer(&container);
+    let used = layout.usedRectForTextContainer(&container);
+    view.setFrameSize(NSSize::new(text_w, used.size.height.max(20.0) + 4.0));
+    let info = NSPrintInfo::new();
+    info.setPaperSize(NSSize::new(w, h));
+    info.setTopMargin(margin);
+    info.setBottomMargin(margin);
+    info.setLeftMargin(margin);
+    info.setRightMargin(margin);
+    info.setHorizontalPagination(NSPrintingPaginationMode::Fit);
+    info.setHorizontallyCentered(false);
+    info.setVerticallyCentered(false);
+    (view, info)
+}
+
 /// A paginated PDF: the text is laid out in an off-screen text view as wide as the page minus the
 /// 1 inch margins and printed to a file by `NSPrintOperation` (no panel, no window).
 pub fn to_pdf(attr: &NSAttributedString, page: Page) -> Result<Vec<u8>, String> {
     let mtm = MainThreadMarker::new().ok_or("PDF export runs on the main thread")?;
-    let (w, h) = page.size();
-    let margin = 72.0;
-    let text_w = w - 2.0 * margin;
+    let d = decor();
     let tmp = std::env::temp_dir().join(format!("onyx-export-{}.pdf", uuid::Uuid::new_v4()));
-    // SAFETY: plain AppKit object construction on the main thread; each object is retained by
-    // its owner (the storage owns the manager, the manager owns the container) before use.
+    let (view, info) = print_setup(mtm, attr, page, &d);
+    // SAFETY: the print operation runs on the main thread with no panel; its job is a save to `tmp`.
     let ok = unsafe {
-        let storage = NSTextStorage::new();
-        storage.setAttributedString(attr);
-        let layout = NSLayoutManager::new();
-        storage.addLayoutManager(&layout);
-        let container =
-            NSTextContainer::initWithSize(NSTextContainer::alloc(), NSSize::new(text_w, 1.0e7));
-        container.setWidthTracksTextView(true);
-        layout.addTextContainer(&container);
-        let view = NSTextView::initWithFrame_textContainer(
-            NSTextView::alloc(mtm),
-            NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(text_w, 100.0)),
-            Some(&container),
-        );
-        view.setVerticallyResizable(true);
-        view.setHorizontallyResizable(false);
-        view.setMinSize(NSSize::new(text_w, 0.0));
-        view.setMaxSize(NSSize::new(text_w, 1.0e7));
-        layout.ensureLayoutForTextContainer(&container);
-        let used = layout.usedRectForTextContainer(&container);
-        view.setFrameSize(NSSize::new(text_w, used.size.height.max(20.0) + 4.0));
-
-        let info = NSPrintInfo::new();
-        info.setPaperSize(NSSize::new(w, h));
-        info.setTopMargin(margin);
-        info.setBottomMargin(margin);
-        info.setLeftMargin(margin);
-        info.setRightMargin(margin);
-        info.setHorizontalPagination(NSPrintingPaginationMode::Fit);
-        info.setHorizontallyCentered(false);
-        info.setVerticallyCentered(false);
         info.setJobDisposition(NSPrintSaveJob);
         let url = NSURL::fileURLWithPath(&NSString::from_str(&tmp.to_string_lossy()));
         let dict = info.dictionary();

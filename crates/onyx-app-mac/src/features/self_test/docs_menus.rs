@@ -307,6 +307,33 @@ pub fn steps() -> Vec<Step> {
             shot("docs-menus-page-break");
             expect(first.0 < 1.0 && first.1 == 2 && second.0 < 1.0 && second.1 == 2, "next page's first line both times", format!("{first:?} {second:?}"))
         }),
+        action("PDF export puts the header, footer and page number on every page", |e| {
+            e.set_header_footer("Quarterly plan header", "Draft footer", true);
+            let text: String = (1..=70).map(|n| format!("Line number {n} of the doc\n")).collect();
+            set_text(e, &text);
+            // export_copy hands the page setup to the exporter.
+            let attr = e.export_copy();
+            let pdf = crate::features::docs::export::to_pdf(&attr, crate::features::docs::export::Page::Letter);
+            e.set_header_footer("", "", false);
+            let Ok(bytes) = pdf else { return fail("no PDF") };
+            let data = objc2_foundation::NSData::with_bytes(&bytes);
+            let Some(doc) = crate::features::pdf::kit::document_from_data(&data) else { return fail("PDFKit could not read it") };
+            let n = crate::features::pdf::kit::page_count(&doc);
+            let mut bad = Vec::new();
+            for i in 0..n {
+                // SAFETY: PDFDocument pageAtIndex: and PDFPage string.
+                let page_text: String = unsafe {
+                    let page: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = objc2::msg_send![&*doc, pageAtIndex: i];
+                    let s: Option<objc2::rc::Retained<NSString>> = page.and_then(|p| objc2::msg_send![&*p, string]);
+                    s.map(|s| s.to_string()).unwrap_or_default()
+                };
+                let number = (i + 1).to_string();
+                if !(page_text.contains("Quarterly plan header") && page_text.contains("Draft footer") && page_text.lines().any(|l| l.trim() == number || l.trim_end().ends_with(&number))) {
+                    bad.push((i + 1, page_text.chars().take(60).collect::<String>()));
+                }
+            }
+            expect(n >= 2 && bad.is_empty(), format!("{n} pages, each with header, footer and its number"), format!("{n} pages, problems {bad:?}"))
+        }),
         action("cleanup: window and doc closed", |_| {
             if let Some(t) = id("docs menus tab") {
                 let _ = ctl().borrow_mut().close(t);
