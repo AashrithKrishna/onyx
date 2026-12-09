@@ -3,7 +3,7 @@
 //!
 //! It reads like a chat: what the person typed sits in a bubble on the right; the assistant's
 //! thinking and answers run full width on the left. It does two jobs (`model::intent`):
-//! Organize tabs proposes folders for the space and changes nothing until Apply (one undo step),
+//! Organize tabs (or bookmarks) proposes folders and changes nothing until Apply (one undo step),
 //! and everything else is looked for in what the person read, answered with links that open the
 //! page at the passage. Apple Intelligence answers on this Mac (`apple.rs`); without it, tabs are
 //! grouped by site and the passages found are listed.
@@ -100,10 +100,27 @@ struct Panel {
     job: Option<Job>,
 }
 
-/// An "Organize tabs" plan waiting for Apply, with the tabs it numbered.
+/// What a plan sorts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Tabs,
+    Bookmarks,
+}
+
+impl Kind {
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Tabs => "tab",
+            Kind::Bookmarks => "bookmark",
+        }
+    }
+}
+
+/// An organize plan waiting for Apply, with the tabs or bookmarks it numbered.
 struct Pending {
     plan: Plan,
     ids: Vec<Uuid>,
+    kind: Kind,
 }
 
 thread_local! {
@@ -913,7 +930,7 @@ fn empty_state(p: &Panel, mtm: MainThreadMarker, width: f64) {
     let note = NSMutableAttributedString::new();
     append(
         &note,
-        "I can organize your tabs into folders and find anything you\u{2019}ve read, with links \
+        "I can organize your tabs and bookmarks into folders and find anything you\u{2019}ve read, with links \
          back to the passage.",
         &attributes(&font(Text::Caption, Weight::Regular), &color(Tone::Ink3), Some(&center)),
     );
@@ -940,6 +957,7 @@ fn scroll_to_end(p: &Panel) {
 fn send_message(message: String) {
     match model::intent(&message) {
         Intent::Organize(request) => organize_tabs(Some((message, request))),
+        Intent::OrganizeBookmarks(request) => organize_bookmarks(message, request),
         Intent::Greeting => say(&message, model::GREETING),
         Intent::OutOfScope => say(&message, model::OUT_OF_SCOPE),
         Intent::Recall => recall(message),
@@ -1080,90 +1098,278 @@ fn organize_tabs(typed: Option<(String, String)>) {
     let tabs = b.controller.borrow().space_tabs();
     let lines: Vec<TabLine> = tabs
         .iter()
-        .map(|(_, title, url)| TabLine {
-            title: title.chars().take(model::TITLE_CHARS).collect(),
-            host: url
-                .as_ref()
-                .and_then(|u| u.host_str())
-                .unwrap_or("")
-                .trim_start_matches("www.")
-                .to_string(),
+        .map(|(_, title, url)| {
+            line(title, url.as_ref().and_then(|u| u.host_str()).unwrap_or(""))
         })
         .collect();
     let ids: Vec<Uuid> = tabs.iter().map(|(id, _, _)| *id).collect();
     if lines.len() < 2 {
         return say(&asked, "There aren\u{2019}t enough tabs in this space to organize.");
     }
-    let Some(generation) = begin(&asked) else { return };
-    let status = apple::status();
-    let closing = organize::asks_to_close(&request);
-    if status != Status::Available {
-        return on_main(generation, move |p| {
-            if closing {
-                finish(p, model::CLOSE_WITHOUT_MODEL, vec![]);
-            } else {
-                by_site(p, status, &lines, ids);
-            }
-        });
+    let about = super::about_user(&b.cx);
+    start_labelling(&asked, Labelling::new(Kind::Tabs, lines, ids, request, about, vec![]));
+}
+
+/// Organize bookmarks: like tabs, into the bookmark folders shown in Library > Bookmarks
+/// (existing folder names are offered to the model). Bookmarks are never removed here.
+fn organize_bookmarks(asked: String, request: String) {
+    let Some(b) = normal() else { return };
+    if organize::asks_to_close(&request) {
+        return say(&asked, model::BOOKMARKS_NOT_REMOVED);
     }
-    let n = lines.len().min(model::ORGANIZE_TABS);
-    let (lines, ids) = (lines[..n].to_vec(), ids[..n].to_vec());
-    let messages = organize::label_messages(&lines, &request, &super::about_user(&b.cx));
-    let job = apple::organize(
-        &messages[0].content,
-        &messages[1].content,
-        Box::new(move |result| {
-            on_main(generation, move |p| match result {
-                Ok(json) if closing => match organize::close_groups(&json, &lines) {
-                    Ok(groups) => choose_close(p, generation, Closing {
-                        todo: vec![],
-                        kept: vec![],
-                        groups,
-                        lines,
-                        ids,
-                        request,
-                    }),
-                    Err(e) => {
-                        p.job = None;
-                        p.chat.fail(&e);
-                        render(p);
-                    }
-                },
-                Ok(json) => match organize::parse_labels(&json, &lines, &request) {
-                    Ok(plan) => propose(p, plan, &lines, ids, None),
-                    Err(e) => {
-                        p.job = None;
-                        p.chat.fail(&e);
-                        render(p);
-                    }
-                },
-                Err(Failure::Unavailable | Failure::NotReady) if closing => {
-                    finish(p, model::CLOSE_WITHOUT_MODEL, vec![]);
-                }
-                Err(Failure::Unavailable | Failure::NotReady) => {
-                    by_site(p, Status::NotReady, &lines, ids);
-                }
-                Err(e) => {
-                    p.job = None;
-                    p.chat.fail(&model::failure_text(&e));
-                    render(p);
-                }
-            });
-        }),
+    let listing = crate::features::library::bookmarks::listing(&b.cx);
+    if listing.len() < 2 {
+        return say(&asked, "There aren\u{2019}t enough bookmarks to organize. Press Command-D on a page to bookmark it.");
+    }
+    let lines = listing.iter().map(|(_, title, host, _)| line(title, host)).collect();
+    let ids = listing.iter().map(|(id, ..)| *id).collect();
+    let mut l = Labelling::new(
+        Kind::Bookmarks,
+        lines,
+        ids,
+        request,
+        super::about_user(&b.cx),
+        crate::features::library::bookmarks::folders(&b.cx),
     );
-    with(|p| {
-        if p.generation == generation && p.chat.busy() {
-            p.job = job;
+    l.current = listing.into_iter().map(|(.., folder)| folder).collect();
+    start_labelling(&asked, l);
+}
+
+/// A tab or bookmark as the model sees it: a short title and the site.
+fn line(title: &str, host: &str) -> TabLine {
+    TabLine {
+        title: title.chars().take(model::TITLE_CHARS).collect(),
+        host: host.trim_start_matches("www.").to_string(),
+    }
+}
+
+/// Tabs or bookmarks on their way to a plan, in three steps the small on-device model does
+/// well: each batch of `model::ORGANIZE_TABS` labelled by topic (`label_next`); the items no
+/// topic took, labelled again together (`label_leftovers`); then names meaning the same thing
+/// (from different batches, or an existing bookmark folder) merged, each merge checked with a
+/// yes or no (`tidy_names`).
+struct Labelling {
+    kind: Kind,
+    lines: Vec<TabLine>,
+    ids: Vec<Uuid>,
+    request: String,
+    about: String,
+    /// Folder names already in use (bookmark folders).
+    existing: Vec<String>,
+    /// For bookmarks, each one's folder now: moving it where it already is isn't proposed.
+    current: Vec<Option<String>>,
+    topics: Vec<PlanFolder>,
+    /// The first item of the next batch.
+    next: usize,
+    /// The items the first pass left without a topic, and how many of them were tried again.
+    left: Vec<usize>,
+    left_next: usize,
+}
+
+impl Labelling {
+    fn new(
+        kind: Kind,
+        lines: Vec<TabLine>,
+        ids: Vec<Uuid>,
+        request: String,
+        about: String,
+        existing: Vec<String>,
+    ) -> Self {
+        Labelling {
+            kind,
+            lines,
+            ids,
+            request,
+            about,
+            existing,
+            current: vec![],
+            topics: vec![],
+            next: 0,
+            left: vec![],
+            left_next: 0,
+        }
+    }
+
+    fn closing(&self) -> bool {
+        self.kind == Kind::Tabs && organize::asks_to_close(&self.request)
+    }
+}
+
+fn start_labelling(asked: &str, l: Labelling) {
+    let Some(generation) = begin(asked) else { return };
+    let status = apple::status();
+    on_main(generation, move |p| {
+        if status == Status::Available {
+            label_next(p, generation, l);
+        } else {
+            without_model(p, status, l);
         }
     });
 }
 
-/// Organize tabs without the model: a folder for each site with two or more tabs.
-fn by_site(p: &mut Panel, status: Status, lines: &[TabLine], ids: Vec<Uuid>) {
+/// Without Apple Intelligence: closing needs it; organizing groups by site.
+fn without_model(p: &mut Panel, status: Status, l: Labelling) {
+    if l.closing() {
+        finish(p, model::CLOSE_WITHOUT_MODEL, vec![]);
+    } else {
+        by_site(p, status, &l.lines, l.ids, l.kind);
+    }
+}
+
+fn label_next(p: &mut Panel, generation: u64, mut l: Labelling) {
+    if l.next >= l.lines.len() {
+        l.left = organize::unlabelled(&l.topics, l.lines.len());
+        return label_leftovers(p, generation, l);
+    }
+    let (start, end) = (l.next, (l.next + model::ORGANIZE_TABS).min(l.lines.len()));
+    let items: Vec<usize> = (start..end).collect();
+    label_batch(p, generation, l, items, |l, end| l.next = end);
+}
+
+fn label_leftovers(p: &mut Panel, generation: u64, l: Labelling) {
+    if l.left_next >= l.left.len() {
+        return tidy_names(p, generation, l);
+    }
+    let end = (l.left_next + model::ORGANIZE_TABS).min(l.left.len());
+    let items = l.left[l.left_next..end].to_vec();
+    label_batch(p, generation, l, items, move |l, _| l.left_next = end);
+}
+
+/// Labels `items` (indexes into the list) by topic, adds what came back, marks the batch done
+/// with `done` and goes on with the pass it belongs to.
+fn label_batch(
+    p: &mut Panel,
+    generation: u64,
+    mut l: Labelling,
+    items: Vec<usize>,
+    done: impl FnOnce(&mut Labelling, usize) + Send + 'static,
+) {
+    let batch: Vec<TabLine> = items.iter().map(|&i| l.lines[i].clone()).collect();
+    let first_pass = l.next < l.lines.len();
+    let end = items.last().map_or(l.next, |&i| i + 1);
+    let m = organize::label_messages(&batch, &l.request, &l.about);
+    p.job = apple::organize(
+        &m[0].content,
+        &m[1].content,
+        batch.len(),
+        Box::new(move |result| {
+            on_main(generation, move |p| match result {
+                Ok(json) => match organize::topics(&json, &batch) {
+                    Ok(more) => {
+                        for mut g in more {
+                            g.tabs = g.tabs.iter().map(|&k| items[k]).collect();
+                            organize::merge_topics(&mut l.topics, vec![g], 0);
+                        }
+                        done(&mut l, end);
+                        if first_pass {
+                            label_next(p, generation, l);
+                        } else {
+                            label_leftovers(p, generation, l);
+                        }
+                    }
+                    Err(e) => {
+                        p.job = None;
+                        p.chat.fail(&e);
+                        render(p);
+                    }
+                },
+                Err(Failure::Unavailable | Failure::NotReady) => {
+                    without_model(p, Status::NotReady, l);
+                }
+                Err(e) => close_failed(p, &e),
+            });
+        }),
+    );
+}
+
+/// Names that mean the same thing become one: the model proposes merges, and each is checked.
+fn tidy_names(p: &mut Panel, generation: u64, l: Labelling) {
+    if l.topics.len() < 2 {
+        return labelled(p, generation, l);
+    }
+    let m = organize::merge_messages(&l.topics, &l.lines, &l.existing);
+    p.job = apple::organize(
+        &m[0].content,
+        &m[1].content,
+        l.topics.len(),
+        Box::new(move |result| {
+            on_main(generation, move |p| {
+                // A failed tidy-up keeps the names as they are.
+                let proposed = match result {
+                    Ok(json) => organize::renames(&json, &l.topics, &l.lines).unwrap_or_default(),
+                    Err(Failure::Cancelled) => return,
+                    Err(_) => vec![],
+                };
+                check_renames(p, generation, l, proposed, 0, vec![]);
+            });
+        }),
+    );
+}
+
+fn check_renames(
+    p: &mut Panel,
+    generation: u64,
+    mut l: Labelling,
+    proposed: Vec<(usize, String)>,
+    at: usize,
+    mut accepted: Vec<(usize, String)>,
+) {
+    let Some((k, name)) = proposed.get(at).cloned() else {
+        l.topics = organize::apply_renames(std::mem::take(&mut l.topics), &accepted);
+        return labelled(p, generation, l);
+    };
+    let m = organize::rename_check_messages(&l.topics, k, &name, &proposed, &l.lines);
+    p.job = apple::respond(
+        &m[0].content,
+        &m[1].content,
+        Box::new(|_| {}),
+        Box::new(move |result| {
+            on_main(generation, move |p| {
+                match result {
+                    Ok(reply) if organize::is_yes(&reply) => accepted.push((k, name)),
+                    Err(Failure::Cancelled) => return,
+                    _ => {}
+                }
+                check_renames(p, generation, l, proposed, at + 1, accepted);
+            });
+        }),
+    );
+}
+
+/// Every item labelled: closing goes on to choose groups; otherwise the plan is shown.
+fn labelled(p: &mut Panel, generation: u64, l: Labelling) {
+    if l.closing() {
+        let groups = organize::add_singles(l.topics, &l.lines);
+        return choose_close(p, generation, Closing {
+            todo: vec![],
+            kept: vec![],
+            groups,
+            lines: l.lines,
+            ids: l.ids,
+            request: l.request,
+        });
+    }
+    let mut plan = organize::plan_from_topics(l.topics, &l.request);
+    if !l.current.is_empty() {
+        // A bookmark already in that folder stays out of the plan.
+        for f in &mut plan.folders {
+            let name = f.name.to_lowercase();
+            f.tabs.retain(|&i| {
+                l.current.get(i).cloned().flatten().map(|c| c.to_lowercase()) != Some(name.clone())
+            });
+        }
+        plan.folders.retain(|f| !f.tabs.is_empty());
+    }
+    propose(p, plan, &l.lines, l.ids, None, l.kind);
+}
+
+/// Organize without the model: a folder for each site with two or more items.
+fn by_site(p: &mut Panel, status: Status, lines: &[TabLine], ids: Vec<Uuid>, kind: Kind) {
     let plan = organize::by_site(lines);
     if plan.is_empty() {
         let text = format!(
-            "No site has more than one tab here, so there\u{2019}s nothing to group by site. {}",
+            "No site has more than one {} here, so there\u{2019}s nothing to group by site. {}",
+            kind.noun(),
             if status == Status::NotEnabled {
                 "With Apple Intelligence on, I can group them by topic."
             } else {
@@ -1172,7 +1378,7 @@ fn by_site(p: &mut Panel, status: Status, lines: &[TabLine], ids: Vec<Uuid>) {
         );
         return finish(p, text.trim(), vec![]);
     }
-    propose(p, plan, lines, ids, Some(model::by_site_note(status)));
+    propose(p, plan, lines, ids, Some(model::by_site_note(status)), kind);
 }
 
 /// "Close …" after the tabs are grouped by topic: which groups the request means
@@ -1218,7 +1424,7 @@ fn confirm_close(p: &mut Panel, generation: u64, mut c: Closing) {
         if plan.is_empty() {
             return finish(p, model::NOTHING_TO_CLOSE, vec![]);
         }
-        return propose(p, plan, &c.lines, c.ids, None);
+        return propose(p, plan, &c.lines, c.ids, None, Kind::Tabs);
     }
     let k = c.todo.remove(0);
     let m = organize::confirm_messages(&c.groups[k], &c.lines, &c.request);
@@ -1241,14 +1447,21 @@ fn confirm_close(p: &mut Panel, generation: u64, mut c: Closing) {
 }
 
 /// Shows the plan and waits for Apply.
-fn propose(p: &mut Panel, plan: Plan, lines: &[TabLine], ids: Vec<Uuid>, note: Option<&str>) {
-    let summary = plan.summary(lines);
+fn propose(
+    p: &mut Panel,
+    plan: Plan,
+    lines: &[TabLine],
+    ids: Vec<Uuid>,
+    note: Option<&str>,
+    kind: Kind,
+) {
+    let summary = plan.summary_of(lines, kind.noun());
     let text = match note {
         Some(n) => format!("{n}\n\n{summary}"),
         None => summary,
     };
     finish(p, &text, vec![]);
-    let pending = (!plan.is_empty()).then_some(Pending { plan, ids });
+    let pending = (!plan.is_empty()).then_some(Pending { plan, ids, kind });
     set_plan(p, pending);
 }
 
@@ -1270,6 +1483,19 @@ fn apply_plan() {
         .iter()
         .map(|f| (f.name.clone(), f.tabs.iter().filter_map(id).collect()))
         .collect();
+    if pending.kind == Kind::Bookmarks {
+        let moved = crate::features::library::bookmarks::organize(&b.cx, &groups);
+        let folders = groups.len();
+        return b.toast(&if moved == 0 {
+            "Nothing changed: those bookmarks are gone or already there".to_string()
+        } else {
+            format!(
+                "Moved {moved} bookmark{} into {folders} folder{}. Undo organize in Library > Bookmarks puts them back",
+                if moved == 1 { "" } else { "s" },
+                if folders == 1 { "" } else { "s" },
+            )
+        });
+    }
     let close: Vec<Uuid> = pending.plan.close.iter().filter_map(id).collect();
     let result = b.controller.borrow_mut().organize(&groups, &close);
     match result {
@@ -1786,6 +2012,26 @@ pub(crate) fn test_send(message: &str) -> String {
     with(|p| p.input.setStringValue(&NSString::from_str(message)));
     send_message(message.to_string());
     with(|p| p.chat.transcript()).unwrap_or_default()
+}
+
+/// The plan waiting for Apply (self-test): whether it sorts bookmarks and its folders, each
+/// with how many items. `None` while a reply is on its way or when there is no plan.
+pub(crate) fn test_pending() -> Option<(bool, Vec<(String, usize)>)> {
+    with(|p| {
+        if p.chat.busy() {
+            return None;
+        }
+        p.plan.as_ref().map(|pending| {
+            let folders = pending.plan.folders.iter().map(|f| (f.name.clone(), f.tabs.len())).collect();
+            (pending.kind == Kind::Bookmarks, folders)
+        })
+    })
+    .flatten()
+}
+
+/// Presses Apply (self-test).
+pub(crate) fn test_apply() {
+    apply_plan();
 }
 
 /// Where the first question's bubble and the first answer sit in the thread: the bubble's gap

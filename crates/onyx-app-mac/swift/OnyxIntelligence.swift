@@ -103,7 +103,7 @@ private final class Running: @unchecked Sendable {
 /// the folder it goes in (a small model labels tabs far better than it lists tab numbers). Built
 /// at runtime: the `@Generable` macro needs Xcode; this builds with the Command Line Tools too.
 @available(macOS 26.0, *)
-private func planSchema() throws -> GenerationSchema {
+private func planSchema(count: Int) throws -> GenerationSchema {
     let tab = DynamicGenerationSchema(
         name: "Tab",
         description: "One tab from the list and its folder",
@@ -132,7 +132,11 @@ private func planSchema() throws -> GenerationSchema {
             .init(
                 name: "tabs",
                 description: "Every tab in the list, in the same order",
-                schema: DynamicGenerationSchema(arrayOf: DynamicGenerationSchema(referenceTo: "Tab"))
+                schema: DynamicGenerationSchema(
+                    arrayOf: DynamicGenerationSchema(referenceTo: "Tab"),
+                    minimumElements: count,
+                    maximumElements: count
+                )
             ),
         ]
     )
@@ -202,6 +206,7 @@ public func onyxIntelligenceRespond(
 public func onyxIntelligenceOrganize(
     _ instructions: UnsafePointer<CChar>,
     _ prompt: UnsafePointer<CChar>,
+    _ count: Int32,
     _ ctx: UnsafeMutableRawPointer?,
     _ onText: OnyxTextCallback,
     _ onDone: OnyxDoneCallback
@@ -209,6 +214,7 @@ public func onyxIntelligenceOrganize(
     let context = Context(address: UInt(bitPattern: ctx), onText: onText, onDone: onDone)
     let instructions = String(cString: instructions)
     let prompt = String(cString: prompt)
+    let count = max(Int(count), 1)
     #if canImport(FoundationModels)
     if #available(macOS 26.0, *) {
         return Running.shared.add { id in
@@ -216,7 +222,7 @@ public func onyxIntelligenceOrganize(
                 defer { Running.shared.remove(id) }
                 do {
                     let session = LanguageModelSession(instructions: instructions)
-                    let reply = try await session.respond(to: prompt, schema: try planSchema())
+                    let reply = try await session.respond(to: prompt, schema: try planSchema(count: count))
                     try Task.checkCancellation()
                     context.done(reply.content.jsonString)
                 } catch {

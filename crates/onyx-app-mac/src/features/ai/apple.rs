@@ -99,6 +99,7 @@ mod bridge {
         fn onyx_intelligence_organize(
             instructions: *const c_char,
             prompt: *const c_char,
+            count: i32,
             ctx: *mut c_void,
             on_text: TextFn,
             on_done: DoneFn,
@@ -142,8 +143,10 @@ mod bridge {
         unsafe { onyx_intelligence_status() }
     }
 
+    /// `organize` is the number of items to label (the reply lists exactly that many), or
+    /// `None` for a plain reply.
     pub fn start(
-        organize: bool,
+        organize: Option<usize>,
         instructions: &str,
         prompt: &str,
         text: OnText,
@@ -156,12 +159,17 @@ mod bridge {
         // SAFETY: the strings outlive the call (the bridge copies them); `ctx` is freed by
         // `on_done`, which the bridge calls exactly once, also when it returns 0.
         let id = unsafe {
-            let f = if organize {
-                onyx_intelligence_organize
-            } else {
-                onyx_intelligence_respond
-            };
-            f(instructions.as_ptr(), prompt.as_ptr(), ctx, on_text, on_done)
+            match organize {
+                Some(count) => onyx_intelligence_organize(
+                    instructions.as_ptr(),
+                    prompt.as_ptr(),
+                    i32::try_from(count).unwrap_or(i32::MAX),
+                    ctx,
+                    on_text,
+                    on_done,
+                ),
+                None => onyx_intelligence_respond(instructions.as_ptr(), prompt.as_ptr(), ctx, on_text, on_done),
+            }
         };
         (id != 0).then_some(Job(id))
     }
@@ -190,7 +198,7 @@ pub fn status() -> Status {
 pub fn respond(instructions: &str, prompt: &str, text: OnText, done: OnDone) -> Option<Job> {
     #[cfg(onyx_intelligence)]
     {
-        bridge::start(false, instructions, prompt, text, done)
+        bridge::start(None, instructions, prompt, text, done)
     }
     #[cfg(not(onyx_intelligence))]
     {
@@ -200,17 +208,17 @@ pub fn respond(instructions: &str, prompt: &str, text: OnText, done: OnDone) -> 
     }
 }
 
-/// Labels each numbered tab in `prompt` with its folder, as the JSON `organize::parse_labels`
-/// reads.
+/// Labels each of the `count` numbered tabs in `prompt` with its folder, as the JSON
+/// `organize::topics` reads (the reply always lists exactly `count`, so the model can't run on).
 /// `done` is always called once.
-pub fn organize(instructions: &str, prompt: &str, done: OnDone) -> Option<Job> {
+pub fn organize(instructions: &str, prompt: &str, count: usize, done: OnDone) -> Option<Job> {
     #[cfg(onyx_intelligence)]
     {
-        bridge::start(true, instructions, prompt, Box::new(|_| {}), done)
+        bridge::start(Some(count), instructions, prompt, Box::new(|_| {}), done)
     }
     #[cfg(not(onyx_intelligence))]
     {
-        let _ = (instructions, prompt);
+        let _ = (instructions, prompt, count);
         done(Err(Failure::Unavailable));
         None
     }
@@ -261,6 +269,7 @@ mod tests {
         organize(
             "You sort browser tabs into folders.",
             "Tabs:\n1. Rust book — doc.rust-lang.org\n2. Cargo guide — doc.rust-lang.org\n3. Pasta recipe — bbcgoodfood.com\n4. Pizza dough — bbcgoodfood.com",
+            4,
             Box::new(move |r| tx2.send(r).unwrap()),
         );
         let json = rx.recv().unwrap().expect("a plan");
@@ -341,7 +350,7 @@ mod tests {
         ] {
             let m = organize::label_messages(&tabs, request, "");
             let (tx, rx) = mpsc::channel();
-            super::organize(&m[0].content, &m[1].content, Box::new(move |r| tx.send(r).unwrap()));
+            super::organize(&m[0].content, &m[1].content, tabs.len(), Box::new(move |r| tx.send(r).unwrap()));
             let json = rx.recv().unwrap().expect("a plan");
             let plan = if organize::asks_to_close(request) {
                 let groups = organize::close_groups(&json, &tabs).expect("groups");
@@ -369,5 +378,114 @@ mod tests {
             println!("  close: {closed:?}");
             assert!(!plan.is_empty());
         }
+    }
+
+    /// Bookmarks with a folder already in use, and a list long enough for two batches.
+    /// `cargo test -p onyx-app-mac live_bookmarks -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs Apple Intelligence turned on"]
+    fn live_bookmarks_in_batches() {
+        use super::super::model::ORGANIZE_TABS;
+        use onyx_ai::organize::{self, TabLine};
+        use std::sync::mpsc;
+        assert_eq!(status(), Status::Available, "Apple Intelligence is off");
+        let kinds: Vec<(&str, &str)> = vec![
+            ("IB Biology HL: genetics and inheritance notes", "savemyexams.com"),
+            ("Photosynthesis explained", "khanacademy.org"),
+            ("Derivatives of trig functions", "khanacademy.org"),
+            ("IB Math AA past papers", "revisionvillage.com"),
+            ("SAT practice test 4 answers", "collegeboard.org"),
+            ("Bluebook digital SAT app", "bluebook.collegeboard.org"),
+            ("Common App essay prompts 2026", "commonapp.org"),
+            ("MIT admissions blog", "mitadmissions.org"),
+            ("Elden Ring boss guide", "fextralife.com"),
+            ("Dark Souls Remastered weapons tier list", "reddit.com"),
+            ("Minecraft redstone clock tutorial", "minecraft.wiki"),
+            ("Steam winter sale", "store.steampowered.com"),
+            ("Lunar Client mods", "lunarclient.com"),
+            ("Butter chicken recipe", "bbcgoodfood.com"),
+            ("Easy naan bread", "seriouseats.com"),
+            ("Overnight oats 5 ways", "budgetbytes.com"),
+            ("Rust book: ownership", "doc.rust-lang.org"),
+            ("objc2 NSStackView docs", "docs.rs"),
+            ("onyx repository", "github.com"),
+            ("Swift FoundationModels guide", "developer.apple.com"),
+            ("LeetCode two sum", "leetcode.com"),
+            ("Python pandas cheat sheet", "pandas.pydata.org"),
+            ("Spotify Wrapped", "spotify.com"),
+            ("Lofi hip hop radio", "youtube.com"),
+            ("Taylor Swift tour dates", "ticketmaster.com"),
+            ("Nike Air Max 90", "nike.com"),
+            ("Mechanical keyboard deals", "amazon.com"),
+            ("AirPods Pro 3 review", "theverge.com"),
+            ("Flights Hyderabad to Boston", "google.com"),
+            ("Boston hotels near MIT", "booking.com"),
+            ("Things to do in Boston", "lonelyplanet.com"),
+            ("Gmail", "mail.google.com"),
+            ("Google Calendar", "calendar.google.com"),
+            ("Notion workspace", "notion.so"),
+            ("Fusion 360 tutorial: sketch basics", "autodesk.com"),
+            ("3D printing tolerances guide", "prusa3d.com"),
+            ("CondenSense project notes", "docs.google.com"),
+            ("Premier League table", "bbc.com"),
+            ("Champions League highlights", "youtube.com"),
+            ("NBA scores", "espn.com"),
+            ("Weather Hyderabad", "weather.com"),
+            ("Chess puzzles", "lichess.org"),
+            ("Duolingo Spanish", "duolingo.com"),
+            ("Khan Academy: limits", "khanacademy.org"),
+            ("Zoom meeting link", "zoom.us"),
+        ];
+        let lines: Vec<TabLine> =
+            kinds.iter().map(|(t, h)| TabLine { title: (*t).into(), host: (*h).into() }).collect();
+        let existing = vec!["School".to_string()];
+        let label = |items: &[TabLine]| {
+            let m = organize::label_messages(items, "", "");
+            let (tx, rx) = mpsc::channel();
+            organize(&m[0].content, &m[1].content, items.len(), Box::new(move |r| tx.send(r).unwrap()));
+            organize::topics(&rx.recv().unwrap().expect("labels"), items).expect("topics")
+        };
+        let mut acc = vec![];
+        for start in (0..lines.len()).step_by(ORGANIZE_TABS) {
+            let end = (start + ORGANIZE_TABS).min(lines.len());
+            organize::merge_topics(&mut acc, label(&lines[start..end]), start);
+        }
+        // Second try for the leftovers, together.
+        let left = organize::unlabelled(&acc, lines.len());
+        println!("  leftovers after the first pass: {}", left.len());
+        for chunk in left.chunks(ORGANIZE_TABS) {
+            let items: Vec<TabLine> = chunk.iter().map(|&i| lines[i].clone()).collect();
+            for mut g in label(&items) {
+                g.tabs = g.tabs.iter().map(|&k| chunk[k]).collect();
+                organize::merge_topics(&mut acc, vec![g], 0);
+            }
+        }
+        println!("  before tidying: {:?}", acc.iter().map(|g| g.name.as_str()).collect::<Vec<_>>());
+        let m = organize::merge_messages(&acc, &lines, &existing);
+        let (tx, rx) = mpsc::channel();
+        organize(&m[0].content, &m[1].content, acc.len(), Box::new(move |r| tx.send(r).unwrap()));
+        let proposed = organize::renames(&rx.recv().unwrap().expect("names"), &acc, &lines).expect("renames");
+        let accepted: Vec<(usize, String)> = proposed
+            .iter()
+            .filter(|(k, name)| {
+                let m = organize::rename_check_messages(&acc, *k, name, &proposed, &lines);
+                let (tx, rx) = mpsc::channel();
+                respond(&m[0].content, &m[1].content, Box::new(|_| {}), Box::new(move |r| tx.send(r).unwrap()));
+                let yes = organize::is_yes(&rx.recv().unwrap().expect("check"));
+                println!("  {} -> {name}: {yes}", acc[*k].name);
+                yes
+            })
+            .cloned()
+            .collect();
+        let acc = organize::apply_renames(acc, &accepted);
+        let plan = organize::plan_from_topics(acc, "");
+        let placed: usize = plan.folders.iter().map(|f| f.tabs.len()).sum();
+        for f in &plan.folders {
+            let titles: Vec<&str> = f.tabs.iter().map(|&i| kinds[i].0).collect();
+            println!("  {} ({}): {titles:?}", f.name, f.tabs.len());
+        }
+        println!("  placed {placed} of {}", lines.len());
+        assert!(placed > lines.len() / 2, "most bookmarks get a folder");
+        assert!(plan.folders.iter().any(|f| f.tabs.iter().any(|&i| i >= ORGANIZE_TABS)));
     }
 }

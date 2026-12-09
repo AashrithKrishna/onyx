@@ -103,7 +103,10 @@ pub(crate) fn test_toggle() {
     panel::toggle();
 }
 
-pub(crate) use panel::{test_composer_gap, test_frames, test_header_offset, test_layout, test_seed, test_send};
+pub(crate) use panel::{
+    test_apply, test_composer_gap, test_frames, test_header_offset, test_layout, test_pending, test_seed,
+    test_send,
+};
 
 /// The theme changed: the assistant's column follows the sidebar's look.
 pub(crate) fn follow_theme() {

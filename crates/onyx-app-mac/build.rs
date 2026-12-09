@@ -73,9 +73,12 @@ fn build() -> Result<(), String> {
         .arg(&lib)
         .status()
         .map_err(|e| format!("couldn't run swiftc: {e}"))?;
-    if !status.success() {
-        return Err("swiftc failed".into());
-    }
+    // The tools are all here, so a failure is a mistake in the Swift source: stop the build
+    // rather than quietly shipping Onyx without Apple Intelligence.
+    assert!(
+        status.success(),
+        "OnyxIntelligence.swift didn't compile (see the errors above); set ONYX_NO_INTELLIGENCE=1 to build without it"
+    );
     link(&out, &sdk, Path::new(&swiftc));
     Ok(())
 }

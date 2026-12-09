@@ -14,6 +14,8 @@ use super::apple::{Failure, Status};
 pub enum Intent {
     /// "organize my tabs by project": Organize tabs, with what followed ("by project").
     Organize(String),
+    /// Sort bookmarks into folders; the request, as for `Organize`.
+    OrganizeBookmarks(String),
     /// Greetings and small talk: a friendly reply that says what the assistant does.
     Greeting,
     /// Things the assistant doesn't do (summarise this page, write, translate).
@@ -59,13 +61,20 @@ pub fn intent(message: &str) -> Intent {
         )
     });
     if let Some(v) = verb
-        && let Some(t) = words[v..].iter().position(|w| *w == "tabs" || *w == "tab")
+        && let Some(t) = words[v..].iter().position(|w| {
+            matches!(*w, "tabs" | "tab" | "bookmarks" | "bookmark")
+        })
         && t <= 3
     {
         // A bare "organize my tabs" groups by topic; anything more is the person's own words.
         let bare = words[v + t + 1..].iter().all(|w| SMALL_TALK.contains(w))
             && !matches!(words[v], "close" | "remove");
-        return Intent::Organize(if bare { String::new() } else { message.trim().to_owned() });
+        let request = if bare { String::new() } else { message.trim().to_owned() };
+        return if words[v + t].starts_with("bookmark") {
+            Intent::OrganizeBookmarks(request)
+        } else {
+            Intent::Organize(request)
+        };
     }
     if words.iter().all(|w| SMALL_TALK.contains(w)) {
         return Intent::Greeting;
@@ -81,20 +90,24 @@ pub fn intent(message: &str) -> Intent {
     Intent::Recall
 }
 
-pub const GREETING: &str = "Hi! I can organize your tabs into folders and find anything you\u{2019}ve \
-read. Try \u{201c}organize my tabs\u{201d} or \u{201c}that article about sleep I read last week\u{201d}.";
+pub const GREETING: &str = "Hi! I can organize your tabs and bookmarks into folders and find \
+anything you\u{2019}ve read. Try \u{201c}organize my tabs\u{201d}, \u{201c}organize my \
+bookmarks\u{201d} or \u{201c}that article about sleep I read last week\u{201d}.";
 
 pub const OUT_OF_SCOPE: &str = "Sorry, I can\u{2019}t help with that. I can organize your tabs and \
-find things you\u{2019}ve read.";
+bookmarks and find things you\u{2019}ve read.";
 
 pub const NOT_FOUND: &str = "I couldn\u{2019}t find that in what you\u{2019}ve read. I can only \
-organize your tabs and find things you\u{2019}ve read, so I can\u{2019}t answer other questions.";
+organize your tabs and bookmarks and find things you\u{2019}ve read, so I can\u{2019}t answer other questions.";
 
 pub const NOT_REMEMBERING: &str = "Onyx isn\u{2019}t remembering what you read, so there\u{2019}s \
 nothing to search. Turn on Remember what you read in Settings > Privacy.";
 
 pub const CLOSE_WITHOUT_MODEL: &str = "Closing tabs by what they\u{2019}re about needs Apple \
 Intelligence, which isn\u{2019}t available right now. You can still close them from the sidebar.";
+
+pub const BOOKMARKS_NOT_REMOVED: &str = "I can sort your bookmarks into folders, but I don\u{2019}t \
+remove them. To remove one, use Remove in Library > Bookmarks.";
 
 pub const NOTHING_TO_CLOSE: &str = "I didn\u{2019}t find tabs like that to close.";
 
@@ -117,8 +130,8 @@ find that in what you've read.";
 pub const RECALL_SOURCES: usize = 4;
 /// Characters of one passage sent to it.
 pub const RECALL_CHARS: usize = 700;
-/// Tabs sent to it for Organize tabs; the rest are left as they are.
-pub const ORGANIZE_TABS: usize = 60;
+/// Tabs or bookmarks labelled in one request; longer lists go in batches of this many.
+pub const ORGANIZE_TABS: usize = 30;
 /// Characters of a tab title sent to it.
 pub const TITLE_CHARS: usize = 70;
 
@@ -485,6 +498,11 @@ mod tests {
             Organize("close the cooking tabs".into())
         );
         assert_eq!(intent("clean up my tabs please"), Organize(String::new()));
+        assert_eq!(intent("organize my bookmarks"), OrganizeBookmarks(String::new()));
+        assert_eq!(
+            intent("sort bookmarks by school and games"),
+            OrganizeBookmarks("sort bookmarks by school and games".into())
+        );
         assert_eq!(intent("can you sort my tabs"), Organize(String::new()));
         assert_eq!(intent("bro whats up"), Greeting);
         assert_eq!(intent("Hey, how are you?"), Greeting);

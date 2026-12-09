@@ -498,6 +498,38 @@ fn bookmarks() -> Vec<Step> {
             crate::features::library::open(Some(onyx_core::library::LibraryTab::Bookmarks));
             pass("asked")
         }),
+        step("bookmarks", "an organize shows folder headings; Undo organize puts them back", 600, || {
+            let c = cx();
+            use crate::features::library::bookmarks::with as lib;
+            let (a, extra) = lib(&c, |s| {
+                let a = s.items().iter().find(|b| b.title.contains("BookmarkMe")).map(|b| b.id);
+                let extra = match s.add(url::Url::parse("https://example.test/folder-two").unwrap(), "FolderTwo", 1) {
+                    onyx_core::bookmarks::Added::New(id) => Some(id),
+                    _ => None,
+                };
+                (a, extra)
+            });
+            let (Some(a), Some(extra)) = (a, extra) else { return fail("no test bookmarks") };
+            let moved = crate::features::library::bookmarks::organize(&c, &[("Test folder".into(), vec![a])]);
+            let Some(root) = b().window.contentView() else { return fail("no window") };
+            let texts = super::steps::texts(&root);
+            let headings = texts.iter().any(|t| t == "Test folder") && texts.iter().any(|t| t == "Other bookmarks");
+            let move_button = ui::find(&root, "Move to folder BookmarkMe").is_some();
+            let saved = std::fs::read_to_string(c.data_dir.join("bookmarks.json")).unwrap_or_default();
+            let Some(undo) = ui::find(&root, "Undo organize: put bookmarks back in their earlier folders") else {
+                return fail(format!("no Undo organize button; texts {texts:?}"));
+            };
+            ui::press(&undo);
+            let back = lib(&c, |s| s.folders().is_empty() && !s.can_undo_organize());
+            let undo_hidden = undo.isHidden();
+            lib(&c, |s| s.remove(extra));
+            crate::features::library::bookmarks::reload(&c);
+            expect(
+                moved == 1 && headings && move_button && saved.contains("Test folder") && back && undo_hidden,
+                "the folder and Other bookmarks headed the list, it was saved, and Undo organize emptied it",
+                format!("moved {moved} headings {headings} move button {move_button} saved {} back {back} undo hidden {undo_hidden}; texts {texts:?}", saved.contains("Test folder")),
+            )
+        }),
         step("bookmarks", "Remove button removes the bookmark and its file entry", 400, || {
             let Some(root) = b().window.contentView() else { return fail("no window") };
             let texts = super::steps::texts(&root);

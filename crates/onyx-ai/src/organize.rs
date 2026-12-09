@@ -42,8 +42,14 @@ impl Plan {
 
     /// What applying it will do, for the user to read before choosing Apply.
     pub fn summary(&self, tabs: &[TabLine]) -> String {
+        self.summary_of(tabs, "tab")
+    }
+
+    /// `summary` for any kind of item: `noun` is "tab" or "bookmark".
+    pub fn summary_of(&self, tabs: &[TabLine], noun: &str) -> String {
+        let count = |n: usize| format!("{n} {noun}{}", if n == 1 { "" } else { "s" });
         if self.is_empty() {
-            return "Nothing to change: the tabs already look organized.".into();
+            return format!("Nothing to change: the {noun}s already look organized.");
         }
         let name = |i: usize| {
             tabs.get(i)
@@ -59,13 +65,13 @@ impl Plan {
         };
         let mut s = String::new();
         for f in &self.folders {
-            s.push_str(&format!("\u{1f4c1} {} ({} tabs)\n", f.name, f.tabs.len()));
+            s.push_str(&format!("\u{1f4c1} {} ({})\n", f.name, count(f.tabs.len())));
             for &i in &f.tabs {
                 s.push_str(&format!("   \u{2022} {}\n", name(i)));
             }
         }
         if !self.close.is_empty() {
-            s.push_str(&format!("Close {} tabs:\n", self.close.len()));
+            s.push_str(&format!("Close {}:\n", count(self.close.len())));
             for &i in &self.close {
                 s.push_str(&format!("   \u{2022} {}\n", name(i)));
             }
@@ -317,7 +323,7 @@ fn title_key(t: &str) -> String {
 /// to the tab at its place in the list when the title matches (or was left out), else to the
 /// unused tab with that title, else to the tab at its place. Names match in any case. `Err` when
 /// the reply holds no JSON.
-fn topics(reply: &str, tabs: &[TabLine]) -> Result<Vec<PlanFolder>, String> {
+pub fn topics(reply: &str, tabs: &[TabLine]) -> Result<Vec<PlanFolder>, String> {
     let json = json_object(reply).ok_or("The reply had no plan in it.")?;
     let raw: RawLabels =
         serde_json::from_str(json).map_err(|e| format!("The plan couldn't be read: {e}"))?;
@@ -369,29 +375,201 @@ fn topics(reply: &str, tabs: &[TabLine]) -> Result<Vec<PlanFolder>, String> {
 /// `close_messages`). With no request (group by topic) a folder needs two tabs; a request may
 /// name a folder for one. At most `MAX_FOLDERS`. `Err` when the reply holds no JSON.
 pub fn parse_labels(reply: &str, tabs: &[TabLine], request: &str) -> Result<Plan, String> {
-    let keep_single = !request.trim().is_empty();
-    let folders = topics(reply, tabs)?
-        .into_iter()
-        .filter(|g| keep_single || g.tabs.len() > 1)
-        .take(MAX_FOLDERS)
+    Ok(plan_from_topics(topics(reply, tabs)?, request))
+}
+
+/// Topics from one batch of a long list (`topics` of `reply` for the items starting at
+/// `offset`) added to those so far: a name already there (any case) gathers its items.
+pub fn merge_topics(acc: &mut Vec<PlanFolder>, more: Vec<PlanFolder>, offset: usize) {
+    for g in more {
+        let tabs = g.tabs.iter().map(|i| i + offset);
+        let lower = g.name.to_lowercase();
+        match acc.iter_mut().find(|a| a.name.to_lowercase() == lower) {
+            Some(a) => a.tabs.extend(tabs),
+            None => acc.push(PlanFolder {
+                name: g.name,
+                tabs: tabs.collect(),
+            }),
+        }
+    }
+}
+
+/// The items (out of `count`) that no topic took, for a second try.
+pub fn unlabelled(groups: &[PlanFolder], count: usize) -> Vec<usize> {
+    let mut used = vec![false; count];
+    for g in groups {
+        for &i in &g.tabs {
+            if i < count {
+                used[i] = true;
+            }
+        }
+    }
+    (0..count).filter(|&i| !used[i]).collect()
+}
+
+const MERGE_RULES: &str = "You tidy folder names. For every folder in the list, in order, copy \
+its name, say in two or three words what it holds, then give the folder it should become: its \
+own name when it stands alone, or one broader name it shares with folders on the same subject \
+(like School for Biology and Math, or Games for Minecraft and Steam). Folders on the same subject \
+must end up with the same name. Never write None.";
+
+/// The folders as items to rename, so names from different batches that mean the same thing
+/// become one: each folder's name with a few of its titles.
+fn folder_lines(groups: &[PlanFolder], tabs: &[TabLine]) -> Vec<TabLine> {
+    groups
+        .iter()
+        .map(|g| {
+            let titles: Vec<&str> = g
+                .tabs
+                .iter()
+                .take(3)
+                .map(|&i| tabs[i].title.trim())
+                .collect();
+            TabLine {
+                title: g.name.clone(),
+                host: titles.join("; "),
+            }
+        })
+        .collect()
+}
+
+/// The request to merge folder names: `existing` folders are preferred when they fit. Send
+/// with `groups.len()` items.
+pub fn merge_messages(
+    groups: &[PlanFolder],
+    tabs: &[TabLine],
+    existing: &[String],
+) -> Vec<Message> {
+    let mut rules = MERGE_RULES.to_owned();
+    if !existing.is_empty() {
+        rules.push_str(&format!(
+            " These folders already exist; use one when a folder clearly belongs in it: {}.",
+            existing.join(", ")
+        ));
+    }
+    let lines = folder_lines(groups, tabs);
+    let mut list = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        list.push_str(&format!("{}. {} \u{2014} {}\n", i + 1, l.title, l.host));
+    }
+    vec![
+        Message::system(rules),
+        Message::user(format!("Folders:\n{list}")),
+    ]
+}
+
+/// The renames the merge reply proposes: (group, new name) for each group whose name it changed
+/// (any case counts as the same). Each is checked with `rename_check_messages` before use.
+pub fn renames(
+    reply: &str,
+    groups: &[PlanFolder],
+    tabs: &[TabLine],
+) -> Result<Vec<(usize, String)>, String> {
+    let lines = folder_lines(groups, tabs);
+    let mut out = vec![];
+    for r in topics(reply, &lines)? {
+        for k in r.tabs {
+            if groups[k].name.to_lowercase() != r.name.to_lowercase() {
+                out.push((k, r.name.clone()));
+            }
+        }
+    }
+    out.sort_by_key(|(k, _)| *k);
+    Ok(out)
+}
+
+const RENAME_CHECK_RULES: &str = "You check one change to browser folders. Reply Yes if the \
+items belong in the proposed folder, otherwise No. Reply with one word.";
+
+/// The check for one rename: do the group's items belong under `name`, next to whatever the
+/// other groups going there hold?
+pub fn rename_check_messages(
+    groups: &[PlanFolder],
+    k: usize,
+    name: &str,
+    proposed: &[(usize, String)],
+    tabs: &[TabLine],
+) -> Vec<Message> {
+    let sample = |g: &PlanFolder| -> String {
+        let titles: Vec<&str> = g
+            .tabs
+            .iter()
+            .take(3)
+            .map(|&i| tabs[i].title.trim())
+            .collect();
+        titles.join("; ")
+    };
+    let lower = name.to_lowercase();
+    let mut with: Vec<String> = groups
+        .iter()
+        .enumerate()
+        .filter(|(j, g)| {
+            *j != k
+                && (g.name.to_lowercase() == lower
+                    || proposed
+                        .iter()
+                        .any(|(p, n)| p == j && n.to_lowercase() == lower))
+        })
+        .map(|(_, g)| sample(g))
         .collect();
-    Ok(Plan {
-        folders,
+    with.retain(|w| !w.is_empty());
+    let also = if with.is_empty() {
+        String::new()
+    } else {
+        format!("\nThat folder would also hold: {}", with.join("; "))
+    };
+    vec![
+        Message::system(RENAME_CHECK_RULES.to_owned()),
+        Message::user(format!(
+            "Items now in \u{201c}{}\u{201d}: {}\nProposed folder: \u{201c}{name}\u{201d}{also}",
+            groups[k].name,
+            sample(&groups[k])
+        )),
+    ]
+}
+
+/// The groups with the accepted renames: groups that end up with the same name become one.
+pub fn apply_renames(groups: Vec<PlanFolder>, accepted: &[(usize, String)]) -> Vec<PlanFolder> {
+    let mut out = vec![];
+    for (k, mut g) in groups.into_iter().enumerate() {
+        if let Some((_, n)) = accepted.iter().find(|(j, _)| *j == k) {
+            g.name = n.clone();
+        }
+        merge_topics(&mut out, vec![g], 0);
+    }
+    out
+}
+
+/// Topics as a plan of folders: with no request (group by topic) a folder needs two items; a
+/// request may name a folder for one. At most `MAX_FOLDERS`, the biggest kept.
+pub fn plan_from_topics(mut groups: Vec<PlanFolder>, request: &str) -> Plan {
+    let keep_single = !request.trim().is_empty();
+    groups.retain(|g| keep_single || g.tabs.len() > 1);
+    if groups.len() > MAX_FOLDERS {
+        groups.sort_by_key(|g| std::cmp::Reverse(g.tabs.len()));
+        groups.truncate(MAX_FOLDERS);
+    }
+    Plan {
+        folders: groups,
         close: vec![],
-    })
+    }
 }
 
 /// Tabs gathered for "close …": each topic the model gave (one tab or more), then each tab it
 /// left without one, under its own title.
 pub fn close_groups(reply: &str, tabs: &[TabLine]) -> Result<Vec<PlanFolder>, String> {
-    let mut groups = topics(reply, tabs)?;
+    Ok(add_singles(topics(reply, tabs)?, tabs))
+}
+
+/// `groups` (topics for `tabs`) followed by each tab in none, under its own title.
+pub fn add_singles(mut groups: Vec<PlanFolder>, tabs: &[TabLine]) -> Vec<PlanFolder> {
     let mut used = vec![false; tabs.len()];
     for g in &groups {
         for &i in &g.tabs {
             used[i] = true;
         }
     }
-    for (i, t) in tabs.iter().enumerate().take(MAX_TABS) {
+    for (i, t) in tabs.iter().enumerate() {
         if !used[i] {
             let name = if t.title.trim().is_empty() {
                 &t.host
@@ -404,7 +582,7 @@ pub fn close_groups(reply: &str, tabs: &[TabLine]) -> Result<Vec<PlanFolder>, St
             });
         }
     }
-    Ok(groups)
+    groups
 }
 
 const CHOOSE_RULES: &str = "You help close browser tabs. You get what the person asked and a \
@@ -416,8 +594,20 @@ usually only one group matches. Reply None when no group matches.";
 pub fn close_messages(groups: &[PlanFolder], tabs: &[TabLine], request: &str) -> Vec<Message> {
     let mut list = String::new();
     for g in groups {
-        let titles: Vec<&str> = g.tabs.iter().map(|&i| tabs[i].title.trim()).collect();
-        list.push_str(&format!("- {}: {}\n", g.name, titles.join("; ")));
+        // A few titles say what a group is; all of them could overflow the small model.
+        let titles: Vec<&str> = g
+            .tabs
+            .iter()
+            .take(5)
+            .map(|&i| tabs[i].title.trim())
+            .collect();
+        let more = g.tabs.len().saturating_sub(5);
+        let more = if more > 0 {
+            format!(" and {more} more")
+        } else {
+            String::new()
+        };
+        list.push_str(&format!("- {}: {}{more}\n", g.name, titles.join("; ")));
     }
     vec![
         Message::system(CHOOSE_RULES.to_owned()),
@@ -627,7 +817,7 @@ mod tests {
         .unwrap();
         let s = p.summary(&tabs(3));
         assert!(s.contains("Work (2 tabs)\n   \u{2022} Tab 2\n   \u{2022} Tab 1\n"));
-        assert!(s.contains("Close 1 tabs:\n   \u{2022} Tab 3\n"));
+        assert!(s.contains("Close 1 tab:\n   \u{2022} Tab 3\n"));
         assert!(s.ends_with("or Cancel."));
     }
 
@@ -710,5 +900,89 @@ mod tests {
         );
         assert!(is_yes(" Yes.") && !is_yes("No"));
         assert!(asks_to_close("Get rid of the old ones") && !asks_to_close("tidy up"));
+    }
+
+    #[test]
+    fn batches_merge_by_name_and_the_plan_keeps_the_biggest() {
+        let a = |name: &str, tabs: &[usize]| PlanFolder {
+            name: name.into(),
+            tabs: tabs.to_vec(),
+        };
+        let mut acc = vec![];
+        merge_topics(&mut acc, vec![a("Coding", &[0]), a("Travel", &[1, 2])], 0);
+        merge_topics(&mut acc, vec![a("coding", &[0, 3]), a("Music", &[1])], 60);
+        assert_eq!(acc[0].tabs, [0, 60, 63]);
+        assert_eq!(acc[2].tabs, [61]);
+        let plan = plan_from_topics(acc.clone(), "");
+        let names: Vec<&str> = plan.folders.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["Coding", "Travel"]);
+        assert_eq!(plan_from_topics(acc, "by genre").folders.len(), 3);
+        let many: Vec<PlanFolder> = (0..15)
+            .map(|i| a(&format!("F{i}"), &vec![0; 2 + i]))
+            .collect();
+        let plan = plan_from_topics(many, "");
+        assert_eq!(plan.folders.len(), MAX_FOLDERS);
+        assert_eq!(plan.folders[0].name, "F14");
+        let tabs = tabs(2);
+        let one = Plan {
+            folders: vec![a("Saved", &[0])],
+            close: vec![],
+        };
+        assert!(
+            one.summary_of(&tabs, "bookmark")
+                .starts_with("\u{1f4c1} Saved (1 bookmark)")
+        );
+    }
+
+    #[test]
+    fn folder_names_merge_and_leftovers_are_found() {
+        let t = |title: &str| TabLine {
+            title: title.into(),
+            host: "x.test".into(),
+        };
+        let tabs = vec![t("Bio 1"), t("Rust 1"), t("Math 1"), t("Rust 2"), t("Odd")];
+        let g = |name: &str, i: usize| PlanFolder {
+            name: name.into(),
+            tabs: vec![i],
+        };
+        let groups = vec![
+            g("Biology", 0),
+            g("Programming", 1),
+            g("Math", 2),
+            g("Coding", 3),
+        ];
+        assert_eq!(unlabelled(&groups, 5), [4]);
+        let m = merge_messages(&groups, &tabs, &["School".into()]);
+        assert!(m[0].content.contains("clearly belongs in it: School."));
+        assert!(m[1].content.contains("2. Programming \u{2014} Rust 1\n"));
+        let reply = r#"{"tabs":[{"title":"Biology","folder":"School"},{"title":"Programming","folder":"Coding"},
+            {"title":"Math","folder":"school"},{"title":"Coding","folder":"coding"}]}"#;
+        let proposed = renames(reply, &groups, &tabs).unwrap();
+        assert_eq!(
+            proposed,
+            [
+                (0, "School".into()),
+                (1, "Coding".into()),
+                (2, "School".into())
+            ]
+        );
+        let m = rename_check_messages(&groups, 1, "Coding", &proposed, &tabs);
+        assert!(m[1].content.ends_with(
+            "Proposed folder: \u{201c}Coding\u{201d}\nThat folder would also hold: Rust 2"
+        ));
+        // Math's move is refused: it keeps its name.
+        let merged = apply_renames(groups, &[(0, "School".into()), (1, "Coding".into())]);
+        let got: Vec<(&str, &[usize])> = merged
+            .iter()
+            .map(|g| (g.name.as_str(), g.tabs.as_slice()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("School", &[0][..]),
+                ("Coding", &[1, 3][..]),
+                ("Math", &[2][..])
+            ]
+        );
     }
 }

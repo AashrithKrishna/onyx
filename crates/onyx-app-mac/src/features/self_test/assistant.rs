@@ -99,11 +99,54 @@ pub fn steps() -> Vec<Step> {
             let hi = crate::features::ai::test_send("bro whats up");
             let poem = crate::features::ai::test_send("write me a poem");
             expect(
-                hi.contains("organize your tabs") && poem.contains("Sorry, I can\u{2019}t help with that"),
+                hi.contains("organize your tabs and bookmarks") && poem.contains("Sorry, I can\u{2019}t help with that"),
                 "a greeting says what it does; a poem gets a sorry",
                 format!("transcript: {poem}"),
             )
         }),
+        step("assistant", "ask to organize six bookmarks", 0, || {
+            use crate::features::library::bookmarks::with;
+            let c = super::steps::cx();
+            let pages = [
+                ("https://www.bbcgoodfood.com/recipes/butter-chicken", "Butter chicken recipe"),
+                ("https://www.bbcgoodfood.com/recipes/naan", "Easy naan bread recipe"),
+                ("https://www.booking.com/boston", "Boston hotels near MIT"),
+                ("https://www.booking.com/cambridge", "Cambridge guesthouses for the MIT visit"),
+                ("https://doc.rust-lang.org/book/ownership", "Rust book: ownership"),
+                ("https://doc.rust-lang.org/std/vec", "Rust std: Vec"),
+            ];
+            with(&c, |s| {
+                for (u, t) in pages {
+                    s.add(url::Url::parse(u).unwrap(), t, 1);
+                }
+            });
+            let said = crate::features::ai::test_send("organize my bookmarks");
+            expect(said.contains("organize my bookmarks"), "asked", format!("transcript: {said}"))
+        }),
+        step("assistant", "the bookmarks plan groups them, and Apply files them (Undo organize takes it back)", 1000, || {
+            use crate::features::library::bookmarks::with;
+            let Some((bookmarks, folders)) = crate::features::ai::test_pending() else {
+                return fail("no plan yet");
+            };
+            let c = super::steps::cx();
+            let placed: usize = folders.iter().map(|(_, n)| n).sum();
+            crate::features::ai::test_apply();
+            let filed = with(&c, |s| s.items().iter().filter(|b| b.folder.is_some()).count());
+            let undone = with(&c, |s| s.undo_organize() && s.items().iter().all(|b| b.folder.is_none()));
+            with(&c, |s| {
+                let ids: Vec<_> = s.items().iter().map(|b| b.id).collect();
+                for id in ids {
+                    s.remove(id);
+                }
+            });
+            crate::features::library::bookmarks::reload(&c);
+            expect(
+                bookmarks && folders.len() >= 2 && placed >= 4 && filed == placed && undone,
+                format!("folders {folders:?}; {filed} filed, then put back"),
+                format!("bookmarks plan {bookmarks}; folders {folders:?}; filed {filed} of {placed}; undone {undone}"),
+            )
+        })
+        .retry(90),
         step("assistant", "closing gives the page its room back", 300, || {
             crate::features::ai::test_toggle();
             let gap = crate::features::window::look::gap();
