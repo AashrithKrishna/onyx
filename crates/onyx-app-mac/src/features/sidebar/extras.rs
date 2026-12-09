@@ -22,8 +22,21 @@ pub(super) fn shown(key: &str) -> bool {
 /// The outline's top-level rows, in order: "New tab" only while its switch is on.
 /// With the loose tabs on the tab strip (`listed` off) only the pinned section stays.
 pub(super) fn top_rows(new_tab: bool, listed: bool) -> Vec<&'static str> {
-    [PINNED, CLEAR, TABS_LABEL, NEW_TAB, TABS]
-        .into_iter()
+    // `layout.new_tab_position` = bottom: the button follows the tab list instead of heading it.
+    let bottom = crate::context::context().is_some_and(|cx| {
+        cx.settings
+            .borrow()
+            .value_json("layout.new_tab_position")
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .as_deref()
+            == Some("bottom")
+    });
+    let rows = if bottom {
+        [PINNED, CLEAR, TABS_LABEL, TABS, NEW_TAB]
+    } else {
+        [PINNED, CLEAR, TABS_LABEL, NEW_TAB, TABS]
+    };
+    rows.into_iter()
         .filter(|k| (new_tab || *k != NEW_TAB) && (listed || *k == PINNED))
         .collect()
 }

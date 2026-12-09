@@ -21,6 +21,7 @@ pub struct SiteState {
     pub autoplay: Autoplay,
     pub ad_blocking: bool,
     pub popups: bool,
+    pub dark: bool,
 }
 
 impl Default for SiteState {
@@ -31,6 +32,7 @@ impl Default for SiteState {
             autoplay: Autoplay::AllowAll,
             ad_blocking: true,
             popups: false,
+            dark: false,
         }
     }
 }
@@ -85,7 +87,8 @@ fn row(window: &NSWindow, label: &str, control: &NSView) -> Retained<NSStackView
 }
 
 /// Shows the sheet. "Done" applies the choices; "Reset" applies the defaults.
-pub fn present(window: &NSWindow, host: &str, current: SiteState, apply: Box<dyn Fn(SiteState)>) {
+/// `reset_dark` is what Dark mode for websites does with no choice for this site.
+pub fn present(window: &NSWindow, host: &str, current: SiteState, reset_dark: bool, apply: Box<dyn Fn(SiteState)>) {
     let mtm = window.mtm();
     let camera = popup(window, &POLICIES, current.camera, "Camera");
     let mic = popup(window, &POLICIES, current.microphone, "Microphone");
@@ -106,6 +109,12 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, apply: Box<dyn
     popups.setAccessibilityLabel(Some(&popups_title));
     popups.setState(if current.popups { NSControlStateValueOn } else { NSControlStateValueOff });
 
+    let dark_title = NSString::from_str("Dark mode on this site");
+    // SAFETY: a plain checkbox with no target; its state is read when the sheet closes.
+    let dark = unsafe { NSButton::checkboxWithTitle_target_action(&dark_title, None, None, mtm) };
+    dark.setAccessibilityLabel(Some(&dark_title));
+    dark.setState(if current.dark { NSControlStateValueOn } else { NSControlStateValueOff });
+
     let stack = NSStackView::new(mtm);
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     stack.setAlignment(NSLayoutAttribute::Leading);
@@ -115,7 +124,8 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, apply: Box<dyn
     stack.addArrangedSubview(&row(window, "Auto-play", &autoplay));
     stack.addArrangedSubview(&blocker);
     stack.addArrangedSubview(&popups);
-    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(330.0, 156.0)));
+    stack.addArrangedSubview(&dark);
+    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(330.0, 180.0)));
 
     let alert = NSAlert::new(mtm);
     alert.setMessageText(&NSString::from_str(&format!("Settings for {host}")));
@@ -130,9 +140,10 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, apply: Box<dyn
                 autoplay: at(&AUTOPLAYS, autoplay.indexOfSelectedItem()),
                 ad_blocking: blocker.state() == NSControlStateValueOn,
                 popups: popups.state() == NSControlStateValueOn,
+                dark: dark.state() == NSControlStateValueOn,
             });
         } else if response == NSAlertSecondButtonReturn {
-            apply(SiteState::default());
+            apply(SiteState { dark: reset_dark, ..SiteState::default() });
         }
     });
     alert.beginSheetModalForWindow_completionHandler(window, Some(&handler));

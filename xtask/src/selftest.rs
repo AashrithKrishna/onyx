@@ -22,7 +22,7 @@ pub struct Record {
 
 pub fn run(args: &[String], bundle: impl FnOnce() -> Result<PathBuf>) -> Result<()> {
     let mut out = super::bundle::root().join("dist/selftest");
-    let mut timeout = 480u64;
+    let mut timeout = 2400u64;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {

@@ -8,7 +8,7 @@ mod picker;
 mod strip;
 mod tab;
 
-pub use strip::{STRIP_HEIGHT, TabStrip};
+pub use strip::{TabStrip, strip_height};
 pub use tab::StripTab;
 
 pub(crate) use picker::body as settings_body;

@@ -4,7 +4,7 @@
 //! banners in `toasts`; each adds its own `impl Browser` block.
 
 mod actions;
-mod address;
+pub(crate) mod address;
 pub(crate) mod chrome;
 pub(crate) mod handoff;
 pub(crate) mod layout;
@@ -56,12 +56,21 @@ use theme_look::Tone;
 /// The engine list and the id of the search engine chosen in Settings (`bar.search_engine`, a
 /// built-in or a custom one).
 fn typed_engine() -> (onyx_history::EngineList, String) {
+    // Text is typed in the key window; a private one may use its own engine.
+    let private = browser().is_some_and(|b| b.kind != WindowKind::Normal);
     let (id, custom) = crate::context::context()
         .map(|cx| {
             let s = cx.settings.borrow();
-            (
-                s.value_json("bar.search_engine")
+            let engine = |k: &str| {
+                s.value_json(k)
                     .and_then(|v| v.as_str().map(str::to_string))
+                    .filter(|e| !e.is_empty())
+            };
+            (
+                private
+                    .then(|| engine("bar.private_search_engine"))
+                    .flatten()
+                    .or_else(|| engine("bar.search_engine"))
                     .unwrap_or_default(),
                 s.value_json("search.custom_engines").unwrap_or_default(),
             )
@@ -195,13 +204,13 @@ pub use crate::features::shell::open_window;
 pub(crate) fn shortcut_target(path: &std::path::Path) -> Option<Url> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     // A real, small file only: a pipe or a huge file must not freeze the window.
-    if !matches!(ext.as_str(), "webloc" | "url")
+    if !matches!(ext.as_str(), "webloc" | "inetloc" | "url")
         || !std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= 64 * 1024)
     {
         return None;
     }
     let text = std::fs::read(path).ok()?;
-    let raw = if ext == "webloc" {
+    let raw = if ext != "url" {
         // macOS reads both the XML and the binary plist forms Safari and Finder write.
         use objc2_foundation::{NSDictionary, NSString};
         let file = NSString::from_str(path.to_str()?);
@@ -225,6 +234,28 @@ pub(crate) use layout::set_test_lights_spread;
 /// The normal window: URLs from the system, favicons and the save check go here.
 pub fn normal() -> Option<Rc<Browser>> {
     windows().into_iter().find(|b| b.kind == WindowKind::Normal)
+}
+
+/// Where a link from another app goes: the frontmost normal window (not the oldest one, which
+/// may be on another desktop), else `normal()`.
+pub fn front_normal() -> Option<Rc<Browser>> {
+    let list = windows();
+    let ordered = MainThreadMarker::new().map(|mtm| {
+        let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
+        // SAFETY: a public NSApplication property getter (windows, front to back), on the main thread.
+        let all: Retained<objc2_foundation::NSArray<objc2_app_kit::NSWindow>> =
+            unsafe { msg_send![&*app, orderedWindows] };
+        all
+    });
+    ordered
+        .into_iter()
+        .flat_map(|o| o.iter().collect::<Vec<_>>())
+        .find_map(|w| {
+            list.iter()
+                .find(|b| b.kind == WindowKind::Normal && std::ptr::eq(&*b.window, &*w))
+                .cloned()
+        })
+        .or_else(normal)
 }
 
 /// What `Browser::open` needs besides the main-thread marker.
@@ -734,10 +765,11 @@ impl Browser {
             for view in f.sidebar_sections(cx) {
                 self.sidebar.add_section(&view);
             }
-            for (_, view) in f.toolbar_items(cx) {
-                self.sidebar.add_nav_item(&view);
+            for (id, view) in f.toolbar_items(cx) {
+                self.sidebar.add_nav_item_as(id, &view);
             }
         }
+        crate::features::customize::apply_toolbar(self);
         self.sidebar.drop_frame_constraints();
     }
 
@@ -752,6 +784,7 @@ impl Browser {
     /// always has, so URLs sent to a closed Onyx still have somewhere to land).
     pub(crate) fn closed(&self) {
         self.send_window_event(WindowEvent::WillClose);
+        crate::features::shell::recent::window_closed(self);
         if persists(self.kind) {
             let others = windows()
                 .iter()
@@ -825,7 +858,6 @@ impl Browser {
                 continue;
             }
             // A local page another app opens (a dashboard's "board.html"): open the file itself.
-            // Typing a file address in the bar still only searches (see bar.rs).
             // A link file (.webloc from Safari or Finder, .url from Windows): open the link inside.
             if let Some(target) = Url::parse(s)
                 .ok()
@@ -844,10 +876,10 @@ impl Browser {
                 .filter(|u| u.scheme() == "file")
                 .is_some_and(|u| {
                     let p = u.path().to_ascii_lowercase();
-                    p.ends_with(".webloc") || p.ends_with(".url")
+                    p.ends_with(".webloc") || p.ends_with(".inetloc") || p.ends_with(".url")
                 })
             {
-                eprintln!("onyx: refused a link file with no web address: {s:?}");
+                self.toast("That link file has no web address Onyx can open.");
                 continue;
             }
             if let Ok(u) = Url::parse(s)
@@ -864,6 +896,8 @@ impl Browser {
                 continue;
             }
             match interpret_typed(s) {
+                Navigation::Go(u)
+                    if crate::features::privacy::page_files::view_source_of(self, &u) => {}
                 Navigation::Go(u) | Navigation::Search(u) => {
                     if !crate::features::new_tab_request(&self.cx, &u) {
                         self.open_tab(u);

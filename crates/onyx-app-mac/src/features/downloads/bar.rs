@@ -1,5 +1,6 @@
-//! The downloads button in the sidebar's bottom bar: a small progress ring at its corner (the
-//! newest running download), a count when several run, and a bounce when one finishes. Each
+//! The downloads button in the sidebar's bottom bar: a small progress ring at its corner (all
+//! running downloads together), a count when several run, a dot until finished downloads are
+//! seen (red when one failed), and a bounce when one finishes. Each
 //! window has its own; the sidebar builds the button, this adds the overlay and keeps it right.
 
 use std::cell::{Cell, RefCell};
@@ -25,17 +26,13 @@ use crate::features::window::theme_look::Tone;
 pub struct RingModel {
     /// Downloads running; the ring is hidden at 0.
     pub running: usize,
-    /// The newest running download's fraction; `None`: its size is unknown (a spinner).
+    /// All running downloads together; `None`: a size is unknown (a spinner).
     pub fraction: Option<f64>,
 }
 
 pub fn ring_model(items: &[Item]) -> RingModel {
-    let (running, _) = combined(items);
-    let fraction = items
-        .iter()
-        .find(|i| i.state.is_active())
-        .and_then(|i| i.total.filter(|t| *t > 0).map(|t| (i.received.min(t) as f64 / t as f64).clamp(0.0, 1.0)));
-    RingModel { running, fraction }
+    let (running, fraction) = combined(items);
+    RingModel { running, fraction: fraction.map(|f| f.clamp(0.0, 1.0)) }
 }
 
 /// What the button tells VoiceOver (its label stays "Downloads").
@@ -95,6 +92,45 @@ impl RingView {
     }
 }
 
+define_class!(
+    /// The dot that says finished downloads wait unseen: accent, or red when one failed.
+    // SAFETY: NSView may be subclassed; the only ivar is whether it is red.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDownloadDot"]
+    #[ivars = Cell<bool>]
+    pub struct DotView;
+
+    impl DotView {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            if self.ivars().get() {
+                NSColor::systemRedColor().setFill();
+            } else {
+                crate::features::window::look::accent().setFill();
+            }
+            NSBezierPath::bezierPathWithOvalInRect(self.bounds()).fill();
+        }
+
+        // Decoration only: a click goes to the button underneath.
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, _p: NSPoint) -> *mut NSView {
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl DotView {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(Cell::new(false));
+        // SAFETY: NSView's designated initialiser.
+        unsafe { msg_send![super(this), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(8.0, 8.0))] }
+    }
+}
+
+/// What the button shows: running, percent, unseen, failed, on the bar.
+type ShownKey = (usize, i64, usize, bool, bool);
+
 /// The overlay on one window's downloads button.
 pub struct BarButton {
     /// Which bottom row it belongs to (the pointer identifies the window's sidebar).
@@ -103,7 +139,10 @@ pub struct BarButton {
     ring: Retained<RingView>,
     spinner: Retained<NSProgressIndicator>,
     badge: Retained<NSTextField>,
+    dot: Retained<DotView>,
     unseen: Cell<usize>,
+    /// What was last shown, so a tick that changes nothing does nothing.
+    last: Cell<Option<ShownKey>>,
     /// Finished downloads that asked for a bounce (and whether it played, for the self-test).
     pub bounces: Cell<u32>,
     pub bounced: Cell<u32>,
@@ -155,13 +194,16 @@ pub fn attach(mtm: MainThreadMarker, row: &NSView, button: &NSButton) {
         };
         edge.constraintEqualToAnchor_constant(&outer, if top { -1.0 } else { -2.0 }).setActive(true);
     };
-    for v in [&*ring as &NSView, &*spinner, &*badge] {
+    let dot = DotView::new(mtm);
+    dot.setHidden(true);
+    for v in [&*ring as &NSView, &*spinner, &*badge, &*dot] {
         v.setAccessibilityElement(false);
         button.addSubview(v);
     }
     pin(&ring, 14.0, false);
     pin(&spinner, 12.0, false);
     pin(&badge, 13.0, true);
+    pin(&dot, 8.0, true);
     let owner = owner_of(row);
     let this = Rc::new(BarButton {
         owner,
@@ -169,7 +211,9 @@ pub fn attach(mtm: MainThreadMarker, row: &NSView, button: &NSButton) {
         ring,
         spinner,
         badge,
+        dot,
         unseen: Cell::new(0),
+        last: Cell::new(None),
         bounces: Cell::new(0),
         bounced: Cell::new(0),
     });
@@ -193,29 +237,43 @@ pub fn apply_all() {
         let Some(btn) = button_for(&b.sidebar.bottom_row()) else { continue };
         let private = b.controller.try_borrow().is_ok_and(|c| c.is_private());
         let items = super::store_io::items_for(private);
-        let unseen = super::store_io::with(|m| items.iter().filter(|i| m.unseen.contains(&i.id)).count())
-            .unwrap_or(0);
+        let (unseen, failed) = super::store_io::with(|m| {
+            let seen: Vec<&Item> = items.iter().filter(|i| m.unseen.contains(&i.id)).collect();
+            (seen.len(), seen.iter().any(|i| matches!(i.state, onyx_downloads::list::State::Failed(_))))
+        })
+        .unwrap_or((0, false));
         let on_bar = super::position(&b.cx) == super::Position::BottomBar;
-        btn.apply(ring_model(&items), unseen, on_bar);
+        btn.apply(ring_model(&items), unseen, failed, on_bar);
     }
 }
 
 impl BarButton {
     /// Shows `m` (hidden when nothing runs or the setting puts the list in the toolbar) and
     /// bounces when another download has finished since last time.
-    pub fn apply(&self, m: RingModel, unseen: usize, on_bar: bool) {
+    pub fn apply(&self, m: RingModel, unseen: usize, failed: bool, on_bar: bool) {
         let running = on_bar && m.running > 0;
+        let key = (
+            if running { m.running } else { 0 },
+            if running { m.fraction.map_or(-1, |f| (f * 100.0).round() as i64) } else { -2 },
+            unseen,
+            failed,
+            on_bar,
+        );
+        if self.last.replace(Some(key)) == Some(key) {
+            return;
+        }
         let known = running.then_some(m.fraction).flatten();
         self.ring.ivars().set(known.unwrap_or(0.0));
         self.ring.setHidden(known.is_none());
         self.ring.setNeedsDisplay(true);
         let spin = running && m.fraction.is_none();
+        let was_spinning = !self.spinner.isHidden();
         self.spinner.setHidden(!spin);
         // SAFETY: starting and stopping a spinner on the main thread.
         unsafe {
-            if spin {
+            if spin && !was_spinning {
                 self.spinner.startAnimation(None);
-            } else {
+            } else if !spin && was_spinning {
                 self.spinner.stopAnimation(None);
             }
         }
@@ -225,12 +283,28 @@ impl BarButton {
             let text = if m.running > 9 { "9+".to_string() } else { m.running.to_string() };
             self.badge.setStringValue(&NSString::from_str(&text));
         }
-        let value = if running { value_text(&m) } else { String::new() };
+        // A dot waits for the person to look: red if one failed. A count badge takes its place.
+        let dot = on_bar && unseen > 0 && !many;
+        self.dot.setHidden(!dot);
+        self.dot.ivars().set(failed);
+        self.dot.setNeedsDisplay(true);
+        let value = if running {
+            value_text(&m)
+        } else if on_bar && unseen > 0 {
+            super::indicator::value_text(0, unseen, None)
+        } else {
+            String::new()
+        };
         // SAFETY: a plain string as the accessibility value of a button.
         unsafe { self.button.setAccessibilityValue(Some(&NSString::from_str(&value))) };
         if unseen > self.unseen.replace(unseen) {
             self.bounce();
         }
+    }
+
+    /// The dot: `(visible, red)`.
+    pub fn dot(&self) -> (bool, bool) {
+        (!self.dot.isHidden(), self.dot.ivars().get())
     }
 
     /// What the ring shows now: `(visible, fraction, spinning, badge)`.
@@ -283,11 +357,13 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_follows_the_newest_running_download() {
+    fn the_ring_shows_all_running_downloads_together() {
         assert_eq!(ring_model(&[]), RingModel { running: 0, fraction: None });
-        // Newest first: the second started is the first listed.
         let m = ring_model(&items(&[(10, Some(100)), (50, Some(100))]));
-        assert_eq!((m.running, m.fraction), (2, Some(0.5)));
+        assert_eq!((m.running, m.fraction), (2, Some(0.3)));
+        let m = ring_model(&items(&[(0, Some(100)), (90, Some(100)), (100, Some(300))]));
+        assert_eq!(m.running, 3);
+        assert!((m.fraction.unwrap() - 190.0 / 500.0).abs() < 1e-9);
     }
 
     #[test]
@@ -298,7 +374,7 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_download_does_not_lead_the_ring() {
+    fn a_finished_download_is_not_in_the_ring() {
         let mut l = DownloadList::new(50);
         let a = l.start(Url::parse("https://a.test/f").unwrap(), "a", false, 0.0);
         l.progress(a, 20, Some(100), 1.0);

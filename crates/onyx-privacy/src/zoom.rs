@@ -120,6 +120,18 @@ impl ZoomStore {
         }
     }
 
+    /// Every saved site with its level, by name.
+    pub fn sites(&self) -> Vec<(String, f64)> {
+        self.levels.iter().map(|(k, v)| (k.clone(), *v)).collect()
+    }
+
+    /// Forgets the saved level for `host` (it follows the default again).
+    pub fn forget(&mut self, host: &str) {
+        let k = key(host);
+        self.levels.remove(&k);
+        self.session.remove(&k);
+    }
+
     pub fn flush(&self) -> io::Result<()> {
         let file = File {
             schema_version: 1,
@@ -169,6 +181,20 @@ mod tests {
         assert_eq!(step_in(2.0), 2.0);
         assert_eq!(step_out(0.5), 0.5);
         assert_eq!(step_out(0.55), 0.5);
+    }
+
+    #[test]
+    fn saved_sites_list_and_forget() {
+        let (_d, mut s) = store();
+        s.set("www.a.test", 1.5, true);
+        s.set("b.test", 0.8, true);
+        assert_eq!(
+            s.sites(),
+            vec![("a.test".to_string(), 1.5), ("b.test".to_string(), 0.8)]
+        );
+        s.forget("A.test");
+        assert_eq!(s.sites().len(), 1);
+        assert_eq!(s.level("a.test"), 1.0);
     }
 
     #[test]

@@ -37,10 +37,13 @@ pub fn handles(a: Action) -> bool {
                 | HardReload
                 | StopLoading
                 | ResetPinned
+                | SleepTab
+                | SleepOtherTabs
                 | CloseAllUnpinned
                 | PasteAndGo
                 | AddBookmark
                 | ShowBookmarks
+                | ShowPasswords
                 | SwitchProfile
         )
 }
@@ -131,6 +134,7 @@ pub fn paste_and_go(b: &Browser) -> bool {
         return false;
     };
     match crate::features::window::interpret_typed(&text) {
+        Navigation::Go(u) if crate::features::privacy::page_files::view_source_of(b, &u) => true,
         Navigation::Go(u) | Navigation::Search(u) => {
             match b.shown_page() {
                 Some(page) => {
@@ -172,6 +176,8 @@ pub fn perform(b: &Browser, action: Action) -> bool {
             crate::features::library::open(Some(onyx_core::library::LibraryTab::Bookmarks));
             true
         }
+        FillPassword => crate::features::dispatch_action(&b.cx, crate::features::passwords::FILL),
+        ShowPasswords => crate::features::dispatch_action(&b.cx, crate::features::passwords::SHOW),
         GoToLastTab => select_nth(b, None),
         NextTab => b.controller.borrow_mut().step_tab(1).is_ok(),
         PreviousTab => b.controller.borrow_mut().step_tab(-1).is_ok(),
@@ -202,6 +208,17 @@ pub fn perform(b: &Browser, action: Action) -> bool {
             true
         }),
         StopLoading => b.stop_loading(),
+        SleepTab => selected.is_some_and(|id| {
+            let ok = b.can_sleep(id);
+            if ok {
+                b.sleep_tab(id);
+            }
+            ok
+        }),
+        SleepOtherTabs => {
+            b.sleep_others();
+            true
+        }
         ResetPinned => selected.is_some_and(|id| {
             let outcomes = b.controller.borrow_mut().reset_pinned(id);
             b.perform_close_outcomes(outcomes);

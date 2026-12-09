@@ -15,7 +15,7 @@ use objc2_app_kit::{
     NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::NSString;
-use onyx_core::shortcuts::{Action, Binding, LEFT_ARROW, RIGHT_ARROW, Registry};
+use onyx_core::shortcuts::{Action, Binding, DELETE_KEY, LEFT_ARROW, RIGHT_ARROW, Registry};
 use serde_json::{Map, Value};
 
 use crate::context::AppContext;
@@ -57,6 +57,8 @@ pub fn label(a: Action) -> &'static str {
         SwitcherPrevious => "Previous tab (switcher)",
         NextSpace => "Next space",
         PreviousSpace => "Previous space",
+        MoveSpaceLeft => "Move space left",
+        MoveSpaceRight => "Move space right",
         GoToSpace1 => "Go to space 1",
         GoToSpace2 => "Go to space 2",
         GoToSpace3 => "Go to space 3",
@@ -71,6 +73,8 @@ pub fn label(a: Action) -> &'static str {
         NewSpace => "New space",
         NewPrivateWindow => "New private window",
         ToggleLibrary => "Show or hide the Library",
+        ShowDownloads => "Show or hide downloads",
+        ShowHistory => "Show all history",
         SplitGrid => "Split view: grid",
         SplitVertical => "Split view: side by side",
         SplitHorizontal => "Split view: stacked",
@@ -100,6 +104,8 @@ pub fn label(a: Action) -> &'static str {
         HardReload => "Reload without cache",
         StopLoading => "Stop loading",
         ResetPinned => "Reset pinned tab",
+        SleepTab => "Put this tab to sleep",
+        SleepOtherTabs => "Put other tabs to sleep",
         CloseAllUnpinned => "Close all unpinned tabs",
         PasteAndGo => "Paste and go",
         AddBookmark => "Bookmark this page",
@@ -117,8 +123,17 @@ pub fn label(a: Action) -> &'static str {
         Home => "Go to the home page",
         NewBoost => "New Boost for this site",
         OpenSettings => "Settings",
+        ClearBrowsingData => "Clear browsing data",
+        OpenFile => "Open file",
+        ToggleMuteTab => "Mute or unmute tab",
+        ClearCookiesAndRefresh => "Clear cookies and refresh",
+        ExpandAllFolders => "Expand all folders",
+        InstallExtension => "Install extension",
+        SpaceSettings => "Space settings",
         GlobalShowOnyx => "Bring Onyx to the front, from any app",
         GlobalNewTab => "New tab from any app",
+        FillPassword => "Fill password",
+        ShowPasswords => "Show passwords",
     }
 }
 
@@ -174,6 +189,7 @@ pub fn text(b: &Binding) -> String {
         ' ' => s.push_str("Space"),
         LEFT_ARROW => s.push('←'),
         RIGHT_ARROW => s.push('→'),
+        DELETE_KEY => s.push('⌫'),
         k => s.extend(k.to_uppercase()),
     }
     s
@@ -194,6 +210,7 @@ pub fn encode(b: &Binding) -> String {
         ' ' => "space".into(),
         LEFT_ARROW => "left".into(),
         RIGHT_ARROW => "right".into(),
+        DELETE_KEY => "delete".into(),
         k => k.to_string(),
     });
     parts.join("+")
@@ -227,10 +244,16 @@ pub fn decode(s: &str) -> Option<Binding> {
         "space" => ' ',
         "left" => LEFT_ARROW,
         "right" => RIGHT_ARROW,
+        "delete" => DELETE_KEY,
         k if k.chars().count() == 1 => k.chars().next()?,
         _ => return None,
     };
     Some(b)
+}
+
+/// The name of every action that has a shortcut row, for Settings search.
+pub fn labels() -> Vec<&'static str> {
+    all_actions().into_iter().map(label).collect()
 }
 
 fn all_actions() -> Vec<Action> {
@@ -336,6 +359,40 @@ fn find_item(menu: &NSMenu, b: &Binding) -> Option<Retained<NSMenuItem>> {
     None
 }
 
+/// The feature action a menu-only shortcut runs (its menu item is found by this, not by a key).
+fn menu_action(a: Action) -> Option<&'static str> {
+    use Action::*;
+    Some(match a {
+        ClearBrowsingData => "privacy.clear:cleanup",
+        OpenFile => crate::features::system::OPEN_FILE,
+        ToggleMuteTab => crate::features::system::MUTE_TAB,
+        ClearCookiesAndRefresh => "privacy.clear:cookies.refresh",
+        ExpandAllFolders => "spaces.expand_all",
+        InstallExtension => crate::features::system::INSTALL_EXTENSION,
+        SpaceSettings => crate::features::system::SPACE_SETTINGS,
+        _ => return None,
+    })
+}
+
+fn find_by_action(menu: &NSMenu, id: &str) -> Option<Retained<NSMenuItem>> {
+    for item in menu.itemArray().iter() {
+        if let Some(sub) = item.submenu()
+            && let Some(i) = find_by_action(&sub, id)
+        {
+            return Some(i);
+        }
+        // SAFETY: feature menu items store an NSString as their represented object.
+        let rep = item
+            .representedObject()
+            .and_then(|o| o.downcast::<NSString>().ok())
+            .map(|s| s.to_string());
+        if rep.as_deref() == Some(id) {
+            return Some(item);
+        }
+    }
+    None
+}
+
 /// Gives every action's menu item its current binding. An action with no menu item (a key
 /// the app reads itself, like Ctrl-Tab) keeps its built-in key.
 fn apply(cx: &AppContext) {
@@ -360,7 +417,13 @@ pub fn after_menu(cx: &AppContext) {
     let found: Vec<_> = Registry::defaults()
         .bindings()
         .iter()
-        .filter_map(|(a, b)| Some((*a, find_item(&menu, b)?)))
+        .filter_map(|(a, b)| {
+            let item = match menu_action(*a) {
+                Some(id) => find_by_action(&menu, id),
+                None => find_item(&menu, b),
+            };
+            Some((*a, item?))
+        })
         .collect();
     ITEMS.with(|i| *i.borrow_mut() = found);
     apply(cx);
@@ -510,7 +573,10 @@ pub fn base_chars(e: &NSEvent) -> Option<String> {
 fn binding_of(e: &NSEvent) -> Option<Binding> {
     // The key with Shift undone, so Cmd-Shift-] records "]", as a menu item's key equivalent has it.
     let chars = base_chars(e)?;
-    let key = chars.chars().next()?;
+    let key = match chars.chars().next()? {
+        '\u{7f}' => DELETE_KEY,
+        k => k,
+    };
     let f = e.modifierFlags();
     Some(Binding {
         key,
@@ -552,7 +618,10 @@ pub fn on_event(cx: &AppContext, e: &NSEvent) -> bool {
     RECORDING.set(None);
     match e.keyCode() {
         53 => refresh_buttons(cx),
-        51 | 117 => set_binding(cx, action, NONE),
+        // Delete alone removes the shortcut; with Command or Control it is a key to record.
+        51 | 117 if !e.modifierFlags().intersects(NSEventModifierFlags::Command | NSEventModifierFlags::Control) => {
+            set_binding(cx, action, NONE)
+        }
         _ => match binding_of(e) {
             Some(b) => set_binding(cx, action, b),
             None => refresh_buttons(cx),
@@ -662,6 +731,19 @@ mod tests {
         for k in ['q', 'h', ' ', '\t'] {
             assert_eq!(check(&reg, Action::Back, Binding::cmd(k)), Err(Refusal::Reserved));
         }
+    }
+
+    #[test]
+    fn delete_key_and_unbound_menu_actions_round_trip() {
+        let b = Binding::cmd_shift(DELETE_KEY);
+        assert_eq!(encode(&b), "shift+cmd+delete");
+        assert_eq!(decode("shift+cmd+delete"), Some(b));
+        assert_eq!(text(&b), "⇧⌘⌫");
+        // A menu-only action starts with no key, and a key can be given to it.
+        let mut reg = Registry::defaults();
+        assert_eq!(check(&reg, Action::SpaceSettings, Binding::cmd_opt('k')), Ok(()));
+        replace(&mut reg, Action::SpaceSettings, Binding::cmd_opt('k'));
+        assert_eq!(overrides(&reg), serde_json::json!({"SpaceSettings": "opt+cmd+k"}));
     }
 
     #[test]

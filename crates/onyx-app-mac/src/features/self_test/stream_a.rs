@@ -257,7 +257,7 @@ fn hover_expand() -> Vec<Step> {
     vec![
         step("stream-a", "set up: collapsed sidebar layout with expand on hover", 100, || {
             set("layout.mode", "collapsed_sidebar".into());
-            set("layout.sidebar_expand_on_hover", true.into());
+            set("layout.expand_tabs", "hover".into());
             expect(hidden(), "sidebar collapsed", "layout collapsed_sidebar did not hide the sidebar")
         }),
         step("stream-a", "pointer away from the edge leaves it hidden", 100, || {
@@ -278,7 +278,7 @@ fn hover_expand() -> Vec<Step> {
             expect(hidden() && !hover::is_open(b().id), "hidden again after the pointer left", "sidebar stayed open")
         }),
         step("stream-a", "with the setting off the edge does nothing", 100, || {
-            set("layout.sidebar_expand_on_hover", false.into());
+            set("layout.expand_tabs", "default".into());
             hover::pointer(b().id, 2.0);
             let still = hidden();
             set("layout.mode", "only_sidebar".into());

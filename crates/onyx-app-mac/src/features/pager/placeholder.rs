@@ -373,6 +373,10 @@ pub(super) fn page_key(cx: &AppContext, space: Uuid, size: NSSize) -> Option<Str
 
 /// The same for the sidebar stand-in.
 pub(super) fn sidebar_key(cx: &AppContext, space: Uuid, size: NSSize) -> Option<String> {
+    // The slim sidebar (the "both" layout) has no titles to stand in for.
+    if crate::features::sidebar::slim() {
+        return None;
+    }
     let c = cx.controller.borrow();
     let tree = c.tree();
     let mut key = format!("{}|{}x{}", tree.space(space)?.name, size.width, size.height);

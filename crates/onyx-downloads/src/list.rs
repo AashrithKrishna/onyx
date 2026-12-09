@@ -176,6 +176,12 @@ impl DownloadList {
         self.items.retain(|i| i.state.is_active());
     }
 
+    /// Removes finished items that ended before `cutoff` (the "remove after a day or a week" setting).
+    pub fn remove_finished_before(&mut self, cutoff: Date) {
+        self.items
+            .retain(|i| i.state.is_active() || i.finished.is_none_or(|f| f >= cutoff));
+    }
+
     /// Newest first.
     pub fn items(&self) -> Vec<&Item> {
         self.items.iter().rev().collect()
@@ -235,6 +241,18 @@ mod tests {
 
     fn u() -> Url {
         Url::parse("https://example.com/f.zip").unwrap()
+    }
+
+    #[test]
+    fn old_finished_items_are_removed_and_running_ones_stay() {
+        let mut l = DownloadList::new(10);
+        let old = l.start(u(), "old", false, 0.0);
+        l.finish(old, "/tmp/old".into(), 10.0);
+        let new = l.start(u(), "new", false, 0.0);
+        l.finish(new, "/tmp/new".into(), 100.0);
+        let run = l.start(u(), "run", false, 0.0);
+        l.remove_finished_before(50.0);
+        assert!(l.get(old).is_none() && l.get(new).is_some() && l.get(run).is_some());
     }
 
     #[test]

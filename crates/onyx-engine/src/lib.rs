@@ -38,6 +38,14 @@ pub enum PageEvent {
     OpenRequested {
         url: url::Url,
     },
+    /// A link with `target=_blank` or `window.open` got a real new page (see `real popups` in
+    /// the WebKit adapter): the host takes it with `take_popup(token)` and shows it as a tab or a
+    /// small window. Nothing taking it means the request is dropped.
+    PopupOpened {
+        token: u64,
+    },
+    /// The page called `window.close()`: the host closes its tab or window.
+    CloseRequested,
     /// A link for another app (`mailto:`, `zoommtg:`, `slack:`...). WebKit can't load it, so
     /// the host hands it to macOS. `clicked` is true when the person clicked it, false when the
     /// page asked by itself (then the host asks first).

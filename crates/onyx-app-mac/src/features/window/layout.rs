@@ -2,7 +2,7 @@
 //! (address field in the sidebar, in a top toolbar, or the sidebar starting hidden).
 //! `onyx_core::layout::plan` decides; this moves the views.
 
-use crate::features::tab_strip::STRIP_HEIGHT;
+use crate::features::tab_strip::strip_height;
 use objc2::rc::Retained;
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use onyx_core::layout::{
@@ -106,7 +106,16 @@ impl Browser {
         self.place_toolbar((p.top_toolbar && mode == LayoutMode::SidebarToolbar) || p.tabs_on_top);
         self.arrange_toolbar(p.tabs_on_top);
         self.sidebar.set_tabs_listed(p.sidebar_lists_tabs);
-        self.set_sidebar_width(p.sidebar_width);
+        let slim = ls.tabs == TabLayout::Both;
+        let slim_changed = crate::features::sidebar::set_slim(slim);
+        self.set_sidebar_width(if slim {
+            onyx_core::layout::SIDEBAR_SLIM
+        } else {
+            p.sidebar_width
+        });
+        if slim_changed {
+            self.sidebar.reload();
+        }
         // Collapsed mode starts (and stays, until turned off) with the sidebar hidden; compact
         // mode owns the hidden state while it is on.
         let compact = crate::features::split_view::compact::is_on(&self.cx);
@@ -171,9 +180,22 @@ impl Browser {
             strip.detach();
         }
         strip.set_extras(extras);
+        self.controller.borrow_mut().set_tabs_on_strip(on);
         if let Some(c) = self.toolbar_top.borrow().as_ref() {
-            c.setConstant(if on { STRIP_HEIGHT } else { 0.0 });
+            c.setConstant(if on { strip_height() } else { 0.0 });
         }
+    }
+
+    /// The strip's height follows the tab density: sets it and the room the page leaves for it.
+    pub(crate) fn refresh_strip_height(&self) {
+        let strip = self.sidebar.strip();
+        strip.refresh_height();
+        if strip.is_shown()
+            && let Some(c) = self.toolbar_top.borrow().as_ref()
+        {
+            c.setConstant(strip_height());
+        }
+        self.update_insets();
     }
 
     /// The address field and navigation buttons in a toolbar over the page (`on`), or in the
@@ -194,7 +216,7 @@ impl Browser {
             let top = self.toolbar.topAnchor().constraintEqualToAnchor_constant(
                 &holder.topAnchor(),
                 if self.sidebar.strip().is_shown() {
-                    STRIP_HEIGHT
+                    strip_height()
                 } else {
                     0.0
                 },
@@ -379,7 +401,7 @@ impl Browser {
         let toolbar = parent_of(&self.toolbar).is_some();
         let strip = self.sidebar.strip().is_shown();
         let top = if strip {
-            STRIP_HEIGHT + CHROME_TOOLBAR
+            strip_height() + CHROME_TOOLBAR
         } else if toolbar {
             TOOLBAR_HEIGHT
         } else if lights_over_page {
@@ -418,7 +440,7 @@ impl Browser {
         if let Some(p) = panel {
             // Below the toolbar, and clear of the traffic lights when they sit over it.
             let panel_top = if strip {
-                STRIP_HEIGHT + CHROME_TOOLBAR
+                strip_height() + CHROME_TOOLBAR
             } else if toolbar {
                 TOOLBAR_HEIGHT
             } else if panel_left {
@@ -624,7 +646,11 @@ impl Browser {
     /// Sets the sidebar to exactly `width` (clamped): pins the item's thickness for one layout,
     /// then frees it again so dragging still works.
     pub(crate) fn set_sidebar_width(&self, width: f64) {
-        let width = clamp_width(width).max(self.min_sidebar_width()).round();
+        let width = if crate::features::sidebar::slim() {
+            onyx_core::layout::SIDEBAR_SLIM
+        } else {
+            clamp_width(width).max(self.min_sidebar_width()).round()
+        };
         self.width_wanted.set(width);
         if !self.side.isCollapsed() {
             self.pin_width(width);
@@ -633,12 +659,15 @@ impl Browser {
 
     /// `layout.sidebar_draggable`.
     pub(crate) fn sidebar_draggable(&self) -> bool {
-        self.cx
-            .settings
-            .borrow()
-            .value_json("layout.sidebar_draggable")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true)
+        // The slim sidebar has one width.
+        !crate::features::sidebar::slim()
+            && self
+                .cx
+                .settings
+                .borrow()
+                .value_json("layout.sidebar_draggable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true)
     }
 
     /// The sidebar just went from shown to hidden: when the user dragged it shut, say so, as Zen
@@ -701,12 +730,16 @@ impl Browser {
     /// Keeps "More" in step with the top row: its width changes with the sidebar's, and each
     /// item's with what the feature shows in it.
     pub(crate) fn watch_top_row(&self) {
+        crate::features::sidebar::Sidebar::watch_collapsed_items();
         let me = self.id;
         let block = block2::RcBlock::new(
             move |_n: std::ptr::NonNull<objc2_foundation::NSNotification>| {
-                if let Some(b) = super::find(me) {
-                    b.sidebar.refresh_overflow();
-                }
+                // Not inside AppKit's layout pass: hiding a stack view's item there throws.
+                crate::later(0, move || {
+                    if let Some(b) = super::find(me) {
+                        b.sidebar.refresh_overflow();
+                    }
+                });
             },
         );
         let row = self.sidebar.top_row();

@@ -23,7 +23,6 @@ pub struct TweakKeys {
     pub frame_thumbnails: Key<bool>,
     pub no_hover_preview: Key<bool>,
     pub sponsorblock: Key<bool>,
-    pub sponsorblock_report_views: Key<bool>,
     /// One per [`Category::ALL`], same order.
     pub categories: Vec<Key<String>>,
     pub reddit_sort_hot: Key<bool>,
@@ -166,12 +165,6 @@ pub fn register(r: &mut Registry) -> TweakKeys {
             false,
             "SponsorBlock",
             &["skip sponsors", "youtube", "segments"],
-        ),
-        sponsorblock_report_views: r.register(
-            "tweaks.sponsorblock.report_views",
-            true,
-            "SponsorBlock: report viewed segments",
-            &["sponsorblock", "statistics", "views"],
         ),
         categories: Category::ALL
             .iter()
@@ -334,7 +327,6 @@ mod tests {
         assert!(!r.get(&k.hide_shorts));
         assert_eq!(r.get(&k.videos_per_row), 0);
         assert!(!r.get(&k.sponsorblock));
-        assert!(r.get(&k.sponsorblock_report_views));
         assert!(!r.get(&k.reddit_sort_hot));
         let again = std::panic::catch_unwind(|| {
             let mut r2 = Registry::default();

@@ -40,6 +40,7 @@ use crate::features::window::theme_look::Tone;
 
 mod extras;
 pub(crate) mod hover_box;
+pub(crate) mod toolbar_order;
 
 const PINNED: &str = "pinned";
 const TABS: &str = "tabs";
@@ -54,7 +55,32 @@ fn is_pseudo(key: &str) -> bool {
     matches!(key, CLEAR | TABS_LABEL | NEW_TAB)
 }
 pub(crate) const DRAG_TYPE: &str = "io.github.aashrithkrishna.onyx.item";
+const URL_TYPE: &str = "public.url";
+const URL_NAME_TYPE: &str = "public.url-name";
+const TEXT_TYPE: &str = "public.utf8-plain-text";
+
+/// The web address on a pasteboard that is not one of our own tab drags: a dragged link, or
+/// text that is just an address.
+pub(crate) fn dropped_url(pb: &objc2_app_kit::NSPasteboard) -> Option<url::Url> {
+    if pb.stringForType(&NSString::from_str(DRAG_TYPE)).is_some() {
+        return None;
+    }
+    [URL_TYPE, TEXT_TYPE]
+        .iter()
+        .filter_map(|t| pb.stringForType(&NSString::from_str(t)))
+        .find_map(|s| url::Url::parse(s.to_string().trim()).ok())
+        .filter(|u| matches!(u.scheme(), "http" | "https"))
+}
+/// Whether a toolbar item takes no room: hidden, or a stack with nothing showing in it.
+fn collapsed(item: &NSView) -> bool {
+    item.isHidden()
+        || item
+            .downcast_ref::<NSStackView>()
+            .is_some_and(|s| s.subviews().iter().all(|v| v.isHidden()))
+}
 const GROUP_HEIGHT: f64 = 26.0;
+/// A row's width in the slim sidebar (its 72 pt less the outline's insets).
+const SLIM_ROW_WIDTH: f64 = 56.0;
 /// The row height now: the theme's override, with its density.
 fn row_height() -> f64 {
     crate::features::window::theme_look::look().row_height
@@ -69,6 +95,21 @@ const SLEEP_CMD: &str = "sleep:";
 const SLOT: f64 = 22.0;
 /// The titlebar's height: the top row's buttons line up with the traffic lights.
 const TOP_ROW: f64 = 30.0;
+
+thread_local! {
+    /// The sidebar shows icons only (the "both" layout, where the strip lists the tabs).
+    static SLIM: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the sidebar is the slim, icons-only one.
+pub(crate) fn slim() -> bool {
+    SLIM.with(Cell::get)
+}
+
+/// Turns the slim sidebar on or off; true when that changed it.
+pub(crate) fn set_slim(on: bool) -> bool {
+    SLIM.with(|s| s.replace(on)) != on
+}
 
 pub struct Sidebar {
     view: Retained<NSStackView>,
@@ -91,6 +132,12 @@ pub struct Sidebar {
     /// The features' items in the top row, each in a wrapper this sidebar hides when the row is
     /// too narrow (the item itself stays the feature's to hide and show).
     items: RefCell<Vec<(Retained<NSStackView>, Retained<NSView>)>>,
+    /// The feature id each of `items` was added under (`""` for a test's).
+    item_ids: RefCell<Vec<&'static str>>,
+    /// Back, forward and reload, each in its hover box.
+    navs: RefCell<Vec<(&'static str, Retained<NSView>)>>,
+    /// Toolbar buttons the user hid in Customize (`toolbar_order::EDITABLE` ids).
+    user_hidden: RefCell<Vec<&'static str>>,
     /// The horizontal tab strip (shown by the window in the horizontal and "both" layouts).
     strip: crate::features::tab_strip::TabStrip,
 }
@@ -119,9 +166,13 @@ impl Sidebar {
         lights_room.setActive(true);
         top.addView_inGravity(&room, NSStackViewGravity::Leading);
         top.setVisibilityPriority_forView(1000.0, &room);
-        for v in nav {
+        let mut navs: Vec<(&'static str, Retained<NSView>)> = Vec::new();
+        for (n, v) in nav.iter().enumerate() {
             // Nook's size, with a hover highlight behind each.
             let boxed = hover_box::HoverBox::wrap(mtm, v);
+            if let Some(id) = ["back", "forward", "reload"].get(n) {
+                navs.push((id, Retained::into_super(boxed.clone())));
+            }
             top.addView_inGravity(&boxed, NSStackViewGravity::Trailing);
             // Back, forward and reload stay however narrow the sidebar is.
             top.setVisibilityPriority_forView(1000.0, &boxed);
@@ -165,8 +216,18 @@ impl Sidebar {
         outline.setAllowsMultipleSelection(true);
         outline.setAccessibilityLabel(Some(ns_string!("Tabs")));
         let drag_type = NSString::from_str(DRAG_TYPE);
-        outline.registerForDraggedTypes(&NSArray::from_retained_slice(&[drag_type]));
+        // A link or URL text dropped from elsewhere opens as a tab.
+        outline.registerForDraggedTypes(&NSArray::from_retained_slice(&[
+            drag_type,
+            NSString::from_str(URL_TYPE),
+            NSString::from_str(TEXT_TYPE),
+        ]));
         outline.setDraggingSourceOperationMask_forLocal(NSDragOperation::Move, true);
+        // Out in other apps a tab is a link.
+        outline.setDraggingSourceOperationMask_forLocal(
+            NSDragOperation::Copy | NSDragOperation::Link,
+            false,
+        );
         // Hover cards: the source hears mouse moves over the rows.
         // SAFETY: tracking areas hold their owner weakly; the sidebar keeps `source` alive as
         // long as the outline view.
@@ -265,6 +326,9 @@ impl Sidebar {
             promoted: RefCell::new(None),
             dropped: RefCell::new(Vec::new()),
             items: RefCell::new(Vec::new()),
+            item_ids: RefCell::new(Vec::new()),
+            navs: RefCell::new(navs),
+            user_hidden: RefCell::new(Vec::new()),
             strip,
         }
     }
@@ -305,6 +369,22 @@ impl Sidebar {
         }
     }
 
+    /// Re-checks every window's top row twice a second: a feature showing a button it had hidden
+    /// does not tell the row, and its slot was given back.
+    pub(crate) fn watch_collapsed_items() {
+        thread_local! { static ON: Cell<bool> = const { Cell::new(false) }; }
+        if ON.with(|o| o.replace(true)) {
+            return;
+        }
+        fn tick() {
+            for b in crate::features::window::windows() {
+                b.sidebar.refresh_overflow();
+            }
+            crate::later(500, tick);
+        }
+        crate::later(500, tick);
+    }
+
     /// The row's width or its items changed: hides the last items that do not fit (never one the
     /// feature hid itself) and shows "More" exactly when one was hidden.
     pub(crate) fn refresh_overflow(&self) {
@@ -314,21 +394,38 @@ impl Sidebar {
         let spacing = self.top.spacing();
         let avail = self.top.frame().size.width;
         // The window buttons' room, then back, forward and reload (always there).
+        let hidden_ids = self.user_hidden.borrow().clone();
         let fixed: f64 = self
             .top
             .arrangedSubviews()
             .iter()
-            .take(4)
+            .take(1)
             .map(|v| v.frame().size.width + spacing)
-            .sum();
+            .sum::<f64>()
+            + self
+                .navs
+                .borrow()
+                .iter()
+                // A button hidden in Customize takes no room, whichever view of it is hidden.
+                .filter(|(id, v)| !v.isHidden() && !hidden_ids.contains(id))
+                // Its natural width: the stack may stretch a button over the row's spare room.
+                .map(|(_, v)| v.fittingSize().width + spacing)
+                .sum::<f64>();
+        let item_ids = self.item_ids.borrow().clone();
+        let user_hidden = |i: usize| {
+            item_ids.get(i).is_some_and(|id| {
+                toolbar_order::editable_id(id).is_some_and(|e| hidden_ids.contains(&e))
+            })
+        };
         let more_slot = self.more.frame().size.width.max(hover_box::BUTTON) + spacing;
         let items = self.items.borrow();
         let promoted = self.promoted.borrow().clone();
         // An item the feature shows takes its natural width; one it hides takes none.
         let widths: Vec<f64> = items
             .iter()
-            .map(|(wrap, item)| {
-                if item.isHidden() {
+            .enumerate()
+            .map(|(i, (wrap, item))| {
+                if collapsed(item) || user_hidden(i) {
                     0.0
                 } else {
                     wrap.fittingSize().width + spacing
@@ -368,8 +465,11 @@ impl Sidebar {
             show = fits(avail - fixed - more_slot);
         }
         let dropped = any_dropped(&show);
-        for ((wrap, _), show) in items.iter().zip(&show) {
-            if wrap.isHidden() == *show {
+        for (i, ((wrap, _), show)) in items.iter().zip(&show).enumerate() {
+            // An item its feature hid, or an empty one (no extensions), gives its slot back, so
+            // the buttons that show sit evenly.
+            let show = *show && !user_hidden(i) && !collapsed(&items[i].1);
+            if wrap.isHidden() == show {
                 wrap.setHidden(!show);
             }
         }
@@ -398,8 +498,12 @@ impl Sidebar {
             }
         }
         let mut out = Vec::new();
-        for (wrap, item) in self.items.borrow().iter() {
-            if wrap.isHidden() {
+        let hidden_ids = self.user_hidden.borrow().clone();
+        for (i, (wrap, item)) in self.items.borrow().iter().enumerate() {
+            let kept_off = self.item_ids.borrow().get(i).is_some_and(|id| {
+                toolbar_order::editable_id(id).is_some_and(|e| hidden_ids.contains(&e))
+            });
+            if wrap.isHidden() && !kept_off {
                 let owner: Retained<NSView> = Retained::into_super(wrap.clone());
                 buttons(&owner, item, &mut out);
             }
@@ -580,6 +684,11 @@ impl Sidebar {
     /// A feature's toolbar item, in the top row after reload (before "More"). It sits in a
     /// wrapper so a narrow row can hide it without touching the feature's own hidden state.
     pub fn add_nav_item(&self, item: &NSView) {
+        self.add_nav_item_as("", item);
+    }
+
+    /// [`Self::add_nav_item`] for the feature item `id` (what Customize can show, hide and move).
+    pub fn add_nav_item_as(&self, id: &'static str, item: &NSView) {
         let mtm = self.source.mtm();
         item.setTranslatesAutoresizingMaskIntoConstraints(false);
         let wrap = NSStackView::new(mtm);
@@ -588,12 +697,15 @@ impl Sidebar {
         wrap.setTranslatesAutoresizingMaskIntoConstraints(false);
         wrap.addArrangedSubview(&hover_box::HoverBox::wrap(self.source.mtm(), item));
         wrap.setPostsFrameChangedNotifications(true);
-        let at = self.top.arrangedSubviews().count().saturating_sub(1);
+        // The trailing gravity's index, before "More": the window-button room is in the leading
+        // gravity, so it does not count.
+        let at = self.top.arrangedSubviews().count().saturating_sub(2);
         self.top
             .insertView_atIndex_inGravity(&wrap, at, NSStackViewGravity::Trailing);
         self.items
             .borrow_mut()
             .push((wrap, objc2::Message::retain(item)));
+        self.item_ids.borrow_mut().push(id);
     }
 
     /// The wrappers of the features' items, so the window can watch them change size.
@@ -608,7 +720,10 @@ impl Sidebar {
             items
                 .iter()
                 .position(|(_, i)| std::ptr::eq(&**i, item))
-                .map(|n| items.remove(n))
+                .map(|n| {
+                    self.item_ids.borrow_mut().remove(n);
+                    items.remove(n)
+                })
         };
         if let Some((wrap, _)) = found {
             self.top.removeView(&wrap);
@@ -779,6 +894,48 @@ impl Sidebar {
             }
         }
     }
+}
+
+/// The small accent dot of a tab that opened in the background and was not selected yet.
+pub(crate) fn unread_dot(mtm: MainThreadMarker, x: f64, y: f64) -> Retained<NSImageView> {
+    let dot = NSImageView::imageViewWithImage(&symbol("circle.fill"), mtm);
+    dot.setContentTintColor(Some(&crate::features::window::look::accent()));
+    dot.setFrame(NSRect::new(NSPoint::new(x, y), NSSize::new(8.0, 8.0)));
+    dot.setAccessibilityElement(false);
+    dot
+}
+
+/// What dragging tab `id` carries: its id (for reordering), and with Option held, its link
+/// with its title for other apps (the Desktop, Mail, Notes). Without Option a drop outside
+/// every window tears the tab off into a new window, as in Safari and Chrome.
+pub(crate) fn tab_pasteboard_item(c: &Controller, id: Uuid) -> Retained<NSPasteboardItem> {
+    let link = objc2_app_kit::NSEvent::modifierFlags_class()
+        .contains(objc2_app_kit::NSEventModifierFlags::Option);
+    tab_pasteboard_item_with(c, id, link)
+}
+
+pub(crate) fn tab_pasteboard_item_with(
+    c: &Controller,
+    id: Uuid,
+    link: bool,
+) -> Retained<NSPasteboardItem> {
+    let p = NSPasteboardItem::new();
+    p.setString_forType(
+        &NSString::from_str(&id.to_string()),
+        &NSString::from_str(DRAG_TYPE),
+    );
+    if let Some(it) = c.tree().item(id).filter(|i| link && !i.is_folder())
+        && let Some(url) = it.url()
+    {
+        for (ty, v) in [
+            (URL_TYPE, url.as_str()),
+            (TEXT_TYPE, url.as_str()),
+            (URL_NAME_TYPE, &row_title(c, it)),
+        ] {
+            p.setString_forType(&NSString::from_str(v), &NSString::from_str(ty));
+        }
+    }
+    p
 }
 
 fn symbol(name: &str) -> Retained<NSImage> {
@@ -1077,9 +1234,12 @@ define_class!(
         ) -> NSDragOperation {
             // Resting at the sidebar's edge switches space (step 4).
             crate::features::spaces::edge::drag_over(info.draggingLocation());
-            match self.drop_target(info, item, index) {
-                Some(_) => NSDragOperation::Move,
-                None => NSDragOperation::None,
+            if self.drop_target(info, item, index).is_some() {
+                NSDragOperation::Move
+            } else if self.url_target(info, item, index).is_some() {
+                NSDragOperation::Copy
+            } else {
+                NSDragOperation::None
             }
         }
 
@@ -1503,11 +1663,7 @@ impl Source {
         item: &AnyObject,
     ) -> Option<Retained<ProtocolObject<dyn NSPasteboardWriting>>> {
         let id = uuid_of(item)?;
-        let p = NSPasteboardItem::new();
-        p.setString_forType(
-            &NSString::from_str(&id.to_string()),
-            &NSString::from_str(DRAG_TYPE),
-        );
+        let p = tab_pasteboard_item(&self.ivars().controller.borrow(), id);
         Some(ProtocolObject::from_retained(p))
     }
 
@@ -1518,7 +1674,15 @@ impl Source {
         index: NSInteger,
     ) -> bool {
         let Some((dragged, parent, after)) = self.drop_target(info, item, index) else {
-            return false;
+            let Some((url, parent, after)) = self.url_target(info, item, index) else {
+                return false;
+            };
+            return self
+                .ivars()
+                .controller
+                .borrow_mut()
+                .open_url_at(url, parent, after)
+                .is_ok();
         };
         let result = self
             .ivars()
@@ -1702,6 +1866,7 @@ impl Source {
             );
             label.setFont(Some(&sidebar_font(Weight::Regular)));
             label.setTextColor(Some(&color(Tone::Ink3)));
+            label.setHidden(slim());
             label.setFrame(NSRect::new(
                 NSPoint::new(5.0, 4.0),
                 NSSize::new(200.0, 16.0),
@@ -1841,7 +2006,39 @@ impl Source {
             cell.addSubview(&mark);
             label.push_str(&extra);
         }
+        if !item.is_folder() && c.is_unread(id) {
+            cell.addSubview(&unread_dot(mtm, 15.0, y() + 9.0));
+            label.push_str(", unread");
+        }
         cell.setAccessibilityLabel(Some(&NSString::from_str(&label)));
+        // A long title shows in full on hover, unless the hover card already tells it.
+        let room = self
+            .ivars()
+            .outline
+            .borrow()
+            .as_ref()
+            .map_or(170.0, |o| o.bounds().size.width)
+            - 29.0
+            - TRAILING;
+        if !self.browser().is_some_and(|b| b.card_on()) && text.fittingSize().width > room {
+            cell.setToolTip(Some(&NSString::from_str(&title)));
+        }
+        if slim() {
+            // Icons only: the title, badges and buttons go, the icon is centred.
+            for v in cell.subviews().iter() {
+                if !std::ptr::eq(&*v, &*image as &NSView) {
+                    v.setHidden(true);
+                }
+            }
+            image.setFrame(NSRect::new(
+                NSPoint::new((SLIM_ROW_WIDTH - 16.0) / 2.0, y()),
+                NSSize::new(16.0, 16.0),
+            ));
+            image.setAutoresizingMask(
+                NSAutoresizingMaskOptions::ViewMinXMargin
+                    | NSAutoresizingMaskOptions::ViewMaxXMargin,
+            );
+        }
         Some(Retained::into_super(cell))
     }
 
@@ -1861,6 +2058,44 @@ impl Source {
         if c.device().open_folders.contains(&id) != open {
             let _ = c.toggle_folder(id);
         }
+    }
+
+    /// A dropped link, and where its tab goes: (url, parent, after). Dropped on a folder it
+    /// goes in; on another row it goes after it; below the rows it goes last.
+    fn url_target(
+        &self,
+        info: &ProtocolObject<dyn NSDraggingInfo>,
+        item: Option<&AnyObject>,
+        index: NSInteger,
+    ) -> Option<(url::Url, Parent, Option<Uuid>)> {
+        let url = dropped_url(&info.draggingPasteboard())?;
+        let c = self.ivars().controller.borrow();
+        let tree = c.tree();
+        let space = c.current_space();
+        let tabs = Parent::Tabs { space_id: space };
+        let last = |p: &Parent| tree.children(p).last().map(|i| i.id);
+        let key = item.map(key_of);
+        let (parent, after) = match key.as_deref() {
+            None => (tabs.clone(), last(&tabs)),
+            Some(k) if is_pseudo(k) => (tabs, None),
+            Some(k) if index < 0 => {
+                let row = tree.item(Uuid::parse_str(k).ok()?)?;
+                if row.is_folder() {
+                    (Parent::Folder { item_id: row.id }, None)
+                } else {
+                    (row.parent.clone(), Some(row.id))
+                }
+            }
+            Some(k) => {
+                let parent = self.parent_of(k, space);
+                let siblings = tree.children(&parent);
+                let after = siblings[..(index as usize).min(siblings.len())]
+                    .last()
+                    .map(|i| i.id);
+                (parent, after)
+            }
+        };
+        Some((url, parent, after))
     }
 
     /// The dragged item, and where it lands: (item, parent, after).
@@ -2014,6 +2249,18 @@ define_class!(
             let mut frame: NSRect = unsafe { msg_send![super(self), frameOfOutlineCellAtRow: row] };
             frame.origin.x = self.bounds().size.width - TRAILING;
             frame
+        }
+
+        /// A double click on empty space below the rows opens a new tab.
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, event: &NSEvent) {
+            let at = self.convertPoint_fromView(event.locationInWindow(), None);
+            if event.clickCount() == 2 && self.rowAtPoint(at) < 0 {
+                open_new_tab_bar();
+                return;
+            }
+            // SAFETY: forwards to NSOutlineView's implementation.
+            let () = unsafe { msg_send![super(self), mouseDown: event] };
         }
 
         /// Right-click on a row: its tab, pinned, favourite or folder menu (step 4).

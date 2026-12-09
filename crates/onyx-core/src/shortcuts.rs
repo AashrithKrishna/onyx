@@ -16,6 +16,9 @@ pub enum Action {
     SwitcherNext,
     SwitcherPrevious,
     NextSpace,
+    /// Ctrl-Shift-[ and Ctrl-Shift-]: move the current space one place along the space bar.
+    MoveSpaceLeft,
+    MoveSpaceRight,
     PreviousSpace,
     /// Ctrl+1 to Ctrl+9: the space at that place (see `GO_TO_SPACE`).
     GoToSpace1,
@@ -27,13 +30,17 @@ pub enum Action {
     GoToSpace7,
     GoToSpace8,
     GoToSpace9,
-    /// Ctrl+Shift+P: a menu of profiles for the current space.
+    /// Ctrl+P: a menu of profiles for the current space.
     SwitchProfile,
     ShowMemoryHungry,
     NewSpace,
     NewPrivateWindow,
     /// Opens or closes the Library overlay.
     ToggleLibrary,
+    /// Cmd-Shift-J: opens or closes the downloads list.
+    ShowDownloads,
+    /// Cmd-Y: the Library's History.
+    ShowHistory,
     SplitGrid,
     SplitVertical,
     SplitHorizontal,
@@ -71,6 +78,9 @@ pub enum Action {
     HardReload,
     StopLoading,
     ResetPinned,
+    /// Puts the tab you are on to sleep (the previous tab takes the screen).
+    SleepTab,
+    SleepOtherTabs,
     CloseAllUnpinned,
     PasteAndGo,
     AddBookmark,
@@ -89,10 +99,25 @@ pub enum Action {
     Home,
     NewBoost,
     OpenSettings,
+    /// Cmd-Shift-Delete: opens the Privacy cleanup sheet.
+    ClearBrowsingData,
+    /// Cmd-O: a file chooser; each chosen file opens as a tab.
+    OpenFile,
+    /// Ctrl-M: mutes or unmutes the tab.
+    ToggleMuteTab,
+    // The four below are menu items with no default key; they exist so they can be given one.
+    ClearCookiesAndRefresh,
+    ExpandAllFolders,
+    InstallExtension,
+    SpaceSettings,
     /// System-wide (with `shortcuts.global_enabled`): brings Onyx to the front.
     GlobalShowOnyx,
     /// System-wide: brings Onyx forward and opens the command bar for a new tab.
     GlobalNewTab,
+    /// Cmd-Opt-L: fills the focused login form from the password manager.
+    FillPassword,
+    /// No default key: opens the Passwords page.
+    ShowPasswords,
 }
 
 /// The actions Cmd+1 to Cmd+8 run, in order.
@@ -119,6 +144,9 @@ pub const GO_TO_SPACE: [Action; 9] = [
     Action::GoToSpace8,
     Action::GoToSpace9,
 ];
+
+/// AppKit's key-equivalent character for the Delete (backspace) key.
+pub const DELETE_KEY: char = '\u{8}';
 
 /// AppKit's key-equivalent characters for the arrow keys.
 pub const LEFT_ARROW: char = '\u{F702}';
@@ -175,6 +203,15 @@ impl Binding {
         }
     }
 }
+
+/// No key: an action that is only a menu item until the user gives it one.
+pub const NO_KEY: Binding = Binding {
+    key: '\0',
+    cmd: false,
+    opt: false,
+    ctrl: false,
+    shift: false,
+};
 
 /// The modifier that, with a digit key, switches space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +305,8 @@ impl Registry {
                 (SwitcherNext, Binding::ctrl('\t')),
                 (SwitcherPrevious, Binding::ctrl_shift('\t')),
                 (NextSpace, Binding::cmd_opt(RIGHT_ARROW)),
+                (MoveSpaceLeft, Binding::ctrl_shift('[')),
+                (MoveSpaceRight, Binding::ctrl_shift(']')),
                 (PreviousSpace, Binding::cmd_opt(LEFT_ARROW)),
                 (GoToSpace1, Binding::ctrl('1')),
                 (GoToSpace2, Binding::ctrl('2')),
@@ -278,7 +317,7 @@ impl Registry {
                 (GoToSpace7, Binding::ctrl('7')),
                 (GoToSpace8, Binding::ctrl('8')),
                 (GoToSpace9, Binding::ctrl('9')),
-                (SwitchProfile, Binding::ctrl_shift('p')),
+                (SwitchProfile, Binding::ctrl('p')),
                 (
                     NewSpace,
                     Binding {
@@ -288,6 +327,11 @@ impl Registry {
                 ),
                 (NewPrivateWindow, Binding::cmd_shift('n')),
                 (ToggleLibrary, Binding::cmd_shift('l')),
+                // Cmd-\ is 1Password's and Cmd-Shift-L is the Library, so fill is Cmd-Opt-L.
+                (FillPassword, Binding::cmd_opt('l')),
+                (ShowPasswords, NO_KEY),
+                (ShowDownloads, Binding::cmd_shift('j')),
+                (ShowHistory, Binding::cmd('y')),
                 (SplitGrid, Binding::cmd_opt('g')),
                 (SplitVertical, Binding::cmd_opt('v')),
                 // Cmd-Opt-H is macOS "Hide others".
@@ -315,7 +359,15 @@ impl Registry {
                         ..Binding::cmd('s')
                     },
                 ),
-                (ExpandPeek, Binding::cmd('o')),
+                // Cmd-O is Open file.
+                (ExpandPeek, Binding::cmd_shift('o')),
+                (ClearBrowsingData, Binding::cmd_shift(DELETE_KEY)),
+                (OpenFile, Binding::cmd('o')),
+                (ToggleMuteTab, Binding::ctrl('m')),
+                (ClearCookiesAndRefresh, NO_KEY),
+                (ExpandAllFolders, NO_KEY),
+                (InstallExtension, NO_KEY),
+                (SpaceSettings, NO_KEY),
                 (NewWindow, Binding::cmd('n')),
                 (NewUnsyncedWindow, Binding::cmd_opt('n')),
                 (PromoteLittleWindow, Binding::cmd_shift('p')),
@@ -363,6 +415,8 @@ impl Registry {
                         ..Binding::cmd_shift('w')
                     },
                 ),
+                (SleepTab, NO_KEY),
+                (SleepOtherTabs, NO_KEY),
                 (PasteAndGo, Binding::cmd_shift('v')),
                 (AddBookmark, Binding::cmd('d')),
                 (ShowBookmarks, Binding::cmd_shift('b')),
@@ -414,7 +468,7 @@ impl Registry {
         let mut out = Vec::new();
         for (i, (a, ba)) in self.bindings.iter().enumerate() {
             for (b, bb) in &self.bindings[i + 1..] {
-                if ba == bb {
+                if ba == bb && ba.key != '\0' {
                     out.push((*a, *b));
                 }
             }
@@ -448,9 +502,13 @@ mod tests {
             SwitcherPrevious,
             NextSpace,
             PreviousSpace,
+            MoveSpaceLeft,
+            MoveSpaceRight,
             NewSpace,
             NewPrivateWindow,
             ToggleLibrary,
+            ShowDownloads,
+            ShowHistory,
             SplitGrid,
             SplitVertical,
             SplitHorizontal,
@@ -458,12 +516,30 @@ mod tests {
             NewEmptySplit,
             ToggleCompact,
             ExpandPeek,
+            ClearBrowsingData,
+            OpenFile,
+            ToggleMuteTab,
             NewWindow,
             NewUnsyncedWindow,
             PromoteLittleWindow,
         ] {
             assert!(bound(a), "{a:?} has no default binding");
         }
+        assert!(r.conflicts().is_empty());
+    }
+
+    #[test]
+    fn new_keys_are_free_and_unbound_actions_do_not_conflict() {
+        let r = Registry::defaults();
+        let key = |a| r.bindings().iter().find(|(x, _)| *x == a).unwrap().1;
+        assert_eq!(key(Action::OpenFile), Binding::cmd('o'));
+        assert_ne!(key(Action::ExpandPeek), key(Action::OpenFile));
+        assert_eq!(key(Action::ToggleMuteTab), Binding::ctrl('m'));
+        assert_eq!(
+            key(Action::ClearBrowsingData),
+            Binding::cmd_shift(DELETE_KEY)
+        );
+        assert_eq!(key(Action::SpaceSettings), NO_KEY);
         assert!(r.conflicts().is_empty());
     }
 
@@ -590,7 +666,7 @@ mod tests {
             let k = char::from_digit(i as u32 + 1, 10).unwrap();
             assert_eq!(key(*a), Binding::ctrl(k));
         }
-        assert_eq!(key(Action::SwitchProfile), Binding::ctrl_shift('p'));
+        assert_eq!(key(Action::SwitchProfile), Binding::ctrl('p'));
         // Ctrl+3 is the third space by key code, whatever the layout types.
         let ctrl = Mods {
             ctrl: true,

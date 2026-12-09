@@ -78,6 +78,51 @@ pub fn render(article: &Article, url: &Url) -> String {
 /// Whether the shown page is a reader page, and the address it came from.
 const IN_READER: &str = "(document.querySelector('meta[name=\"onyx-reader\"]')||{}).content||''";
 
+thread_local! {
+    /// Tabs whose reader view was just left by hand: the next load there stays as it is.
+    static LEFT: std::cell::RefCell<std::collections::HashSet<uuid::Uuid>> = std::cell::RefCell::default();
+}
+
+/// `websites.reader_sites`: a finished load on a listed site opens the article in Reader, when
+/// there is one (nothing is said otherwise).
+pub fn auto_open(cx: &crate::context::AppContext, tab: uuid::Uuid, host: &str) {
+    let listed = cx
+        .settings
+        .borrow()
+        .value_json("websites.reader_sites")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .is_some_and(|l| onyx_browser::sleeper::host_listed(&l, host));
+    if !listed || LEFT.with(|l| l.borrow_mut().remove(&tab)) {
+        return;
+    }
+    let Some(b) = crate::features::window::for_context(cx) else { return };
+    let Some(page) = b.pages.borrow().get(tab) else { return };
+    let Some(url) = b.pages.borrow().page_info(tab).and_then(|(u, _)| u).filter(|u| matches!(u.scheme(), "http" | "https")) else {
+        return;
+    };
+    let me = page.clone();
+    page.eval_in_world(
+        IN_READER,
+        Some(WORLD),
+        Box::new(move |origin| {
+            // Already in Reader.
+            if origin.is_some_and(|o| !o.is_empty()) {
+                return;
+            }
+            let page = me.clone();
+            me.eval_in_world(
+                &extract_script(),
+                Some(WORLD),
+                Box::new(move |json| {
+                    if let Some(article) = json.as_deref().and_then(parse_article) {
+                        page.load_html(&render(&article, &url), &url);
+                    }
+                }),
+            );
+        }),
+    );
+}
+
 pub fn toggle(b: &Rc<Browser>) {
     let Some(page) = b.shown_page() else { return };
     let url = b.current.borrow().clone();
@@ -89,6 +134,10 @@ pub fn toggle(b: &Rc<Browser>) {
         Box::new(move |origin| {
             let Some(b) = crate::features::window::find(id) else { return };
             if let Some(original) = origin.filter(|o| !o.is_empty()).and_then(|o| Url::parse(&o).ok()) {
+                // Leaving Reader by hand on a listed site must not bounce straight back.
+                if let Some(t) = b.shown() {
+                    LEFT.with(|l| l.borrow_mut().insert(t));
+                }
                 return me.load(&original);
             }
             let Some(url) = url.filter(|u| matches!(u.scheme(), "http" | "https")) else {

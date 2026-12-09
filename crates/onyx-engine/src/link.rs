@@ -9,6 +9,8 @@ pub struct ClickMods {
     pub opt: bool,
     pub ctrl: bool,
     pub shift: bool,
+    /// The middle button.
+    pub middle: bool,
 }
 
 /// A main-frame link click.
@@ -33,6 +35,8 @@ pub enum LinkDecision {
 pub enum ContextAction {
     OpenInPeek(Url),
     OpenInSplit(Url),
+    /// The new tab goes on the left of the shown one (`OpenInSplit` puts it on the right).
+    OpenInSplitLeft(Url),
     OpenInLittleWindow(Url),
     /// The engine's own "Open Link in New Window", shown as "Open Link in New Tab".
     OpenInNewWindow(Url),

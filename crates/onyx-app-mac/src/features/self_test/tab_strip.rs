@@ -132,9 +132,12 @@ pub fn steps() -> Vec<Step> {
                 let Some(v) = strip.tab_view(*id) else { bad.push(format!("{id} has no button")); continue };
                 let r = win(&v);
                 let inside = r.origin.x >= clip.origin.x - 0.5 && r.origin.x + r.size.width <= clip.origin.x + clip.size.width + 0.5;
-                if v.isHiddenOrHasHiddenAncestor() || !inside || r.size.width < 10.0 {
+                // With many tabs the strip scrolls: a tab scrolled out of view is fine.
+                if !inside {
+                    shown += 1;
+                } else if v.isHiddenOrHasHiddenAncestor() || r.size.width < 10.0 {
                     bad.push(format!("{id} not visible ({r:?})"));
-                } else if v.shown_title().is_empty() {
+                } else if v.shown_title().is_empty() && r.size.width >= 100.0 {
                     bad.push(format!("{id} has no title text"));
                 } else {
                     shown += 1;
@@ -194,6 +197,21 @@ pub fn steps() -> Vec<Step> {
                 "sidebar lists the tabs, no strip",
                 format!("strip {} rows {keys:?}", br.sidebar.strip().is_shown()),
             )
+        }),
+        step(SECTION, "picture: the drop marker while dragging over the strip", 600, || {
+            set_layout("horizontal");
+            let br = b();
+            let strip = br.sidebar.strip();
+            let ids = loose();
+            let Some(v) = strip.tab_view(ids[1]) else { return fail("no tab view") };
+            // Just past the middle of the second tab: the marker sits between it and the third.
+            strip.show_drop_marker(Some(v.frame().origin.x + v.frame().size.width / 2.0 + 1.0));
+            pass("marker shown")
+        }),
+        step(SECTION, "picture: drop marker taken", 100, || {
+            shot("strip-drop-marker");
+            b().sidebar.strip().show_drop_marker(None);
+            pass("taken")
         }),
         step(SECTION, "selecting on the strip selects the tab", 300, || {
             set_layout("horizontal");

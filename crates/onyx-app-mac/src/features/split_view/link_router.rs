@@ -126,6 +126,12 @@ impl LinkRouter for TabRouter {
         }
         let action = self.decide(&b.cx, click);
         if action == ClickAction::Default || handler(action).is_none() {
+            let m = click.mods;
+            if let Some(foreground) = onyx_browser::click::tab_click(m.cmd, m.opt, m.ctrl, m.shift, m.middle) {
+                let (url, tab) = (click.url.clone(), self.tab);
+                later(self.window, move |cx| open_tab(cx, url, tab, foreground));
+                return LinkDecision::Handled;
+            }
             return LinkDecision::Default;
         }
         let (click, tab) = (click.clone(), self.tab);
@@ -157,6 +163,14 @@ impl LinkRouter for TabRouter {
     }
 }
 
+/// Opens `url` as a tab after `opener`; selects it when `foreground`.
+fn open_tab(cx: &AppContext, url: url::Url, opener: Uuid, foreground: bool) {
+    let opened = cx.controller.borrow_mut().open_from_link(opener, url);
+    if let (Ok(new), true) = (opened, foreground) {
+        let _ = cx.controller.borrow_mut().select(new);
+    }
+}
+
 fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
     let handlers = CONTEXT.with(|c| c.borrow().clone());
     if handlers.iter().any(|h| h(cx, action, tab)) {
@@ -165,6 +179,9 @@ fn context(cx: &AppContext, action: &ContextAction, tab: Uuid) {
     match action {
         ContextAction::OpenInPeek(url) => super::peek::open(cx, url.clone(), tab),
         ContextAction::OpenInSplit(url) => super::split::open_in_split(cx, url.clone(), tab),
+        ContextAction::OpenInSplitLeft(url) => {
+            super::split::open_in_split_on(cx, url.clone(), tab, onyx_core::split::Side::Left)
+        }
         ContextAction::SearchInPeek(text) => {
             if let Some(url) = crate::features::window::typed_search_url(text) {
                 super::peek::open(cx, url, tab);

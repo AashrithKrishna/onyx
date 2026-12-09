@@ -276,8 +276,11 @@ features! {
     about,
     ax_smoke,
     options,
+    system,
     layout,
     tab_strip,
+    customize,
+    passwords,
     self_test,
 }
 
@@ -325,6 +328,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 32);
+        assert_eq!(FEATURES.len(), 35);
     }
 }

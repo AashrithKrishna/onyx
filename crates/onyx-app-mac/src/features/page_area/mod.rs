@@ -179,6 +179,7 @@ impl Browser {
                 b.handle(id, event);
             }
         }));
+        page.set_real_popups(true);
         for f in FEATURES {
             f.page_created(&self.cx, id, &page);
         }
@@ -368,6 +369,7 @@ impl Browser {
                 b.handle(id, event);
             }
         }));
+        page.set_real_popups(true);
         for f in FEATURES {
             f.page_created(&self.cx, id, &page);
         }
@@ -389,6 +391,29 @@ impl Browser {
             page.load(&url);
         }
         page
+    }
+
+    /// Gives the shown page the keyboard (F, K, Space, arrows on YouTube) after an overlay closes
+    /// or Esc leaves the address field. A text field being typed in keeps it.
+    pub(crate) fn focus_page(&self) {
+        let typing = self
+            .window
+            .firstResponder()
+            .is_some_and(|r| r.downcast_ref::<objc2_app_kit::NSText>().is_some());
+        if self.hosted.borrow().is_some() || typing {
+            return;
+        }
+        if let Some(page) = self.shown_page() {
+            let view = page.ns_view();
+            if !self
+                .window
+                .firstResponder()
+                .and_then(|r| r.downcast_ref::<NSView>().map(|v| v.isDescendantOf(&view)))
+                .unwrap_or(false)
+            {
+                self.window.makeFirstResponder(Some(&view));
+            }
+        }
     }
 
     fn attach(&self, page: &WebKitPage) {
@@ -648,6 +673,31 @@ impl Browser {
             }
             PageEvent::OpenRequested { url } => {
                 eprintln!("onyx: refused page request to open {}", url.scheme())
+            }
+            // A real new page from `window.open` or `target=_blank`: a small window when the
+            // page asked for a size, else a tab that adopts it (so `window.opener` works).
+            PageEvent::PopupOpened { token } => {
+                let Some(popup) = onyx_engine_webkit::take_popup(token) else {
+                    return;
+                };
+                // shortcut: sized pop-ups (sign-in, payment) open as a tab too, keeping
+                // `window.opener`; a small window of their own is planned for 1.2.8.
+                let url = url::Url::parse("about:blank").expect("a valid url");
+                let opened = self.controller.borrow_mut().open_from_link(id, url.clone());
+                match opened {
+                    Ok(new) => {
+                        self.adopt_page(new, popup.page, url);
+                        self.pages.borrow_mut().note_opener(id, new);
+                        if !self.controller.borrow().prefs().open_links_in_background {
+                            let _ = self.controller.borrow_mut().select(new);
+                        }
+                    }
+                    Err(e) => eprintln!("onyx: couldn't open the page: {e}"),
+                }
+            }
+            // `window.close()`: the page's tab closes (popup windows close themselves).
+            PageEvent::CloseRequested => {
+                let _ = self.controller.borrow_mut().close(id);
             }
             // Only the tab in front may open another app; a hidden tab can't pop up a question.
             PageEvent::OpenExternal { url, clicked } if shown => {

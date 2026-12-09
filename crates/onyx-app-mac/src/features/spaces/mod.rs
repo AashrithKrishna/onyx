@@ -195,6 +195,8 @@ impl Feature for Spaces {
             ("File", "New space", Action::NewSpace, "spaces.new"),
             ("Navigate", "Next space", Action::NextSpace, "spaces.next"),
             ("Navigate", "Previous space", Action::PreviousSpace, "spaces.previous"),
+            ("Navigate", "Move space left", Action::MoveSpaceLeft, "spaces.move_left"),
+            ("Navigate", "Move space right", Action::MoveSpaceRight, "spaces.move_right"),
         ]
         .into_iter()
         .map(|(menu, title, action, id)| {
@@ -216,6 +218,13 @@ impl Feature for Spaces {
         }
         if matches!(event, onyx_browser::Event::SpaceChanged(_)) {
             dispatch2::DispatchQueue::main().exec_async(search::close);
+            // The new space's page takes the keyboard (YouTube's keys work right after a switch),
+            // once its page is in place.
+            dispatch2::DispatchQueue::main().exec_async(|| {
+                if let Some(b) = crate::features::window::browser() {
+                    b.focus_page();
+                }
+            });
         }
     }
 
@@ -230,6 +239,14 @@ impl Feature for Spaces {
             "spaces.profiles" => "profiles",
             "spaces.next" => "next",
             "spaces.previous" => "prev",
+            "spaces.move_left" | "spaces.move_right" => {
+                if !cx.controller.borrow().is_private() {
+                    let verb = if action == "spaces.move_left" { "space-left" } else { "space-right" };
+                    let id = cx.controller.borrow().current_space();
+                    bar::run(&format!("{verb}:{id}"));
+                }
+                return true;
+            }
             "spaces.expand_all" => "expand-all",
             "spaces.collapse_all" => "collapse-all",
             _ => return false,

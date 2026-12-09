@@ -411,13 +411,18 @@ fn region() -> Vec<Step> {
 }
 
 fn ad_lists() -> Vec<Step> {
+    /// The extra lists, which are off unless switched on, so the saved choice always names them.
+    const EXTRA: &str = r#""Fanboy Annoyances","Fanboy Cookie Monster","Fanboy Social""#;
+    fn extras() -> Vec<String> {
+        ["Fanboy Annoyances", "Fanboy Cookie Monster", "Fanboy Social"].map(String::from).to_vec()
+    }
     fn file() -> String {
         std::fs::read_to_string(cx().data_dir.join("ContentBlocker/disabled-lists.json")).unwrap_or_default()
     }
     vec![
         step("ad blocker lists", "switching a filter list off is saved for the list manager", 100, || {
             crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(false));
-            expect(file() == r#"["EasyList"]"#, "disabled-lists.json names EasyList", format!("file: {:?}", file()))
+            expect(file() == format!(r#"["EasyList",{EXTRA}]"#), "disabled-lists.json names EasyList and the extra lists", format!("file: {:?}", file()))
         }),
         step("ad blocker lists", "the lists page says EasyList is off", 300, || {
             let cx = cx();
@@ -435,14 +440,14 @@ fn ad_lists() -> Vec<Step> {
         }),
         step("ad blocker lists", "switching it back on clears the file's entry", 100, || {
             crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
-            expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
+            expect(file() == format!("[{EXTRA}]"), "disabled-lists.json names only the extra lists", format!("file: {:?}", file()))
         }),
         step("ad blocker lists", "a refresh in progress is never overlapped; Update now is ignored", 12000, || {
             let c = cx();
             let sec = crate::features::security::protection::list_status(c.mtm, &c.data_dir);
             let _ = sec;
-            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
-            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &extras());
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &extras());
             let (running, queued) = crate::features::security::protection::refresh_state();
             // Update now would fetch the lists from the network, so it is only asked while busy,
             // where it must do nothing.
@@ -463,14 +468,14 @@ fn ad_lists() -> Vec<Step> {
         }),
         step("ad blocker lists", "switching it back on clears the file's entry", 100, || {
             crate::features::settings_ui::set(&cx(), "adblock.list.easylist", json!(true));
-            expect(file() == "[]", "disabled-lists.json is empty", format!("file: {:?}", file()))
+            expect(file() == format!("[{EXTRA}]"), "disabled-lists.json names only the extra lists", format!("file: {:?}", file()))
         }),
         step("ad blocker lists", "a refresh in progress is never overlapped; Update now is ignored", 12000, || {
             let c = cx();
             let sec = crate::features::security::protection::list_status(c.mtm, &c.data_dir);
             let _ = sec;
-            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
-            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &[]);
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &extras());
+            crate::features::security::protection::lists_changed(c.mtm, &c.data_dir, &extras());
             let (running, queued) = crate::features::security::protection::refresh_state();
             // Update now would fetch the lists from the network, so it is only asked while busy,
             // where it must do nothing.

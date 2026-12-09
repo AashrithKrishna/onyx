@@ -22,8 +22,21 @@ struct Live {
     failure: Option<(Option<Url>, String)>,
 }
 
+thread_local! {
+    /// `tabs.sleep.never_sites`: sites the sleeper leaves awake.
+    static NEVER_SLEEP: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Replaces the never-sleep list (the setting loaded or changed).
+pub fn set_never_sleep(list: Vec<String>) {
+    NEVER_SLEEP.with(|n| *n.borrow_mut() = list);
+}
+
 pub struct Pages {
     live: HashMap<Uuid, Live>,
+    /// (opener, tab it opened with `window.open`): the opener stays awake while that tab is live,
+    /// since its `window.opener` link ends with the opener's page.
+    openers: Vec<(Uuid, Uuid)>,
     cache: PageCache,
     sleeper: Sleeper,
     shown: Option<Uuid>,
@@ -38,6 +51,7 @@ impl Pages {
     pub fn new(cache: PageCache, rules: Rules) -> Pages {
         Pages {
             live: HashMap::new(),
+            openers: Vec::new(),
             cache,
             sleeper: Sleeper::new(rules),
             shown: None,
@@ -138,7 +152,14 @@ impl Pages {
     pub fn sleepable_if_hidden(&self, id: Uuid) -> bool {
         self.live.get(&id).is_some_and(|l| {
             let media = l.page.media();
-            !self.visible_split.contains(&id) && !media.audio && !media.capture && !l.dirty
+            !self.visible_split.contains(&id)
+                && !media.audio
+                && !media.capture
+                && !l.dirty
+                && !self
+                    .openers
+                    .iter()
+                    .any(|(o, c)| *o == id && self.live.contains_key(c))
         })
     }
 
@@ -246,6 +267,12 @@ impl Pages {
         self.live.get(&id).and_then(|l| l.failure.clone())
     }
 
+    /// `opener` opened tab `child` with a script (`window.open`, `target=_blank`).
+    pub fn note_opener(&mut self, opener: Uuid, child: Uuid) {
+        self.openers.retain(|(_, c)| self.live.contains_key(c));
+        self.openers.push((opener, child));
+    }
+
     pub fn set_dirty(&mut self, id: Uuid, dirty: bool) {
         if let Some(l) = self.live.get_mut(&id) {
             l.dirty = dirty;
@@ -265,6 +292,12 @@ impl Pages {
                     // Extension pages come in step 8.
                     visible_split: self.visible_split.contains(id),
                     extension_page: false,
+                    user_kept: onyx_engine::PageView::current_url(&*l.page)
+                        .and_then(|u| u.host_str().map(str::to_owned))
+                        .is_some_and(|h| {
+                            NEVER_SLEEP
+                                .with(|n| onyx_browser::sleeper::host_listed(&n.borrow(), &h))
+                        }),
                 },
             );
         }

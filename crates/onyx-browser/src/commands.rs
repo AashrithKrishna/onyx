@@ -443,6 +443,20 @@ const COMMANDS: &[Command] = &[
         Nothing,
     ),
     cmd(
+        "sleep-this-tab",
+        "Sleep this tab",
+        &["unload", "memory"],
+        Some(Action::SleepTab),
+        Tab,
+    ),
+    cmd(
+        "sleep-other-tabs",
+        "Sleep other tabs",
+        &["unload", "memory"],
+        Some(Action::SleepOtherTabs),
+        Nothing,
+    ),
+    cmd(
         "unload-other-spaces",
         "Unload other spaces",
         &["memory", "sleep"],
@@ -456,7 +470,21 @@ const COMMANDS: &[Command] = &[
         None,
         Nothing,
     ),
+    cmd(
+        "customize",
+        "Customize Onyx",
+        &["accent", "density", "toolbar", "sidebar", "theme", "tabs"],
+        None,
+        Nothing,
+    ),
     cmd("open-history", "Open history", &["visited"], None, Nothing),
+    cmd(
+        "passwords",
+        "Passwords",
+        &["logins", "credentials", "autofill", "keychain"],
+        None,
+        Nothing,
+    ),
     cmd(
         "show-tour",
         "Show welcome tour",
@@ -465,6 +493,13 @@ const COMMANDS: &[Command] = &[
         Nothing,
     ),
     cmd("new-tab", "New tab", &[], Some(Action::NewTab), Nothing),
+    cmd(
+        "import-passwords",
+        "Import passwords",
+        &["passwords", "logins", "csv", "chrome", "safari", "export"],
+        None,
+        Nothing,
+    ),
     cmd(
         "import-browser",
         "Import from another browser…",

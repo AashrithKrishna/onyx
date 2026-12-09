@@ -186,7 +186,7 @@ pub fn page_gate(cx: &AppContext, tab: Uuid) -> PageGate {
 // MARK: - Unsynced windows: save and restore
 
 /// An unsynced window's tabs as address and title (the selected one flagged).
-fn tabs_of(b: &Browser) -> Vec<UnsyncedTab> {
+pub(crate) fn tabs_of(b: &Browser) -> Vec<UnsyncedTab> {
     let c = b.controller.borrow();
     let selected = c.selected();
     let parent = Parent::Tabs {

@@ -102,7 +102,7 @@ pub fn open(cx: &AppContext, url: Url, opener: Uuid) {
     let store = crate::features::spaces::data_stores().get(&choice);
     let page = Rc::new(WebKitPage::with_store(cx.mtm, &store));
     // The opener's host and rule lists: blocking, permissions and downloads as in the opener.
-    for f in FEATURES {
+    for f in FEATURES.iter().filter(|f| !crate::features::passwords::skip_in_overlay(**f)) {
         f.page_created(cx, opener, &page);
     }
     let window = b.id;
@@ -161,6 +161,9 @@ pub(crate) fn close_window(window: u64) {
     }
     // Dropping the page ends it; nothing was ever written for it.
     OPEN.with(|m| m.borrow_mut().remove(&window));
+    if let Some(b) = find(window) {
+        b.focus_page();
+    }
 }
 
 /// Turns Peek's live page into a tab beside the opener (no reload), returning the tab.
@@ -205,7 +208,7 @@ pub(crate) fn to_split_window(window: u64) {
     }
 }
 
-/// Esc closes Peek and Cmd-O opens it as a tab, only while it is open in that window.
+/// Esc closes Peek and Cmd-Shift-O (the Open Peek in a tab shortcut) opens it as a tab, only while it is open in that window.
 pub(crate) fn on_event(cx: &AppContext, event: &NSEvent) -> bool {
     if event.r#type() != NSEventType::KeyDown
         || !is_open(cx)
@@ -218,14 +221,20 @@ pub(crate) fn on_event(cx: &AppContext, event: &NSEvent) -> bool {
         | NSEventModifierFlags::Control
         | NSEventModifierFlags::Shift;
     let mods = event.modifierFlags() & keys;
-    let chars = event
-        .charactersIgnoringModifiers()
-        .map(|s| s.to_string())
-        .unwrap_or_default();
+    let base = crate::features::settings_ui::shortcuts::base_chars(event).unwrap_or_default();
+    let pressed = onyx_core::shortcuts::Mods {
+        cmd: mods.contains(NSEventModifierFlags::Command),
+        opt: mods.contains(NSEventModifierFlags::Option),
+        ctrl: mods.contains(NSEventModifierFlags::Control),
+        shift: mods.contains(NSEventModifierFlags::Shift),
+    };
+    let wanted = crate::features::settings_ui::shortcuts::current(cx)
+        .iter()
+        .any(|(a, b)| *a == onyx_core::shortcuts::Action::ExpandPeek && onyx_core::shortcuts::matches(b, event.keyCode(), &base, pressed));
     if event.keyCode() == 53 && mods.is_empty() {
         close(cx);
         true
-    } else if chars == "o" && mods == NSEventModifierFlags::Command {
+    } else if wanted {
         expand(cx);
         true
     } else {

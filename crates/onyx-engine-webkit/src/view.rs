@@ -15,7 +15,8 @@ use objc2_foundation::{
 };
 use objc2_web_kit::{
     WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use onyx_engine::link::LinkRouter;
 use onyx_engine::{PageEvent, PageHost, PageView, WebFonts};
@@ -67,25 +68,62 @@ impl WebKitPage {
         store: &WKWebsiteDataStore,
         configure: impl FnOnce(&WKWebViewConfiguration),
     ) -> Self {
-        let delegate = NavigationDelegate::new(mtm);
         // Each page has its own preferences so its hidden-page policy can change alone.
         // SAFETY: all calls are WebKit initialisers and setters on the main thread.
-        let (view, prefs) = unsafe {
-            let prefs = WKPreferences::new(mtm);
-            prefs.setFraudulentWebsiteWarningEnabled(true);
-            // Off by default in WKWebView: without it sites say "your browser doesn't support
-            // full screen" (YouTube's full-screen button, video players, games).
-            prefs.setElementFullscreenEnabled(true);
-            prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
-            crate::fonts::apply(&prefs, &crate::fonts::current());
-            private::throttle_hidden_pages(&prefs);
+        let (config, prefs) = unsafe {
+            let prefs = new_prefs(mtm);
             let config = WKWebViewConfiguration::new(mtm);
             config.setWebsiteDataStore(store);
             config.setPreferences(&prefs);
             // Without "Version/… Safari/…" sites such as Google treat Onyx as an old, unknown browser.
             config.setApplicationNameForUserAgent(Some(&NSString::from_str(&safari_ua_suffix())));
-            configure(&config);
-            silence_config(&config);
+            (config, prefs)
+        };
+        configure(&config);
+        Self::from_config(mtm, &config, prefs)
+    }
+
+    /// A page for the web view WebKit asked for (`window.open`, `target=_blank`): made from the
+    /// configuration WebKit passed, so it shares the opener's process and data store and
+    /// `window.opener` works. It starts with the opener's host, rule lists and auth host.
+    pub(crate) fn adopt(
+        mtm: MainThreadMarker,
+        config: &WKWebViewConfiguration,
+        opener: &NavigationDelegate,
+    ) -> Self {
+        let prefs = new_prefs(mtm);
+        // SAFETY: setters on a configuration that is not in use yet, on the main thread. A
+        // content controller of its own, so the new page's messages don't reach the opener's
+        // delegate (the passed one is shared with the opener).
+        unsafe {
+            config.setPreferences(&prefs);
+            config.setUserContentController(&WKUserContentController::new(mtm));
+        }
+        let page = Self::from_config(mtm, config, prefs);
+        if let Some(h) = opener.host() {
+            page.delegate.set_host(h);
+        }
+        if let Some(l) = opener.rule_lists() {
+            page.delegate.set_rule_lists(l);
+        }
+        if let Some(a) = opener.auth_host() {
+            page.delegate.set_auth_host(a);
+        }
+        page.delegate.fingerprint().set(opener.fingerprint().get());
+        page.delegate.real_popups().set(true);
+        page
+    }
+
+    /// The web view, delegates, script and observers for `config`: shared by every constructor.
+    fn from_config(
+        mtm: MainThreadMarker,
+        config: &WKWebViewConfiguration,
+        prefs: Retained<WKPreferences>,
+    ) -> Self {
+        let delegate = NavigationDelegate::new(mtm);
+        // SAFETY: all calls are WebKit initialisers and setters on the main thread.
+        let view = unsafe {
+            silence_config(config);
             let content = config.userContentController();
             let user_script = WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
                 WKUserScript::alloc(mtm),
@@ -99,8 +137,7 @@ impl WebKitPage {
                 &NSString::from_str(script::HANDLER),
             );
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
-            let view = Retained::into_super(OnyxWebView::new(mtm, frame, &config));
-            (view, prefs)
+            Retained::into_super(OnyxWebView::new(mtm, frame, config))
         };
         #[cfg(debug_assertions)]
         // SAFETY: setter on the main thread.
@@ -127,6 +164,12 @@ impl WebKitPage {
             prefs,
             delegate,
         }
+    }
+
+    /// Lets `window.open` and `target=_blank` hand the host a real new page (`PageEvent::
+    /// PopupOpened`, then `take_popup`) instead of a plain request to open a URL.
+    pub fn set_real_popups(&self, on: bool) {
+        self.delegate.real_popups().set(on);
     }
 
     /// Starts the web content process now (an empty script, so no history entry is made), so a
@@ -318,6 +361,47 @@ impl WebKitPage {
     }
 }
 
+/// What a local page may read: its own folder, so its pictures and styles load. A file straight
+/// in `/` or a volume root gets the file alone, never the whole disk or drive.
+pub fn file_read_scope(path: &std::path::Path) -> Option<url::Url> {
+    let dir = path.parent()?;
+    let depth = dir.components().count();
+    // Folders full of unrelated files: a page there reads only itself, so a downloaded page
+    // can't read the other downloads or the home folder.
+    let shared = dir.starts_with("/Users")
+        && (depth <= 3
+            || (depth == 4
+                && dir.file_name().is_some_and(|n| {
+                    matches!(n.to_str(), Some("Downloads" | "Desktop" | "Documents"))
+                })));
+    let shallow = depth <= 1
+        || shared
+        || (dir.starts_with("/Volumes") && depth <= 3)
+        || (dir.starts_with("/System/Volumes") && depth <= 4);
+    if shallow {
+        url::Url::from_file_path(path).ok()
+    } else {
+        url::Url::from_directory_path(dir).ok()
+    }
+}
+
+/// Loads a `file:` URL with read access to its folder (WebKit loads a file only with access
+/// granted). False when `url` isn't a usable file URL; the caller then loads it plainly.
+pub(crate) fn load_file_url(view: &WKWebView, url: &url::Url) -> bool {
+    let (Some(ns_url), Some(scope)) = (
+        NSURL::URLWithString(&NSString::from_str(url.as_str())),
+        url.to_file_path()
+            .ok()
+            .and_then(|p| file_read_scope(&p))
+            .and_then(|d| NSURL::URLWithString(&NSString::from_str(d.as_str()))),
+    ) else {
+        return false;
+    };
+    // SAFETY: loadFileURL on the main thread with valid file URLs.
+    unsafe { view.loadFileURL_allowingReadAccessToURL(&ns_url, &scope) };
+    true
+}
+
 impl PageView for WebKitPage {
     fn load(&self, url: &url::Url) {
         let Some(ns_url) = NSURL::URLWithString(&NSString::from_str(url.as_str())) else {
@@ -327,33 +411,7 @@ impl PageView for WebKitPage {
             });
             return;
         };
-        // A local file (another app's "open this page"): WebKit loads it only with read access
-        // granted, here to the file's own folder so its pictures and styles load too.
-        if url.scheme() == "file"
-            && let Some(dir) = url
-                .to_file_path()
-                .ok()
-                .and_then(|p| {
-                    // Its own folder, unless that folder is a shared one (home, Downloads,
-                    // Desktop, Documents): then just the file, so a page can't read its neighbours.
-                    let dir = p.parent()?.to_path_buf();
-                    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-                    let broad = home.as_ref().is_some_and(|h| {
-                        dir == *h
-                            || ["Downloads", "Desktop", "Documents"]
-                                .iter()
-                                .any(|n| dir == h.join(n))
-                    });
-                    if broad {
-                        url::Url::from_file_path(&p).ok()
-                    } else {
-                        url::Url::from_directory_path(dir).ok()
-                    }
-                })
-                .and_then(|d| NSURL::URLWithString(&NSString::from_str(d.as_str())))
-        {
-            // SAFETY: loadFileURL on the main thread with valid file URLs.
-            unsafe { self.view.loadFileURL_allowingReadAccessToURL(&ns_url, &dir) };
+        if url.scheme() == "file" && load_file_url(&self.view, url) {
             return;
         }
         let request = NSURLRequest::requestWithURL(&ns_url);
@@ -444,6 +502,21 @@ impl Drop for WebKitPage {
     }
 }
 
+fn new_prefs(mtm: MainThreadMarker) -> Retained<WKPreferences> {
+    // SAFETY: all calls are WebKit initialisers and setters on the main thread.
+    unsafe {
+        let prefs = WKPreferences::new(mtm);
+        prefs.setFraudulentWebsiteWarningEnabled(true);
+        // Off by default in WKWebView: without it sites say "your browser doesn't support
+        // full screen" (YouTube's full-screen button, video players, games).
+        prefs.setElementFullscreenEnabled(true);
+        prefs.setInactiveSchedulingPolicy(WKInactiveSchedulingPolicy::Suspend);
+        crate::fonts::apply(&prefs, &crate::fonts::current());
+        private::throttle_hidden_pages(&prefs);
+        prefs
+    }
+}
+
 /// Debug runs with `ONYX_DEBUG_HEADLESS` must make no sound: no media plays without a user
 /// gesture, and the page is muted.
 fn silent_run() -> bool {
@@ -499,5 +572,49 @@ mod ua_tests {
         let p = "<dict><key>CFBundleShortVersionString</key>\n<string>27.3</string></dict>";
         assert_eq!(super::short_version(p).as_deref(), Some("27.3"));
         assert!(super::safari_ua_suffix().starts_with("Version/"));
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::file_read_scope;
+    use std::path::Path;
+
+    #[test]
+    fn a_local_page_reads_its_own_folder_never_a_root() {
+        let s = |p: &str| file_read_scope(Path::new(p)).map(|u| u.to_string());
+        assert_eq!(
+            s("/Users/me/Downloads/a.html").as_deref(),
+            Some("file:///Users/me/Downloads/a.html")
+        );
+        assert_eq!(
+            s("/Users/me/a.html").as_deref(),
+            Some("file:///Users/me/a.html")
+        );
+        assert_eq!(
+            s("/Users/me/Downloads/site/a.html").as_deref(),
+            Some("file:///Users/me/Downloads/site/")
+        );
+        assert_eq!(
+            s("/System/Volumes/Data/a.html").as_deref(),
+            Some("file:///System/Volumes/Data/a.html")
+        );
+        assert_eq!(
+            s("/Users/me/.config/ponytail/band/board.html").as_deref(),
+            Some("file:///Users/me/.config/ponytail/band/")
+        );
+        assert_eq!(
+            s("/Users/me/.site/a.html").as_deref(),
+            Some("file:///Users/me/.site/")
+        );
+        assert_eq!(s("/a.html").as_deref(), Some("file:///a.html"));
+        assert_eq!(
+            s("/Volumes/Disk/a.html").as_deref(),
+            Some("file:///Volumes/Disk/a.html")
+        );
+        assert_eq!(
+            s("/Volumes/Disk/site/a.html").as_deref(),
+            Some("file:///Volumes/Disk/site/")
+        );
     }
 }

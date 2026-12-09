@@ -30,6 +30,17 @@ pub(super) fn reorder_after(order: &[Uuid], dragged: Uuid, target: Uuid) -> Opti
     }
 }
 
+/// Where a space moved one place `left` or right lands, as `move_space`'s `after` (`None` when
+/// it cannot go that way).
+pub(super) fn step_after(order: &[Uuid], space: Uuid, left: bool) -> Option<Option<Uuid>> {
+    let i = order.iter().position(|&s| s == space)?;
+    let target = if left { *order.get(i.checked_sub(1)?)? } else { *order.get(i + 1)? };
+    reorder_after(order, space, target)
+}
+
+/// The pasteboard type of a space being dragged along the space bar.
+pub(super) const SPACE_TYPE: &str = "io.github.aashrithkrishna.onyx.space";
+
 /// Mouse travel before a press becomes a drag.
 const DRAG_SLOP: f64 = 4.0;
 
@@ -160,13 +171,19 @@ impl TileButton {
 
     fn item_id(&self) -> Option<Uuid> {
         let id = self.identifier()?.to_string();
-        Uuid::parse_str(id.strip_prefix("select:")?).ok()
+        Uuid::parse_str(id.strip_prefix("select:").or_else(|| id.strip_prefix("space:"))?).ok()
+    }
+
+    /// Whether this tile is a space button (it drags a space, not a tab).
+    fn is_space(&self) -> bool {
+        self.identifier().is_some_and(|i| i.to_string().starts_with("space:"))
     }
 
     fn begin_drag(&self, down: &NSEvent) {
         let Some(id) = self.item_id() else { return };
         let pb = NSPasteboardItem::new();
-        pb.setString_forType(&NSString::from_str(&id.to_string()), &NSString::from_str(DRAG_TYPE));
+        let ty = if self.is_space() { SPACE_TYPE } else { DRAG_TYPE };
+        pb.setString_forType(&NSString::from_str(&id.to_string()), &NSString::from_str(ty));
         let class = objc2::class!(NSDraggingItem);
         // SAFETY: NSDraggingItem's designated initialiser with a pasteboard writer; then its
         // frame (in this view's coordinates) and contents (an NSImage); then AppKit's drag
@@ -210,6 +227,15 @@ pub(super) fn tile_at(grid: &objc2_app_kit::NSView, point: NSPoint) -> Option<Uu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_space_steps_one_place_or_stays() {
+        let o: Vec<uuid::Uuid> = (0..3).map(|_| uuid::Uuid::new_v4()).collect();
+        assert_eq!(super::step_after(&o, o[1], true), Some(None));
+        assert_eq!(super::step_after(&o, o[1], false), Some(Some(o[2])));
+        assert_eq!(super::step_after(&o, o[0], true), None);
+        assert_eq!(super::step_after(&o, o[2], false), None);
+    }
+
     use super::reorder_after;
     use uuid::Uuid;
 

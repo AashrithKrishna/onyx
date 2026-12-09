@@ -1,6 +1,7 @@
 //! The app shell: NSApplication subclass, app delegate, launch, quit and the main menu.
 
 mod menu;
+pub mod recent;
 pub mod single_instance;
 
 use std::cell::RefCell;
@@ -19,7 +20,7 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationTerminateReply, NSEvent,
+    NSApplicationTerminateReply, NSEvent, NSMenu,
 };
 use objc2_foundation::{NSArray, NSNotification, NSURL};
 use onyx_browser::import_nook::{import_if_first_launch, nook_tabs_dir};
@@ -32,7 +33,7 @@ use crate::context::{Typography, context};
 use crate::features::FEATURES;
 use crate::features::favicons::Favicons;
 use crate::features::sleeper::watch_memory_pressure;
-use crate::features::window::{Browser, Launch, SyncKind, WindowKind, normal, persists, windows};
+use crate::features::window::{Browser, Launch, SyncKind, WindowKind, persists, windows};
 use single_instance::{Forwarder, Listener};
 
 pub enum Mode {
@@ -95,10 +96,15 @@ define_class!(
                 .filter_map(|u| u.absoluteString())
                 .map(|s| s.to_string())
                 .collect();
-            match normal() {
+            match crate::features::window::front_normal() {
                 Some(b) => b.open_urls(&urls),
                 None => self.ivars().pending.borrow_mut().extend(urls),
             }
+        }
+
+        #[unsafe(method_id(applicationDockMenu:))]
+        fn dock_menu(&self, _application: &NSApplication) -> Option<Retained<NSMenu>> {
+            crate::features::system::dock_menu(self.mtm())
         }
 
         #[unsafe(method(applicationDidResignActive:))]
@@ -455,7 +461,7 @@ fn count(n: usize, noun: &str) -> String {
 fn on_forwarded(urls: Vec<String>) {
     let mtm = MainThreadMarker::new().expect("dispatched to the main queue");
     NSApplication::sharedApplication(mtm).activate();
-    if let Some(b) = normal() {
+    if let Some(b) = crate::features::window::front_normal() {
         b.open_urls(&urls);
     }
 }

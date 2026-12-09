@@ -63,7 +63,7 @@ thread_local! {
     static WINDOWS: RefCell<HashMap<u64, Rc<WindowState>>> = RefCell::default();
 }
 
-fn shield() -> Option<Rc<Shield>> {
+pub(crate) fn shield() -> Option<Rc<Shield>> {
     SHIELD.with(|s| s.borrow().clone())
 }
 
@@ -82,6 +82,22 @@ fn is_nav_key(key: &str) -> bool {
         key,
         "adblock.enabled" | "adblock.allowlist" | "privacy.strip_tracking_params" | "privacy.skip_redirects"
     )
+}
+
+/// The saved autoplay choice as the engine's policy.
+fn autoplay_default(s: &Settings) -> onyx_engine::Autoplay {
+    match s.value_json("privacy.autoplay_default").and_then(|v| v.as_str().map(str::to_owned)).as_deref() {
+        Some("no_sound") => onyx_engine::Autoplay::StopMediaWithSound,
+        Some("never") => onyx_engine::Autoplay::Never,
+        _ => onyx_engine::Autoplay::AllowAll,
+    }
+}
+
+/// Gives sites with no answer of their own the Settings choice (the next page load uses it).
+fn sync_autoplay(cx: &AppContext) {
+    if let Some(shield) = shield() {
+        shield.perms.borrow_mut().set_default_autoplay(autoplay_default(&cx.settings.borrow()));
+    }
 }
 
 fn nav_settings(s: &Settings) -> NavSettings {
@@ -254,6 +270,7 @@ fn open_site_settings(cx: &AppContext) {
             autoplay: perms.autoplay(&host),
             ad_blocking: !allowlist.contains(&host),
             popups: crate::features::privacy::tools::site_allows_popups(&b.cx, &host),
+            dark: crate::features::privacy::web_prefs::site_dark(&b.cx, &host),
         }
     };
     let id = b.id;
@@ -262,6 +279,7 @@ fn open_site_settings(cx: &AppContext) {
         &b.window,
         &title,
         current,
+        b.cx.settings.borrow().get(&crate::features::privacy::web_prefs::keys().dark),
         Box::new(move |s| {
             let Some(b) = find(id) else { return };
             let persist = state.persist;
@@ -294,6 +312,7 @@ fn open_site_settings(cx: &AppContext) {
                 crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
             }
             crate::features::privacy::tools::set_site_popups(cx, &host, s.popups);
+            crate::features::privacy::web_prefs::set_site_dark(cx, &host, s.dark);
             shield.set_nav(nav_settings(&cx.settings.borrow()));
             if let Some(page) = b.shown_page() {
                 page.reload();
@@ -325,6 +344,7 @@ impl Feature for Security {
                 }
             }
         });
+        sync_autoplay(cx);
         let private = cx.controller.borrow().is_private();
         let state = Rc::new(WindowState {
             id: b.id,
@@ -360,6 +380,10 @@ impl Feature for Security {
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
         // A change made in the Settings window reaches the navigation rules at once, not at the
         // next launch.
+        if action == "settings.changed:privacy.autoplay_default" {
+            sync_autoplay(cx);
+            return false;
+        }
         if action.strip_prefix("settings.changed:").is_some_and(is_nav_key) {
             if let Some(shield) = shield() {
                 shield.set_nav(nav_settings(&cx.settings.borrow()));

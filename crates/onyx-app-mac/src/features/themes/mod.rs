@@ -208,6 +208,10 @@ impl Feature for Themes {
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        if matches!(action, "settings.changed:ui.accent" | "settings.changed:layout.tab_density") {
+            apply_current(cx);
+            return false;
+        }
         let space = cx.controller.borrow().current_space();
         match action {
             EDIT => editor::show(cx, space, None),
@@ -436,7 +440,14 @@ fn apply_look(
     theme: &SpaceTheme,
     switching: bool,
 ) {
-    let next = Look::from(&theme.overrides);
+    let text = |k: &str| {
+        cx.settings
+            .borrow()
+            .value_json(k)
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    };
+    let next = Look::from(&theme.overrides).with_globals(&text("ui.accent"), &text("layout.tab_density"));
     let changed = next != look();
     set_look(next);
     round_corners(&b.content, next.radius);
@@ -472,6 +483,7 @@ fn apply_look(
     crate::context::set_theme_font(theme.overrides.font.clone());
     crate::features::fonts::apply(cx);
     if changed {
+        b.refresh_strip_height();
         b.sidebar.reload();
         redraw(&b.sidebar.view());
     }

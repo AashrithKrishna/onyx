@@ -132,7 +132,8 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         if more > 0 {
             tiles.push(more_tile(mtm, more));
         }
-        for chunk in tiles.chunks(COLUMNS) {
+        let columns = if crate::features::sidebar::slim() { 1 } else { COLUMNS };
+        for chunk in tiles.chunks(columns) {
             let row = NSStackView::new(mtm);
             row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
             row.setDistribution(NSStackViewDistribution::FillEqually);
@@ -141,7 +142,7 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
                 row.addArrangedSubview(t);
             }
             // Empty cells keep the last row's tiles a third wide.
-            for _ in chunk.len()..COLUMNS {
+            for _ in chunk.len()..columns {
                 row.addArrangedSubview(&NSView::new(mtm));
             }
             grid.addArrangedSubview(&row);
@@ -177,7 +178,9 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         row.setSpacing(8.0);
         row.setEdgeInsets(objc2_foundation::NSEdgeInsets { top: 0.0, left: 12.0, bottom: 0.0, right: 12.0 });
         row.addArrangedSubview(&icon);
-        row.addArrangedSubview(&hint);
+        if !crate::features::sidebar::slim() {
+            row.addArrangedSubview(&hint);
+        }
         let hollow = rounded_box(mtm, &color(Tone::Glass), 11.0, NSSize::ZERO);
         hollow.setContentView(Some(&row));
         hollow.heightAnchor().constraintEqualToConstant(TILE_HEIGHT - 8.0).setActive(true);
@@ -223,13 +226,15 @@ pub fn render_top(mtm: MainThreadMarker, c: &Controller, parts: &Parts, favicons
         );
         parts.header.setSpacing(8.0);
         parts.header.addView_inGravity(&tile, NSStackViewGravity::Leading);
-        parts.header.addView_inGravity(&name, NSStackViewGravity::Leading);
+        if !crate::features::sidebar::slim() {
+            parts.header.addView_inGravity(&name, NSStackViewGravity::Leading);
+        }
         // The profile shows only when it adds something: several profiles exist and its name is
         // not just the space's own.
         let several = tree.profiles().len() > 1;
         if let Some(profile) = tree
             .profile_of_space(space)
-            .filter(|p| !private && several && !p.name.eq_ignore_ascii_case(&record.name))
+            .filter(|p| !private && several && !p.name.eq_ignore_ascii_case(&record.name) && !crate::features::sidebar::slim())
         {
             // SAFETY: `Target` implements `run:` and lives for the whole app.
             let p = unsafe {
@@ -354,7 +359,8 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
         for (i, s) in spaces.iter().enumerate() {
             let on = s.id == space;
             let image = icons::image(&s.icon_value(), 15.0, &dir, false);
-            let b = command_button(mtm, &image, &format!("space:{}", s.id), &space_label(&s.name, i, spaces.len(), on));
+            // A tile, so the space can be dragged to a new place along the bar.
+            let b = super::tiles::TileButton::new(mtm, &image, &target(mtm), &format!("space:{}", s.id), &space_label(&s.name, i, spaces.len(), on));
             b.setContentTintColor(Some(&color(if on { Tone::Ink } else { Tone::Ink2 })));
             b.setToolTip(Some(&NSString::from_str(&s.name)));
             set_menu(&b, &space_menu(mtm, c, s.id));
@@ -362,12 +368,16 @@ pub fn render_bottom(mtm: MainThreadMarker, c: &Controller, parts: &Parts) {
             let chip = rounded_box(mtm, &fill, 8.0, NSSize::ZERO);
             chip.setContentView(Some(&b));
             let drop = DropView::new(mtm, &format!("drop-space:{}:", s.id), &format!("space:{}", s.id));
+            drop.registerForDraggedTypes(&NSArray::from_retained_slice(&[
+                NSString::from_str(DRAG_TYPE),
+                NSString::from_str(super::tiles::SPACE_TYPE),
+            ]));
             pin(&HoverBox::wrap_sized(mtm, &chip, SPACE_BUTTON), &drop);
             for a in [drop.widthAnchor(), drop.heightAnchor()] {
                 a.constraintEqualToConstant(SPACE_BUTTON).setActive(true);
             }
             strip.addView_inGravity(&drop, NSStackViewGravity::Leading);
-            built.push(BottomEntry { id: s.id, name: s.name.clone(), chip, button: b });
+            built.push(BottomEntry { id: s.id, name: s.name.clone(), chip, button: Retained::into_super(b) });
         }
         strip.addView_inGravity(&bar_button("chevron.right", "next", "Next space").0, NSStackViewGravity::Leading);
         let scroll = crate::features::sidebar::PlainScroll::new(mtm);
@@ -650,7 +660,12 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     sub.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
-    item(mtm, &m, "Unload space", &format!("unload-space:{space}"));
+    item(mtm, &m, "Put this space's tabs to sleep", &format!("unload-space:{space}"));
+    let order: Vec<Uuid> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
+    for (title, verb, left) in [("Move left", "space-left", true), ("Move right", "space-right", false)] {
+        let i = item(mtm, &m, title, &format!("{verb}:{space}"));
+        i.setEnabled(super::tiles::step_after(&order, space, left).is_some());
+    }
     if c.tree().ordered_spaces().len() > 1 {
         item(mtm, &m, "Unload other spaces", &format!("unload-others:{space}"));
         let sub = submenu(mtm, &m, "Move all tabs to");
@@ -799,7 +814,7 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         m.addItem(&NSMenuItem::separatorItem(mtm));
         item(mtm, &m, "Sort tabs A to Z", &format!("sort-folder:{id}"));
         if !c.tabs_in_folder(id).is_empty() {
-            item(mtm, &m, "Unload all tabs", &format!("unload-folder:{id}"));
+            item(mtm, &m, "Put tabs in this folder to sleep", &format!("unload-folder:{id}"));
         }
         item(mtm, &m, "Expand all folders", "expand-all");
         item(mtm, &m, "Collapse all folders", "collapse-all");
@@ -831,7 +846,8 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
         let group = |t| c.device().group_of(t).map(|g| g.id);
         let (split_with, remove) = split_choices(c.selected(), id, group(id), c.selected().and_then(group));
         if split_with {
-            item(mtm, &m, "Split with current tab", &format!("split-with:{id}"));
+            item(mtm, &m, "Open in split view on the left", &format!("split-left:{id}"));
+            item(mtm, &m, "Open in split view on the right", &format!("split-with:{id}"));
         }
         if remove {
             item(mtm, &m, "Remove from split", &format!("unsplit:{id}"));
@@ -862,6 +878,14 @@ pub fn row_menu(mtm: MainThreadMarker, id: Uuid) -> Retained<NSMenu> {
     let in_list = !it.is_folder() && matches!(section, Some(Parent::Tabs { .. }));
     if in_list && !private {
         item(mtm, &m, "Move to new window", &format!("new-window:{id}"));
+    }
+    let targets = if in_list { crate::features::shell::recent::move_targets(&b) } else { Vec::new() };
+    if !targets.is_empty() {
+        let sub = submenu(mtm, &m, "Move to window");
+        for w in targets {
+            let title = w.window.title().to_string();
+            item(mtm, &sub, &title, &format!("to-window:{id}:{}", w.id));
+        }
     }
     // Items other features add (live folders' "Refresh").
     if let Some(cx) = crate::context::context() {
@@ -1047,6 +1071,19 @@ pub fn run(cmd: &str) {
                 }
             }
         }
+        ("space-left", Some(id)) | ("space-right", Some(id)) => {
+            let order: Vec<Uuid> = ctl.borrow().tree().ordered_spaces().iter().map(|s| s.id).collect();
+            if let Some(after) = super::tiles::step_after(&order, id, verb == "space-left") {
+                report("move the space", ctl.borrow_mut().move_space(id, after));
+            }
+        }
+        // A space dragged onto another takes its place.
+        ("move-space", Some(id)) => {
+            let order: Vec<Uuid> = ctl.borrow().tree().ordered_spaces().iter().map(|s| s.id).collect();
+            if let Some(after) = second.and_then(|on| super::tiles::reorder_after(&order, id, on)) {
+                report("move the space", ctl.borrow_mut().move_space(id, after));
+            }
+        }
         ("delete-space", Some(id)) => report("delete the space", ctl.borrow_mut().delete_space(id)),
         ("rename-profile", Some(store)) => {
             let name = ctl.borrow().tree().profiles().into_iter().find(|p| p.id == store).map(|p| p.name).unwrap_or_default();
@@ -1173,6 +1210,9 @@ pub fn run(cmd: &str) {
                 }));
             }
         }
+        ("split-left", Some(id)) => {
+            crate::features::split_view::split::split_with_on(&b.cx, id, onyx_core::split::Side::Left)
+        }
         ("split-with", Some(id)) => crate::features::split_view::split::split_with(&b.cx, id),
         ("unsplit", Some(id)) => crate::features::split_view::split::remove_from_split(&b.cx, id),
         ("close", Some(id)) => report("close it", ctl.borrow_mut().close(id)),
@@ -1266,8 +1306,13 @@ pub fn run(cmd: &str) {
             let ids = ctl.borrow().tabs_below(id);
             super::bulk::close_many(&b, ids);
         }
+        ("to-window", Some(id)) => {
+            if let Some(to) = cmd.rsplit(':').next().and_then(|s| s.parse::<u64>().ok()) {
+                crate::features::shell::recent::move_tab(b.id, to, id);
+            }
+        }
         ("new-window", _) => move_tabs_to_new_window(&b, &ids_in(cmd), None),
-        ("sleep", Some(id)) if b.can_sleep(id) => b.sleep(vec![id]),
+        ("sleep", Some(id)) if b.can_sleep(id) => b.sleep_tab(id),
         ("sleep-others", _) => b.sleep_others(),
         ("copy-link", Some(id)) => {
             if let Some(url) = live_url(&b, id) {
@@ -1316,7 +1361,39 @@ pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Optio
     if src.controller.borrow().is_private() {
         return;
     }
-    let tabs: Vec<(Uuid, url::Url, String)> = {
+    if loose_tabs(src, ids).is_empty() {
+        return;
+    }
+    let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
+        return src.toast("Couldn't open a new window.");
+    };
+    move_tabs_into(src, &dst, ids);
+    if let Some(p) = at {
+        dst.window.setFrameTopLeftPoint(p);
+    }
+    dst.window.makeKeyAndOrderFront(None);
+}
+
+/// Moves the loose tabs among `ids` from `src` into `dst` with their live pages, and closes
+/// them in `src`. The caller checks that the windows may exchange tabs.
+pub(crate) fn move_tabs_into(src: &Rc<Browser>, dst: &Rc<Browser>, ids: &[Uuid]) {
+    let tabs = loose_tabs(src, ids);
+    for (id, url, title) in tabs {
+        let page = src.release_page(id);
+        let tab = {
+            let mut c = dst.controller.borrow_mut();
+            c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
+        };
+        if let (Some(tab), Some(page)) = (tab, page) {
+            dst.adopt_moved_page(tab, page, url);
+        }
+        report("close the moved tab", src.controller.borrow_mut().close(id));
+    }
+}
+
+/// The loose tabs among `ids` (address, title) a window may move: tabs in the Tabs section.
+fn loose_tabs(src: &Browser, ids: &[Uuid]) -> Vec<(Uuid, url::Url, String)> {
+    {
         let c = src.controller.borrow();
         ids.iter()
             .filter(|&&id| {
@@ -1334,28 +1411,7 @@ pub(crate) fn move_tabs_to_new_window(src: &Rc<Browser>, ids: &[Uuid], at: Optio
                 Some((id, url, title.unwrap_or_default()))
             })
             .collect()
-    };
-    if tabs.is_empty() {
-        return;
     }
-    let Some(dst) = crate::features::window::open_window(crate::features::window::SyncKind::Unsynced, None) else {
-        return src.toast("Couldn't open a new window.");
-    };
-    for (id, url, title) in tabs {
-        let page = src.release_page(id);
-        let tab = {
-            let mut c = dst.controller.borrow_mut();
-            c.new_tab(url.clone(), &title, onyx_core::model::SidebarSection::Tabs).ok().and_then(|()| c.selected())
-        };
-        if let (Some(tab), Some(page)) = (tab, page) {
-            dst.adopt_moved_page(tab, page, url);
-        }
-        report("close the moved tab", src.controller.borrow_mut().close(id));
-    }
-    if let Some(p) = at {
-        dst.window.setFrameTopLeftPoint(p);
-    }
-    dst.window.makeKeyAndOrderFront(None);
 }
 
 pub(crate) fn pop_up(menu: &NSMenu, view: &NSView) {
@@ -1680,6 +1736,9 @@ define_class!(
     impl DropView {
         #[unsafe(method(draggingEntered:))]
         fn dragging_entered(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> NSDragOperation {
+            if dragged_space(info).is_some() {
+                return NSDragOperation::Move;
+            }
             let generation = HOVER.with(|h| {
                 h.set(h.get() + 1);
                 h.get()
@@ -1706,6 +1765,11 @@ define_class!(
         fn perform_drag(&self, info: &ProtocolObject<dyn NSDraggingInfo>) -> Bool {
             HOVER.with(|h| h.set(h.get() + 1));
             let grid = self.ivars().on_drop == "fav-add:";
+            if let (Some(dragged), Some(on)) = (dragged_space(info), self.ivars().on_drop.strip_prefix("drop-space:")) {
+                let cmd = format!("move-space:{dragged}:{on}");
+                DispatchQueue::main().exec_async(move || run(&cmd));
+                return Bool::YES;
+            }
             let cmd = match dragged_item(info) {
                 // Onto another favourite: take its place.
                 Some(id) if grid => {
@@ -1752,6 +1816,13 @@ pub(crate) fn dragged_ids(info: &ProtocolObject<dyn NSDraggingInfo>) -> Vec<Uuid
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The space being dragged along the space bar, if it is one of ours.
+fn dragged_space(info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Uuid> {
+    info.draggingPasteboard()
+        .stringForType(&NSString::from_str(super::tiles::SPACE_TYPE))
+        .and_then(|s| Uuid::parse_str(&s.to_string()).ok())
 }
 
 /// The sidebar row or favourite being dragged, if it is one of ours.

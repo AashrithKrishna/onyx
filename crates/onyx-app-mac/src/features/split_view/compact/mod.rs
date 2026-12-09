@@ -338,6 +338,12 @@ fn global_monitor(window: u64) -> Option<Retained<AnyObject>> {
 }
 
 fn pointer(window: u64) {
+    // `layout.expand_tabs` = never: hovering the edge does not reveal the sidebar.
+    if crate::context::context().is_some_and(|cx| {
+        cx.settings.borrow().value_json("layout.expand_tabs").and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some("never")
+    }) {
+        return;
+    }
     let p = NSEvent::mouseLocation();
     feed(
         window,

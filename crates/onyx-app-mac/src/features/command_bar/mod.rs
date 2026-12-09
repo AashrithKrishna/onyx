@@ -270,6 +270,7 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
     let private = is_private(b);
     // The visit is history; the page's words are kept only while Remember what you read is on.
     let text_private = private || !remembering();
+    let index_text = b.cx.settings.borrow().value_json("privacy.index_page_text").and_then(|v| v.as_bool()) != Some(false);
     let timer = HISTORY.with(|h| {
         let (_, recorder) = h.get()?;
         TIMERS.with(|t| {
@@ -278,6 +279,10 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
         })
     });
     let Some(timer) = timer else { return };
+    // `privacy.index_page_text` off: the visit is still recorded, the page's words are not.
+    if !index_text {
+        return;
+    }
     after(PAGE_TEXT_DELAY, move || {
         if !TIMERS.with(|t| t.borrow_mut().fire(tab, timer)) {
             return;
@@ -414,6 +419,9 @@ impl Bar {
             )
         })
         .unwrap_or((true, "google".into(), 45));
+        // A private window may search somewhere else; empty means the same as the others.
+        let private_engine = cx.settings.borrow().get(&crate::features::privacy::web_prefs::keys().private_engine);
+        let engine = if b.controller.borrow().is_private() && !private_engine.is_empty() { private_engine } else { engine };
         let (index, command_ctx, tint, space) = {
             let c = b.controller.borrow();
             let rt = AppRuntime::new(b);
@@ -425,6 +433,12 @@ impl Bar {
                 space.map(|s| s.name.clone()).unwrap_or_default(),
             )
         };
+        let flag = |k: &str| {
+            cx.settings.borrow().value_json(k).and_then(|v| v.as_bool()) != Some(false)
+        };
+        let bookmarks: Vec<(String, String)> = crate::features::library::bookmarks::with(cx, |b| {
+            b.items().iter().map(|m| (m.display_title().to_owned(), m.url.to_string())).collect()
+        });
         let (engines, sites) = search_sets(cx);
         let engine_id = SearchEngine::from_id(&engine)
             .map(SearchEngine::id)
@@ -440,6 +454,12 @@ impl Bar {
             BarMode::NewTab,
             index,
             BarContext {
+                sources: onyx_browser::bar::Sources {
+                    history: flag("bar.source_history"),
+                    bookmarks: flag("bar.source_bookmarks"),
+                    tabs: flag("bar.source_tabs"),
+                },
+                bookmarks,
                 history,
                 ranker: &RANKER,
                 sites,
@@ -471,6 +491,7 @@ impl Bar {
         self.view = None;
         self.panel.hide();
         b.window.makeKeyAndOrderFront(None);
+        b.focus_page();
     }
 
     /// The synchronous pass, then the page-text and suggestion jobs for the same token.
@@ -993,6 +1014,7 @@ fn finish(b: &Browser, after: After) {
             BarOutcome::SwitchTab(id) => {
                 let _ = b.controller.borrow_mut().select(id);
             }
+            BarOutcome::Open { url, .. } if crate::features::privacy::page_files::view_source_of(b, &url) => {}
             BarOutcome::Open { url, target } => match (target, b.shown_page()) {
                 (Target::Current, Some(page)) => {
                     page.load(&url);
@@ -1371,7 +1393,7 @@ fn present_card(generation: u64) {
             .map(|&id| {
                 let (title, url) = tab_info(&c, id);
                 let snapshot = pages.cache().snapshot(id).and_then(|jpeg| {
-                    crate::features::spaces::icons::thumbnail(&jpeg, 640.0)
+                    crate::features::spaces::icons::thumbnail(&jpeg, 640.0, b.window.backingScaleFactor())
                 });
                 CardTile {
                     title,
@@ -1716,6 +1738,15 @@ impl Feature for CommandBar {
     }
 
     fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
+        // Esc in the address field is "done typing": the page gets the keys back.
+        if event.r#type() == objc2_app_kit::NSEventType::KeyDown
+            && event.keyCode() == 53
+            && let Some(b) = browser().filter(|b| b.field.currentEditor().is_some())
+        {
+            b.field.abortEditing();
+            b.focus_page();
+            return true;
+        }
         browser().is_some_and(|b| handle_event(event, &b))
     }
 
@@ -1723,6 +1754,11 @@ impl Feature for CommandBar {
         if action == PASTE_AND_GO {
             return crate::features::window::for_context(cx)
                 .is_some_and(|b| keys::perform(&b, onyx_core::shortcuts::Action::PasteAndGo));
+        }
+        if action == "settings.changed:privacy.index_page_text"
+            && cx.settings.borrow().value_json("privacy.index_page_text").and_then(|v| v.as_bool()) == Some(false)
+        {
+            offer_to_delete_page_text(cx);
         }
         if action == "settings.changed:general.open_at_login" {
             let on = keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false);
@@ -1805,4 +1841,29 @@ impl Feature for CommandBar {
             }
         });
     }
+}
+
+/// `privacy.index_page_text` was just turned off: offers to forget the page text already saved.
+pub(crate) fn offer_to_delete_page_text(cx: &AppContext) {
+    use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn};
+    use objc2_foundation::ns_string;
+    // The self-test flips settings in bulk; a question nobody answers would block every sheet after it.
+    if crate::features::self_test::instant() {
+        return;
+    }
+    let alert = NSAlert::new(cx.mtm);
+    alert.setMessageText(ns_string!("Delete the page text already saved?"));
+    alert.setInformativeText(ns_string!(
+        "Onyx no longer saves the words of pages you visit. The text it saved earlier still lets the address bar find pages by what they say. Your history list is not touched."
+    ));
+    alert.addButtonWithTitle(ns_string!("Delete page text"));
+    alert.addButtonWithTitle(ns_string!("Keep it"));
+    crate::features::window::sheet::alert(&alert, cx.mtm, |response| {
+        if response != NSAlertFirstButtonReturn {
+            return;
+        }
+        if let Some(h) = history() {
+            let _ = h.db().borrow_mut().clear_page_text();
+        }
+    });
 }

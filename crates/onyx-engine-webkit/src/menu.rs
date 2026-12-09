@@ -38,6 +38,7 @@ pub(crate) enum Pending {
     LittleWindow = 3,
     NewWindow = 4,
     Background = 11,
+    SplitLeft = 12,
     /// A space of the router's `space_choices`, by position (`SPACE_TAG` + index).
     Space = 6,
 }
@@ -52,6 +53,7 @@ impl Pending {
         [
             Pending::Peek,
             Pending::Split,
+            Pending::SplitLeft,
             Pending::LittleWindow,
             Pending::NewWindow,
             Pending::Background,
@@ -65,6 +67,7 @@ impl Pending {
         match self {
             Pending::Peek => ContextAction::OpenInPeek(url),
             Pending::Split => ContextAction::OpenInSplit(url),
+            Pending::SplitLeft => ContextAction::OpenInSplitLeft(url),
             Pending::LittleWindow => ContextAction::OpenInLittleWindow(url),
             Pending::NewWindow => ContextAction::OpenInNewWindow(url),
             Pending::Background => ContextAction::OpenInBackground(url),
@@ -204,7 +207,14 @@ impl OnyxWebView {
             let mut ours = vec![
                 self.item("Open link in background tab", Pending::Background as isize),
                 self.item("Open link in Peek", Pending::Peek as isize),
-                self.item("Open link in split view", Pending::Split as isize),
+                self.item(
+                    "Open link in split view on the left",
+                    Pending::SplitLeft as isize,
+                ),
+                self.item(
+                    "Open link in split view on the right",
+                    Pending::Split as isize,
+                ),
             ];
             if router.offers_little_window() {
                 ours.push(self.item("Open link in Little window", Pending::LittleWindow as isize));
@@ -300,6 +310,10 @@ mod tests {
         for (p, want) in [
             (Pending::Peek, ContextAction::OpenInPeek(u.clone())),
             (Pending::Split, ContextAction::OpenInSplit(u.clone())),
+            (
+                Pending::SplitLeft,
+                ContextAction::OpenInSplitLeft(u.clone()),
+            ),
             (
                 Pending::LittleWindow,
                 ContextAction::OpenInLittleWindow(u.clone()),

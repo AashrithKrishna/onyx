@@ -13,6 +13,7 @@ mod pdf;
 mod downloads_ui;
 mod hide;
 mod lights;
+mod local_files;
 mod hover;
 mod memory;
 mod server;
@@ -21,7 +22,23 @@ mod steps;
 mod steps2;
 mod stream_a;
 mod stream_c;
+mod popups;
+mod pw_keys;
+mod pw_page;
+mod pw_fill;
+mod pw_fix;
+mod pw_savefill;
+mod pw_sec2;
+mod pw_direct;
+mod pw_firefox;
+mod pw_import;
+mod pw_skeleton;
+mod page_keys;
+mod stream_r1;
+mod r2_sidebar;
+mod r2_system;
 mod stream_e;
+mod settings_search;
 mod stream_b;
 mod swipe;
 mod tab_strip;
@@ -166,6 +183,8 @@ pub struct Run {
     pub out: PathBuf,
     pub dir: PathBuf,
     pub port: u16,
+    /// A second listener: another origin on the same machine.
+    pub port2: u16,
     pub hits: server::Hits,
     queue: VecDeque<Step>,
     results: Vec<Record>,
@@ -355,7 +374,7 @@ fn start(out: PathBuf) {
     let _ = std::fs::write(chrome.join("Cookies"), "SECRET-COOKIE-DB");
     // SAFETY: set once at the start, before any other thread reads the environment.
     unsafe { std::env::set_var("ONYX_IMPORT_HOME", &home) };
-    let Some((port, hits)) = server::start() else {
+    let Some((port, port2, hits)) = server::start() else {
         eprintln!("onyx: self-test couldn't start its web server");
         std::process::exit(1);
     };
@@ -375,6 +394,7 @@ fn start(out: PathBuf) {
             out,
             dir,
             port,
+            port2,
             hits,
             queue,
             results: Vec::new(),

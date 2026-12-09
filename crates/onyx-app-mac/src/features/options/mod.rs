@@ -272,6 +272,7 @@ impl Feature for Options {
     fn install(&self, cx: &AppContext) {
         hide_if_headless(&cx.window);
         apply_backup_policy(cx);
+        load_never_sleep(cx);
         #[cfg(debug_assertions)]
         if crate::features::settings_ui::is_main(cx) {
             debug::install(cx);
@@ -322,6 +323,9 @@ impl Feature for Options {
         }
         if matches!(action, "settings.changed:session.max_backups" | "settings.changed:session.backup_hours") {
             apply_backup_policy(cx);
+        }
+        if action == "settings.changed:tabs.sleep.never_sites" {
+            load_never_sleep(cx);
         }
         if action.starts_with("settings.changed:tabs.sleep.") {
             // Every window's sleeper takes the new rules now (they were read once, at launch).
@@ -413,4 +417,15 @@ impl Feature for Options {
         });
         false
     }
+}
+
+/// Hands the sleeper the "never sleep these sites" list.
+fn load_never_sleep(cx: &AppContext) {
+    let list = cx
+        .settings
+        .borrow()
+        .value_json("tabs.sleep.never_sites")
+        .and_then(|v| serde_json::from_value::<Vec<String>>(v).ok())
+        .unwrap_or_default();
+    crate::features::page_area::pages::set_never_sleep(list);
 }

@@ -142,6 +142,25 @@ pub fn default_sources() -> Vec<ListSource> {
             "adguard-url-tracking.txt",
             (20_000, 5_000_000),
         ),
+        // Extra lists with no bundled copy; they are off until the user switches them on.
+        ListSource::new(
+            "Fanboy Annoyances",
+            "https://easylist.to/easylist/fanboy-annoyance.txt",
+            "fanboy-annoyance.txt",
+            (200_000, 10_000_000),
+        ),
+        ListSource::new(
+            "Fanboy Cookie Monster",
+            "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+            "fanboy-cookiemonster.txt",
+            (50_000, 5_000_000),
+        ),
+        ListSource::new(
+            "Fanboy Social",
+            "https://easylist.to/easylist/fanboy-social.txt",
+            "fanboy-social.txt",
+            (20_000, 3_000_000),
+        ),
     ]
 }
 
@@ -189,6 +208,13 @@ pub fn update_interval(header: &str) -> u64 {
     }
     FALLBACK
 }
+
+/// The extra lists: off until the person switches them on.
+pub const OFF_BY_DEFAULT: [&str; 3] = [
+    "Fanboy Annoyances",
+    "Fanboy Cookie Monster",
+    "Fanboy Social",
+];
 
 /// The file in the manager's directory that names the lists the person switched off.
 pub const DISABLED_FILE: &str = "disabled-lists.json";
@@ -250,12 +276,13 @@ impl FilterListManager {
             .join(format!("{}{suffix}", source.filename))
     }
 
-    /// The lists switched off, by name.
+    /// The lists switched off, by name. Before the person has chosen anything, the extra lists
+    /// are off (the choice is saved with `set_disabled`).
     fn disabled(&self) -> Vec<String> {
-        fs::read(self.dir.join(DISABLED_FILE))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+        match fs::read(self.dir.join(DISABLED_FILE)) {
+            Ok(b) => serde_json::from_slice(&b).unwrap_or_default(),
+            Err(_) => OFF_BY_DEFAULT.iter().map(|n| (*n).to_owned()).collect(),
+        }
     }
 
     /// Each list, whether it is on, and when it was last checked.

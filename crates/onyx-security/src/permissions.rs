@@ -91,6 +91,8 @@ pub struct SitePermissions {
     path: PathBuf,
     saved: Sites,
     session: Sites,
+    /// What a site with no answer of its own gets (`privacy.autoplay_default`).
+    default_autoplay: Autoplay,
 }
 
 impl SitePermissions {
@@ -105,6 +107,7 @@ impl SitePermissions {
             path,
             saved,
             session: Sites::new(),
+            default_autoplay: Autoplay::AllowAll,
         }
     }
 
@@ -127,7 +130,12 @@ impl SitePermissions {
         session
             .and_then(|r| r.autoplay)
             .or_else(|| saved.and_then(|r| r.autoplay))
-            .unwrap_or_default()
+            .unwrap_or(self.default_autoplay)
+    }
+
+    /// Sets what a site with no answer of its own gets. Sites saved as different keep theirs.
+    pub fn set_default_autoplay(&mut self, autoplay: Autoplay) {
+        self.default_autoplay = autoplay;
     }
 
     fn map(&mut self, persist: bool) -> &mut Sites {
@@ -149,8 +157,9 @@ impl SitePermissions {
     }
 
     pub fn set_autoplay(&mut self, host: &str, autoplay: Autoplay, persist: bool) {
+        let default = self.default_autoplay;
         update(self.map(persist), site_key(host), |r| {
-            r.autoplay = (autoplay != Autoplay::AllowAll).then_some(autoplay);
+            r.autoplay = (autoplay != default).then_some(autoplay);
         });
     }
 
@@ -382,6 +391,21 @@ mod tests {
         std::fs::write(&path, b"{not json").unwrap();
         let p = SitePermissions::open(path);
         assert_eq!(p.policy("a.test", Camera), Policy::Ask);
+    }
+
+    #[test]
+    fn a_global_default_applies_and_a_site_can_differ() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = SitePermissions::open(d.path().join("site-permissions.json"));
+        p.set_default_autoplay(Autoplay::Never);
+        assert_eq!(p.autoplay("a.test"), Autoplay::Never);
+        p.set_autoplay("a.test", Autoplay::AllowAll, true);
+        assert_eq!(p.autoplay("a.test"), Autoplay::AllowAll);
+        assert_eq!(p.autoplay("b.test"), Autoplay::Never);
+        // Back to the default drops the record.
+        p.set_autoplay("a.test", Autoplay::Never, true);
+        assert_eq!(p.autoplay("a.test"), Autoplay::Never);
+        assert!(p.saved.is_empty());
     }
 
     #[test]

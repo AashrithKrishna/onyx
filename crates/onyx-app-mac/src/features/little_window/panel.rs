@@ -488,7 +488,7 @@ pub fn open(cx: &AppContext, url: Option<Url>) -> Option<Uuid> {
             l.on_event(event);
         }
     }));
-    for f in FEATURES {
+    for f in FEATURES.iter().filter(|f| !crate::features::passwords::skip_in_overlay(**f)) {
         f.page_created(&host.cx, id, &page);
     }
     let view = page.ns_view();

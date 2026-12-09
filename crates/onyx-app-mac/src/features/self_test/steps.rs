@@ -187,12 +187,29 @@ pub fn all() -> Vec<Step> {
     v.extend(super::stream_c::steps());
     v.extend(super::stream_b::steps());
     v.extend(super::stream_e::steps());
+    v.extend(super::settings_search::steps());
+    v.extend(super::r2_system::steps());
+    v.extend(super::r2_sidebar::steps());
     v.extend(super::typography::steps());
     v.extend(super::stream_a::steps());
+    v.extend(super::stream_r1::steps());
+    v.extend(super::popups::steps());
+    v.extend(super::pw_skeleton::steps());
+    v.extend(super::pw_keys::steps());
+    v.extend(super::pw_page::steps());
+    v.extend(super::pw_fill::steps());
+    v.extend(super::pw_fix::steps());
+    v.extend(super::pw_savefill::steps());
+    v.extend(super::pw_sec2::steps());
+    v.extend(super::pw_import::steps());
+    v.extend(super::pw_direct::steps());
+    v.extend(super::pw_firefox::steps());
+    v.extend(super::page_keys::steps());
     v.extend(super::d_tools::steps());
     v.extend(super::mem::steps());
     v.extend(super::pdf::steps());
     v.extend(super::lights::steps());
+    v.extend(super::local_files::steps());
     v.extend(super::other_macs::steps());
     v.extend(super::memory::steps());
     v.extend(super::assistant::steps());
@@ -1738,7 +1755,11 @@ fn layout_checks() -> Vec<Step> {
             expect(
                 (w - 300.0).abs() < 1.0 && !more,
                 format!("{w} pt, More hidden"),
-                format!("{w} pt after setting 300; More shown {more}"),
+                format!(
+                    "{w} pt after setting 300; More shown {more}: {:?}; row {:?}",
+                    b().sidebar.overflow_entries().iter().map(|(t, _)| t.clone()).collect::<Vec<_>>(),
+                    b().sidebar.toolbar_ids()
+                ),
             )
         }),
         step("layout", "layout.sidebar_right puts the sidebar on the right", 100, || {

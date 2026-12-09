@@ -82,6 +82,10 @@ impl Feature for ImportTour {
     }
 
     fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
+        // A key while the opening animation shows ends it and goes on to the page.
+        if event.r#type() == objc2_app_kit::NSEventType::KeyDown {
+            intro::dismiss();
+        }
         welcome::current().is_some_and(|w| w.on_event(event))
     }
 }

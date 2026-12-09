@@ -15,6 +15,43 @@ const MATERIAL: &[(&str, &str)] = &[
     ("under_window", "Under window"),
     ("hud", "Heads-up display"),
 ];
+pub const EXPAND_TABS: &[(&str, &str)] = &[
+    ("default", "By default"),
+    ("hover", "On hover"),
+    ("never", "Never"),
+];
+pub const AUTOPLAY_DEFAULT: &[(&str, &str)] = &[
+    ("allow", "Allow all"),
+    ("no_sound", "Stop media with sound"),
+    ("never", "Never"),
+];
+pub const NEW_TAB_POSITION: &[(&str, &str)] =
+    &[("top", "Top of the list"), ("bottom", "Bottom of the list")];
+pub const TAB_DENSITY: &[(&str, &str)] = &[
+    ("compact", "Compact"),
+    ("default", "Default"),
+    ("roomy", "Roomy"),
+];
+/// Accent choices: the name saved, its label and its sRGB hex (`system` follows macOS).
+pub const ACCENT_COLOURS: &[(&str, &str, &str)] = &[
+    ("blue", "Blue", "#2f6fed"),
+    ("purple", "Purple", "#7c4dd6"),
+    ("green", "Green", "#2e9e5b"),
+    ("teal", "Teal", "#1f9ea3"),
+    ("orange", "Orange", "#e07a1f"),
+    ("red", "Red", "#d6403a"),
+    ("graphite", "Graphite", "#6b7078"),
+];
+const ACCENTS: &[(&str, &str)] = &[
+    ("system", "System"),
+    ("blue", "Blue"),
+    ("purple", "Purple"),
+    ("green", "Green"),
+    ("teal", "Teal"),
+    ("orange", "Orange"),
+    ("red", "Red"),
+    ("graphite", "Graphite"),
+];
 const LAYOUT_MODE: &[(&str, &str)] = &[
     ("sidebar_toolbar", "Sidebar and top toolbar"),
     ("only_sidebar", "Only sidebar"),
@@ -294,12 +331,217 @@ pub fn register_unowned(reg: &mut Registry) {
     );
     add(
         r,
-        "layout.sidebar_expand_on_hover",
-        false,
-        "Expand sidebar on hover",
-        &["sidebar", "hover", "compact"],
+        "layout.expand_tabs",
+        "default".to_string(),
+        "Expand tabs",
+        &[
+            "sidebar", "hover", "compact", "expand", "collapse", "reveal",
+        ],
+        Some(Widget::Popup(EXPAND_TABS)),
+        "By default leaves the sidebar as the layout shows it. On hover slides a hidden sidebar in while the pointer rests at its edge. Never stops hover from revealing it, in the collapsed layout and in compact mode.",
+        true,
+    );
+    add(
+        r,
+        "layout.tab_density",
+        "default".to_string(),
+        "Tab density",
+        &[
+            "density",
+            "compact",
+            "roomy",
+            "row height",
+            "spacing",
+            "tabs",
+        ],
+        Some(Widget::Popup(TAB_DENSITY)),
+        "How tall each tab row in the sidebar is.",
+        true,
+    );
+    add(
+        r,
+        "ui.accent",
+        "system".to_string(),
+        "Accent colour",
+        &["accent", "colour", "color", "highlight", "selection"],
+        Some(Widget::Popup(ACCENTS)),
+        "Used for selected tabs, progress and focus marks. A space's own theme accent wins in that space.",
+        true,
+    );
+    add(
+        r,
+        "privacy.autoplay_default",
+        "allow".to_string(),
+        "Auto-play media",
+        &["autoplay", "auto-play", "video", "sound", "mute", "media"],
+        Some(Widget::Popup(AUTOPLAY_DEFAULT)),
+        "What sites get unless you set the site itself (Onyx menu, Site settings). Takes effect on the next page load.",
+        true,
+    );
+    add(
+        r,
+        "tabs.sleep.never_sites",
+        Vec::<String>::new(),
+        "Never put these sites to sleep",
+        &[
+            "sleep",
+            "memory",
+            "saver",
+            "exceptions",
+            "keep awake",
+            "sites",
+        ],
         None,
-        "With the collapsed sidebar layout, the sidebar slides in while the pointer rests at its edge.",
+        "One site per line, such as mail.example.com. Its tabs stay awake, and so do its subdomains.",
+        true,
+    );
+    for (key, label, help) in [
+        (
+            "bar.source_history",
+            "Suggest pages from history",
+            "Pages you visited, and the site the bar completes as you type.",
+        ),
+        (
+            "bar.source_bookmarks",
+            "Suggest bookmarks",
+            "Bookmarks that match what you type.",
+        ),
+        (
+            "bar.source_tabs",
+            "Suggest open tabs, favourites and pinned tabs",
+            "Switch to a tab instead of opening the page again.",
+        ),
+    ] {
+        add(
+            r,
+            key,
+            true,
+            label,
+            &[
+                "address bar",
+                "suggestions",
+                "autocomplete",
+                "sources",
+                "command bar",
+            ],
+            None,
+            help,
+            true,
+        );
+    }
+    add(
+        r,
+        "window.mouse_buttons",
+        true,
+        "Mouse buttons 4 and 5 go back and forward",
+        &["mouse", "side buttons", "back", "forward", "navigation"],
+        None,
+        "The two buttons at the side of many mice.",
+        true,
+    );
+    add(
+        r,
+        "privacy.index_page_text",
+        true,
+        "Save page text so the address bar can search it",
+        &[
+            "history",
+            "page text",
+            "index",
+            "search",
+            "privacy",
+            "words",
+        ],
+        None,
+        "Off stops saving the words of pages you visit (visits are still in history). You are asked whether to delete the text already saved.",
+        true,
+    );
+    for (key, label, help) in [
+        (
+            "tabs.preview.enabled",
+            "Show a card when hovering a tab",
+            "Off hides the card. The delay below is how long to hover first.",
+        ),
+        (
+            "tabs.preview.picture",
+            "Card shows a picture of the page",
+            "A small snapshot of the tab.",
+        ),
+        (
+            "tabs.preview.address",
+            "Card shows the site name",
+            "The site under the title.",
+        ),
+    ] {
+        add(
+            r,
+            key,
+            true,
+            label,
+            &["hover", "card", "preview", "tab", "tooltip"],
+            None,
+            help,
+            true,
+        );
+    }
+    add(
+        r,
+        "layout.new_tab_position",
+        "top".to_string(),
+        "New tab button position",
+        &["new tab", "plus", "button", "top", "bottom"],
+        Some(Widget::Popup(NEW_TAB_POSITION)),
+        "Above the tab list, or below the last tab.",
+        true,
+    );
+    add(
+        r,
+        "window.hold_to_quit",
+        false,
+        "Hold Cmd-Q to quit",
+        &["quit", "cmd q", "hold", "accidental", "close"],
+        None,
+        "Cmd-Q only quits when you hold it for a second, so a slip does not close Onyx. The warning for open downloads and many tabs still applies.",
+        true,
+    );
+    add(
+        r,
+        "websites.reader_sites",
+        Vec::<String>::new(),
+        "Always open these sites in Reader",
+        &["reader", "article", "sites", "websites", "always"],
+        None,
+        "One site per line, such as example.com. Pages there open in Reader when they have an article; the Reader command in the View menu brings back the original.",
+        true,
+    );
+    // Home and Customize start hidden so the sidebar's toolbar isn't crowded (Customize turns
+    // them on; the panel is also in the View menu and the command bar).
+    for (key, default) in [
+        ("layout.toolbar_order", Vec::<String>::new()),
+        (
+            "layout.toolbar_hidden",
+            vec!["home".to_owned(), "customize".to_owned()],
+        ),
+    ] {
+        add(
+            r,
+            key,
+            default,
+            "Toolbar buttons",
+            &["toolbar", "buttons", "customize", "home", "share"],
+            Some(Widget::Custom),
+            "Which toolbar buttons show and their order, set in Customize (View menu).",
+            true,
+        );
+    }
+    add(
+        r,
+        "bar.show_full_url",
+        false,
+        "Always show the full address",
+        &["url", "address", "full", "path", "https", "host"],
+        None,
+        "Off shows the site name with the rest of the address dimmed and shortened. On shows the whole address, including https:// and the full path.",
         true,
     );
     add(

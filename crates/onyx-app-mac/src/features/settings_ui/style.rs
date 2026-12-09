@@ -39,8 +39,17 @@ pub fn glass(alpha: f64) -> Retained<NSColor> {
     hex(0xffffff, boost(alpha))
 }
 
+/// The accent chosen in Settings (`ui.accent`) when there is one, else `default`.
+fn accent_or(default: u32) -> Retained<NSColor> {
+    let look = crate::features::window::theme_look::look();
+    match look.accent.filter(|_| look.accent_wash) {
+        Some(c) => NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], 1.0),
+        None => hex(default, 1.0),
+    }
+}
+
 pub fn highlight() -> Retained<NSColor> {
-    hex(present::HIGHLIGHT, 1.0)
+    accent_or(present::HIGHLIGHT)
 }
 
 fn mix(a: u32, b: u32, t: f64) -> u32 {
@@ -213,7 +222,7 @@ define_class!(
             );
             let path = NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(track, 11.0, 11.0);
             if on {
-                hex(TOGGLE_ON, 1.0).setFill();
+                accent_or(TOGGLE_ON).setFill();
                 path.fill();
             } else {
                 glass(0.16).setFill();

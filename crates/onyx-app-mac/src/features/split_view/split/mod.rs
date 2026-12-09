@@ -425,18 +425,28 @@ pub(crate) fn on_action(cx: &AppContext, action: &str) -> bool {
 /// Opens `url` as a new tab next to `opener` and splits it with the tab shown (Option-click,
 /// "Open link in split view").
 pub(crate) fn open_in_split(cx: &AppContext, url: Url, opener: Uuid) {
+    open_in_split_on(cx, url, opener, Side::Right);
+}
+
+/// As `open_in_split`, with the new tab on `side` of the shown one.
+pub(crate) fn open_in_split_on(cx: &AppContext, url: Url, opener: Uuid, side: Side) {
     let opened = cx.controller.borrow_mut().open_from_link(opener, url);
     let Ok(new) = opened else {
         return;
     };
     // `open_from_link` leaves the selection on the opener.
-    let result = Splits::split_with_current(&mut cx.controller.borrow_mut(), new, Side::Right);
+    let result = Splits::split_with_current(&mut cx.controller.borrow_mut(), new, side);
     report(cx, result.map(|_| ()));
 }
 
 /// Makes a group of the shown tab and `tab` (Peek's Split button).
 pub(crate) fn split_with(cx: &AppContext, tab: Uuid) {
-    let result = Splits::split_with_current(&mut cx.controller.borrow_mut(), tab, Side::Right);
+    split_with_on(cx, tab, Side::Right);
+}
+
+/// As `split_with`, with `tab` on `side` of the shown tab.
+pub(crate) fn split_with_on(cx: &AppContext, tab: Uuid, side: Side) {
+    let result = Splits::split_with_current(&mut cx.controller.borrow_mut(), tab, side);
     report(cx, result.map(|_| ()));
 }
 
