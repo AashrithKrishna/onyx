@@ -19,7 +19,7 @@ use super::outline::{fit_panel, label, panel_scroll};
 use super::store::{self, Comment};
 use crate::context::AppContext;
 
-const WIDTH: f64 = 280.0;
+const WIDTH: f64 = 176.0;
 
 pub struct Panel {
     pub view: Retained<NSScrollView>,

@@ -1,0 +1,308 @@
+//! The doc editor screen: the header, its menu row, the Share pill, the page, the ruler and the
+//! word count are all on screen inside the window (light and dark Mac, wide and narrow window),
+//! the title renames the doc, and the side panels fold away rather than overlap the page.
+
+use std::rc::Rc;
+
+use objc2_app_kit::{
+    NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
+    NSView,
+};
+use objc2_foundation::{NSRange, NSSize};
+
+use super::steps::{b, ctl, cx};
+use super::*;
+use crate::features::docs::editor::Editor;
+use crate::features::docs::format::{self, Style};
+use crate::features::docs::{self, import};
+
+const MD: &str = "# Trip plan\n\nGoa, 20 to 27 December\n\n## Flights\n\nLeaving Saturday morning, back the next Sunday. Book by Friday so the fares don't go up.\n\n## Packing list\n\n- [x] Passport\n- [ ] Charger and adaptor\n- [ ] Sunscreen\n";
+
+fn tab() -> Option<Uuid> {
+    id("ed doc tab")
+}
+
+fn ed() -> Option<Rc<Editor>> {
+    docs::editor_of_tab(tab()?)
+}
+
+fn resize(w: f64, h: f64) {
+    let br = b();
+    br.window.setContentSize(NSSize::new(w, h));
+    if let Some(v) = br.window.contentView() {
+        v.layoutSubtreeIfNeeded();
+    }
+    if let Some(e) = ed() {
+        for _ in 0..3 {
+            e.container.layoutSubtreeIfNeeded();
+            e.relayout();
+        }
+    }
+}
+
+fn appearance(dark: bool) {
+    // SAFETY: immutable extern statics.
+    let name = unsafe {
+        if dark {
+            NSAppearanceNameDarkAqua
+        } else {
+            NSAppearanceNameAqua
+        }
+    };
+    b().window
+        .setAppearance(NSAppearance::appearanceNamed(name).as_deref());
+}
+
+/// Whether `v` has a size and lies inside the window's content view.
+fn inside(v: &NSView) -> Result<(), String> {
+    let Some(content) = b().window.contentView() else {
+        return Err("no content view".into());
+    };
+    let r = content.convertRect_fromView(v.bounds(), Some(v));
+    let w = content.bounds();
+    let ok = !v.isHiddenOrHasHiddenAncestor()
+        && r.size.width > 0.0
+        && r.size.height > 0.0
+        && r.origin.x >= w.origin.x - 0.5
+        && r.origin.y >= w.origin.y - 0.5
+        && r.origin.x + r.size.width <= w.origin.x + w.size.width + 0.5
+        && r.origin.y + r.size.height <= w.origin.y + w.size.height + 0.5;
+    if ok {
+        Ok(())
+    } else {
+        Err(format!(
+            "frame {r:?} in window {w:?}, hidden {}",
+            v.isHiddenOrHasHiddenAncestor()
+        ))
+    }
+}
+
+fn check_screen(e: &Editor) -> Outcome {
+    let mut problems = Vec::new();
+    let mut need = |name: &str, v: &NSView| {
+        if let Err(m) = inside(v) {
+            problems.push(format!("{name}: {m}"));
+        }
+    };
+    need("header", &e.header.view);
+    need("title", &e.header.title);
+    need("share", &e.header.share);
+    need("status", &e.status_view());
+    for (i, m) in e.header.menu_buttons.iter().enumerate() {
+        need(&format!("menu {i}"), m);
+    }
+    // The page may run on below the window (it scrolls): only its width must fit.
+    if let Some(c) = b().window.contentView() {
+        let r = c.convertRect_fromView(e.text.bounds(), Some(&e.text));
+        if r.size.width <= 0.0
+            || r.origin.x < 0.0
+            || r.origin.x + r.size.width > c.bounds().size.width
+            || e.text.isHiddenOrHasHiddenAncestor()
+        {
+            problems.push(format!("page: {r:?}"));
+        }
+    }
+    let (out, com) = e.panels_visible();
+    // The page never overlaps a panel.
+    let page = e
+        .text
+        .window()
+        .and_then(|w| w.contentView())
+        .map(|c| c.convertRect_fromView(e.text.bounds(), Some(&e.text)));
+    let scroll = e
+        .scroll
+        .window()
+        .and_then(|w| w.contentView())
+        .map(|c| c.convertRect_fromView(e.scroll.bounds(), Some(&e.scroll)));
+    if let (Some(p), Some(s)) = (page, scroll)
+        && (p.origin.x < s.origin.x - 0.5
+            || p.origin.x + p.size.width > s.origin.x + s.size.width + 0.5)
+    {
+        problems.push(format!(
+            "page {p:?} sticks out of {s:?} (outline {out}, comments {com})"
+        ));
+    }
+    expect(
+        problems.is_empty(),
+        format!("all on screen (outline {out}, comments {com})"),
+        problems.join("; "),
+    )
+}
+
+pub fn steps() -> Vec<Step> {
+    vec![
+        step(
+            "docs editor",
+            "a new doc is made for the editor screen checks",
+            700,
+            || {
+                crate::features::import_tour::welcome::dismiss();
+                crate::features::dispatch_action(&cx(), docs::NEW);
+                pass("asked for a new doc")
+            },
+        ),
+        step(
+            "docs editor",
+            "set up a wide window (light Mac)",
+            600,
+            || {
+                let Some(t) = b().shown() else {
+                    return fail("no tab shown");
+                };
+                set_id("ed doc tab", t);
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                appearance(false);
+                e.replace_all(&import::from_markdown(MD));
+                for (text, style) in [
+                    ("Trip plan", Style::Heading(1)),
+                    ("Flights", Style::Heading(2)),
+                    ("Packing list", Style::Heading(2)),
+                ] {
+                    let all = e.text.string().to_string();
+                    if let Some(byte) = all.find(text) {
+                        let at = all[..byte].encode_utf16().count();
+                        e.text
+                            .setSelectedRange(NSRange::new(at, text.encode_utf16().count()));
+                        format::set_style(&e, style);
+                    }
+                }
+                e.text.setSelectedRange(NSRange::new(0, 0));
+                e.relayout();
+                e.show_comments(false);
+                resize(1280.0, 800.0);
+                pass("1280x800")
+            },
+        ),
+        step(
+            "docs editor",
+            "the whole editor screen is on screen in a wide window (light Mac)",
+            100,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                shot("docs-ed-1280-light");
+                check_screen(&e)
+            },
+        ),
+        step("docs editor", "set up a dark Mac", 600, || {
+            appearance(true);
+            resize(1280.0, 800.0);
+            pass("dark")
+        }),
+        step(
+            "docs editor",
+            "the same screen in a dark Mac keeps the light page and header",
+            100,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                shot("docs-ed-1280-dark");
+                check_screen(&e)
+            },
+        ),
+        step("docs editor", "set up a narrow window", 600, || {
+            let Some(e) = ed() else {
+                return fail("no editor");
+            };
+            appearance(false);
+            e.show_comments(true);
+            resize(1000.0, 700.0);
+            pass("1000x700")
+        }),
+        step(
+            "docs editor",
+            "in a narrow window the panels fold away and nothing overlaps the page",
+            100,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                shot("docs-ed-1000-narrow");
+                let r = check_screen(&e);
+                let (_, com) = e.panels_visible();
+                e.show_comments(false);
+                resize(1280.0, 800.0);
+                if com {
+                    fail("comments still shown in a narrow window")
+                } else {
+                    r
+                }
+            },
+        ),
+        step(
+            "docs editor",
+            "typing a title renames the doc and its tab, and editing the text keeps it",
+            300,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                e.rename("Goa trip");
+                e.replace_all(&import::from_markdown("# Something else\n\nbody"));
+                let c = ctl();
+                let c = c.borrow();
+                let t = tab().unwrap_or_default();
+                let tab_title = c
+                    .device()
+                    .open_pages
+                    .get(&t)
+                    .map(|p| p.title.clone())
+                    .or_else(|| {
+                        c.tree()
+                            .item(t)
+                            .and_then(|i| i.page_title().map(str::to_owned))
+                    })
+                    .unwrap_or_default();
+                let meta = e.meta.borrow().title.clone();
+                expect(
+                    meta == "Goa trip" && tab_title == "Goa trip",
+                    "renamed and kept",
+                    format!("meta {meta:?}, tab {tab_title:?}"),
+                )
+            },
+        ),
+        step("docs editor", "imported Markdown and Word headings appear in the outline", 200, || {
+            let Some(e) = ed() else { return fail("no editor") };
+            let md = "# Big\n\ntext\n\n## Medium\n\nmore\n\n### Small\n\nend\n";
+            e.replace_all(&import::from_markdown(md));
+            let from_md: Vec<(u8, String)> = e.outline.headings.borrow().iter().map(|h| (h.level, h.title.clone())).collect();
+            let bytes = match crate::features::docs::export::to_docx(&import::from_markdown(md)) {
+                Ok(b) => b,
+                Err(err) => return fail(err),
+            };
+            let path = std::env::temp_dir().join("onyx-docs-ed-outline.docx");
+            if std::fs::write(&path, bytes).is_err() {
+                return fail("couldn't write the temp .docx");
+            }
+            let docx = import::from_docx(&path);
+            let _ = std::fs::remove_file(&path);
+            let Ok(docx) = docx else { return fail("the .docx would not import") };
+            e.replace_all(&docx.attr);
+            let from_docx: Vec<(u8, String)> = e.outline.headings.borrow().iter().map(|h| (h.level, h.title.clone())).collect();
+            let want = vec![(1, "Big".to_owned()), (2, "Medium".to_owned()), (3, "Small".to_owned())];
+            expect(from_md == want && from_docx == want, "both imports list 3 headings", format!("markdown {from_md:?}, word {from_docx:?}"))
+        }),
+        step(
+            "docs editor",
+            "the ruler can be hidden from View",
+            200,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                e.show_ruler(false);
+                let hidden = !e.ruler_shown();
+                e.show_ruler(true);
+                expect(
+                    hidden && e.ruler_shown(),
+                    "ruler toggles",
+                    "ruler did not toggle",
+                )
+            },
+        ),
+    ]
+}

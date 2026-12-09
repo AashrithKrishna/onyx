@@ -22,8 +22,9 @@ use uuid::Uuid;
 
 use super::store::{self, Meta};
 use super::format::{container_of_view, layout_of_view, storage_of_view};
-use super::{comments, format, outline, toolbar, versions};
+use super::{comments, format, header, outline, toolbar, versions};
 use crate::context::AppContext;
+use crate::features::window::for_context;
 
 /// The page: 8.5 in wide at 96 dpi, with Google Docs' one-inch margins.
 pub const PAGE_WIDTH: f64 = 816.0;
@@ -31,8 +32,11 @@ const MARGIN_X: f64 = 72.0;
 const MARGIN_Y: f64 = 64.0;
 const GUTTER: f64 = 28.0;
 const SAVE_DELAY_MS: u64 = 2000;
-const OUTLINE_WIDTH: f64 = 220.0;
-const COMMENTS_WIDTH: f64 = 280.0;
+pub const OUTLINE_WIDTH: f64 = 176.0;
+pub const COMMENTS_WIDTH: f64 = 176.0;
+/// The page is never squeezed below this: the side panels fold away first.
+const MIN_PAGE: f64 = 600.0;
+const TOP_GAP: f64 = 18.0;
 
 pub struct TargetIvars {
     hi: Cell<u64>,
@@ -99,6 +103,40 @@ define_class!(
             let tag: isize = sender.map_or(0, |s| unsafe { msg_send![s, tag] });
             if let Some(e) = ed(self) {
                 outline::click(&e, tag);
+            }
+        }
+
+        #[unsafe(method(docHeader:))]
+        fn doc_header(&self, sender: Option<&AnyObject>) {
+            // SAFETY: a button.
+            let tag: isize = sender.map_or(0, |s| unsafe { msg_send![s, tag] });
+            if let Some(e) = ed(self) {
+                header::click(&e, tag);
+            }
+        }
+
+        #[unsafe(method(docMenu:))]
+        fn doc_menu(&self, sender: Option<&NSView>) {
+            // SAFETY: a button.
+            let tag: isize = sender.map_or(0, |s| unsafe { msg_send![s, tag] });
+            if let (Some(e), Some(s)) = (ed(self), sender) {
+                header::open_menu(&e, tag.max(0) as usize, s);
+            }
+        }
+
+        #[unsafe(method(docMenuItem:))]
+        fn doc_menu_item(&self, sender: Option<&AnyObject>) {
+            // SAFETY: a menu item.
+            let tag: isize = sender.map_or(0, |s| unsafe { msg_send![s, tag] });
+            if let Some(e) = ed(self) {
+                header::menu_item(&e, tag);
+            }
+        }
+
+        #[unsafe(method(docTitle:))]
+        fn doc_title(&self, _sender: Option<&AnyObject>) {
+            if let Some(e) = ed(self) {
+                header::title_entered(&e);
             }
         }
 
@@ -205,6 +243,14 @@ pub struct Editor {
     pub outline: outline::Outline,
     pub comments: comments::Panel,
     status: Retained<NSTextField>,
+    pub header: header::Header,
+    ruler: Retained<header::Ruler>,
+    want_outline: Cell<bool>,
+    want_comments: Cell<bool>,
+    want_ruler: Cell<bool>,
+    want_words: Cell<bool>,
+    /// The title was typed by the user: editing the text no longer changes it.
+    title_locked: Cell<bool>,
     outline_width: Retained<NSLayoutConstraint>,
     comments_width: Retained<NSLayoutConstraint>,
     pub meta: RefCell<Meta>,
@@ -223,18 +269,17 @@ fn page_font() -> Retained<NSFont> {
     NSFont::systemFontOfSize(format::BODY_SIZE)
 }
 
-fn pin(v: &NSView, to: &NSView, top: bool, bottom: bool) {
-    let _ = (v, to, top, bottom);
-}
-
 impl Editor {
     /// Builds the editor of `tab` for doc `doc`, loading its text.
     pub fn build(cx: &Rc<AppContext>, window: u64, tab: Uuid, doc: Uuid) -> Rc<Editor> {
         let mtm = cx.mtm;
-        let _ = pin;
         let fill = NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable;
-        let container = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(900.0, 640.0)));
+        let container: Retained<NSView> =
+            Retained::into_super(header::Fill::new(mtm, 0xf1f3f4, 0.0));
+        container.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(900.0, 640.0)));
+        header::make_light(&container);
         container.setAutoresizingMask(fill);
+        container.setPostsFrameChangedNotifications(true);
 
         let target = Target::alloc(mtm).set_ivars(TargetIvars { hi: Cell::new(tab.as_u64_pair().0), lo: Cell::new(tab.as_u64_pair().1) });
         // SAFETY: NSObject's designated initialiser.
@@ -316,39 +361,50 @@ impl Editor {
 
         let status = NSTextField::labelWithString(&NSString::from_str(""), mtm);
         status.setFont(Some(&cx.typography.font(Text::Caption, Weight::Regular)));
-        status.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        status.setTextColor(Some(&header::hex(0x5f6368)));
+        status.setAlignment(objc2_app_kit::NSTextAlignment::Right);
         status.setAccessibilityLabel(Some(&NSString::from_str("Word count")));
 
+        let hd = header::Header::build(cx, &target);
         let tb = toolbar::Toolbar::build(cx, &target);
         let ol = outline::Outline::build(cx, &target);
         let cm = comments::Panel::build(cx, &target);
+        let ruler = header::Ruler::new(mtm);
+        canvas.addSubview(&ruler);
+        scroll.setBackgroundColor(&header::hex(0xf1f3f4));
 
-        for v in [&*tb.view, &*ol.view, &*cm.view, &*scroll as &NSView, &*status as &NSView] {
+        for v in [&*hd.view, &*tb.view as &NSView, &*ol.view, &*cm.view, &*scroll as &NSView, &*status as &NSView] {
             v.setTranslatesAutoresizingMaskIntoConstraints(false);
             container.addSubview(v);
         }
-        let sep = |a: &NSView, b: &NSView| a.topAnchor().constraintEqualToAnchor(&b.bottomAnchor()).setActive(true);
         let c = &container;
-        tb.view.topAnchor().constraintEqualToAnchor(&c.topAnchor()).setActive(true);
-        tb.view.leadingAnchor().constraintEqualToAnchor(&c.leadingAnchor()).setActive(true);
-        tb.view.trailingAnchor().constraintEqualToAnchor(&c.trailingAnchor()).setActive(true);
-        tb.view.heightAnchor().constraintEqualToConstant(toolbar::HEIGHT).setActive(true);
-        status.leadingAnchor().constraintEqualToAnchor_constant(&c.leadingAnchor(), 14.0).setActive(true);
-        status.trailingAnchor().constraintLessThanOrEqualToAnchor_constant(&c.trailingAnchor(), -14.0).setActive(true);
+        let hv: &NSView = &hd.view;
+        hv.topAnchor().constraintEqualToAnchor(&c.topAnchor()).setActive(true);
+        hv.leadingAnchor().constraintEqualToAnchor(&c.leadingAnchor()).setActive(true);
+        hv.trailingAnchor().constraintEqualToAnchor(&c.trailingAnchor()).setActive(true);
+        hv.heightAnchor().constraintEqualToConstant(header::HEIGHT).setActive(true);
+        let tbv: &NSView = &tb.view;
+        tbv.topAnchor().constraintEqualToAnchor_constant(&hd.view.bottomAnchor(), 6.0).setActive(true);
+        tbv.leadingAnchor().constraintEqualToAnchor_constant(&c.leadingAnchor(), 12.0).setActive(true);
+        tbv.trailingAnchor().constraintEqualToAnchor_constant(&c.trailingAnchor(), -12.0).setActive(true);
+        tbv.heightAnchor().constraintEqualToConstant(toolbar::HEIGHT).setActive(true);
+        status.trailingAnchor().constraintEqualToAnchor_constant(&c.trailingAnchor(), -16.0).setActive(true);
+        status.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant(&c.leadingAnchor(), 14.0).setActive(true);
         status.bottomAnchor().constraintEqualToAnchor_constant(&c.bottomAnchor(), -4.0).setActive(true);
         status.heightAnchor().constraintEqualToConstant(18.0).setActive(true);
         for v in [&*ol.view, &*scroll as &NSView, &*cm.view] {
-            sep(v, &tb.view);
+            v.topAnchor().constraintEqualToAnchor_constant(&tbv.bottomAnchor(), 6.0).setActive(true);
             v.bottomAnchor().constraintEqualToAnchor(&status.topAnchor()).setActive(true);
         }
         ol.view.leadingAnchor().constraintEqualToAnchor(&c.leadingAnchor()).setActive(true);
-        let outline_width = ol.view.widthAnchor().constraintEqualToConstant(0.0);
+        let outline_width = ol.view.widthAnchor().constraintEqualToConstant(OUTLINE_WIDTH);
         outline_width.setActive(true);
         scroll.leadingAnchor().constraintEqualToAnchor(&ol.view.trailingAnchor()).setActive(true);
         scroll.trailingAnchor().constraintEqualToAnchor(&cm.view.leadingAnchor()).setActive(true);
         cm.view.trailingAnchor().constraintEqualToAnchor(&c.trailingAnchor()).setActive(true);
         let comments_width = cm.view.widthAnchor().constraintEqualToConstant(0.0);
         comments_width.setActive(true);
+        ol.view.setHidden(false);
 
         let meta = store::load_meta(cx, doc);
         let ed = Rc::new(Editor {
@@ -365,6 +421,13 @@ impl Editor {
             outline: ol,
             comments: cm,
             status,
+            header: hd,
+            ruler,
+            want_outline: Cell::new(true),
+            want_comments: Cell::new(false),
+            want_ruler: Cell::new(true),
+            want_words: Cell::new(true),
+            title_locked: Cell::new(false),
             outline_width,
             comments_width,
             meta: RefCell::new(meta),
@@ -394,6 +457,9 @@ impl Editor {
             self.text.setFont(Some(&page_font()));
         }
         format::set_defaults(&self.text);
+        // A stored title that is not the first line was typed (or imported): keep it.
+        let stored = self.meta.borrow().title.clone();
+        self.title_locked.set(loaded.is_some() && stored != "Untitled doc" && stored != store::derive_title(&self.text.string().to_string()));
         // Clear the undo stack the load made.
         if let Some(u) = self.text.undoManager() {
             u.removeAllActions();
@@ -418,6 +484,22 @@ impl Editor {
             center.addObserverForName_object_queue_usingBlock(
                 Some(&NSString::from_str("NSViewFrameDidChangeNotification")),
                 Some(&self.scroll),
+                None,
+                &block,
+            )
+        };
+        self.observers.borrow_mut().push(token);
+        let weak = Rc::downgrade(self);
+        let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<NSNotification>| {
+            if let Some(e) = weak.upgrade() {
+                e.relayout();
+            }
+        });
+        // SAFETY: as above.
+        let token = unsafe {
+            center.addObserverForName_object_queue_usingBlock(
+                Some(&NSString::from_str("NSViewFrameDidChangeNotification")),
+                Some(&self.container),
                 None,
                 &block,
             )
@@ -450,16 +532,40 @@ impl Editor {
         self.sync_title(false);
     }
 
+    /// Shows the side panels the user wants, unless the window is too narrow for the page.
+    fn apply_panels(&self) {
+        let w = self.container.frame().size.width;
+        let (mut out, mut com) = (self.want_outline.get(), self.want_comments.get());
+        let room = |o: bool, c: bool| w - if o { OUTLINE_WIDTH } else { 0.0 } - if c { COMMENTS_WIDTH } else { 0.0 } - 2.0 * GUTTER;
+        if room(out, com) < MIN_PAGE {
+            com = false;
+        }
+        if room(out, com) < MIN_PAGE {
+            out = false;
+        }
+        let (ow, cw) = (if out { OUTLINE_WIDTH } else { 0.0 }, if com { COMMENTS_WIDTH } else { 0.0 });
+        if (self.outline_width.constant() - ow).abs() > 0.5 || (self.comments_width.constant() - cw).abs() > 0.5 {
+            self.outline_width.setConstant(ow);
+            self.comments_width.setConstant(cw);
+            self.outline.view.setHidden(!out);
+            self.comments.view.setHidden(!com);
+            self.container.layoutSubtreeIfNeeded();
+        }
+    }
+
     /// Lays the page out: centred, as wide as fits, as tall as the text.
     pub fn relayout(&self) {
         if self.laying_out.replace(true) {
             return;
         }
-        let vis = self.scroll.contentSize();
+        self.apply_panels();
+        let vis = self.scroll.contentView().bounds().size;
         let width = (vis.width - 2.0 * GUTTER).clamp(280.0, PAGE_WIDTH);
         let inset_x = if width < PAGE_WIDTH { (MARGIN_X * width / PAGE_WIDTH).max(24.0) } else { MARGIN_X };
         self.text.setTextContainerInset(NSSize::new(inset_x, MARGIN_Y));
-        let min_h = (vis.height - 2.0 * GUTTER).max(560.0);
+        let ruler_h = if self.want_ruler.get() { header::RULER_HEIGHT } else { 0.0 };
+        let top = TOP_GAP + ruler_h;
+        let min_h = (vis.height - top - GUTTER).max(560.0);
         let used = match (layout_of_view(&self.text), container_of_view(&self.text)) {
             (Some(l), Some(c)) => {
                 // The container is as wide as the page minus its margins.
@@ -476,8 +582,12 @@ impl Editor {
         };
         let height = (used + 2.0 * MARGIN_Y).max(min_h);
         let canvas_w = vis.width.max(width + 2.0 * GUTTER);
-        self.canvas.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(canvas_w, height + 2.0 * GUTTER)));
-        self.text.setFrame(NSRect::new(NSPoint::new(((canvas_w - width) / 2.0).floor(), GUTTER), NSSize::new(width, height)));
+        let x = ((canvas_w - width) / 2.0).floor();
+        self.canvas.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(canvas_w, height + top + GUTTER)));
+        self.text.setFrame(NSRect::new(NSPoint::new(x, top), NSSize::new(width, height)));
+        self.ruler.setHidden(ruler_h == 0.0);
+        self.ruler.setFrame(NSRect::new(NSPoint::new(x, TOP_GAP), NSSize::new(width, header::RULER_HEIGHT)));
+        self.ruler.set_margin(inset_x);
         self.laying_out.set(false);
     }
 
@@ -492,27 +602,55 @@ impl Editor {
     }
 
     fn update_status(&self) {
-        let s = self.text.string().to_string();
-        let words = s.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
-        let chars = s.chars().filter(|c| *c != '\u{fffc}').count();
-        let line = format!("{words} {} · {chars} characters", if words == 1 { "word" } else { "words" });
+        let (words, _, _) = header::counts(&self.text.string().to_string());
+        let line = format!("{words} {}", if words == 1 { "word" } else { "words" });
         self.status.setStringValue(&NSString::from_str(&line));
+        self.status.setHidden(!self.want_words.get());
     }
 
-    /// The tab's title follows the first line of the doc.
+    /// The tab's title follows the first line of the doc (until the user types a title).
     fn sync_title(&self, force: bool) {
-        let title = store::derive_title(&self.text.string().to_string());
+        let title = if self.title_locked.get() { self.meta.borrow().title.clone() } else { store::derive_title(&self.text.string().to_string()) };
+        self.header.show_title(&title);
         if !force && *self.last_title.borrow() == title {
             return;
         }
         *self.last_title.borrow_mut() = title.clone();
         self.meta.borrow_mut().title = title.clone();
         super::set_tab_title(&self.cx, self.tab, &title);
+        if let Some(b) = for_context(&self.cx) {
+            b.window.setTitle(&NSString::from_str(&title));
+        }
+    }
+
+    /// The user typed a new title in the header: the doc and its tab take that name.
+    pub fn rename(&self, name: &str) {
+        let name = name.trim();
+        self.title_locked.set(!name.is_empty());
+        if name.is_empty() {
+            self.meta.borrow_mut().title.clear();
+        } else {
+            self.meta.borrow_mut().title = name.chars().take(120).collect();
+        }
+        self.sync_title(true);
+        self.dirty.set(true);
+        self.save_now();
+    }
+
+    /// The word count label (for the self-test).
+    pub fn status_view(&self) -> Retained<NSTextField> {
+        self.status.clone()
+    }
+
+    /// The Share pill, where the share picker anchors.
+    pub fn share_anchor(&self) -> Retained<NSView> {
+        self.header.share.clone()
     }
 
     /// The text changed by typing or a command.
     pub fn edited(self: &Rc<Self>) {
         self.dirty.set(true);
+        self.header.set_saved("Saving\u{2026}");
         self.after_change();
         self.sync_title(false);
         let generation = self.generation.get() + 1;
@@ -547,10 +685,12 @@ impl Editor {
         let _ = std::fs::create_dir_all(store::docs_dir(&self.cx));
         if let Err(e) = store::write_rtfd(&storage, &store::rtfd_path(&self.cx, self.doc)) {
             eprintln!("onyx: couldn't save a doc: {e}");
+            self.header.set_saved("Couldn't save");
             self.dirty.set(true);
             return;
         }
         store::save_meta(&self.cx, self.doc, &self.meta.borrow());
+        self.header.set_saved("Saved to this Mac");
         let title = self.meta.borrow().title.clone();
         super::search::index(&self.doc.to_string(), &title, &storage.string().to_string());
         if now - self.snapshot_at.get() >= versions::INTERVAL_MS {
@@ -580,23 +720,45 @@ impl Editor {
     }
 
     pub fn show_outline(&self, on: bool) {
-        self.outline_width.setConstant(if on { OUTLINE_WIDTH } else { 0.0 });
-        self.outline.view.setHidden(!on);
+        self.want_outline.set(on);
         self.relayout();
     }
 
+    /// Whether the outline is switched on (it still folds away in a narrow window).
     pub fn outline_shown(&self) -> bool {
-        self.outline_width.constant() > 0.0
+        self.want_outline.get()
     }
 
     pub fn show_comments(&self, on: bool) {
-        self.comments_width.setConstant(if on { COMMENTS_WIDTH } else { 0.0 });
-        self.comments.view.setHidden(!on);
+        self.want_comments.set(on);
         self.relayout();
     }
 
     pub fn comments_shown(&self) -> bool {
-        self.comments_width.constant() > 0.0
+        self.want_comments.get()
+    }
+
+    pub fn show_ruler(&self, on: bool) {
+        self.want_ruler.set(on);
+        self.relayout();
+    }
+
+    pub fn ruler_shown(&self) -> bool {
+        self.want_ruler.get()
+    }
+
+    pub fn show_words(&self, on: bool) {
+        self.want_words.set(on);
+        self.status.setHidden(!on);
+    }
+
+    pub fn words_shown(&self) -> bool {
+        self.want_words.get()
+    }
+
+    /// Whether the panels are on screen now (they fold away when the window is narrow).
+    pub fn panels_visible(&self) -> (bool, bool) {
+        (self.outline_width.constant() > 0.0, self.comments_width.constant() > 0.0)
     }
 
     /// Finder actions: 1 show the find bar, 2 next, 3 previous, 12 show replace.

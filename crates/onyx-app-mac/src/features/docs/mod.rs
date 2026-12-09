@@ -21,6 +21,7 @@ pub mod share;
 pub mod sidebar;
 pub mod editor;
 pub mod format;
+pub mod header;
 pub mod outline;
 pub mod store;
 pub mod toolbar;
@@ -419,7 +420,7 @@ impl Feature for Docs {
         share::set_doc_provider(|cx| {
             let ed = shown_editor(cx)?;
             let title = ed.meta.borrow().title.clone();
-            Some((ed.export_copy(), title, ed.toolbar.share_anchor()))
+            Some((ed.export_copy(), title, Some(ed.share_anchor())))
         });
     }
 

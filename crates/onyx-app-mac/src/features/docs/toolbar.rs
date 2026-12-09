@@ -728,11 +728,6 @@ impl Toolbar {
         [face(&self.style), face(&self.font), self.size.stringValue().to_string(), sp.to_owned()]
     }
 
-    /// The share button moved to the doc's header, which anchors the share picker itself.
-    pub fn share_anchor(&self) -> Option<Retained<NSView>> {
-        None
-    }
-
     /// Whether the toggle with `tag` shows as on (its tint), for tests.
     pub fn is_on(&self, tag: isize) -> bool {
         self.button(tag).is_some_and(|b| b.state() == 1)
