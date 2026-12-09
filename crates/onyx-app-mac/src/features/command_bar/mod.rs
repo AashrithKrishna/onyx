@@ -439,6 +439,7 @@ impl Bar {
     }
 
     fn close(&mut self, b: &Browser) {
+        OWNER.with(|o| o.set(None));
         if self.live.take().is_some() {
             self.last = (self.panel.text(), unix_now());
         }
@@ -910,11 +911,23 @@ fn bar_open() -> bool {
     BAR.with(|bar| bar.borrow().as_ref().is_some_and(|b| b.live.is_some()))
 }
 
+thread_local! {
+    /// The window the bar was opened for: its results go there, even after the floating bar
+    /// takes the keyboard (a private window's search must not land in the normal window).
+    static OWNER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The browser window the open command bar belongs to, if the bar is open.
+pub(crate) fn owner_window() -> Option<u64> {
+    OWNER.with(|o| o.get())
+}
+
 /// Cmd-T: opens the floating bar for a new tab.
 pub fn open_bar() {
     let (Some(b), Some(cx)) = (browser(), app_cx()) else {
         return;
     };
+    OWNER.with(|o| o.set(Some(b.id)));
     BAR.with(|bar| {
         let mut bar = bar.borrow_mut();
         let bar = bar.get_or_insert_with(|| Bar {

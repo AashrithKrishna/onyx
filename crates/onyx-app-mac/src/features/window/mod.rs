@@ -149,6 +149,11 @@ pub fn browser() -> Option<Rc<Browser>> {
     let all = windows();
     all.iter()
         .find(|b| b.window.isKeyWindow())
+        // The command bar is a floating panel: while it has the keyboard, its own window counts.
+        .or_else(|| {
+            crate::features::command_bar::owner_window()
+                .and_then(|id| all.iter().find(|b| b.id == id))
+        })
         .or_else(|| all.iter().find(|b| b.kind == WindowKind::Normal))
         .or_else(|| all.first())
         .cloned()
