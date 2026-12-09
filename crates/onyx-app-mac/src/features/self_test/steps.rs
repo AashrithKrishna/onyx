@@ -195,6 +195,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::popups::steps());
     v.extend(super::pw_skeleton::steps());
     v.extend(super::pw_keys::steps());
+    v.extend(super::pw_fill::steps());
     v.extend(super::page_keys::steps());
     v.extend(super::d_tools::steps());
     v.extend(super::mem::steps());

@@ -3,12 +3,16 @@
 //! reports it (never the page's own claim), and `callAsyncJavaScript` into one frame in one
 //! content world with arguments passed as values, never spliced into the script text.
 
+use std::rc::Rc;
+
 use block2::RcBlock;
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::{NSDictionary, NSError, NSNumber, NSString};
-use objc2_web_kit::{WKContentWorld, WKFrameInfo, WKScriptMessage};
+use objc2_web_kit::{
+    WKContentWorld, WKFrameInfo, WKScriptMessage, WKScriptMessageHandler, WKUserContentController,
+};
 
 use crate::WebKitPage;
 
@@ -115,5 +119,77 @@ impl WebKitPage {
                 Some(&block),
             )
         };
+    }
+}
+
+/// A message from any frame: its string body (`None` for another type) and the frame that
+/// posted it, whose origin the caller reads with [`frame_origin`].
+pub struct FrameMessage {
+    pub body: Option<String>,
+    pub frame: Retained<WKFrameInfo>,
+}
+
+struct FrameHandlerIvars {
+    on_message: Rc<dyn Fn(FrameMessage)>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and this class does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxFrameMessageHandler"]
+    #[ivars = FrameHandlerIvars]
+    struct FrameHandler;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for FrameHandler {}
+
+    // SAFETY: the method signature matches WKScriptMessageHandler.
+    unsafe impl WKScriptMessageHandler for FrameHandler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _c: &WKUserContentController, message: &WKScriptMessage) {
+            // SAFETY: property getters on a message delivered on the main thread.
+            let (frame, body) = unsafe {
+                (
+                    message.frameInfo(),
+                    message
+                        .body()
+                        .downcast::<NSString>()
+                        .ok()
+                        .map(|s| s.to_string()),
+                )
+            };
+            (self.ivars().on_message)(FrameMessage { body, frame });
+        }
+    }
+);
+
+impl WebKitPage {
+    /// Registers message handler `name` in the isolated content world `world_name` for EVERY
+    /// frame of the page (the tweak handler is main-frame only). The caller must take the
+    /// origin from `FrameMessage::frame`, never from the body. Replaces an earlier handler of
+    /// the same name. Keep `on_message` free of strong references to the page.
+    pub fn install_frame_message_handler(
+        &self,
+        name: &str,
+        world_name: &str,
+        on_message: Rc<dyn Fn(FrameMessage)>,
+    ) {
+        let mtm = MainThreadMarker::from(self.web_view());
+        let this = FrameHandler::alloc(mtm).set_ivars(FrameHandlerIvars { on_message });
+        // SAFETY: NSObject's designated initialiser.
+        let handler: Retained<FrameHandler> = unsafe { msg_send![super(this), init] };
+        // SAFETY: registration on the main thread; the controller retains the handler.
+        unsafe {
+            let controller = self.web_view().configuration().userContentController();
+            let w = WKContentWorld::worldWithName(&NSString::from_str(world_name), mtm);
+            let name = NSString::from_str(name);
+            controller.removeScriptMessageHandlerForName_contentWorld(&name, &w);
+            controller.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*handler),
+                &w,
+                &name,
+            );
+        }
     }
 }
