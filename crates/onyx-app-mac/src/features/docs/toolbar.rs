@@ -1,18 +1,21 @@
-//! The toolbar row above the page: undo and redo, style, font and size, bold, italic, underline,
-//! strike-through, colours, link, lists, checklist, alignment, line spacing, image, table,
-//! comment, share and the outline toggle. The state of its buttons follows the selection.
+//! The formatting toolbar above the page, drawn as Google Docs' rounded pill: undo, redo and print,
+//! zoom, style, font and size, bold, italic, underline and colours, link, comment and picture,
+//! then alignment, line spacing, lists and a table. It has no scroll view: when the window is too
+//! narrow the groups at the end fold into a "more" menu, so nothing is ever clipped. The state of
+//! its buttons follows the selection.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use objc2::{AnyThread, MainThreadOnly};
+use objc2::Message as _;
 use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, NSObjectProtocol};
+use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility as _;
-use objc2::runtime::AnyObject;
-use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSBox, NSBoxType, NSButton, NSColor, NSControlSize, NSFontTraitMask, NSImage, NSMenuItem,
-    NSOpenPanel, NSPopUpButton, NSScrollView, NSStackView, NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSAlert, NSAlertFirstButtonReturn, NSBezierPath, NSBox, NSBoxType, NSButton, NSColor, NSEvent, NSFontTraitMask, NSImage,
+    NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem, NSOpenPanel, NSPopUpButton, NSStackView,
+    NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
 use onyx_core::fonts::{Text, Weight};
@@ -21,38 +24,49 @@ use super::editor::{Editor, Target};
 use super::format::{self, ListKind, Style};
 use crate::context::AppContext;
 
+#[path = "zoom.rs"]
+pub mod zoom;
+
 pub const HEIGHT: f64 = 40.0;
+const RADIUS: f64 = 20.0;
+const PAD: f64 = 8.0;
 
 // Button tags.
-const UNDO: isize = 1;
-const REDO: isize = 2;
-const BOLD: isize = 3;
-const ITALIC: isize = 4;
-const UNDERLINE: isize = 5;
-const STRIKE: isize = 6;
-const LINK: isize = 7;
-const BULLETS: isize = 8;
-const NUMBERS: isize = 9;
-const CHECKLIST: isize = 10;
-const LEFT: isize = 11;
-const CENTRE: isize = 12;
-const RIGHT: isize = 13;
-const JUSTIFY: isize = 14;
-const IMAGE: isize = 15;
-const TABLE: isize = 16;
-const COMMENT: isize = 17;
-const SHARE: isize = 18;
-const OUTLINE: isize = 19;
-const SIZE_DOWN: isize = 20;
-const SIZE_UP: isize = 21;
-const COMMENTS: isize = 24;
+pub const UNDO: isize = 1;
+pub const REDO: isize = 2;
+pub const BOLD: isize = 3;
+pub const ITALIC: isize = 4;
+pub const UNDERLINE: isize = 5;
+pub const STRIKE: isize = 6;
+pub const LINK: isize = 7;
+pub const BULLETS: isize = 8;
+pub const NUMBERS: isize = 9;
+pub const CHECKLIST: isize = 10;
+pub const LEFT: isize = 11;
+pub const CENTRE: isize = 12;
+pub const RIGHT: isize = 13;
+pub const JUSTIFY: isize = 14;
+pub const IMAGE: isize = 15;
+pub const TABLE: isize = 16;
+pub const COMMENT: isize = 17;
+pub const SHARE: isize = 18;
+pub const OUTLINE: isize = 19;
+pub const SIZE_DOWN: isize = 20;
+pub const SIZE_UP: isize = 21;
+pub const PRINT: isize = 22;
+pub const COMMENTS: isize = 24;
 // Popup tags.
-const STYLE_POPUP: isize = 101;
-const FONT_POPUP: isize = 102;
-const SPACING_POPUP: isize = 105;
+pub const STYLE_POPUP: isize = 101;
+pub const FONT_POPUP: isize = 102;
+pub const SPACING_POPUP: isize = 105;
+// Menu item tags: base + index.
+pub const SPACING_ITEM: isize = 400;
+pub const STYLE_ITEM: isize = 500;
+pub const ZOOM_ITEM: isize = 600;
+pub const FONT_ITEM: isize = 1000;
 // Colour menu items: tag = base + index into `PALETTE` (0 is "automatic" / "none").
-const TEXT_COLOUR: isize = 200;
-const HIGHLIGHT: isize = 300;
+pub const TEXT_COLOUR: isize = 200;
+pub const HIGHLIGHT: isize = 300;
 
 const SYSTEM_FONT: &str = "System font";
 const SPACINGS: [(&str, f64); 4] = [("1", 1.0), ("1.15", 1.15), ("1.5", 1.5), ("2", 2.0)];
@@ -82,81 +96,243 @@ fn colour(c: (&str, f64, f64, f64)) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c.1, c.2, c.3, 1.0)
 }
 
-pub struct Toolbar {
-    pub view: Retained<NSScrollView>,
-    buttons: Vec<(isize, Retained<NSButton>)>,
-    style: Retained<NSPopUpButton>,
-    font: Retained<NSPopUpButton>,
-    size: Retained<NSTextField>,
-    spacing: Retained<NSPopUpButton>,
-    syncing: Cell<bool>,
+fn hex(v: u32) -> Retained<NSColor> {
+    NSColor::colorWithSRGBRed_green_blue_alpha(
+        f64::from((v >> 16) & 255) / 255.0,
+        f64::from((v >> 8) & 255) / 255.0,
+        f64::from(v & 255) / 255.0,
+        1.0,
+    )
 }
 
-fn button(cx: &AppContext, target: &Target, symbol: &str, label: &str, tag: isize) -> Retained<NSButton> {
-    let mtm = cx.mtm;
-    let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), Some(&NSString::from_str(label)));
-    // SAFETY: `Target` implements `docAct:` and the editor keeps it alive.
-    let b = unsafe {
-        match &image {
-            Some(i) => NSButton::buttonWithImage_target_action(i, Some(target as &AnyObject), Some(sel!(docAct:)), mtm),
-            None => NSButton::buttonWithTitle_target_action(&NSString::from_str(label), Some(target as &AnyObject), Some(sel!(docAct:)), mtm),
+/// How many of the groups (widths in points, first to last) fit in `avail`: all of them, or as
+/// many as leave room for the "more" button (`more` wide). Always at least the first group.
+pub fn groups_that_fit(widths: &[f64], avail: f64, more: f64) -> usize {
+    if widths.iter().sum::<f64>() <= avail {
+        return widths.len();
+    }
+    let mut used = more;
+    let mut n = 0;
+    for w in widths {
+        if used + w > avail {
+            break;
         }
-    };
-    b.setBordered(false);
-    b.setTag(tag);
+        used += w;
+        n += 1;
+    }
+    n.max(1)
+}
+
+fn redraw(v: &NSView) {
+    v.setNeedsDisplay(true);
+}
+
+// MARK: the button
+
+#[derive(Default)]
+pub struct ButtonIvars {
+    hover: Cell<bool>,
+    on: Cell<bool>,
+}
+
+define_class!(
+    /// A flat toolbar button: a #e8eaed rounded background on hover, #d3e3fd while it is on. With a
+    /// menu set, a press opens the menu under the button.
+    // SAFETY: NSButton may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSButton))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocToolButton"]
+    #[ivars = ButtonIvars]
+    pub struct TbButton;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for TbButton {}
+
+    impl TbButton {
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _e: &NSEvent) {
+            self.ivars().hover.set(true);
+            redraw(self);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &NSEvent) {
+            self.ivars().hover.set(false);
+            redraw(self);
+        }
+
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, dirty: NSRect) {
+            let fill = if self.ivars().on.get() {
+                Some(hex(0xd3e3fd))
+            } else if self.ivars().hover.get() && self.isEnabled() {
+                Some(hex(0xe8eaed))
+            } else {
+                None
+            };
+            if let Some(c) = fill {
+                c.setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), 6.0, 6.0).fill();
+            }
+            // SAFETY: NSButton's own drawing (the symbol or the title) goes over the background.
+            unsafe {
+                let _: () = msg_send![super(self), drawRect: dirty];
+            }
+        }
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            if let Some(menu) = self.menu() {
+                let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -2.0), Some(self));
+                self.ivars().hover.set(false);
+                redraw(self);
+                return;
+            }
+            // SAFETY: the button's own tracking loop, which sends the action.
+            unsafe {
+                let _: () = msg_send![super(self), mouseDown: e];
+            }
+        }
+    }
+);
+
+impl TbButton {
+    fn new(mtm: MainThreadMarker) -> Retained<TbButton> {
+        let this = Self::alloc(mtm).set_ivars(ButtonIvars::default());
+        // SAFETY: NSButton's `init`.
+        let this: Retained<TbButton> = unsafe { msg_send![super(this), init] };
+        this.setBordered(false);
+        this.setTranslatesAutoresizingMaskIntoConstraints(false);
+        // SAFETY: the area is owned by the button's view; its owner is held weakly.
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(
+                NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect,
+                Some(&*this as &AnyObject),
+                None,
+            )
+        };
+        this.addTrackingArea(&area);
+        this
+    }
+
+    fn set_on(&self, on: bool) {
+        self.ivars().on.set(on);
+        self.setState(isize::from(on));
+        redraw(self);
+    }
+}
+
+fn symbol(name: &str, label: &str) -> Option<Retained<NSImage>> {
+    let i = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(label)))?;
+    // SAFETY: an immutable extern static.
+    let weight = unsafe { objc2_app_kit::NSFontWeightRegular };
+    i.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPointSize_weight(15.0, weight))
+}
+
+fn styled(cx: &AppContext, text: &str) -> Retained<objc2_foundation::NSMutableAttributedString> {
+    let attr = objc2_foundation::NSMutableAttributedString::initWithString(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str(text));
+    let font = cx.typography.font(Text::Label, Weight::Regular);
+    let col = hex(0x202124);
+    let range = objc2_foundation::NSRange::new(0, text.encode_utf16().count());
+    // SAFETY: font and colour attributes over the whole string.
+    unsafe {
+        let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSFont"), value: &*font, range: range];
+        let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSColor"), value: &*col, range: range];
+    }
+    attr
+}
+
+fn label_it(b: &NSButton, label: &str) {
     b.setToolTip(Some(&NSString::from_str(label)));
     b.setAccessibilityLabel(Some(&NSString::from_str(label)));
-    b.setTranslatesAutoresizingMaskIntoConstraints(false);
-    b.widthAnchor().constraintEqualToConstant(28.0).setActive(true);
-    b.heightAnchor().constraintEqualToConstant(26.0).setActive(true);
+}
+
+fn size_it(v: &NSView, w: f64) {
+    v.widthAnchor().constraintEqualToConstant(w).setActive(true);
+    v.heightAnchor().constraintEqualToConstant(28.0).setActive(true);
+}
+
+/// An icon button that acts through `docAct:` with `tag`.
+fn icon_button(cx: &AppContext, target: &Target, name: &str, label: &str, tag: isize) -> Retained<TbButton> {
+    let b = TbButton::new(cx.mtm);
+    match symbol(name, label) {
+        Some(i) => b.setImage(Some(&i)),
+        None => b.setTitle(&NSString::from_str(label)),
+    }
+    b.setContentTintColor(Some(&hex(0x3c4043)));
+    // SAFETY: `docAct:` is on `Target`, which the editor keeps alive.
+    unsafe {
+        b.setTarget(Some(target));
+        b.setAction(Some(sel!(docAct:)));
+    }
+    b.setTag(tag);
+    label_it(&b, label);
+    size_it(&b, 28.0);
+    b
+}
+
+/// A letter button (B, I, U) drawn from a symbol.
+fn menu_item(cx: &AppContext, target: &Target, title: &str, tag: isize) -> Retained<NSMenuItem> {
+    let item = NSMenuItem::new(cx.mtm);
+    item.setTitle(&NSString::from_str(title));
+    item.setTag(tag);
+    // SAFETY: `docAct:` is on `Target`.
+    unsafe {
+        item.setTarget(Some(target));
+        item.setAction(Some(sel!(docAct:)));
+    }
+    item
+}
+
+/// A flat text button with a down arrow that opens `menu`.
+fn face_button(cx: &AppContext, label: &str, text: &str, width: f64, menu: &NSMenu) -> Retained<TbButton> {
+    let b = TbButton::new(cx.mtm);
+    b.setAlignment(NSTextAlignment::Left);
+    b.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    b.setAttributedTitle(&styled(cx, &format!("{text} \u{25BE}")));
+    // SAFETY: a menu the button keeps for its press.
+    unsafe { b.setMenu(Some(menu)) };
+    label_it(&b, label);
+    size_it(&b, width);
+    b
+}
+
+/// An icon button with a down arrow that opens `menu`.
+fn icon_menu(cx: &AppContext, name: &str, label: &str, menu: &NSMenu) -> Retained<TbButton> {
+    let b = TbButton::new(cx.mtm);
+    if let Some(i) = symbol(name, label) {
+        b.setImage(Some(&i));
+    }
+    b.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeft);
+    b.setAttributedTitle(&styled(cx, "\u{25BE}"));
+    b.setContentTintColor(Some(&hex(0x3c4043)));
+    // SAFETY: a menu the button keeps for its press.
+    unsafe { b.setMenu(Some(menu)) };
+    label_it(&b, label);
+    size_it(&b, 40.0);
     b
 }
 
 fn separator(mtm: MainThreadMarker) -> Retained<NSBox> {
     let s = NSBox::new(mtm);
-    s.setBoxType(NSBoxType::Separator);
+    s.setBoxType(NSBoxType::Custom);
+    s.setBorderWidth(0.0);
+    s.setFillColor(&hex(0xc7c7c7));
     s.setTranslatesAutoresizingMaskIntoConstraints(false);
     s.widthAnchor().constraintEqualToConstant(1.0).setActive(true);
-    s.heightAnchor().constraintEqualToConstant(18.0).setActive(true);
+    s.heightAnchor().constraintEqualToConstant(20.0).setActive(true);
+    s.setAccessibilityElement(false);
     s
 }
 
-fn make_popup(cx: &AppContext, target: &Target, tag: isize, label: &str, width: f64) -> Retained<NSPopUpButton> {
-    let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(cx.mtm), NSRect::new(NSPoint::ZERO, NSSize::new(width, 24.0)), false);
-    p.setControlSize(NSControlSize::Small);
-    p.setFont(Some(&cx.typography.font(Text::Label, Weight::Regular)));
-    p.setTag(tag);
-    // SAFETY: `docPopup:` is on `Target`.
-    unsafe {
-        p.setTarget(Some(target));
-        p.setAction(Some(sel!(docPopup:)));
-    }
-    p.setAccessibilityLabel(Some(&NSString::from_str(label)));
-    p.setToolTip(Some(&NSString::from_str(label)));
-    p.setTranslatesAutoresizingMaskIntoConstraints(false);
-    p.widthAnchor().constraintEqualToConstant(width).setActive(true);
-    p
-}
-
-fn colour_menu(cx: &AppContext, target: &Target, symbol: &str, label: &str, base: isize, colours: &[(&str, f64, f64, f64)], none: &str) -> Retained<NSPopUpButton> {
-    let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(cx.mtm), NSRect::new(NSPoint::ZERO, NSSize::new(44.0, 24.0)), true);
-    p.setControlSize(NSControlSize::Small);
-    p.setFont(Some(&cx.typography.font(Text::Label, Weight::Regular)));
-    p.setAccessibilityLabel(Some(&NSString::from_str(label)));
-    p.setToolTip(Some(&NSString::from_str(label)));
-    p.setTranslatesAutoresizingMaskIntoConstraints(false);
-    p.widthAnchor().constraintEqualToConstant(44.0).setActive(true);
-    // The pull-down's own (first) item is the button face.
-    p.addItemWithTitle(&NSString::from_str(""));
-    if let Some(first) = p.itemAtIndex(0) {
-        first.setImage(NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), Some(&NSString::from_str(label))).as_deref());
-    }
-    let Some(menu) = p.menu() else { return p };
+fn colour_menu(cx: &AppContext, target: &Target, base: isize, colours: &[(&str, f64, f64, f64)], none: &str) -> Retained<NSMenu> {
+    let menu = NSMenu::new(cx.mtm);
     for (i, c) in std::iter::once(&(none, 0.0, 0.0, 0.0)).chain(colours.iter()).enumerate() {
-        let item = NSMenuItem::new(cx.mtm);
         let swatch = if i == 0 { String::new() } else { "\u{25A0}  ".to_owned() };
         let title = format!("{swatch}{}", c.0);
-        item.setTitle(&NSString::from_str(&title));
+        let item = menu_item(cx, target, &title, base + i as isize);
         if i > 0 {
             // The square takes the colour, the name stays the menu's own.
             let attr = objc2_foundation::NSMutableAttributedString::initWithString(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str(&title));
@@ -167,135 +343,440 @@ fn colour_menu(cx: &AppContext, target: &Target, symbol: &str, label: &str, base
                 let _: () = msg_send![&*item, setAttributedTitle: &*attr];
             }
         }
-        item.setTag(base + i as isize);
-        // SAFETY: `docAct:` is on `Target`.
-        unsafe {
-            item.setTarget(Some(target));
-            item.setAction(Some(sel!(docAct:)));
-        }
         menu.addItem(&item);
     }
-    p
+    menu
+}
+
+fn list_menu(cx: &AppContext, target: &Target, items: &[(String, isize)]) -> Retained<NSMenu> {
+    let menu = NSMenu::new(cx.mtm);
+    for (t, tag) in items {
+        menu.addItem(&menu_item(cx, target, t, *tag));
+    }
+    menu
+}
+
+// MARK: folding
+
+/// One line of the "more" menu: an item, or a submenu of items.
+enum Entry {
+    Item(String, isize),
+    Sub(String, Vec<(String, isize)>),
+}
+
+pub struct Fold {
+    /// Each group's stack and its width.
+    groups: Vec<(Retained<NSStackView>, f64)>,
+    more: Retained<TbButton>,
+    more_width: f64,
+    entries: Vec<Vec<Entry>>,
+    target: Retained<Target>,
+    shown: Cell<usize>,
+}
+
+#[derive(Default)]
+pub struct PillIvars {
+    fold: RefCell<Option<Fold>>,
+    row: RefCell<Option<Retained<NSStackView>>>,
+}
+
+define_class!(
+    /// The rounded bar; it folds the groups that do not fit whenever its size changes.
+    // SAFETY: NSView may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocToolbar"]
+    #[ivars = PillIvars]
+    pub struct Pill;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for Pill {}
+
+    impl Pill {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            hex(0xedf2fa).setFill();
+            NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), RADIUS, RADIUS).fill();
+        }
+
+        #[unsafe(method(setFrameSize:))]
+        fn set_frame_size(&self, size: NSSize) {
+            // SAFETY: NSView's own setFrameSize:.
+            unsafe {
+                let _: () = msg_send![super(self), setFrameSize: size];
+            }
+            self.fold();
+        }
+
+        #[unsafe(method(layout))]
+        fn layout(&self) {
+            // SAFETY: NSView's own layout.
+            unsafe {
+                let _: () = msg_send![super(self), layout];
+            }
+            self.fold();
+        }
+    }
+);
+
+impl Pill {
+    /// Shows as many groups as fit and puts the rest in the "more" menu.
+    pub fn fold(&self) {
+        let guard = self.ivars().fold.borrow();
+        let Some(f) = guard.as_ref() else { return };
+        let widths: Vec<f64> = f.groups.iter().map(|g| g.1).collect();
+        let n = groups_that_fit(&widths, self.bounds().size.width - 2.0 * PAD, f.more_width);
+        if n == f.shown.get() && f.groups.iter().enumerate().all(|(i, g)| g.0.isHidden() == (i >= n)) {
+            return;
+        }
+        f.shown.set(n);
+        for (i, g) in f.groups.iter().enumerate() {
+            g.0.setHidden(i >= n);
+        }
+        f.more.setHidden(n >= f.groups.len());
+        let menu = NSMenu::new(self.mtm());
+        for entries in &f.entries[n.min(f.entries.len())..] {
+            for e in entries {
+                match e {
+                    Entry::Item(t, tag) => menu.addItem(&menu_item_for(self.mtm(), &f.target, t, *tag)),
+                    Entry::Sub(t, items) => {
+                        let sub = NSMenu::new(self.mtm());
+                        for (st, tag) in items {
+                            sub.addItem(&menu_item_for(self.mtm(), &f.target, st, *tag));
+                        }
+                        let item = NSMenuItem::new(self.mtm());
+                        item.setTitle(&NSString::from_str(t));
+                        item.setSubmenu(Some(&sub));
+                        menu.addItem(&item);
+                    }
+                }
+            }
+            menu.addItem(&NSMenuItem::separatorItem(self.mtm()));
+        }
+        if menu.numberOfItems() > 0 {
+            menu.removeItemAtIndex(menu.numberOfItems() - 1);
+        }
+        // SAFETY: a menu the button keeps for its press.
+        unsafe { f.more.setMenu(Some(&menu)) };
+        if let Some(row) = self.ivars().row.borrow().as_ref() {
+            row.layoutSubtreeIfNeeded();
+        }
+    }
+}
+
+fn menu_item_for(mtm: MainThreadMarker, target: &Target, title: &str, tag: isize) -> Retained<NSMenuItem> {
+    let item = NSMenuItem::new(mtm);
+    item.setTitle(&NSString::from_str(title));
+    item.setTag(tag);
+    // SAFETY: `docAct:` is on `Target`.
+    unsafe {
+        item.setTarget(Some(target));
+        item.setAction(Some(sel!(docAct:)));
+    }
+    item
+}
+
+pub struct Toolbar {
+    /// The pill itself (height [`HEIGHT`], rounded, no outer margins).
+    pub view: Retained<NSView>,
+    pill: Retained<Pill>,
+    buttons: Vec<(usize, isize, Retained<TbButton>)>,
+    style: Retained<TbButton>,
+    style_menu: Retained<NSMenu>,
+    font: Retained<TbButton>,
+    font_menu: Retained<NSMenu>,
+    families: Vec<String>,
+    zoom: Retained<TbButton>,
+    zoom_menu: Retained<NSMenu>,
+    size: Retained<NSTextField>,
+    spacing_menu: Retained<NSMenu>,
+    shown: RefCell<[String; 3]>,
+    spacing_value: Cell<f64>,
+    syncing: Cell<bool>,
 }
 
 impl Toolbar {
     pub fn build(cx: &Rc<AppContext>, target: &Target) -> Toolbar {
         let mtm = cx.mtm;
-        let stack = NSStackView::new(mtm);
-        stack.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        stack.setSpacing(2.0);
-        stack.setEdgeInsets(NSEdgeInsets { top: 7.0, left: 12.0, bottom: 7.0, right: 12.0 });
-        let mut buttons: Vec<(isize, Retained<NSButton>)> = Vec::new();
-
-        let add_btn = |stack: &NSStackView, buttons: &mut Vec<(isize, Retained<NSButton>)>, symbol: &str, label: &str, tag: isize| {
-            let b = button(cx, target, symbol, label, tag);
-            stack.addArrangedSubview(&b);
-            buttons.push((tag, b));
-        };
-        let sep = |stack: &NSStackView| {
-            let s = separator(mtm);
-            stack.addArrangedSubview(&s);
-            stack.setCustomSpacing_afterView(8.0, &s);
-        };
-
-        add_btn(&stack, &mut buttons, "arrow.uturn.backward", "Undo", UNDO);
-        add_btn(&stack, &mut buttons, "arrow.uturn.forward", "Redo", REDO);
-        sep(&stack);
-
-        let style = make_popup(cx, target, STYLE_POPUP, "Paragraph style", 112.0);
-        for s in Style::ALL {
-            style.addItemWithTitle(&NSString::from_str(s.name()));
+        let pill = Pill::alloc(mtm).set_ivars(PillIvars::default());
+        // SAFETY: NSView's designated initialiser.
+        let pill: Retained<Pill> = unsafe { msg_send![super(pill), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(900.0, HEIGHT))] };
+        // The bar is light in dark mode too, like the page.
+        // SAFETY: NSAppearance lookup by name.
+        unsafe {
+            let aqua: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSAppearance), appearanceNamed: &*NSString::from_str("NSAppearanceNameAqua")];
+            let _: () = msg_send![&*pill, setAppearance: aqua.as_deref()];
         }
-        stack.addArrangedSubview(&style);
-        let font = make_popup(cx, target, FONT_POPUP, "Font", 128.0);
-        font.addItemWithTitle(&NSString::from_str(SYSTEM_FONT));
-        let families = NSFontManagerFamilies::all();
-        for f in &families {
-            font.addItemWithTitle(&NSString::from_str(f));
-        }
-        stack.addArrangedSubview(&font);
-        sep(&stack);
+        pill.setAccessibilityLabel(Some(&NSString::from_str("Formatting toolbar")));
 
-        add_btn(&stack, &mut buttons, "minus", "Smaller text", SIZE_DOWN);
+        let mut buttons: Vec<(usize, isize, Retained<TbButton>)> = Vec::new();
+        let mut groups: Vec<Retained<NSStackView>> = Vec::new();
+        let mut entries: Vec<Vec<Entry>> = Vec::new();
+        let new_group = |first: bool| {
+            let g = NSStackView::new(mtm);
+            g.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+            g.setSpacing(2.0);
+            if !first {
+                let s = separator(mtm);
+                g.addArrangedSubview(&s);
+                g.setCustomSpacing_afterView(5.0, &s);
+            }
+            g
+        };
+        let icon = |g: &NSStackView, buttons: &mut Vec<(usize, isize, Retained<TbButton>)>, gi: usize, name: &str, label: &str, tag: isize| {
+            let b = icon_button(cx, target, name, label, tag);
+            g.addArrangedSubview(&b);
+            buttons.push((gi, tag, b));
+        };
+        let item = |label: &str, tag: isize| Entry::Item(label.to_owned(), tag);
+
+        // 0: undo, redo, print.
+        let g = new_group(true);
+        icon(&g, &mut buttons, 0, "arrow.uturn.backward", "Undo", UNDO);
+        icon(&g, &mut buttons, 0, "arrow.uturn.forward", "Redo", REDO);
+        icon(&g, &mut buttons, 0, "printer", "Print", PRINT);
+        entries.push(vec![item("Undo", UNDO), item("Redo", REDO), item("Print", PRINT)]);
+        groups.push(g);
+
+        // 1: zoom.
+        let g = new_group(false);
+        let zoom_items: Vec<(String, isize)> = zoom::LEVELS.iter().enumerate().map(|(i, l)| (l.0.to_owned(), ZOOM_ITEM + i as isize)).collect();
+        let zoom_menu = list_menu(cx, target, &zoom_items);
+        let zoom_b = face_button(cx, "Zoom", "100%", 56.0, &zoom_menu);
+        g.addArrangedSubview(&zoom_b);
+        entries.push(vec![Entry::Sub("Zoom".into(), zoom_items)]);
+        groups.push(g);
+
+        // 2: paragraph style.
+        let g = new_group(false);
+        let style_items: Vec<(String, isize)> = Style::ALL.iter().enumerate().map(|(i, s)| (s.name().to_owned(), STYLE_ITEM + i as isize)).collect();
+        let style_menu = list_menu(cx, target, &style_items);
+        let style_b = face_button(cx, "Paragraph style", Style::Normal.name(), 100.0, &style_menu);
+        g.addArrangedSubview(&style_b);
+        entries.push(vec![Entry::Sub("Style".into(), style_items)]);
+        groups.push(g);
+
+        // 3: font.
+        let g = new_group(false);
+        let mut families = vec![SYSTEM_FONT.to_owned()];
+        families.extend(NSFontManagerFamilies::all());
+        let font_items: Vec<(String, isize)> = families.iter().enumerate().map(|(i, f)| (f.clone(), FONT_ITEM + i as isize)).collect();
+        let font_menu = list_menu(cx, target, &font_items);
+        let font_b = face_button(cx, "Font", SYSTEM_FONT, 96.0, &font_menu);
+        g.addArrangedSubview(&font_b);
+        entries.push(vec![Entry::Sub("Font".into(), font_items)]);
+        groups.push(g);
+
+        // 4: size.
+        let g = new_group(false);
+        icon(&g, &mut buttons, 4, "minus", "Smaller text", SIZE_DOWN);
         let size = NSTextField::textFieldWithString(&NSString::from_str("14"), mtm);
         size.setFont(Some(&cx.typography.font(Text::Label, Weight::Regular)));
+        size.setTextColor(Some(&hex(0x202124)));
         size.setAlignment(NSTextAlignment::Center);
+        size.setBordered(false);
+        size.setDrawsBackground(false);
+        size.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         size.setAccessibilityLabel(Some(&NSString::from_str("Font size")));
-        size.setTranslatesAutoresizingMaskIntoConstraints(false);
-        size.widthAnchor().constraintEqualToConstant(38.0).setActive(true);
         // SAFETY: `docSize:` is on `Target`.
         unsafe {
             size.setTarget(Some(target));
             size.setAction(Some(sel!(docSize:)));
         }
-        stack.addArrangedSubview(&size);
-        add_btn(&stack, &mut buttons, "plus", "Larger text", SIZE_UP);
-        sep(&stack);
+        let boxed = NSBox::new(mtm);
+        boxed.setBoxType(NSBoxType::Custom);
+        boxed.setBorderColor(&hex(0x747775));
+        boxed.setBorderWidth(1.0);
+        boxed.setCornerRadius(4.0);
+        boxed.setFillColor(&NSColor::clearColor());
+        boxed.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+        boxed.setContentViewMargins(NSSize::ZERO);
+        boxed.setContentView(Some(&size));
+        boxed.setTranslatesAutoresizingMaskIntoConstraints(false);
+        boxed.widthAnchor().constraintEqualToConstant(32.0).setActive(true);
+        boxed.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
+        g.addArrangedSubview(&boxed);
+        icon(&g, &mut buttons, 4, "plus", "Larger text", SIZE_UP);
+        entries.push(vec![item("Smaller text", SIZE_DOWN), item("Larger text", SIZE_UP)]);
+        groups.push(g);
 
-        add_btn(&stack, &mut buttons, "bold", "Bold", BOLD);
-        add_btn(&stack, &mut buttons, "italic", "Italic", ITALIC);
-        add_btn(&stack, &mut buttons, "underline", "Underline", UNDERLINE);
-        add_btn(&stack, &mut buttons, "strikethrough", "Strikethrough", STRIKE);
-        stack.addArrangedSubview(&colour_menu(cx, target, "textformat", "Text colour", TEXT_COLOUR, &PALETTE, "Automatic"));
-        stack.addArrangedSubview(&colour_menu(cx, target, "highlighter", "Highlight colour", HIGHLIGHT, &HIGHLIGHTS, "No highlight"));
-        add_btn(&stack, &mut buttons, "link", "Link", LINK);
-        sep(&stack);
+        // 5: bold, italic, underline, colours.
+        let g = new_group(false);
+        icon(&g, &mut buttons, 5, "bold", "Bold", BOLD);
+        icon(&g, &mut buttons, 5, "italic", "Italic", ITALIC);
+        icon(&g, &mut buttons, 5, "underline", "Underline", UNDERLINE);
+        let text_menu = colour_menu(cx, target, TEXT_COLOUR, &PALETTE, "Automatic");
+        g.addArrangedSubview(&icon_menu(cx, "textformat", "Text colour", &text_menu));
+        let hi_menu = colour_menu(cx, target, HIGHLIGHT, &HIGHLIGHTS, "No highlight");
+        g.addArrangedSubview(&icon_menu(cx, "highlighter", "Highlight colour", &hi_menu));
+        let text_items: Vec<(String, isize)> =
+            std::iter::once("Automatic").chain(PALETTE.iter().map(|c| c.0)).enumerate().map(|(i, n)| (n.to_owned(), TEXT_COLOUR + i as isize)).collect();
+        let hi_items: Vec<(String, isize)> =
+            std::iter::once("No highlight").chain(HIGHLIGHTS.iter().map(|c| c.0)).enumerate().map(|(i, n)| (n.to_owned(), HIGHLIGHT + i as isize)).collect();
+        entries.push(vec![
+            item("Bold", BOLD),
+            item("Italic", ITALIC),
+            item("Underline", UNDERLINE),
+            Entry::Sub("Text colour".into(), text_items),
+            Entry::Sub("Highlight colour".into(), hi_items),
+        ]);
+        groups.push(g);
 
-        add_btn(&stack, &mut buttons, "list.bullet", "Bulleted list", BULLETS);
-        add_btn(&stack, &mut buttons, "list.number", "Numbered list", NUMBERS);
-        add_btn(&stack, &mut buttons, "checklist", "Checklist", CHECKLIST);
-        sep(&stack);
-        add_btn(&stack, &mut buttons, "text.alignleft", "Align left", LEFT);
-        add_btn(&stack, &mut buttons, "text.aligncenter", "Align centre", CENTRE);
-        add_btn(&stack, &mut buttons, "text.alignright", "Align right", RIGHT);
-        add_btn(&stack, &mut buttons, "text.justify", "Justify", JUSTIFY);
-        let spacing = make_popup(cx, target, SPACING_POPUP, "Line spacing", 54.0);
-        for (t, _) in SPACINGS {
-            spacing.addItemWithTitle(&NSString::from_str(t));
+        // 6: link, comment, image.
+        let g = new_group(false);
+        icon(&g, &mut buttons, 6, "link", "Insert link", LINK);
+        icon(&g, &mut buttons, 6, "plus.bubble", "Add comment", COMMENT);
+        icon(&g, &mut buttons, 6, "photo", "Insert image", IMAGE);
+        entries.push(vec![item("Insert link", LINK), item("Add comment", COMMENT), item("Insert image", IMAGE)]);
+        groups.push(g);
+
+        // 7: alignment, spacing, lists, table.
+        let g = new_group(false);
+        let align_items: Vec<(String, isize)> =
+            [("Align left", LEFT), ("Align centre", CENTRE), ("Align right", RIGHT), ("Justify", JUSTIFY)].iter().map(|(t, k)| ((*t).to_owned(), *k)).collect();
+        g.addArrangedSubview(&icon_menu(cx, "text.alignleft", "Align", &list_menu(cx, target, &align_items)));
+        let spacing_items: Vec<(String, isize)> = SPACINGS.iter().enumerate().map(|(i, s)| (s.0.to_owned(), SPACING_ITEM + i as isize)).collect();
+        let spacing_menu = list_menu(cx, target, &spacing_items);
+        g.addArrangedSubview(&icon_menu(cx, "arrow.up.and.down.text.horizontal", "Line spacing", &spacing_menu));
+        icon(&g, &mut buttons, 7, "checklist", "Checklist", CHECKLIST);
+        icon(&g, &mut buttons, 7, "list.bullet", "Bulleted list", BULLETS);
+        icon(&g, &mut buttons, 7, "list.number", "Numbered list", NUMBERS);
+        icon(&g, &mut buttons, 7, "tablecells", "Insert table", TABLE);
+        entries.push(vec![
+            Entry::Sub("Align".into(), align_items),
+            Entry::Sub("Line spacing".into(), spacing_items),
+            item("Checklist", CHECKLIST),
+            item("Bulleted list", BULLETS),
+            item("Numbered list", NUMBERS),
+            item("Insert table", TABLE),
+        ]);
+        groups.push(g);
+
+        // The "more" button, last in the row.
+        let more = icon_button(cx, target, "ellipsis", "More tools", 0);
+        // SAFETY: no action: a press opens the menu.
+        unsafe { more.setAction(None) };
+        more.setHidden(true);
+
+        let row = NSStackView::new(mtm);
+        row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        row.setSpacing(5.0);
+        row.setEdgeInsets(NSEdgeInsets { top: 0.0, left: PAD, bottom: 0.0, right: PAD });
+        row.setTranslatesAutoresizingMaskIntoConstraints(false);
+        for g in &groups {
+            row.addArrangedSubview(g);
         }
-        stack.addArrangedSubview(&spacing);
-        sep(&stack);
+        row.addArrangedSubview(&more);
+        pill.addSubview(&row);
+        row.leadingAnchor().constraintEqualToAnchor(&pill.leadingAnchor()).setActive(true);
+        row.topAnchor().constraintEqualToAnchor(&pill.topAnchor()).setActive(true);
+        row.bottomAnchor().constraintEqualToAnchor(&pill.bottomAnchor()).setActive(true);
 
-        add_btn(&stack, &mut buttons, "photo", "Insert image", IMAGE);
-        add_btn(&stack, &mut buttons, "tablecells", "Insert table", TABLE);
-        add_btn(&stack, &mut buttons, "text.bubble", "Add comment", COMMENT);
-        add_btn(&stack, &mut buttons, "bubble.left.and.bubble.right", "Show comments", COMMENTS);
-        sep(&stack);
-        add_btn(&stack, &mut buttons, "sidebar.left", "Show outline", OUTLINE);
-        add_btn(&stack, &mut buttons, "square.and.arrow.up", "Share", SHARE);
-
-        let fit = stack.fittingSize();
-        stack.setFrameSize(NSSize::new(fit.width, HEIGHT));
-        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(900.0, HEIGHT)));
-        scroll.setHasHorizontalScroller(true);
-        scroll.setHasVerticalScroller(false);
-        scroll.setAutohidesScrollers(true);
-        scroll.setDrawsBackground(true);
-        scroll.setBackgroundColor(&NSColor::windowBackgroundColor());
-        scroll.setDocumentView(Some(&stack));
-        scroll.setAccessibilityLabel(Some(&NSString::from_str("Formatting toolbar")));
-        Toolbar { view: scroll, buttons, style, font, size, spacing, syncing: Cell::new(false) }
+        let widths: Vec<f64> = groups
+            .iter()
+            .map(|g| {
+                g.layoutSubtreeIfNeeded();
+                g.fittingSize().width
+            })
+            .collect();
+        *pill.ivars().row.borrow_mut() = Some(row);
+        let more_width = 36.0;
+        *pill.ivars().fold.borrow_mut() = Some(Fold {
+            groups: groups.into_iter().zip(widths).collect(),
+            more,
+            more_width,
+            entries,
+            target: target.retain(),
+            shown: Cell::new(usize::MAX),
+        });
+        pill.fold();
+        let view: Retained<NSView> = Retained::into_super(pill.clone());
+        Toolbar {
+            view,
+            pill,
+            buttons,
+            style: style_b,
+            style_menu,
+            font: font_b,
+            font_menu,
+            families,
+            zoom: zoom_b,
+            zoom_menu,
+            size,
+            spacing_menu,
+            shown: RefCell::new(Default::default()),
+            spacing_value: Cell::new(1.15),
+            syncing: Cell::new(false),
+        }
     }
 
-    fn button(&self, tag: isize) -> Option<&Retained<NSButton>> {
-        self.buttons.iter().find(|(t, _)| *t == tag).map(|(_, b)| b)
+    fn button(&self, tag: isize) -> Option<&Retained<TbButton>> {
+        self.buttons.iter().find(|(_, t, _)| *t == tag).map(|(_, _, b)| b)
     }
 
-    /// What the style, font, size and spacing popups show now, for tests.
+    /// What the style, font, size and spacing controls show now, for tests.
     pub fn popup_values(&self) -> [String; 4] {
-        let t = |p: &NSPopUpButton| p.titleOfSelectedItem().map(|s| s.to_string()).unwrap_or_default();
-        [t(&self.style), t(&self.font), self.size.stringValue().to_string(), t(&self.spacing)]
+        let face = |b: &TbButton| b.attributedTitle().string().to_string().trim_end_matches(" \u{25BE}").to_owned();
+        let sp = SPACINGS.iter().find(|(_, v)| (v - self.spacing_value.get()).abs() < 0.03).map_or("1.15", |s| s.0);
+        [face(&self.style), face(&self.font), self.size.stringValue().to_string(), sp.to_owned()]
     }
 
-    /// The share button, where the share picker anchors.
+    /// The share button moved to the doc's header, which anchors the share picker itself.
     pub fn share_anchor(&self) -> Option<Retained<NSView>> {
-        self.button(SHARE).map(|b| Retained::into_super(b.clone()).into_super())
+        None
     }
 
     /// Whether the toggle with `tag` shows as on (its tint), for tests.
     pub fn is_on(&self, tag: isize) -> bool {
         self.button(tag).is_some_and(|b| b.state() == 1)
     }
+
+    /// How many groups show (the rest are in the "more" menu), for tests.
+    pub fn groups_shown(&self) -> usize {
+        self.pill.ivars().fold.borrow().as_ref().map_or(0, |f| f.shown.get())
+    }
+
+    /// Checks the bar is laid out: it has a width, every button that shows is inside it, and every
+    /// button that does not show is in the "more" menu. Returns what is wrong, if anything.
+    pub fn audit(&self) -> Result<String, String> {
+        let bounds = self.view.bounds();
+        if bounds.size.width <= 0.0 {
+            return Err("the toolbar has no width".into());
+        }
+        let guard = self.pill.ivars().fold.borrow();
+        let Some(f) = guard.as_ref() else { return Err("no fold state".into()) };
+        let more_tags: Vec<isize> = f.more.menu().map_or(Vec::new(), |m| menu_tags(&m));
+        let (mut seen, mut folded) = (0, 0);
+        for (g, tag, b) in &self.buttons {
+            if *g < f.shown.get() {
+                let r = b.convertRect_toView(b.bounds(), Some(&self.view));
+                if b.isHiddenOrHasHiddenAncestor() || r.origin.x < -0.5 || r.origin.x + r.size.width > bounds.size.width + 0.5 {
+                    return Err(format!("button {tag} is clipped or hidden (x {:.0}..{:.0} of {:.0})", r.origin.x, r.origin.x + r.size.width, bounds.size.width));
+                }
+                seen += 1;
+            } else if more_tags.contains(tag) {
+                folded += 1;
+            } else {
+                return Err(format!("button {tag} is neither visible nor in the more menu"));
+            }
+        }
+        let faces_ok = f.groups.iter().enumerate().all(|(i, _)| i < f.shown.get() || f.entries.get(i).is_some_and(|e| !e.is_empty()));
+        if !faces_ok {
+            return Err("a folded group has no menu entries".into());
+        }
+        Ok(format!("{seen} buttons show, {folded} in the more menu, {} of {} groups", f.shown.get(), f.groups.len()))
+    }
+}
+
+fn menu_tags(m: &NSMenu) -> Vec<isize> {
+    let mut v = Vec::new();
+    for i in m.itemArray().iter() {
+        v.push(i.tag());
+        if let Some(s) = i.submenu() {
+            v.extend(menu_tags(&s));
+        }
+    }
+    v
 }
 
 /// The installed font families, sorted.
@@ -312,10 +793,20 @@ impl NSFontManagerFamilies {
     }
 }
 
-fn set_on(b: &NSButton, on: bool) {
-    b.setState(isize::from(on));
-    let tint = if on { Some(NSColor::controlAccentColor()) } else { Some(NSColor::secondaryLabelColor()) };
-    b.setContentTintColor(tint.as_deref());
+fn set_on(b: &TbButton, on: bool) {
+    b.set_on(on);
+    b.setContentTintColor(Some(&hex(if on { 0x041e49 } else { 0x3c4043 })));
+}
+
+/// Puts a check mark on the menu item with `tag` only.
+fn mark(menu: &NSMenu, tag: isize) {
+    for i in menu.itemArray().iter() {
+        i.setState(isize::from(i.tag() == tag));
+    }
+}
+
+fn face_text(cx: &AppContext, b: &TbButton, text: &str) {
+    b.setAttributedTitle(&styled(cx, &format!("{text} \u{25BE}")));
 }
 
 /// Brings the toolbar's state in line with the selection.
@@ -332,13 +823,6 @@ pub fn sync(ed: &Editor) {
     set_on_tag(t, BULLETS, list == Some(ListKind::Bullet));
     set_on_tag(t, NUMBERS, list == Some(ListKind::Number));
     set_on_tag(t, CHECKLIST, format::is_checklist(ed));
-    let a = format::alignment(ed);
-    set_on_tag(t, LEFT, a == NSTextAlignment::Left || a == NSTextAlignment::Natural);
-    set_on_tag(t, CENTRE, a == NSTextAlignment::Center);
-    set_on_tag(t, RIGHT, a == NSTextAlignment::Right);
-    set_on_tag(t, JUSTIFY, a == NSTextAlignment::Justified);
-    set_on_tag(t, OUTLINE, ed.outline_shown());
-    set_on_tag(t, COMMENTS, ed.comments_shown());
     let (can_undo, can_redo) = ed.text.undoManager().map_or((false, false), |u| (u.canUndo(), u.canRedo()));
     for (tag, on) in [(UNDO, can_undo), (REDO, can_redo)] {
         if let Some(b) = t.button(tag) {
@@ -346,19 +830,37 @@ pub fn sync(ed: &Editor) {
         }
     }
     let style = format::style_of_selection(ed);
-    t.style.selectItemAtIndex(Style::ALL.iter().position(|s| *s == style).unwrap_or(0) as isize);
+    let si = Style::ALL.iter().position(|s| *s == style).unwrap_or(0);
+    mark(&t.style_menu, STYLE_ITEM + si as isize);
     let font = format::current_font(ed);
     let family = font.familyName().map(|f| f.to_string()).unwrap_or_default();
     let shown = if family.starts_with('.') || family.is_empty() { SYSTEM_FONT.to_owned() } else { family };
-    t.font.selectItemWithTitle(&NSString::from_str(&shown));
-    if !shown.is_empty() && t.font.titleOfSelectedItem().is_none_or(|s| s.to_string() != shown) {
-        t.font.selectItemAtIndex(0);
+    let fi = t.families.iter().position(|f| *f == shown).unwrap_or(0);
+    let zoom = format!("{}%", (ed.scroll.magnification() * 100.0).round() as i64);
+    {
+        let mut cache = t.shown.borrow_mut();
+        if cache[0] != style.name() {
+            face_text(&ed.cx, &t.style, style.name());
+            cache[0] = style.name().to_owned();
+        }
+        if cache[1] != t.families[fi] {
+            face_text(&ed.cx, &t.font, &t.families[fi]);
+            mark(&t.font_menu, FONT_ITEM + fi as isize);
+            cache[1] = t.families[fi].clone();
+        }
+        if cache[2] != zoom {
+            face_text(&ed.cx, &t.zoom, &zoom);
+            let level = zoom::LEVELS.iter().position(|l| (l.1 * 100.0).round() as i64 == (ed.scroll.magnification() * 100.0).round() as i64);
+            mark(&t.zoom_menu, level.map_or(-1, |l| ZOOM_ITEM + l as isize));
+            cache[2] = zoom;
+        }
     }
     let size = font.pointSize();
     t.size.setStringValue(&NSString::from_str(&if (size - size.round()).abs() < 0.05 { format!("{}", size.round() as i64) } else { format!("{size:.1}") }));
     let ls = format::line_spacing(ed);
+    t.spacing_value.set(ls);
     let idx = SPACINGS.iter().position(|(_, v)| (v - ls).abs() < 0.03).unwrap_or(1);
-    t.spacing.selectItemAtIndex(idx as isize);
+    mark(&t.spacing_menu, SPACING_ITEM + idx as isize);
     t.syncing.set(false);
 }
 
@@ -391,6 +893,26 @@ pub fn act(ed: &Rc<Editor>, tag: isize) {
         COMMENT => super::comments::add_sheet(ed),
         COMMENTS => ed.show_comments(!ed.comments_shown()),
         SHARE => share(ed),
+        PRINT => ed.print(),
+        t if (SPACING_ITEM..SPACING_ITEM + 10).contains(&t) => {
+            format::set_line_spacing(ed, SPACINGS.get((t - SPACING_ITEM) as usize).map_or(1.15, |s| s.1));
+        }
+        t if (STYLE_ITEM..STYLE_ITEM + 10).contains(&t) => {
+            format::set_style(ed, Style::ALL.get((t - STYLE_ITEM) as usize).copied().unwrap_or(Style::Normal));
+        }
+        t if (ZOOM_ITEM..ZOOM_ITEM + 10).contains(&t) => {
+            zoom::apply(ed, (t - ZOOM_ITEM) as usize);
+            ed.relayout();
+            // The face follows the new magnification.
+            ed.toolbar.shown.borrow_mut()[2].clear();
+        }
+        t if t >= FONT_ITEM => {
+            let i = (t - FONT_ITEM) as usize;
+            if let Some(name) = ed.toolbar.families.get(i).cloned() {
+                popup(ed, FONT_POPUP, i, &name);
+                return;
+            }
+        }
         OUTLINE => ed.show_outline(!ed.outline_shown()),
         SIZE_DOWN => format::set_font_size(ed, format::font_size(ed) - step(format::font_size(ed), false)),
         SIZE_UP => format::set_font_size(ed, format::font_size(ed) + step(format::font_size(ed), true)),
@@ -559,4 +1081,30 @@ pub fn image_panel(ed: &Editor) {
 /// The share button: the share picker (Word and PDF copies, mail, AirDrop) for this doc.
 pub fn share(ed: &Editor) {
     super::share::show(&ed.cx);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::groups_that_fit;
+
+    const W: [f64; 4] = [100.0, 80.0, 120.0, 60.0];
+
+    #[test]
+    fn everything_fits_in_a_wide_bar() {
+        assert_eq!(groups_that_fit(&W, 400.0, 36.0), 4);
+        assert_eq!(groups_that_fit(&W, 360.0, 36.0), 4);
+    }
+
+    #[test]
+    fn the_last_groups_fold_and_leave_room_for_more() {
+        assert_eq!(groups_that_fit(&W, 359.0, 36.0), 3);
+        assert_eq!(groups_that_fit(&W, 216.0, 36.0), 2);
+        assert_eq!(groups_that_fit(&W, 215.0, 36.0), 1);
+    }
+
+    #[test]
+    fn the_first_group_always_stays() {
+        assert_eq!(groups_that_fit(&W, 10.0, 36.0), 1);
+        assert_eq!(groups_that_fit(&[], 10.0, 36.0), 0);
+    }
 }

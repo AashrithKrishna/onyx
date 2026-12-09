@@ -245,9 +245,7 @@ fn save_and_reopen() -> Vec<Step> {
         step("docs core", "the toolbar close-up", 100, || {
             let Some(e) = ed() else { return fail("no editor") };
             let dir = with(|r| r.dir.clone());
-            if let Some(d) = e.toolbar.view.documentView() {
-                snap::view(&d, &dir.join("docs-toolbar.png"));
-            }
+            snap::view(&e.toolbar.view, &dir.join("docs-toolbar.png"));
             pass("toolbar picture taken")
         }),
         step("docs core", "autosave writes the RTFD and its metadata 2 s after typing stops", 3000, || {
@@ -436,9 +434,7 @@ fn wiring() -> Vec<Step> {
             e.container.displayIfNeeded();
             snap::view(&e.container, &dir.join("docs-wired.png"));
             e.text.setWantsLayer(true);
-            if let Some(d) = e.toolbar.view.documentView() {
-                snap::view(&d, &dir.join("docs-wired-toolbar.png"));
-            }
+            snap::view(&e.toolbar.view, &dir.join("docs-wired-toolbar.png"));
             expect(
                 img && c && values.iter().all(|v| !v.is_empty()) && values[0].starts_with("Heading"),
                 format!("popups {values:?}"),

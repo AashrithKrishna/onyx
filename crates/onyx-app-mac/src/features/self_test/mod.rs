@@ -7,6 +7,7 @@
 
 mod d_tools;
 mod docs_io;
+mod docs_tb;
 mod mem;
 mod other_macs;
 mod docs;
