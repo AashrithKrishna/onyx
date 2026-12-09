@@ -8,11 +8,6 @@ use std::path::{Path, PathBuf};
 use onyx_passwords::csv_io::ImportRow;
 pub use onyx_passwords::firefox::FirefoxError;
 
-/// (name, folder under Application Support). Firefox and zen are the folder names Onyx's
-/// bookmark importer already uses; the rest follow each browser's own naming and are unverified
-/// on a real Mac (matching is case-insensitive on the default volume).
-const BROWSERS: &[(&str, &str)] = &[("Firefox", "Firefox"), ("Zen", "zen"), ("Floorp", "Floorp"), ("LibreWolf", "LibreWolf"), ("Waterfox", "Waterfox")];
-
 /// A Firefox-family browser with at least one profile that holds saved logins.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FoundBrowser {
@@ -26,23 +21,28 @@ pub struct FirefoxImport {
     pub skipped: usize,
 }
 
+/// Folder names under Application Support. Firefox and zen are the names Onyx's bookmark importer
+/// uses; Floorp, LibreWolf and Waterfox follow each browser's own naming and are unverified on a
+/// real Mac (matching is case-insensitive on the default volume).
+#[allow(dead_code, reason = "the guide lists browsers from direct_import::DIRECT; kept as the public lookup")]
 pub fn detect_firefox_family() -> Vec<FoundBrowser> {
     std::env::var_os("HOME").map_or_else(Vec::new, |h| detect_in(&Path::new(&h).join("Library/Application Support")))
 }
 
 fn detect_in(support: &Path) -> Vec<FoundBrowser> {
-    BROWSERS
-        .iter()
-        .filter_map(|&(name, dir)| {
-            let root = support.join(dir);
-            let ini = std::fs::read_to_string(root.join("profiles.ini")).ok()?;
-            let profiles: Vec<PathBuf> = profile_paths(&ini, &root)
-                .into_iter()
-                .filter(|p| p.join("key4.db").is_file() && p.join("logins.json").is_file())
-                .collect();
+    [("Firefox", "Firefox"), ("Zen", "zen"), ("Floorp", "Floorp"), ("LibreWolf", "LibreWolf"), ("Waterfox", "Waterfox")]
+        .into_iter()
+        .filter_map(|(name, dir)| {
+            let profiles = profiles_in(&support.join(dir));
             (!profiles.is_empty()).then_some(FoundBrowser { name, profiles })
         })
         .collect()
+}
+
+/// The profiles of one browser folder (its profiles.ini) that hold saved logins.
+pub fn profiles_in(root: &Path) -> Vec<PathBuf> {
+    let Ok(ini) = std::fs::read_to_string(root.join("profiles.ini")) else { return Vec::new() };
+    profile_paths(&ini, root).into_iter().filter(|p| p.join("key4.db").is_file() && p.join("logins.json").is_file()).collect()
 }
 
 /// The `Path=` of every `[ProfileN]` section, made absolute when `IsRelative=1`.
