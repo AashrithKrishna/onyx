@@ -169,7 +169,7 @@ define_class!(
             let at = self.convertPoint_fromView(e.locationInWindow(), None);
             let split_click = self.action().is_some() && at.x < self.bounds().size.width - 16.0;
             if !split_click && let Some(menu) = self.menu() {
-                let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -2.0), Some(self));
+                crate::features::window::pop_up_at(&menu, NSPoint::new(0.0, -2.0), self);
                 self.ivars().hover.set(false);
                 redraw(self);
                 return;
@@ -592,8 +592,10 @@ define_class!(
             unsafe {
                 let _: () = msg_send![super(self), mouseDown: e];
             }
-            if let Some(m) = self.ivars().menu.borrow().as_ref() {
-                let _ = m.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -4.0), Some(self));
+            // Cloned out: the menu runs its own loop, and `menu` must not stay borrowed meanwhile.
+            let menu = self.ivars().menu.borrow().clone();
+            if let Some(m) = menu {
+                crate::features::window::pop_up_at(&m, NSPoint::new(0.0, -4.0), self);
             }
         }
     }

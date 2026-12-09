@@ -1418,7 +1418,7 @@ fn loose_tabs(src: &Browser, ids: &[Uuid]) -> Vec<(Uuid, url::Url, String)> {
 }
 
 pub(crate) fn pop_up(menu: &NSMenu, view: &NSView) {
-    menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, view.bounds().size.height + 4.0), Some(view));
+    crate::features::window::pop_up_at(menu, NSPoint::new(0.0, view.bounds().size.height + 4.0), view);
 }
 
 /// A sheet with one text field; `on_ok` gets the trimmed, non-empty text.

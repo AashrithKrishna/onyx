@@ -72,11 +72,7 @@ define_class!(
             let Some(button) = sender.and_then(|s| s.downcast_ref::<NSButton>()) else { return };
             ANCHOR.with(|a| *a.borrow_mut() = Some(Weak::from(button)));
             if let Some(menu) = overflow_menu(button.mtm()) {
-                menu.popUpMenuPositioningItem_atLocation_inView(
-                    None,
-                    NSPoint::new(0.0, button.bounds().size.height),
-                    Some(button),
-                );
+                crate::features::window::pop_up_at(&menu, NSPoint::new(0.0, button.bounds().size.height), button);
             }
         }
 

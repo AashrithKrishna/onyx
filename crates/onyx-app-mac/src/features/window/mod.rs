@@ -122,6 +122,68 @@ pub fn find(id: u64) -> Option<Rc<Browser>> {
     windows().into_iter().find(|b| b.id == id)
 }
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+
+static MODAL_VIOLATIONS: AtomicU64 = AtomicU64::new(0);
+static MODAL_PROBES: AtomicU64 = AtomicU64::new(0);
+static MODAL_PROBE: AtomicBool = AtomicBool::new(false);
+
+/// True when nothing holds `b`'s controller (so a menu or dialog running its own event loop
+/// cannot make a callback panic with "already borrowed").
+pub(crate) fn is_unborrowed(b: &Browser) -> bool {
+    b.controller.try_borrow_mut().is_ok()
+}
+
+/// Debug builds and the self-test: records a failure when a nested-loop menu or dialog is about
+/// to open while `b`'s controller is borrowed.
+pub(crate) fn assert_unborrowed(b: &Browser, what: &str) -> bool {
+    let ok = is_unborrowed(b);
+    if !ok && (cfg!(debug_assertions) || crate::features::self_test::instant()) {
+        MODAL_VIOLATIONS.fetch_add(1, AtomicOrdering::SeqCst);
+        eprintln!(
+            "onyx: {what} opened while the controller was borrowed (a callback in its loop would panic)"
+        );
+    }
+    ok
+}
+
+/// [`assert_unborrowed`] for every window: the call before any menu or dialog's own loop.
+pub(crate) fn assert_modal_ok(what: &str) {
+    for b in windows() {
+        assert_unborrowed(&b, what);
+    }
+    if MODAL_PROBE.load(AtomicOrdering::SeqCst) {
+        MODAL_PROBES.fetch_add(1, AtomicOrdering::SeqCst);
+    }
+}
+
+/// Self-test: while on, menus are checked but not shown (a shown menu would block the run).
+pub(crate) fn set_modal_probe(on: bool) {
+    MODAL_PROBE.store(on, AtomicOrdering::SeqCst);
+}
+
+/// (menus checked while probing, times one opened with the controller borrowed).
+pub(crate) fn modal_counts() -> (u64, u64) {
+    (
+        MODAL_PROBES.load(AtomicOrdering::SeqCst),
+        MODAL_VIOLATIONS.load(AtomicOrdering::SeqCst),
+    )
+}
+
+/// Shows `menu` at `at` in `view` (its own event loop), after the borrow check. Returns false
+/// when it was only probed.
+pub(crate) fn pop_up_at(
+    menu: &objc2_app_kit::NSMenu,
+    at: NSPoint,
+    view: &objc2_app_kit::NSView,
+) -> bool {
+    assert_modal_ok("a menu");
+    if MODAL_PROBE.load(AtomicOrdering::SeqCst) {
+        return false;
+    }
+    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(view))
+}
+
 /// Every open window.
 pub fn windows() -> Vec<Rc<Browser>> {
     BROWSERS.with(|b| b.borrow().clone())

@@ -715,7 +715,7 @@ pub fn build(ed: &Editor, title: &str, nodes: Vec<Node>) -> Retained<NSMenu> {
 pub fn open(ed: &Rc<Editor>, index: usize, button: &NSView) {
     let name = MENUS.get(index).copied().unwrap_or("File");
     let menu = build(ed, name, spec(ed, name));
-    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, 0.0), Some(button));
+    crate::features::window::pop_up_at(&menu, NSPoint::new(0.0, 0.0), button);
 }
 
 // MARK: - Keys

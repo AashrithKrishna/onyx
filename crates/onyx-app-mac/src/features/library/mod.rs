@@ -910,10 +910,10 @@ impl Panel {
                     let row = table.selectedRow().max(0);
                     if let Some(menu) = table.menu() {
                         let rect = table.rectOfRow(row);
-                        menu.popUpMenuPositioningItem_atLocation_inView(
-                            None,
+                        crate::features::window::pop_up_at(
+                            &menu,
                             NSPoint::new(rect.origin.x + 24.0, rect.origin.y + rect.size.height),
-                            Some(&table),
+                            &table,
                         );
                     }
                 } else {

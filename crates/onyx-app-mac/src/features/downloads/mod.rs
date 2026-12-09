@@ -501,7 +501,7 @@ fn toggle_popover(window: u64, from: Option<Retained<NSView>>, upward: bool) {
     let menu_button = more.clone();
     target.bind(&more, move |_| {
         let at = objc2_foundation::NSPoint::new(0.0, menu_button.bounds().size.height + 4.0);
-        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&menu_button));
+        crate::features::window::pop_up_at(&menu, at, &menu_button);
     });
     let spacer = NSView::new(mtm);
     spacer.setContentHuggingPriority_forOrientation(1.0, objc2_app_kit::NSLayoutConstraintOrientation::Horizontal);
@@ -904,6 +904,7 @@ impl Feature for Downloads {
         let mtm = cx.mtm;
         // As the other quit warning: a sheet, and "Quit" starts the quit again without asking.
         if crate::features::window::sheet::parent(mtm).is_none() {
+            crate::features::window::assert_modal_ok("the quit alert");
             return alert.runModal() == objc2_app_kit::NSAlertFirstButtonReturn;
         }
         crate::features::window::sheet::alert(&alert, mtm, move |response| {

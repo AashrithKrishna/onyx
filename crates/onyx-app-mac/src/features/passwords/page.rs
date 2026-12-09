@@ -422,6 +422,7 @@ fn save_code_file(mtm: MainThreadMarker, code: &str) {
     let panel = NSSavePanel::savePanel(mtm);
     panel.setNameFieldStringValue(&NSString::from_str("Onyx recovery code.txt"));
     // The sheet that holds this button is on the window already, so this panel is its own.
+    crate::features::window::assert_modal_ok("the save panel");
     if panel.runModal() == objc2_app_kit::NSModalResponseOK
         && let Some(path) = panel.URL().and_then(|u| u.path())
     {
@@ -979,7 +980,7 @@ fn open_window(cx: &AppContext) {
         menu.addItem(&item);
     }
     bind(&target, &more, &w, |p| {
-        p.more_menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, p.more.bounds().size.height + 2.0), Some(&p.more));
+        crate::features::window::pop_up_at(&p.more_menu, NSPoint::new(0.0, p.more.bounds().size.height + 2.0), &p.more);
     });
     bind(&target, &reminder_show, &w, |p| show_recovery_code(p.mtm));
     bind(&target, &reminder_close, &w, |p| {

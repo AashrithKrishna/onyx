@@ -410,6 +410,7 @@ impl Feature for Options {
         // or every window is minimised): ask app-modally here, so quitting cannot hang on a
         // sheet nobody can see.
         if crate::features::window::sheet::parent(mtm).is_none() {
+            crate::features::window::assert_modal_ok("the quit alert");
             mtm_activate(mtm);
             return alert.runModal() == NSAlertFirstButtonReturn;
         }

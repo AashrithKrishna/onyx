@@ -548,7 +548,7 @@ impl Sidebar {
         }
         let menu = crate::features::spaces::bar::overflow_menu(mtm, &entries);
         let at = NSPoint::new(0.0, self.more.bounds().size.height);
-        menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(&self.more));
+        crate::features::window::pop_up_at(&menu, at, &self.more);
     }
 
     /// The `n`th listed item was chosen: it takes a slot in the row (so a popover anchored to

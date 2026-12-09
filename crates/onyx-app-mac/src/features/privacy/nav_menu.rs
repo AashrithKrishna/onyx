@@ -198,7 +198,7 @@ pub fn popup(b: &Browser, dir: Dir) {
         return;
     }
     let at = NSPoint::new(0.0, button.bounds().size.height);
-    menu.popUpMenuPositioningItem_atLocation_inView(None, at, Some(button));
+    crate::features::window::pop_up_at(menu, at, button);
 }
 
 #[cfg(test)]

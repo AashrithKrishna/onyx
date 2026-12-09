@@ -165,7 +165,9 @@ pub fn start() {
 fn tick() {
     let when = DispatchTime::try_from(TICK).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, || {
-        if let Some(cx) = crate::context::context() {
+        if let Some(cx) = crate::context::context()
+            && cx.controller.try_borrow_mut().is_ok()
+        {
             evaluate(&cx);
         }
         tick();

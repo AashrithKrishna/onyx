@@ -98,7 +98,8 @@ pub(crate) fn audio_mark(playing: bool, muted: bool, user_muted: bool) -> Option
 pub(crate) fn poll() {
     let mut changed = false;
     for b in crate::features::window::windows() {
-        let pages = b.pages.borrow();
+        // A menu or dialog running its own loop may hold the pages: the next poll catches up.
+        let Ok(pages) = b.pages.try_borrow() else { continue };
         for tab in pages.ids() {
             let Some(page) = pages.get(tab) else { continue };
             let view = page.web_view();

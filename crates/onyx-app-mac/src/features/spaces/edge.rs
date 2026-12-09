@@ -71,9 +71,12 @@ pub(crate) fn drag_over(point: NSPoint) {
         if NSEvent::pressedMouseButtons() & 1 == 0 || edge_at(mouse) != Some(forward) {
             return;
         }
-        if let Err(e) = b.controller.borrow_mut().next_space(forward) {
+        // A menu or dialog running its own loop may hold the controller: skip this one, the next drag update re-arms.
+        let Ok(mut c) = b.controller.try_borrow_mut() else { return };
+        if let Err(e) = c.next_space(forward) {
             eprintln!("onyx: couldn't switch space: {e}");
         }
+        drop(c);
         // Forget the edge: the next drag update there starts another wait.
         ZONE.with(|z| z.set((generation + 1, None)));
     });

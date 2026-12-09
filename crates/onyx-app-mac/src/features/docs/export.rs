@@ -166,6 +166,7 @@ pub fn print_doc(attr: &NSAttributedString, window: Option<&NSWindow>) {
         // SAFETY: the operation runs as a sheet and finishes on its own.
         Some(w) => unsafe { op.runOperationModalForWindow_delegate_didRunSelector_contextInfo(w, None, None, std::ptr::null_mut()) },
         None => {
+            crate::features::window::assert_modal_ok("the print panel");
             op.runOperation();
         }
     }
@@ -225,6 +226,7 @@ pub fn to_pdf(attr: &NSAttributedString, page: Page) -> Result<Vec<u8>, String> 
         op.setShowsPrintPanel(false);
         op.setShowsProgressPanel(false);
         op.setCanSpawnSeparateThread(false);
+        crate::features::window::assert_modal_ok("the PDF export");
         op.runOperation()
     };
     let bytes = std::fs::read(&tmp);

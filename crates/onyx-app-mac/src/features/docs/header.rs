@@ -542,7 +542,7 @@ pub fn click(ed: &Rc<Editor>, tag: isize) {
             // SAFETY: a plain item with no action.
             let item = unsafe { menu.addItemWithTitle_action_keyEquivalent(&NSString::from_str(&ed.header.saved_text.borrow()), None, &NSString::from_str("")) };
             item.setEnabled(false);
-            let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -2.0), Some(&*ed.header.cloud));
+            crate::features::window::pop_up_at(&menu, NSPoint::new(0.0, -2.0), &ed.header.cloud);
         }
         _ => {}
     }
@@ -563,7 +563,7 @@ fn move_menu(ed: &Rc<Editor>) {
         unsafe { item.setTarget(Some(&ed.target)) };
         item.setState(isize::from(*id == here));
     }
-    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -2.0), Some(&*ed.header.move_to));
+    crate::features::window::pop_up_at(&menu, NSPoint::new(0.0, -2.0), &ed.header.move_to);
 }
 
 /// The title field was entered or left: the doc takes that name.

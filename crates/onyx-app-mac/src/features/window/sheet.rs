@@ -88,6 +88,7 @@ pub(crate) fn alert(
     match parent(mtm) {
         Some(window) => alert_on(alert, &window, done),
         None => {
+            super::assert_modal_ok("an alert");
             bring_forward(alert.mtm());
             done(alert.runModal())
         }
@@ -112,6 +113,7 @@ pub(crate) fn panel(
     done: impl FnOnce(bool) + 'static,
 ) {
     let Some(window) = parent(mtm) else {
+        super::assert_modal_ok("a file panel");
         bring_forward(mtm);
         return done(panel.runModal() == NSModalResponseOK);
     };

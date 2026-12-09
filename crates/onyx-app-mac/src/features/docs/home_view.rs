@@ -547,7 +547,7 @@ impl Home {
                         item.setState(isize::from(*sort == s.sort.get()));
                     }
                 }
-                sort_menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, b.frame().size.height), Some(b));
+                crate::features::window::pop_up_at(&sort_menu, NSPoint::new(0.0, b.frame().size.height), b);
             }
         });
         let arrange_state = weak.clone();
@@ -654,7 +654,7 @@ fn kebab(s: &State, menu: &Retained<NSMenu>, title: &str) -> Retained<NSButton> 
     b.setToolTip(Some(&NSString::from_str("More actions")));
     let menu = menu.clone();
     s.card_target.bind(&b, move |c: &NSControl| {
-        menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, 0.0), Some(c));
+        crate::features::window::pop_up_at(&menu, NSPoint::new(0.0, 0.0), c);
     });
     b
 }
