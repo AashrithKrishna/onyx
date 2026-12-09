@@ -701,9 +701,14 @@ impl Editor {
             self.dirty.set(true);
             return;
         }
+        let renamed = store::load_meta(&self.cx, self.doc).title != self.meta.borrow().title;
         store::save_meta(&self.cx, self.doc, &self.meta.borrow());
         self.header.set_saved("Saved to this Mac");
         let title = self.meta.borrow().title.clone();
+        if renamed {
+            // The sidebar's Onyx Docs rows read saved titles.
+            super::sidebar::refresh_all();
+        }
         super::search::index(&self.doc.to_string(), &title, &storage.string().to_string());
         if now - self.snapshot_at.get() >= versions::INTERVAL_MS {
             self.snapshot_at.set(now);

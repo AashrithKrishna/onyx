@@ -85,6 +85,18 @@ pub fn steps() -> Vec<Step> {
             shot("docs-home-doc");
             pass("took the doc")
         }),
+        step("docs home", "retitling the doc by its first line updates the sidebar row once saved", 300, || {
+            let Some(e) = b().shown().and_then(docs::editor_of_tab) else { return fail("no editor") };
+            e.text.setString(&objc2_foundation::NSString::from_str("Budget review\nAgenda"));
+            e.edited();
+            e.save_now();
+            let listed = sidebar::state(b().id).map(|(_, t)| t).unwrap_or_default();
+            // Back to the template's title for the grid steps below.
+            e.text.setString(&objc2_foundation::NSString::from_str("Meeting notes\nAgenda"));
+            e.edited();
+            e.save_now();
+            expect(listed.iter().any(|t| t == "Budget review"), "Budget review is listed", format!("{listed:?}"))
+        }),
         step("docs home", "All docs lists the new doc in the grid and search filters it", 700, || {
             docs::open_home(&b());
             pass("back to the home")

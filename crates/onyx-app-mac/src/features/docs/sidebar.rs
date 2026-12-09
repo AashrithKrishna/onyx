@@ -22,7 +22,7 @@ use crate::features::window::look::color;
 use crate::features::window::theme_look::{Tone, look};
 
 /// How many recent docs the section lists.
-pub const RECENT: usize = 5;
+pub const RECENT: usize = 3;
 /// The sidebar's group heading height ("Tabs", "Pinned").
 const GROUP_HEIGHT: f64 = 26.0;
 
