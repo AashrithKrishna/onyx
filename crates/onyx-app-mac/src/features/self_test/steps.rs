@@ -187,6 +187,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::stream_c::steps());
     v.extend(super::stream_b::steps());
     v.extend(super::stream_e::steps());
+    v.extend(super::settings_search::steps());
     v.extend(super::r2_system::steps());
     v.extend(super::r2_sidebar::steps());
     v.extend(super::typography::steps());

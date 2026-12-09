@@ -235,7 +235,13 @@ define_class!(
         #[unsafe(method(jumpTo:))]
         fn jump_to(&self, sender: &NSButton) {
             if let Some(key) = sender.identifier() {
-                open_at(&key.to_string());
+                let key = key.to_string();
+                match key.strip_prefix("item:").and_then(|n| n.parse().ok()) {
+                    Some(i) => {
+                        open_item(i);
+                    }
+                    None => open_at(&key),
+                }
             }
         }
     }
@@ -1715,7 +1721,8 @@ fn show_search(q: &str) {
     ui.window.recalculateKeyViewLoop();
 }
 
-/// The results page: one card per tab holding matches, each with a Show button.
+/// The results page: one card of matches, best first. Each shows its title, a line about it,
+/// the tab it lives on as a caption, and a Show (jump to it) or Open (run it) button.
 fn build_search(ui: &Ui, q: &str) {
     let Some(cx) = context() else { return };
     let mtm = cx.mtm;
@@ -1732,51 +1739,98 @@ fn build_search(ui: &Ui, q: &str) {
     ui.page.addArrangedSubview(&title);
     space_after(ui, &title, 14.0);
     if hits.is_empty() {
-        let none = title_label(mtm, "No settings match.");
+        let none = title_label(mtm, &format!("Nothing matches \u{201c}{}\u{201d}. Try another word.", q.trim()));
         none.setTextColor(Some(&ink(0.62)));
         ui.page.addArrangedSubview(&none);
         return;
     }
-    let count = secondary(
-        mtm,
-        &format!("{} {}", hits.len(), if hits.len() == 1 { "setting" } else { "settings" }),
-        HELP,
-    );
+    let count = secondary(mtm, &format!("{} {}", hits.len(), if hits.len() == 1 { "result" } else { "results" }), HELP);
     ui.page.addArrangedSubview(&count);
     space_after(ui, &count, 10.0);
-    let mut tabs: Vec<&str> = Vec::new();
-    for h in &hits {
-        if !tabs.contains(&h.tab) {
-            tabs.push(h.tab);
+    let items = model::items();
+    let rows: Vec<Retained<NSView>> = hits
+        .iter()
+        .map(|h| {
+            let opens = h.item.and_then(|i| items.get(i)).is_some_and(|it| it.action.is_some());
+            let verb = if opens { "Open" } else { "Show" };
+            let name = present::display_label(h.label);
+            // SAFETY: `Target` implements `jumpTo:` and lives as long as the window.
+            let b = unsafe {
+                NSButton::buttonWithTitle_target_action(
+                    &NSString::from_str(verb),
+                    Some(&*ui.target as &AnyObject),
+                    Some(sel!(jumpTo:)),
+                    mtm,
+                )
+            };
+            let id = h.item.map_or_else(|| h.key.to_string(), |i| format!("item:{i}"));
+            b.setIdentifier(Some(&NSString::from_str(&id)));
+            b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{verb} {name}, in {}", h.tab))));
+            let t = title_label(mtm, name);
+            let mut views: Vec<Retained<NSTextField>> = vec![t];
+            if !h.help.is_empty() {
+                let d = secondary(mtm, h.help, HELP);
+                d.setMaximumNumberOfLines(1);
+                d.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
+                views.push(d);
+            }
+            let tab = secondary(mtm, h.tab, Text::Caption);
+            tab.setTextColor(Some(&ink(0.45)));
+            views.push(tab);
+            let refs: Vec<&NSView> = views.iter().map(|v| &***v as &NSView).collect();
+            let text = text_column(mtm, &refs);
+            b.setContentHuggingPriority_forOrientation(750.0, NSLayoutConstraintOrientation::Horizontal);
+            row_container(mtm, &[], &text, &[&b], None, PAD)
+        })
+        .collect();
+    let c = card(mtm, &rows);
+    add_wide(ui, &c);
+}
+
+/// The first view under `v` that is a label reading `text`.
+fn find_label(v: &NSView, text: &str) -> Option<Retained<NSView>> {
+    for s in v.subviews() {
+        if let Some(t) = s.downcast_ref::<NSTextField>()
+            && !t.isEditable()
+            && t.stringValue().to_string() == text
+        {
+            return Some(s);
+        }
+        if let Some(f) = find_label(&s, text) {
+            return Some(f);
         }
     }
-    for tab in tabs {
-        let rows: Vec<Retained<NSView>> = hits
-            .iter()
-            .filter(|h| h.tab == tab)
-            .map(|h| {
-                // SAFETY: `Target` implements `jumpTo:` and lives as long as the window.
-                let b = unsafe {
-                    NSButton::buttonWithTitle_target_action(
-                        &NSString::from_str("Show"),
-                        Some(&*ui.target as &AnyObject),
-                        Some(sel!(jumpTo:)),
-                        mtm,
-                    )
-                };
-                b.setIdentifier(Some(&NSString::from_str(h.key)));
-                b.setAccessibilityLabel(Some(&NSString::from_str(&format!(
-                    "Show {}, in {}",
-                    present::display_label(h.label),
-                    h.tab
-                ))));
-                simple_row(mtm, present::display_label(h.label), "", &[&b])
-            })
-            .collect();
-        let v = titled_card(mtm, tab, &rows);
-        add_wide(ui, &v);
-        space_after(ui, &v, GAP);
+    None
+}
+
+/// Opens Settings on registered item `i`: runs its action, or shows its tab scrolled to its
+/// card. True when it ran or found its card.
+pub fn open_item(i: usize) -> bool {
+    let Some(cx) = context() else { return false };
+    let Some(it) = model::items().get(i).copied() else { return false };
+    if let Some(action) = it.action {
+        return crate::features::dispatch_action(&cx, action);
     }
+    open(&cx);
+    let Some(ui) = ui() else { return false };
+    ui.search.setStringValue(&NSString::from_str(""));
+    show_tab(it.tab, None);
+    let Some(card) = (!it.anchor.is_empty()).then(|| find_label(&ui.page, it.anchor)).flatten() else {
+        return it.anchor.is_empty();
+    };
+    ui.window.layoutIfNeeded();
+    card.scrollRectToVisible(card.bounds());
+    true
+}
+
+/// The tab the window shows, for self-tests.
+pub fn current_tab() -> Option<Tab> {
+    ui().map(|u| u.tab.get())
+}
+
+/// The Settings window's content view, for self-test shots.
+pub fn content_view() -> Option<Retained<NSView>> {
+    ui().and_then(|u| u.window.contentView())
 }
 
 /// Debug runner: shows tab number `arg` (opening the window first).

@@ -1,6 +1,7 @@
 //! Step 10: the Settings window. Plan: `docs/superpowers/plans/2026-12-05-onyx-step-10.md`.
 
 pub mod engines;
+pub mod index;
 pub mod model;
 pub mod pages;
 pub mod present;
@@ -123,6 +124,7 @@ impl Feature for SettingsUi {
     fn install(&self, cx: &AppContext) {
         if is_main(cx) {
             pages::contribute_all();
+            index::register_all();
             pages::apply_appearance(cx);
             // The main menu is set right after the window opens.
             dispatch2::DispatchQueue::main().exec_async(|| {

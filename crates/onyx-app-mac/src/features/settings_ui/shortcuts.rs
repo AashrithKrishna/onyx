@@ -251,6 +251,11 @@ pub fn decode(s: &str) -> Option<Binding> {
     Some(b)
 }
 
+/// The name of every action that has a shortcut row, for Settings search.
+pub fn labels() -> Vec<&'static str> {
+    all_actions().into_iter().map(label).collect()
+}
+
 fn all_actions() -> Vec<Action> {
     Registry::defaults().bindings().iter().map(|(a, _)| *a).collect()
 }

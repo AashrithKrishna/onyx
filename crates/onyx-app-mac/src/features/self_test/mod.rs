@@ -33,6 +33,7 @@ mod stream_r1;
 mod r2_sidebar;
 mod r2_system;
 mod stream_e;
+mod settings_search;
 mod stream_b;
 mod swipe;
 mod tab_strip;

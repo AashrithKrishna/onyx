@@ -28,29 +28,92 @@ pub fn apply_change(reg: &mut Registry, key: &str, v: Value) -> Result<(), SetEr
     reg.set_json(key, v)
 }
 
-/// A search result: the key, its label and the title of the tab it lives on.
+/// A search result: a setting (`key`) or a registered item (`item` indexes [`items`]), with its
+/// title, a one-line description and the title of the tab it lives on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
     pub key: &'static str,
     pub label: &'static str,
     pub tab: &'static str,
+    pub help: &'static str,
+    pub item: Option<usize>,
 }
 
-/// Matching keys in registration order; an unapplied key is found on Advanced.
+/// Something besides a settings row the search can find: a card, a button, a page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Item {
+    pub title: &'static str,
+    pub help: &'static str,
+    pub keywords: &'static [&'static str],
+    pub tab: Tab,
+    /// The header or row text to scroll to on `tab` (empty: just show the tab).
+    pub anchor: &'static str,
+    /// An action to run instead of showing the tab, as `dispatch_action` takes it.
+    pub action: Option<&'static str>,
+}
+
+thread_local! {
+    static ITEMS: RefCell<Vec<Item>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Makes `item` searchable. Call next to `contribute`, from a feature's `install()`.
+pub fn register_item(item: Item) {
+    ITEMS.with(|i| i.borrow_mut().push(item));
+}
+
+pub fn items() -> Vec<Item> {
+    ITEMS.with(|i| i.borrow().clone())
+}
+
+/// How well `q` matches (0 is best): every word must be in the title, keywords, help or
+/// `extra`; the rank is the best place any word was found: title start, a title word, anywhere
+/// in the title or a keyword, then help text.
+pub fn rank(q: &str, title: &str, keywords: &[&str], help: &str, extra: &str) -> Option<u8> {
+    let (title, help, extra) = (title.to_lowercase(), help.to_lowercase(), extra.to_lowercase());
+    let keys = keywords.join(" ").to_lowercase();
+    let mut best = u8::MAX;
+    for w in q.to_lowercase().split_whitespace() {
+        let r = if title.starts_with(w) {
+            0
+        } else if title.split(|c: char| !c.is_alphanumeric()).any(|t| t.starts_with(w)) {
+            1
+        } else if title.contains(w) || keys.contains(w) {
+            2
+        } else if help.contains(w) || extra.contains(w) {
+            3
+        } else {
+            return None;
+        };
+        best = best.min(r);
+    }
+    (best != u8::MAX).then_some(best)
+}
+
+/// Matches for `q` among the registered items, then the settings (their labels, keywords, help
+/// and choice labels), best first; ties keep registration order.
 pub fn search(reg: &Registry, q: &str) -> Vec<Hit> {
     let q = q.trim();
     if q.is_empty() {
         return Vec::new();
     }
-    reg.search(q)
-        .into_iter()
-        .filter_map(|k| reg.entries().into_iter().find(|e| e.key == k))
-        .map(|e| Hit {
-            key: e.key,
-            label: e.label,
-            tab: tab_of(&e).title(),
-        })
-        .collect()
+    let mut found: Vec<(u8, Hit)> = Vec::new();
+    for (i, it) in items().iter().enumerate() {
+        if let Some(r) = rank(q, it.title, it.keywords, it.help, "") {
+            found.push((r, Hit { key: "", label: it.title, tab: it.tab.title(), help: it.help, item: Some(i) }));
+        }
+    }
+    for e in reg.entries() {
+        let help = super::present::help_for(e.key, e.info.help);
+        let choices = match e.info.widget {
+            onyx_settings::Widget::Popup(p) => p.iter().map(|(_, l)| *l).collect::<Vec<_>>().join(" "),
+            _ => String::new(),
+        };
+        if let Some(r) = rank(q, e.label, e.keywords, help, &choices) {
+            found.push((r, Hit { key: e.key, label: e.label, tab: tab_of(&e).title(), help, item: None }));
+        }
+    }
+    found.sort_by_key(|(r, _)| *r);
+    found.into_iter().map(|(_, h)| h).collect()
 }
 
 /// Where `e` shows: its own tab, or Advanced when no code applies it yet.
@@ -286,6 +349,54 @@ mod tests {
             let found = search(&r, e.label);
             assert!(found.iter().any(|h| h.key == e.key && h.tab == "Advanced"), "{}", e.key);
         }
+    }
+
+    #[test]
+    fn rank_needs_every_word_and_prefers_titles() {
+        let t = "Import from another browser";
+        let k = ["chrome", "bookmarks"];
+        assert_eq!(rank("import from browser", t, &k, "", ""), Some(0));
+        assert_eq!(rank("IMPORT", t, &k, "", ""), Some(0));
+        assert_eq!(rank("browser", t, &k, "", ""), Some(1));
+        assert_eq!(rank("chrome", t, &k, "", ""), Some(2));
+        assert_eq!(rank("history", t, &k, "Brings over history", ""), Some(3));
+        assert_eq!(rank("import firefox", t, &k, "", ""), None);
+        assert_eq!(rank("   ", t, &k, "", ""), None);
+    }
+
+    #[test]
+    fn items_are_found_by_title_keyword_and_help_and_listed_before_settings() {
+        register_item(Item {
+            title: "Import passwords",
+            help: "From a CSV file",
+            keywords: &["csv", "safari"],
+            tab: Tab::Privacy,
+            anchor: "",
+            action: Some("passwords.show"),
+        });
+        let r = reg();
+        let hits = search(&r, "passwords safari");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item, Some(0));
+        assert_eq!(hits[0].tab, "Privacy");
+        assert_eq!(search(&r, "qwzxv").len(), 0);
+        assert_eq!(search(&r, "from a csv")[0].label, "Import passwords");
+        assert!(search(&r, "zzqxj nonsense").is_empty());
+    }
+
+    #[test]
+    fn settings_are_found_by_a_word_in_their_help() {
+        let r = reg();
+        let (e, word) = r
+            .entries()
+            .into_iter()
+            .find_map(|e| {
+                let help = crate::features::settings_ui::present::help_for(e.key, e.info.help);
+                let w = help.split(|c: char| !c.is_alphabetic()).find(|w| w.len() > 5 && !e.label.to_lowercase().contains(&w.to_lowercase()))?;
+                Some((e, w.to_owned()))
+            })
+            .expect("some registered setting has help text");
+        assert!(search(&r, &word).iter().any(|h| h.key == e.key), "{word}");
     }
 
     #[test]
