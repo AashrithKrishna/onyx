@@ -271,7 +271,7 @@ fn launch_shared(
     sync: SyncKind,
 ) -> Launch {
     let typography = Typography::from_settings(&mut settings, &saved);
-    let rules = sleep_keys.rules(&settings);
+    let rules = sleep_keys.rules(&settings, crate::features::sleeper::physical_memory());
     let preview_delay_ms = settings.get(&sleep_keys.preview_delay_ms);
     let favicons = if persists(kind) {
         Favicons::new(data.join("Favicons"))

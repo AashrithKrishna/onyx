@@ -329,7 +329,10 @@ impl Feature for Options {
         }
         if action.starts_with("settings.changed:tabs.sleep.") {
             // Every window's sleeper takes the new rules now (they were read once, at launch).
-            if let Some(rules) = onyx_browser::sleeper::current_rules(&cx.settings.borrow()) {
+            if let Some(rules) = onyx_browser::sleeper::current_rules(
+                &cx.settings.borrow(),
+                crate::features::sleeper::physical_memory(),
+            ) {
                 for b in windows() {
                     b.pages.borrow_mut().set_rules(rules);
                     b.run_sleeper();

@@ -13,6 +13,11 @@ use uuid::Uuid;
 
 use crate::features::window::Browser;
 
+/// The Mac's memory in bytes: Standard sleeping keeps more tabs awake on bigger Macs.
+pub fn physical_memory() -> u64 {
+    objc2_foundation::NSProcessInfo::processInfo().physicalMemory()
+}
+
 impl Browser {
     /// Puts to sleep what the sleeper says is due, then re-arms its timer.
     pub(crate) fn run_sleeper(&self) {
@@ -44,6 +49,7 @@ impl Browser {
     /// Puts every live tab to sleep except the one on screen (and its split).
     pub(crate) fn sleep_others(&self) {
         let ids = self.pages.borrow().sleepable();
+        self.pages.borrow_mut().mark_hand_slept(&ids);
         self.sleep(ids);
         self.arm_sleeper();
     }
@@ -59,6 +65,7 @@ impl Browser {
             return;
         }
         // A background tab sleeps right away; only the shown one waits for the switch away.
+        self.pages.borrow_mut().mark_hand_slept(&[id]);
         if self.controller.borrow().selected() != Some(id) {
             self.sleep(vec![id]);
             self.arm_sleeper();

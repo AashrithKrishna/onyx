@@ -43,6 +43,8 @@ pub struct Pages {
     /// Tabs in the split group on screen: never put to sleep.
     visible_split: Vec<Uuid>,
     clock: Instant,
+    /// When the user put each tab to sleep by hand (hovering it must not wake it at once).
+    hand_slept: HashMap<Uuid, f64>,
     /// History writes still running, joined on quit so a just-released tab isn't lost.
     writes: RefCell<Vec<JoinHandle<()>>>,
 }
@@ -57,6 +59,7 @@ impl Pages {
             shown: None,
             visible_split: Vec::new(),
             clock: Instant::now(),
+            hand_slept: HashMap::new(),
             writes: RefCell::default(),
         }
     }
@@ -64,6 +67,16 @@ impl Pages {
     /// New sleep rules (the setting changed while the app runs).
     pub fn set_rules(&mut self, rules: Rules) {
         self.sleeper.set_rules(rules);
+    }
+
+    pub fn mark_hand_slept(&mut self, ids: &[Uuid]) {
+        let now = self.now();
+        self.hand_slept.extend(ids.iter().map(|id| (*id, now)));
+    }
+
+    /// Seconds since the user put `id` to sleep by hand, if they did.
+    pub fn hand_slept_ago(&self, id: Uuid) -> Option<f64> {
+        self.hand_slept.get(&id).map(|t| self.now() - t)
     }
 
     /// Seconds since launch: the sleeper's clock.

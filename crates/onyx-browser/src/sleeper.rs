@@ -35,23 +35,51 @@ pub struct Rules {
     /// Sleep every hidden tab when the app goes to the background.
     pub in_background: bool,
     pub warning: Pressure,
+    /// Seconds a tab over the awake cap is spared after it was last used.
+    pub grace: f64,
+}
+
+/// How many hidden tabs Standard keeps awake on a Mac with `bytes` of memory.
+pub fn awake_cap_for(bytes: u64) -> usize {
+    const GB: u64 = 1 << 30;
+    match bytes {
+        b if b <= 8 * GB => 8,
+        b if b <= 16 * GB => 12,
+        _ => 20,
+    }
 }
 
 impl SleepMode {
-    pub fn rules(self, custom: &Rules) -> Rules {
-        let preset = |sleep_after, max_awake, in_background, warning| Rules {
+    /// `memory` is the Mac's physical memory in bytes.
+    pub fn rules(self, custom: &Rules, memory: u64) -> Rules {
+        let preset = |sleep_after, max_awake, in_background, warning, grace| Rules {
             sleep_after,
             max_awake,
             in_background,
             warning,
+            grace,
         };
+        let cap = awake_cap_for(memory);
         match self {
-            SleepMode::PowerSaving => preset(300.0, Some(3), true, Pressure::KeepRecent(2)),
-            SleepMode::Standard => preset(600.0, Some(5), false, Pressure::UnloadPercent(50)),
-            SleepMode::Performance => preset(14400.0, None, false, Pressure::UnloadPercent(25)),
+            SleepMode::PowerSaving => preset(600.0, Some(5), true, Pressure::KeepRecent(2), 120.0),
+            SleepMode::Standard => {
+                preset(1800.0, Some(cap), false, Pressure::UnloadPercent(50), 600.0)
+            }
+            SleepMode::Performance => {
+                preset(14400.0, None, false, Pressure::UnloadPercent(25), 600.0)
+            }
             SleepMode::Custom => *custom,
         }
     }
+}
+
+/// A tab the user put to sleep by hand stays asleep under the pointer for this long.
+pub const HAND_SLEPT_SECS: f64 = 60.0;
+
+/// Whether resting the pointer on a tab row should load that tab's page: only for a sleeping tab
+/// the user did not just put to sleep by hand (`hand_slept_ago` is seconds since they did).
+pub fn wakes_on_hover(awake: bool, hand_slept_ago: Option<f64>) -> bool {
+    !awake && hand_slept_ago.is_none_or(|s| s >= HAND_SLEPT_SECS)
 }
 
 /// Reasons a tab must stay awake whatever the policy says.
@@ -98,6 +126,8 @@ struct Tab {
     shown: bool,
     /// When the tab was last shown or hidden.
     last: f64,
+    /// When the tab was last selected (shown); `NEG_INFINITY` if never.
+    selected: f64,
     flags: Flags,
 }
 
@@ -107,8 +137,8 @@ pub struct Sleeper {
 }
 
 impl Sleeper {
-    /// Tabs shown this recently don't count as awake-cap victims (Nook's grace period).
-    pub const GRACE: f64 = 30.0;
+    /// The most recently selected hidden tabs that never sleep on their own.
+    pub const KEEP_RECENT: usize = 2;
 
     pub fn new(rules: Rules) -> Sleeper {
         Sleeper {
@@ -130,6 +160,7 @@ impl Sleeper {
             awake: false,
             shown: false,
             last: now,
+            selected: f64::NEG_INFINITY,
             flags: Flags::default(),
         })
     }
@@ -146,6 +177,7 @@ impl Sleeper {
         t.awake = true;
         t.shown = true;
         t.last = now;
+        t.selected = now;
     }
 
     pub fn hidden(&mut self, id: Uuid, now: f64) {
@@ -195,11 +227,33 @@ impl Sleeper {
         v
     }
 
+    /// `sleepable` without the `KEEP_RECENT` most recently selected tabs.
+    fn auto_sleepable(&self, sleepable: &[(Uuid, f64)]) -> Vec<(Uuid, f64)> {
+        let mut by_selected: Vec<(Uuid, f64)> = sleepable
+            .iter()
+            .map(|(id, _)| (*id, self.tabs[id].selected))
+            .filter(|(_, sel)| sel.is_finite())
+            .collect();
+        by_selected.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let kept: Vec<Uuid> = by_selected
+            .iter()
+            .take(Self::KEEP_RECENT)
+            .map(|t| t.0)
+            .collect();
+        sleepable
+            .iter()
+            .filter(|(id, _)| !kept.contains(id))
+            .copied()
+            .collect()
+    }
+
     /// Tabs to sleep now: those hidden longer than `sleep_after`, then the least recent above
-    /// the awake cap (sparing tabs shown in the last `GRACE` seconds).
+    /// the awake cap (sparing tabs used in the last `grace` seconds). The two most recently
+    /// selected tabs are never picked.
     pub fn due(&self, now: f64) -> Vec<Uuid> {
         let sleepable = self.sleepable();
-        let mut out: Vec<Uuid> = sleepable
+        let candidates = self.auto_sleepable(&sleepable);
+        let mut out: Vec<Uuid> = candidates
             .iter()
             .filter(|(_, last)| now - last >= self.rules.sleep_after)
             .map(|(id, _)| *id)
@@ -207,9 +261,9 @@ impl Sleeper {
         if let Some(cap) = self.rules.max_awake {
             let left = sleepable.len() - out.len();
             let over = left.saturating_sub(cap);
-            let extra: Vec<Uuid> = sleepable
+            let extra: Vec<Uuid> = candidates
                 .iter()
-                .filter(|(id, last)| !out.contains(id) && now - last >= Self::GRACE)
+                .filter(|(id, last)| !out.contains(id) && now - last >= self.rules.grace)
                 .take(over)
                 .map(|(id, _)| *id)
                 .collect();
@@ -247,7 +301,8 @@ impl Sleeper {
     /// When `due` next has something to say, if ever.
     pub fn next_deadline(&self, now: f64) -> Option<f64> {
         let sleepable = self.sleepable();
-        let timeout = sleepable
+        let candidates = self.auto_sleepable(&sleepable);
+        let timeout = candidates
             .iter()
             .map(|(_, last)| last + self.rules.sleep_after)
             .min_by(f64::total_cmp);
@@ -256,9 +311,9 @@ impl Sleeper {
             .max_awake
             .filter(|cap| sleepable.len() > *cap)
             .and_then(|_| {
-                sleepable
+                candidates
                     .iter()
-                    .map(|(_, last)| last + Self::GRACE)
+                    .map(|(_, last)| last + self.rules.grace)
                     .filter(|t| *t > now)
                     .min_by(f64::total_cmp)
             });
@@ -322,7 +377,7 @@ pub fn register(r: &mut Registry) -> SleeperKeys {
 
 /// The rules the sleep settings in `r` give now (`None` before `register`), for a change made
 /// while the app runs.
-pub fn current_rules(r: &Registry) -> Option<Rules> {
+pub fn current_rules(r: &Registry, memory: u64) -> Option<Rules> {
     let keys = SleeperKeys {
         mode: r.existing_key("tabs.sleep.mode")?,
         after_secs: r.existing_key("tabs.sleep.after_secs")?,
@@ -331,18 +386,19 @@ pub fn current_rules(r: &Registry) -> Option<Rules> {
         pressure_percent: r.existing_key("tabs.sleep.pressure_percent")?,
         preview_delay_ms: r.existing_key("tabs.preview.delay_ms")?,
     };
-    Some(keys.rules(r))
+    Some(keys.rules(r, memory))
 }
 
 impl SleeperKeys {
-    pub fn rules(&self, r: &Registry) -> Rules {
+    pub fn rules(&self, r: &Registry, memory: u64) -> Rules {
         let custom = Rules {
             sleep_after: r.get(&self.after_secs) as f64,
             max_awake: r.get(&self.max_awake),
             in_background: r.get(&self.in_background),
             warning: Pressure::UnloadPercent(r.get(&self.pressure_percent)),
+            grace: 30.0,
         };
-        r.get(&self.mode).rules(&custom)
+        r.get(&self.mode).rules(&custom, memory)
     }
 }
 
@@ -355,7 +411,7 @@ mod tests {
     }
 
     fn rules(mode: SleepMode) -> Rules {
-        mode.rules(&CUSTOM)
+        mode.rules(&CUSTOM, 16 << 30)
     }
 
     const CUSTOM: Rules = Rules {
@@ -363,6 +419,7 @@ mod tests {
         max_awake: Some(3),
         in_background: true,
         warning: Pressure::UnloadPercent(40),
+        grace: 30.0,
     };
 
     /// `n` tabs, each woken and hidden at t = i, with tab `shown` (if any) on screen at t = n.
@@ -384,19 +441,21 @@ mod tests {
         assert_eq!(
             rules(SleepMode::PowerSaving),
             Rules {
-                sleep_after: 300.0,
-                max_awake: Some(3),
+                sleep_after: 600.0,
+                max_awake: Some(5),
                 in_background: true,
-                warning: Pressure::KeepRecent(2)
+                warning: Pressure::KeepRecent(2),
+                grace: 120.0
             }
         );
         assert_eq!(
             rules(SleepMode::Standard),
             Rules {
-                sleep_after: 600.0,
-                max_awake: Some(5),
+                sleep_after: 1800.0,
+                max_awake: Some(12),
                 in_background: false,
-                warning: Pressure::UnloadPercent(50)
+                warning: Pressure::UnloadPercent(50),
+                grace: 600.0
             }
         );
         assert_eq!(
@@ -405,43 +464,95 @@ mod tests {
                 sleep_after: 14400.0,
                 max_awake: None,
                 in_background: false,
-                warning: Pressure::UnloadPercent(25)
+                warning: Pressure::UnloadPercent(25),
+                grace: 600.0
             }
         );
         assert_eq!(rules(SleepMode::Custom), CUSTOM);
     }
 
     #[test]
-    fn standard_sleeps_hidden_tab_after_600s() {
-        let (s, ids) = sleeper(SleepMode::Standard, 1, None);
+    fn standard_sleeps_hidden_tab_after_30_minutes() {
+        // One hidden tab is among the two most recent, so use three.
+        let (s, ids) = sleeper(SleepMode::Standard, 4, Some(3));
+        assert!(s.due(1799.0).is_empty());
+        assert_eq!(s.due(1800.0), vec![ids[0]]);
+    }
+
+    #[test]
+    fn awake_cap_follows_memory() {
+        let gb = 1u64 << 30;
+        assert_eq!(awake_cap_for(8 * gb), 8);
+        assert_eq!(awake_cap_for(8 * gb + 1), 12);
+        assert_eq!(awake_cap_for(16 * gb), 12);
+        assert_eq!(awake_cap_for(24 * gb), 20);
+        let cap = |m| SleepMode::Standard.rules(&CUSTOM, m).max_awake;
+        assert_eq!(cap(8 * gb), Some(8));
+        assert_eq!(cap(32 * gb), Some(20));
+    }
+
+    #[test]
+    fn two_most_recently_selected_never_sleep_on_their_own() {
+        // Tabs 0..=5 shown in turn, tab 6 shown now: 4 and 5 are the two most recent.
+        let mut s = Sleeper::new(rules(SleepMode::Standard));
+        let ids = ids(7);
+        for (i, id) in ids.iter().enumerate() {
+            s.shown(*id, i as f64);
+            if i < 6 {
+                s.hidden(*id, i as f64 + 0.5);
+            }
+        }
+        let due = s.due(1e9);
+        assert_eq!(due, ids[..4].to_vec());
+        assert!(s.next_deadline(1e9 - 1.0).is_some());
+        // The cap can't take them either: only 4 and 5 are left over the cap.
+        let mut tight = Sleeper::new(Rules {
+            max_awake: Some(1),
+            ..rules(SleepMode::Standard)
+        });
+        for (i, id) in ids.iter().enumerate() {
+            tight.shown(*id, i as f64);
+            if i < 6 {
+                tight.hidden(*id, i as f64 + 0.5);
+            }
+        }
+        assert_eq!(tight.due(1000.0), ids[..4].to_vec());
+    }
+
+    #[test]
+    fn hover_wake_decision() {
+        assert!(wakes_on_hover(false, None));
+        assert!(wakes_on_hover(false, Some(61.0)));
+        assert!(!wakes_on_hover(false, Some(5.0)));
+        assert!(!wakes_on_hover(true, None));
+    }
+
+    #[test]
+    fn standard_keeps_at_most_12_hidden_tabs_awake_least_recent_first() {
+        // 16 GB: 15 hidden tabs and a shown one, past the 10 minute grace but before the timeout.
+        let (s, ids) = sleeper(SleepMode::Standard, 16, Some(15));
+        assert_eq!(s.due(700.0), ids[..3].to_vec());
+        // Within the grace period nothing over the cap sleeps.
+        assert!(s.due(500.0).is_empty());
+    }
+
+    #[test]
+    fn power_saving_after_600s() {
+        let (s, ids) = sleeper(SleepMode::PowerSaving, 3, Some(2));
         assert!(s.due(599.0).is_empty());
         assert_eq!(s.due(600.0), vec![ids[0]]);
     }
 
     #[test]
-    fn standard_keeps_at_most_5_hidden_tabs_awake_least_recent_first() {
-        // 8 hidden tabs and a shown one, all past the grace period but before the timeout.
-        let (s, ids) = sleeper(SleepMode::Standard, 9, Some(8));
-        assert_eq!(s.due(100.0), ids[..3].to_vec());
-    }
-
-    #[test]
-    fn power_saving_after_300s() {
-        let (s, ids) = sleeper(SleepMode::PowerSaving, 1, None);
-        assert!(s.due(299.0).is_empty());
-        assert_eq!(s.due(300.0), vec![ids[0]]);
-    }
-
-    #[test]
     fn performance_after_14400s() {
-        let (s, ids) = sleeper(SleepMode::Performance, 1, None);
+        let (s, ids) = sleeper(SleepMode::Performance, 3, Some(2));
         assert!(s.due(14399.0).is_empty());
         assert_eq!(s.due(14400.0), vec![ids[0]]);
     }
 
     #[test]
     fn custom_uses_its_timeout() {
-        let (s, ids) = sleeper(SleepMode::Custom, 1, None);
+        let (s, ids) = sleeper(SleepMode::Custom, 3, Some(2));
         assert!(s.due(59.0).is_empty());
         assert_eq!(s.due(60.0), vec![ids[0]]);
     }
@@ -533,19 +644,19 @@ mod tests {
     }
 
     #[test]
-    fn power_saving_caps_awake_at_3_least_recent_first() {
+    fn power_saving_caps_awake_at_5_least_recent_first() {
         // 11 hidden tabs plus a shown one, all past the grace period but before the timeout.
         let (s, ids) = sleeper(SleepMode::PowerSaving, 12, Some(11));
-        assert_eq!(s.due(100.0), ids[..8].to_vec());
+        assert_eq!(s.due(200.0), ids[..6].to_vec());
     }
 
     #[test]
-    fn cap_spares_tabs_shown_in_last_30s() {
+    fn cap_spares_tabs_used_within_the_grace_period() {
         let (s, ids) = sleeper(SleepMode::PowerSaving, 10, None);
-        // At t = 35 tabs hidden at t <= 5 are past the grace period; the cap (7 over) takes those.
-        assert_eq!(s.due(35.0), ids[..6].to_vec());
-        assert_eq!(s.due(30.0), ids[..1].to_vec());
-        assert!(s.due(29.9).is_empty());
+        // At t = 125 tabs hidden at t <= 5 are past the 2 minute grace; the cap (5 over) takes 5.
+        assert_eq!(s.due(125.0), ids[..5].to_vec());
+        assert_eq!(s.due(120.0), ids[..1].to_vec());
+        assert!(s.due(119.9).is_empty());
     }
 
     #[test]
@@ -613,7 +724,7 @@ mod tests {
     #[test]
     fn next_deadline_is_earliest_hidden_timeout() {
         let (s, _) = sleeper(SleepMode::Standard, 3, Some(2));
-        assert_eq!(s.next_deadline(5.0), Some(600.0));
+        assert_eq!(s.next_deadline(5.0), Some(1800.0));
         let (s, _) = sleeper(SleepMode::Standard, 1, Some(0));
         assert_eq!(s.next_deadline(5.0), None);
     }
@@ -621,26 +732,32 @@ mod tests {
     #[test]
     fn next_deadline_wakes_for_cap_after_grace() {
         let (s, ids) = sleeper(SleepMode::PowerSaving, 10, None);
-        assert_eq!(s.next_deadline(10.0), Some(30.0));
+        assert_eq!(s.next_deadline(10.0), Some(120.0));
         // The returned deadline is a moment when `due` has cap work.
-        assert_eq!(s.due(30.0), ids[..1].to_vec());
+        assert_eq!(s.due(120.0), ids[..1].to_vec());
     }
 
     #[test]
     fn rules_follow_a_setting_changed_while_running() {
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(current_rules(&r), Some(rules(SleepMode::Standard)));
+        assert_eq!(
+            current_rules(&r, 16 << 30),
+            Some(rules(SleepMode::Standard))
+        );
         r.load_json(&serde_json::json!({"tabs.sleep.mode": "performance"}));
-        assert_eq!(current_rules(&r), Some(rules(SleepMode::Performance)));
-        assert_eq!(current_rules(&Registry::default()), None);
+        assert_eq!(
+            current_rules(&r, 16 << 30),
+            Some(rules(SleepMode::Performance))
+        );
+        assert_eq!(current_rules(&Registry::default(), 16 << 30), None);
     }
 
     #[test]
     fn settings_default_to_standard() {
         let mut r = Registry::default();
         let keys = register(&mut r);
-        assert_eq!(keys.rules(&r), rules(SleepMode::Standard));
+        assert_eq!(keys.rules(&r, 16 << 30), rules(SleepMode::Standard));
         assert_eq!(r.get(&keys.preview_delay_ms), 350);
     }
 
@@ -655,8 +772,8 @@ mod tests {
             "tabs.sleep.in_background": true,
             "tabs.sleep.pressure_percent": 40,
         }));
-        assert_eq!(keys.rules(&r), CUSTOM);
+        assert_eq!(keys.rules(&r, 16 << 30), CUSTOM);
         r.load_json(&serde_json::json!({"tabs.sleep.mode": "power_saving"}));
-        assert_eq!(keys.rules(&r), rules(SleepMode::PowerSaving));
+        assert_eq!(keys.rules(&r, 16 << 30), rules(SleepMode::PowerSaving));
     }
 }

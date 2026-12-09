@@ -21,6 +21,8 @@ use crate::features::window::{Browser, browser};
 
 const WIDTH: f64 = 280.0;
 const IMAGE_HEIGHT: f64 = 175.0;
+/// How long the pointer rests on a sleeping tab before its page loads.
+const WAKE_MS: u64 = 150;
 const REFRESH: Duration = Duration::from_secs(2);
 
 /// What the card says about memory.
@@ -57,6 +59,9 @@ pub struct Preview {
     /// The row under the mouse, and a counter that cancels stale timers.
     hovered: Cell<Option<Uuid>>,
     generation: Cell<u64>,
+    /// The row the pointer rests on for hover-to-wake, and its stale-timer counter.
+    resting: Cell<Option<Uuid>>,
+    rest_gen: Cell<u64>,
     delay: Duration,
     anchor: RefCell<Option<(Retained<NSView>, NSRect)>>,
     /// How many times the card has been put up (the self-test reads it).
@@ -128,10 +133,28 @@ impl Preview {
             content: Retained::into_super(stack),
             hovered: Cell::new(None),
             generation: Cell::new(0),
+            resting: Cell::new(None),
+            rest_gen: Cell::new(0),
             delay: Duration::from_millis(delay_ms),
             anchor: RefCell::new(None),
             shown_count: Cell::new(0),
         }
+    }
+
+    /// The pointer is at rest on row `id` (or off the tabs): the tab whose page may load, and a
+    /// counter that cancels a stale timer. `None` when it did not change.
+    pub fn rest_on(&self, id: Option<Uuid>) -> Option<u64> {
+        if self.resting.get() == id {
+            return None;
+        }
+        self.resting.set(id);
+        let g = self.rest_gen.get() + 1;
+        self.rest_gen.set(g);
+        id.map(|_| g)
+    }
+
+    pub fn is_resting(&self, id: Uuid, generation: u64) -> bool {
+        self.resting.get() == Some(id) && self.rest_gen.get() == generation
     }
 
     /// The mouse is over row `id` (or no tab), at `rect` in `view`.
@@ -257,11 +280,43 @@ impl Preview {
 impl Browser {
     /// The mouse moved onto sidebar row `id` (or off the tabs), at `rect` in `view`.
     pub fn hover_row(&self, id: Option<Uuid>, view: &NSView, rect: NSRect) {
+        if let Some(generation) = self.preview.rest_on(id).zip(id) {
+            let (generation, id) = generation;
+            let me = self.id;
+            crate::later(WAKE_MS, move || {
+                if let Some(b) = crate::features::window::find(me) {
+                    b.wake_resting(id, generation);
+                }
+            });
+        }
         if crate::features::library::is_open() || !self.preview_flag("tabs.preview.enabled") {
             self.preview.end();
             return;
         }
         self.preview.hover(id, view, rect);
+    }
+
+    /// The pointer rested on `id` for `WAKE_MS`: load a sleeping tab's page in the background so
+    /// it is ready on click (not for a tab the user just put to sleep by hand).
+    fn wake_resting(&self, id: Uuid, generation: u64) {
+        if !self.preview.is_resting(id, generation) || crate::features::library::is_open() {
+            return;
+        }
+        let page_tab = self
+            .controller
+            .borrow()
+            .tree()
+            .item(id)
+            .is_some_and(|i| !i.is_folder());
+        let ago = self.pages.borrow().hand_slept_ago(id);
+        let awake = self.pages.borrow().get(id).is_some();
+        let hosted = crate::features::FEATURES
+            .iter()
+            .any(|f| f.page_content(&self.cx, id).is_some());
+        if page_tab && !hosted && onyx_browser::sleeper::wakes_on_hover(awake, ago) {
+            self.page_for(id);
+            self.run_sleeper();
+        }
     }
 
     /// Whether hovering a tab shows the hover card (then no tooltip is needed).

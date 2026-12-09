@@ -261,7 +261,7 @@ pub fn help_for(key: &str, registered: &'static str) -> &'static str {
         "media.controls" => "Shows play and pause controls for pages playing sound.",
         "media.auto_pip" => "Moves a playing video into picture in picture when you leave its tab.",
         "downloads.animation" => "Animates the file flying to the downloads button.",
-        "tabs.sleep.mode" => "Sleeping tabs free memory and wake when you open them. Standard keeps up to 5 hidden tabs awake and sleeps the rest after 10 minutes; Power saving keeps 3 and sleeps after 5 minutes; Performance sleeps after 4 hours. Tabs that play sound, use the camera or microphone or hold unsent typing stay awake.",
+        "tabs.sleep.mode" => "Sleeping tabs free memory and wake when you open them. Standard keeps 8, 12 or 20 hidden tabs awake depending on your Mac's memory (8 GB or less, 16 GB, more) and sleeps a tab after 30 minutes unused; a tab over that number sleeps after 10 minutes. The two tabs you used last never sleep on their own. Power saving keeps 5 and sleeps after 10 minutes; Performance sleeps after 4 hours. Tabs that play sound, use the camera or microphone or hold unsent typing stay awake.",
         "tabs.sleep.after_secs" => "How long a tab sits unused before it sleeps.",
         "tabs.sleep.max_awake" => "Leave empty for no limit.",
         "tabs.sleep.in_background" => "Lets tabs sleep even while Onyx is not the front app.",
