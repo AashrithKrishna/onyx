@@ -154,6 +154,13 @@ const COMMANDS: &[Command] = &[
         Nothing,
     ),
     cmd(
+        "browse-themes",
+        "Browse themes",
+        &["store", "download", "install", "colour", "color"],
+        None,
+        Nothing,
+    ),
+    cmd(
         "open-library",
         "Open Library",
         &["downloads", "history"],

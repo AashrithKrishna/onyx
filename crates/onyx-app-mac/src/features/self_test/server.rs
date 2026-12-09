@@ -113,6 +113,21 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
         let _ = s.write_all(&wav);
         return;
     }
+    if let Some(file) = route.strip_prefix("/themes/") {
+        // The shipped catalogue (`store/themes/`), served as the site would serve it.
+        let reply = themes_file(file);
+        let (status, ctype, body) = match reply {
+            Some((c, b)) => ("200 OK", c, b),
+            None => ("404 Not Found", "text/plain", Vec::new()),
+        };
+        let head = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = s.write_all(head.as_bytes());
+        let _ = s.write_all(&body);
+        return;
+    }
     if route == "/slowdl" {
         // A download that takes about eight seconds: 20 chunks of 32 KiB, 400 ms apart, with
         // its size promised up front.
@@ -136,6 +151,27 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
     );
     let _ = s.write_all(reply.as_bytes());
     let _ = s.write_all(body.as_bytes());
+}
+
+/// Theme ids whose `.onyxtheme` is served with one byte changed (the tamper check).
+pub static TAMPERED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn themes_file(name: &str) -> Option<(&'static str, Vec<u8>)> {
+    if name.is_empty() || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.')) || name.contains("..") {
+        return None;
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../store/themes");
+    let mut bytes = std::fs::read(dir.join(name)).ok()?;
+    let ctype = match name.rsplit_once('.')?.1 {
+        "json" => "application/json",
+        "png" => "image/png",
+        _ => "application/zip",
+    };
+    let id = name.strip_suffix(".onyxtheme");
+    if id.is_some_and(|id| TAMPERED.lock().unwrap().iter().any(|t| t == id)) {
+        bytes.push(b' ');
+    }
+    Some((ctype, bytes))
 }
 
 const LOGIN_FORM: &str = "<form id=f method=post action=/login-post>\

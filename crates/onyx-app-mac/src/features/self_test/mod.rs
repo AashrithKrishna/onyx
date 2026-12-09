@@ -42,6 +42,7 @@ mod swipe;
 mod tab_strip;
 mod typography;
 mod theme_editor;
+mod themes_store;
 mod ui;
 
 use std::cell::RefCell;

@@ -170,6 +170,7 @@ pub fn all() -> Vec<Step> {
     v.extend(editor_long_run());
     v.extend(rename_checks());
     v.extend(super::theme_editor::steps());
+    v.extend(super::themes_store::steps());
     v.extend(spaces());
     v.extend(super::swipe::steps());
     v.extend(tabs());

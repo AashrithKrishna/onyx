@@ -63,7 +63,7 @@ pub enum UiCommand {
     Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 50] = [
+const UI_COMMANDS: [(&str, UiCommand); 51] = [
     ("customize", UiCommand::Action("customize.open")),
     ("passwords", UiCommand::Action("passwords.show")),
     ("import-passwords", UiCommand::Action("passwords.import")),
@@ -84,6 +84,7 @@ const UI_COMMANDS: [(&str, UiCommand); 50] = [
     ("close-all-unpinned", UiCommand::Key(Action::CloseAllUnpinned)),
     ("paste-and-go", UiCommand::Key(Action::PasteAndGo)),
     ("open-theme-picker", UiCommand::Action("themes.edit")),
+    ("browse-themes", UiCommand::Action("themes.browse")),
     ("check-for-updates", UiCommand::Action("updates.check")),
     ("import-browser", UiCommand::Action("import.sheet")),
     ("open-library", UiCommand::OpenLibrary(None)),

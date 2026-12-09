@@ -9,6 +9,7 @@
 
 pub(crate) mod advanced;
 pub(crate) mod background;
+pub(crate) mod browse;
 pub(crate) mod dev;
 pub(crate) mod editor;
 pub(crate) mod model;
@@ -53,6 +54,7 @@ pub static FEATURE: Themes = Themes;
 
 const EDIT: &str = "themes.edit";
 const ADVANCED: &str = "themes.advanced";
+const BROWSE: &str = "themes.browse";
 /// The sidebar's widest (its split item's maximum): the scrim check covers it at any width.
 const SIDEBAR_MAX: f64 = 420.0;
 
@@ -181,6 +183,13 @@ impl Feature for Themes {
                 modifiers: NSEventModifierFlags::empty(),
                 action: ADVANCED,
             },
+            MenuItem {
+                menu: "View",
+                title: "Browse themes…".into(),
+                key: String::new(),
+                modifiers: NSEventModifierFlags::empty(),
+                action: BROWSE,
+            },
         ]
     }
 
@@ -216,6 +225,7 @@ impl Feature for Themes {
         match action {
             EDIT => editor::show(cx, space, None),
             ADVANCED => open_full_editor(cx),
+            BROWSE => browse::open(cx),
             _ => return false,
         }
         true
@@ -269,13 +279,29 @@ fn settings_body(cx: &AppContext) -> Retained<NSView> {
         &*button,
         Some(&NSString::from_str("Open the theme editor")),
     );
+    // SAFETY: `Target` implements `browseThemes:` and lives for the app's life.
+    let browse = unsafe {
+        NSButton::buttonWithTitle_target_action(
+            &NSString::from_str("Browse themes…"),
+            target.as_deref().map(|t| t as &AnyObject),
+            Some(sel!(browseThemes:)),
+            mtm,
+        )
+    };
+    objc2_app_kit::NSAccessibility::setAccessibilityLabel(&*browse, Some(&NSString::from_str("Browse themes")));
+    let store_row = crate::features::settings_ui::window::simple_row(
+        mtm,
+        "Theme store",
+        "Free themes to install, and apply to this space.",
+        &[&browse],
+    );
     let row = crate::features::settings_ui::window::simple_row(
         mtm,
         "Theme editor",
         "Colours, text, rows, a background image, schedules and a theme file for each space.",
         &[&button],
     );
-    crate::features::settings_ui::window::titled_card(mtm, "Themes", &[row])
+    crate::features::settings_ui::window::titled_card(mtm, "Themes", &[store_row, row])
 }
 
 /// For checking the paint and the editor without sending input: `ONYX_DEBUG_THEME=<file>`
@@ -621,6 +647,13 @@ define_class!(
         fn open_theme_editor(&self, _sender: Option<&AnyObject>) {
             if let Some(cx) = crate::context::context() {
                 open_full_editor(&cx);
+            }
+        }
+
+        #[unsafe(method(browseThemes:))]
+        fn browse_themes(&self, _sender: Option<&AnyObject>) {
+            if let Some(cx) = crate::context::context() {
+                browse::open(&cx);
             }
         }
 
