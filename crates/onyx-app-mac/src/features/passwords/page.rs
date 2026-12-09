@@ -2022,8 +2022,13 @@ impl Page {
                     let Some(path) = p2.URL().and_then(|u| u.path()) else {
                         return;
                     };
-                    let done = export_to(&path.to_string());
-                    if !done {
+                    if export_to(&path.to_string()) {
+                        notice(
+                            mtm,
+                            "Passwords exported",
+                            "The file is not encrypted and holds every password in plain text. Delete it as soon as you've used it, and empty the Trash.",
+                        );
+                    } else {
                         notice(
                             mtm,
                             "Couldn't export",
@@ -2054,12 +2059,15 @@ pub fn export_to(path: &str) -> bool {
     .and_then(Result::ok) else {
         return false;
     };
-    let Ok(mut bytes) = csv_io::export(&rows) else {
+    let Ok(bytes) = csv_io::export(&rows) else {
         return false;
     };
-    let ok = write_private(path, &bytes);
-    zeroize::Zeroize::zeroize(&mut bytes);
-    ok
+    // The save panel already asked about replacing; `write_export` itself refuses to overwrite.
+    let p = std::path::Path::new(path);
+    if p.is_file() && std::fs::remove_file(p).is_err() {
+        return false;
+    }
+    csv_io::write_export(p, &bytes).is_ok()
 }
 
 fn copy_plain(text: &str, _secs: u64) {

@@ -50,8 +50,26 @@ pub enum Status {
     KeychainUnavailable,
 }
 
+/// `KeyState::detect` after finishing or undoing a rekey that a crash cut short: such a crash
+/// can leave no live vault file, which would otherwise read as "no vault" and invite a new key.
+fn detect(path: &Path, store: &dyn VaultKeyStore) -> Result<KeyState> {
+    let leftover = |suffix: &str| {
+        let mut n = path.as_os_str().to_owned();
+        n.push(suffix);
+        PathBuf::from(n).exists()
+    };
+    if (leftover(".rekey.tmp") || leftover(".rekey-old"))
+        && let Some(mut key) = store.load()?
+    {
+        let r = Vault::recover_rekey(path, &key);
+        key.zeroize();
+        r?;
+    }
+    KeyState::detect(path, store)
+}
+
 pub fn status_with(path: &Path, store: &dyn VaultKeyStore) -> Status {
-    match KeyState::detect(path, store) {
+    match detect(path, store) {
         Ok(s) => Status::Ready(s),
         Err(_) => Status::KeychainUnavailable,
     }
@@ -63,7 +81,7 @@ pub fn status_with(path: &Path, store: &dyn VaultKeyStore) -> Status {
 /// vault and unlocks it, and returns the recovery code to show. Any other state is refused, so
 /// a vault that is missing its key can never end up with a new one.
 pub fn create_vault(path: &Path, store: &dyn VaultKeyStore) -> Result<String> {
-    let state = KeyState::detect(path, store)?;
+    let state = detect(path, store)?;
     if !state.may_create_key() {
         return Err(Error::Invalid("a vault already exists"));
     }
@@ -91,6 +109,7 @@ pub fn create_vault(path: &Path, store: &dyn VaultKeyStore) -> Result<String> {
 /// Opens the vault with the stored key to check it, then unlocks. `WrongKey` means the stored
 /// key is not this vault's (the caller asks for the recovery code); nothing is changed.
 pub fn unlock_vault(path: &Path, store: &dyn VaultKeyStore) -> Result<()> {
+    detect(path, store)?;
     let mut key = store.load()?.ok_or(Error::KeyMissing)?;
     let opened = Vault::open(path, &key).map(drop);
     if opened.is_ok() {
@@ -511,6 +530,20 @@ mod tests {
         lock::lock();
         unlock_vault(&p, &store).unwrap();
         lock::lock();
+    }
+
+    #[test]
+    fn a_rekey_cut_short_is_repaired_before_the_state_is_read() {
+        let _g = serial();
+        let (_d, p) = path();
+        let store = MemoryKeyStore::default();
+        create_vault(&p, &store).unwrap();
+        lock::lock();
+        // A crash between the two renames: the live file is gone, the old one is beside it.
+        let old = PathBuf::from(format!("{}.rekey-old", p.display()));
+        std::fs::rename(&p, &old).unwrap();
+        assert_eq!(status_with(&p, &store), Status::Ready(KeyState::Unlock));
+        assert!(p.exists() && !old.exists());
     }
 
     #[test]
