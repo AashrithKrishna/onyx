@@ -12,7 +12,7 @@ use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility as _;
 use objc2_app_kit::{
     NSBezelStyle, NSBezierPath, NSButton, NSColor, NSControlStateValueOn, NSFontTraitMask, NSImage,
-    NSImageScaling, NSImageSymbolConfiguration, NSMenu, NSMenuItem, NSOpenPanel, NSStackView,
+    NSImageScaling, NSImageSymbolConfiguration, NSLayoutConstraint, NSMenu, NSMenuItem, NSOpenPanel, NSStackView,
     NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
@@ -149,6 +149,7 @@ pub struct Header {
     saved: Retained<NSTextField>,
     pub share: Retained<NSView>,
     pub menu_buttons: Vec<Retained<NSButton>>,
+    title_width: Retained<NSLayoutConstraint>,
 }
 
 const MENUS: [&str; 7] = ["File", "Edit", "View", "Insert", "Format", "Tools", "Help"];
@@ -384,21 +385,20 @@ impl Header {
             .topAnchor()
             .constraintEqualToAnchor_constant(&v.topAnchor(), 8.0)
             .setActive(true);
-        title
-            .widthAnchor()
-            .constraintEqualToConstant(240.0)
-            .setActive(true);
+        // The title is as wide as its text, so the save state follows right after it.
+        let title_width = title.widthAnchor().constraintEqualToConstant(80.0);
+        title_width.setActive(true);
         title
             .heightAnchor()
             .constraintEqualToConstant(28.0)
             .setActive(true);
         saved
             .leadingAnchor()
-            .constraintEqualToAnchor_constant(&title.trailingAnchor(), 8.0)
+            .constraintEqualToAnchor_constant(&title.trailingAnchor(), 12.0)
             .setActive(true);
         saved
-            .centerYAnchor()
-            .constraintEqualToAnchor(&title.centerYAnchor())
+            .firstBaselineAnchor()
+            .constraintEqualToAnchor(&title.firstBaselineAnchor())
             .setActive(true);
         row.leadingAnchor()
             .constraintEqualToAnchor_constant(&icon.trailingAnchor(), 6.0)
@@ -458,6 +458,7 @@ impl Header {
             NSImageSymbolConfiguration::new,
         );
         Header {
+            title_width,
             view,
             title,
             saved,
@@ -476,6 +477,9 @@ impl Header {
         if !editing && self.title.stringValue().to_string() != title {
             self.title.setStringValue(&NSString::from_str(title));
         }
+        // Wide enough for the text (at most 420 px), so the save state sits 12 px after it.
+        let text = self.title.cell().map_or(0.0, |c| c.cellSize().width);
+        self.title_width.setConstant((text + 14.0).clamp(60.0, 420.0).ceil());
     }
 }
 
