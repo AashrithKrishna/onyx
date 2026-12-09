@@ -694,6 +694,10 @@ mod tests {
     #[test]
     fn open_from_link_nests_under_opener() {
         let (_d, mut c) = controller();
+        // Nesting is off by default (a proper new tab, as in Chrome); this checks the setting on.
+        let mut p = c.prefs().clone();
+        p.nest_tabs_from_links = true;
+        c.set_prefs(p);
         c.new_tab(url(1), "Opener", SidebarSection::Tabs).unwrap();
         let opener = c.selected().unwrap();
         let id = opened(opener, &mut c, 2);
@@ -701,6 +705,16 @@ mod tests {
             c.tree().item(id).unwrap().parent,
             Parent::Folder { item_id: opener }
         );
+    }
+
+    #[test]
+    fn open_from_link_is_a_tab_beside_the_opener_by_default() {
+        let (_d, mut c) = controller();
+        c.new_tab(url(1), "Opener", SidebarSection::Tabs).unwrap();
+        let opener = c.selected().unwrap();
+        let id = opened(opener, &mut c, 2);
+        let parent = c.tree().item(id).unwrap().parent.clone();
+        assert_eq!(parent, c.tree().item(opener).unwrap().parent);
     }
 
     #[test]

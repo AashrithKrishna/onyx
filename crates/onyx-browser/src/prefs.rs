@@ -79,7 +79,7 @@ impl Default for Prefs {
             folder_max_depth: 5,
             owned_tabs_in_folders: false,
             folder_search_hover_ms: 500,
-            nest_tabs_from_links: true,
+            nest_tabs_from_links: false,
             close_on_back_without_history: true,
             new_tab_position: NewTabPosition::Top,
             open_links_in_background: false,
@@ -340,7 +340,7 @@ mod tests {
         assert_eq!(p.folder_max_depth, 5);
         assert!(!p.owned_tabs_in_folders);
         assert_eq!(p.folder_search_hover_ms, 500);
-        assert!(p.nest_tabs_from_links);
+        assert!(!p.nest_tabs_from_links);
         assert!(p.close_on_back_without_history);
         assert_eq!(p.new_tab_position, NewTabPosition::Top);
         assert!(!p.open_links_in_background && !p.close_window_when_empty);
