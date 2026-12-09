@@ -258,7 +258,7 @@ pub fn steps() -> Vec<Step> {
                 else {
                     return fail("parse");
                 };
-                let report = service::import_rows(&rows);
+                let report = service::import_rows(&rows, true);
                 page::test_set_mode(0);
                 let titles: Vec<String> = self::rows().into_iter().map(|r| r.0).collect();
                 let beta_pw = service::with_vault(|v| {

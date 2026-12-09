@@ -102,7 +102,7 @@ pub fn open(cx: &AppContext, url: Url, opener: Uuid) {
     let store = crate::features::spaces::data_stores().get(&choice);
     let page = Rc::new(WebKitPage::with_store(cx.mtm, &store));
     // The opener's host and rule lists: blocking, permissions and downloads as in the opener.
-    for f in FEATURES {
+    for f in FEATURES.iter().filter(|f| !crate::features::passwords::skip_in_overlay(**f)) {
         f.page_created(cx, opener, &page);
     }
     let window = b.id;

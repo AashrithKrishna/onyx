@@ -52,6 +52,7 @@ pub fn lock() {
     }
     drop(s);
     super::gate::forget();
+    super::page::clear_copied();
 }
 
 pub fn is_unlocked() -> bool {

@@ -48,13 +48,22 @@ impl Callbacks for Hub {
         record(tab, frame, forms);
     }
     fn fill_menu_wanted(&self, tab: Uuid, frame: &Frame, field: FieldKind, rect: Rect) {
+        if !live() {
+            return;
+        }
         TABS.with(|t| t.borrow_mut().entry(tab).or_default().last = Some((frame.clone(), field)));
         open(tab, frame.clone(), field, Some(rect));
     }
     fn save_candidate(&self, tab: Uuid, frame: &Frame, c: SaveCandidate) {
+        if !live() {
+            return;
+        }
         super::save_bar::on_candidate(tab, frame, self.private, c);
     }
     fn username_step(&self, tab: Uuid, frame: &Frame, username: SecretString) {
+        if !live() {
+            return;
+        }
         super::save_bar::remember_step(tab, &frame.origin_string(), username);
     }
 }
@@ -71,7 +80,8 @@ struct TabState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Header(String),
-    Login(Uuid, String),
+    /// id, username, and the origin the login was SAVED for (never the page's).
+    Login(Uuid, String, String),
     Generate,
     Unlock,
 }
@@ -88,6 +98,11 @@ thread_local! {
     static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     static CONFIRMS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
     static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The manager is on (and not deferring to another one) right now.
+fn live() -> bool {
+    crate::context::context().is_some_and(|cx| super::active(&cx))
 }
 
 fn testing() -> bool {
@@ -132,8 +147,8 @@ pub(super) fn browser_of(tab: Uuid) -> Option<(Rc<Browser>, Rc<WebKitPage>)> {
 /// strong-password row on a new-password field. Empty means no menu.
 pub fn build_items(found: &[(Login, MatchTier)], _origin: &str, domain: Option<&str>, field: FieldKind, can_generate: bool) -> Vec<Item> {
     let label = |l: &Login| if l.username.is_empty() { "No username".to_owned() } else { l.username.clone() };
-    let mut out: Vec<Item> = found.iter().filter(|(_, t)| *t == MatchTier::Exact).map(|(l, _)| Item::Login(l.id, label(l))).collect();
-    let others: Vec<Item> = found.iter().filter(|(_, t)| *t == MatchTier::SameSite).map(|(l, _)| Item::Login(l.id, label(l))).collect();
+    let mut out: Vec<Item> = found.iter().filter(|(_, t)| *t == MatchTier::Exact).map(|(l, _)| Item::Login(l.id, label(l), l.origin.clone())).collect();
+    let others: Vec<Item> = found.iter().filter(|(_, t)| *t == MatchTier::SameSite).map(|(l, _)| Item::Login(l.id, label(l), l.origin.clone())).collect();
     if !others.is_empty() {
         out.push(Item::Header(format!("Other logins for {}", domain.unwrap_or("this site"))));
         out.extend(others);
@@ -156,6 +171,9 @@ fn mode_of(cx: &AppContext) -> AutofillAuth {
 /// a sub-frame) anchors to the address bar.
 pub fn open(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>) {
     let Some(cx) = crate::context::context() else { return };
+    if !super::active(&cx) {
+        return;
+    }
     let Ok(origin) = Origin::from_parts(&frame.origin.scheme, &frame.origin.host, frame.origin.port) else { return };
     let forms = TABS.with(|t| {
         t.borrow().get(&tab).map(|s| s.frames.iter().filter(|(f, _)| f.nonce == frame.nonce).flat_map(|(_, v)| v.clone()).collect::<Vec<_>>()).unwrap_or_default()
@@ -379,18 +397,17 @@ fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Ve
     let mut actions: Vec<(String, Rc<dyn Fn()>)> = Vec::new();
     let mut rows: Vec<Retained<FillRow>> = Vec::new();
     let generated: Rc<RefCell<Option<SecretString>>> = Rc::default();
-    let origin = frame.origin_string();
     for item in items {
         match item {
             Item::Header(text) => stack.addArrangedSubview(&header(&text, 6.0)),
-            Item::Login(id, user) => {
+            Item::Login(id, user, saved) => {
                 let f = frame.clone();
                 let act: Rc<dyn Fn()> = Rc::new(move || pick(tab, f.clone(), Pick::Saved(id)));
                 let icon = site.as_ref().and_then(|u| b.favicons().image(u)).or_else(key);
-                let r = menu_row(mtm, icon, &user, Some(&host), &format!("{user}, {host}"), &act);
+                let r = menu_row(mtm, icon, &user, Some(&saved), &format!("{user}, saved for {saved}"), &act);
                 stack.addArrangedSubview(&r);
                 rows.push(r);
-                actions.push((format!("{user} · {origin}"), act));
+                actions.push((format!("{user} · {saved}"), act));
             }
             Item::Generate => {
                 let pw = generated
@@ -479,6 +496,9 @@ enum Pick {
 
 fn pick(tab: Uuid, frame: Frame, pick: Pick) {
     let Some(cx) = crate::context::context() else { return };
+    if !super::active(&cx) {
+        return;
+    }
     service::ensure_unlocked(Action::Fill, mode_of(&cx), move |ok| {
         if !ok {
             return;
@@ -559,6 +579,9 @@ fn confirm(host: &str, done: impl FnOnce(bool) + 'static) {
 /// The `FillPassword` action: the menu for the field last clicked on the shown page, else for its
 /// first login form, anchored to the address bar.
 pub fn fill(cx: &AppContext) -> bool {
+    if !super::active(cx) {
+        return false;
+    }
     let Some(b) = window::for_context(cx) else { return false };
     let Some(tab) = b.shown() else { return false };
     let picked = TABS.with(|t| {
@@ -644,9 +667,10 @@ mod tests {
             (login("bob", "https://shop.example.com"), MatchTier::SameSite),
         ];
         let items = build_items(&found, "https://www.example.com", Some("example.com"), FieldKind::Password, false);
-        assert!(matches!(&items[0], Item::Login(_, t) if t == "ann"));
+        assert!(matches!(&items[0], Item::Login(_, t, o) if t == "ann" && o == "https://www.example.com"));
         assert_eq!(items[1], Item::Header("Other logins for example.com".into()));
-        assert!(matches!(&items[2], Item::Login(_, t) if t == "bob"));
+        // The row shows the login's own origin, never the page's.
+        assert!(matches!(&items[2], Item::Login(_, t, o) if t == "bob" && o == "https://shop.example.com"));
         assert_eq!(items.len(), 3);
     }
 

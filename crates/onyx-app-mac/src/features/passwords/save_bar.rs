@@ -3,7 +3,7 @@
 //! update, or nothing) and the 60-second memory of a two-step login's username.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use objc2::MainThreadMarker;
@@ -15,7 +15,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_core::fonts::{Text, Weight};
 use onyx_passwords::origin::{MatchTier, Origin};
-use onyx_passwords::vault::{KeyState, Login};
+use onyx_passwords::vault::Login;
 use secrecy::{ExposeSecret, SecretString};
 use uuid::Uuid;
 
@@ -81,6 +81,15 @@ thread_local! {
     static SHEETS: RefCell<Vec<(String, Retained<NSView>)>> = const { RefCell::new(Vec::new()) };
     static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
     static TARGET: RefCell<Option<Retained<FnTarget>>> = const { RefCell::new(None) };
+    /// Windows with a save sheet showing: further candidates from their pages are dropped.
+    static SHOWING: RefCell<HashSet<u64>> = RefCell::default();
+    /// A Touch ID prompt for a save is in flight.
+    static AUTH_BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Takes the one sheet slot of `window`; false when it is already taken.
+fn claim(set: &RefCell<HashSet<u64>>, window: u64) -> bool {
+    set.borrow_mut().insert(window)
 }
 
 fn testing() -> bool {
@@ -125,10 +134,10 @@ pub fn on_candidate(tab: Uuid, frame: &Frame, private: bool, c: SaveCandidate) {
     {
         user = u.expose_secret().to_owned();
     }
-    start(Req { tab, origin, user, pass: c.password, old: c.old_password }, true);
+    start(Req { tab, origin, user, pass: c.password, old: c.old_password });
 }
 
-fn start(req: Req, may_unlock: bool) {
+fn start(req: Req) {
     let Some(cx) = crate::context::context() else { return };
     if lock::is_unlocked() {
         let offer = service::with_vault(|v| {
@@ -145,24 +154,21 @@ fn start(req: Req, may_unlock: bool) {
             _ => {}
         };
     }
+    // Locked: the vault's own exclusions and saved logins can't be read without Touch ID, so
+    // the sheet comes first (the settings list was checked in `on_candidate`) and Touch ID
+    // is asked only if the person presses Save.
     let path = service::vault_path(&cx.data_dir);
-    match service::status_with(&path, keychain::store()) {
-        // Nothing saved yet: offer first, set up the vault only if the person says save.
-        Status::Ready(KeyState::Fresh | KeyState::KeyOnly) => present(req, Offer::Save),
-        Status::Ready(_) if may_unlock => {
-            let mode = AutofillAuth::from_setting(&cx.settings.borrow().get(&super::keys().autofill_auth));
-            service::ensure_unlocked(Action::Fill, mode, move |ok| {
-                if ok {
-                    start(req, false);
-                }
-            });
-        }
-        _ => {}
+    if let Status::Ready(_) = service::status_with(&path, keychain::store()) {
+        present(req, Offer::Save);
     }
 }
 
 fn present(req: Req, offer: Offer) {
     let Some(mtm) = MainThreadMarker::new() else { return };
+    let window = browser_of(req.tab).map_or(0, |(b, _)| b.id);
+    if !testing() && !SHOWING.with(|s| claim(s, window)) {
+        return;
+    }
     let host = req.origin.host.clone();
     let title = title_for(&offer, &host);
     let update = matches!(offer, Offer::Update { .. });
@@ -282,6 +288,7 @@ fn present(req: Req, offer: Offer) {
         return;
     }
     sheet::alert(&alert, mtm, move |r| {
+        SHOWING.with(|s| s.borrow_mut().remove(&window));
         let button = if r == NSAlertFirstButtonReturn {
             0
         } else if r == NSAlertSecondButtonReturn {
@@ -299,7 +306,11 @@ fn save(tab: Uuid, origin: &Origin, user: &str, pass: &str, update: bool) {
         return;
     }
     let login = Login::new(&origin.to_string(), user, pass);
+    let excluded = origin.clone();
     let done = move || {
+        if service::with_vault(|v| v.is_excluded(&excluded).unwrap_or(false)) == Some(true) {
+            return;
+        }
         let res = service::save_login(&login);
         if let (Some(Ok(was_update)), Some((b, _))) = (res, browser_of(tab)) {
             b.toast(if was_update || update { "Password updated" } else { "Password saved" });
@@ -310,19 +321,21 @@ fn save(tab: Uuid, origin: &Origin, user: &str, pass: &str, update: bool) {
     }
     let Some(cx) = crate::context::context() else { return };
     let mode = AutofillAuth::from_setting(&cx.settings.borrow().get(&super::keys().autofill_auth));
+    if AUTH_BUSY.with(|b| b.replace(true)) {
+        return;
+    }
     service::ensure_unlocked(Action::Fill, mode, move |ok| {
+        AUTH_BUSY.with(|b| b.set(false));
         if ok {
             done();
         }
     });
 }
 
-/// "Never for this site": in the vault when it is open, else in the settings list (the
-/// Passwords page shows both).
+/// "Never for this site": in the vault when it is open, and always in the settings list so
+/// the locked vault's sheet is skipped without Touch ID (the Passwords page shows both).
 fn never(origin: &Origin) {
-    if let Some(Ok(())) = service::add_exclusion(origin) {
-        return;
-    }
+    let _ = service::add_exclusion(origin);
     if let Some(cx) = crate::context::context() {
         let k = &super::keys().never_save_sites;
         let mut list = cx.settings.borrow().get(k);
@@ -383,6 +396,16 @@ mod tests {
         remember_step(t, "https://a.test", SecretString::from("ann".to_owned()));
         assert_eq!(take_step(t, "https://a.test").unwrap().expose_secret(), "ann");
         assert!(take_step(t, "https://a.test").is_none(), "used once");
+    }
+
+    #[test]
+    fn a_window_shows_one_save_sheet_at_a_time() {
+        let set = RefCell::default();
+        assert!(claim(&set, 1));
+        assert!(!claim(&set, 1), "second candidate from the same window is dropped");
+        assert!(claim(&set, 2));
+        set.borrow_mut().remove(&1);
+        assert!(claim(&set, 1));
     }
 
     #[test]

@@ -280,12 +280,24 @@ pub fn copy_secret(text: &str, secs: u64) {
         }
     }
     let count = pb.changeCount();
-    after(Duration::from_secs(secs), move || {
+    COPIED.with(|c| c.set(Some(count)));
+    after(Duration::from_secs(secs), clear_copied);
+}
+
+thread_local! {
+    /// The change count of the clipboard right after we copied a secret onto it.
+    static COPIED: std::cell::Cell<Option<isize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Clears the clipboard if it still holds the secret we copied (nothing copied since). Runs on
+/// the timer, when the vault locks and when Onyx quits.
+pub fn clear_copied() {
+    if let Some(count) = COPIED.with(|c| c.take()) {
         let pb = NSPasteboard::generalPasteboard();
         if pb.changeCount() == count {
             pb.clearContents();
         }
-    });
+    }
 }
 
 fn secs_setting(cx: &AppContext) -> u64 {
@@ -1937,19 +1949,8 @@ impl Page {
                 ),
             );
         }
-        let same = {
-            let st = self.st.borrow();
-            rows.iter()
-                .filter(|r| {
-                    st.logins
-                        .iter()
-                        .any(|l| l.origin == r.origin && l.username == r.username)
-                })
-                .count()
-        };
-        let mut detail = format!(
-            "{same} match a saved site and user name. Onyx updates those with the file's password instead of adding a copy."
-        );
+        let (added, replace, same) = service::classify(&self.st.borrow().logins, &rows);
+        let mut detail = format!("{added} new, {replace} would replace a saved password, {same} unchanged.");
         if skipped > 0 {
             detail.push_str(&format!(
                 " {skipped} rows have no password or a website Onyx can't use, so they are skipped."
@@ -1971,14 +1972,30 @@ impl Page {
             let Some(rows) = rows.borrow_mut().take() else {
                 return;
             };
-            if let Some(p) = page() {
-                p.finish_import(&rows, skipped);
+            if replace == 0 {
+                if let Some(p) = page() {
+                    p.finish_import(&rows, skipped, false);
+                }
+                return;
             }
+            // Replacing saved passwords needs its own yes; the default keeps what is saved.
+            let again = NSAlert::new(mtm);
+            again.setMessageText(&NSString::from_str(&format!("Replace {replace} saved passwords?")));
+            again.setInformativeText(&NSString::from_str(
+                "The file has a different password for sites and user names you already saved. The old passwords can't be brought back.",
+            ));
+            again.addButtonWithTitle(&NSString::from_str("Keep my saved passwords"));
+            again.addButtonWithTitle(&NSString::from_str("Replace"));
+            sheet::alert(&again, mtm, move |r| {
+                if let Some(p) = page() {
+                    p.finish_import(&rows, skipped, r != NSAlertFirstButtonReturn);
+                }
+            });
         });
     }
 
-    fn finish_import(&self, rows: &[ImportRow], skipped: usize) {
-        let report = service::import_rows(rows);
+    fn finish_import(&self, rows: &[ImportRow], skipped: usize, replace: bool) {
+        let report = service::import_rows(rows, replace);
         let text = match report {
             Some(Ok(ImportReport {
                 added,
@@ -2003,9 +2020,8 @@ impl Page {
             }
             let alert = NSAlert::new(mtm);
             alert.setMessageText(&NSString::from_str("Export your passwords?"));
-            alert.setInformativeText(&NSString::from_str(
-                "The file will hold every password in plain text. Anyone who can open it can read them. Keep it private and delete it when you're done.",
-            ));
+            let has_totp = service::saved_logins().is_some_and(|l| l.iter().any(|l| l.totp.is_some()));
+            alert.setInformativeText(&NSString::from_str(&export_warning(has_totp)));
             alert.addButtonWithTitle(&NSString::from_str("Export…"));
             alert.addButtonWithTitle(&NSString::from_str("Cancel"));
             sheet::alert(&alert, mtm, move |r| {
@@ -2039,6 +2055,15 @@ impl Page {
             });
         });
     }
+}
+
+/// The warning before an export. The file never holds 2FA secrets, so say so when some exist.
+fn export_warning(has_totp: bool) -> String {
+    let mut s = "The file will hold every password in plain text. Anyone who can open it can read them. Keep it private and delete it when you're done. Don't save it to iCloud Drive or a shared folder.".to_owned();
+    if has_totp {
+        s.push_str(" Your 2FA secrets are not included in the file, so keep them somewhere else before you remove anything.");
+    }
+    s
 }
 
 /// Writes every login as CSV (owner-only permissions). False if locked or the write failed.
@@ -2160,6 +2185,13 @@ mod tests {
 
     fn login(origin: &str, user: &str, pw: &str) -> Login {
         Login::new(origin, user, pw)
+    }
+
+    #[test]
+    fn export_warning_mentions_icloud_and_missing_2fa_only_when_needed() {
+        assert!(export_warning(false).contains("iCloud Drive or a shared folder"));
+        assert!(!export_warning(false).contains("2FA"));
+        assert!(export_warning(true).contains("2FA secrets are not included"));
     }
 
     #[test]

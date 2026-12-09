@@ -193,7 +193,26 @@ pub struct ImportReport {
 
 /// Merges CSV rows into the vault: the same site and user name updates the saved password (and
 /// fills in notes or a 2FA secret it lacks); anything else is added.
-pub fn import_rows(rows: &[onyx_passwords::csv_io::ImportRow]) -> Option<Result<ImportReport>> {
+/// How many rows are new, would replace a different saved password, or are already saved.
+pub fn classify(existing: &[Login], rows: &[onyx_passwords::csv_io::ImportRow]) -> (usize, usize, usize) {
+    let (mut new, mut replace, mut same) = (0, 0, 0);
+    for r in rows {
+        match existing.iter().find(|l| l.origin == r.origin && l.username == r.username) {
+            None => new += 1,
+            Some(l) if l.password.expose_secret() != r.password.expose_secret() => replace += 1,
+            Some(_) => same += 1,
+        }
+    }
+    (new, replace, same)
+}
+
+/// The saved logins (for the import preview). None while locked.
+pub fn saved_logins() -> Option<Vec<Login>> {
+    with_vault(|v| v.logins().unwrap_or_default())
+}
+
+/// `replace` false keeps the saved password when the file has a different one.
+pub fn import_rows(rows: &[onyx_passwords::csv_io::ImportRow], replace: bool) -> Option<Result<ImportReport>> {
     with_vault(|v| {
         let mut existing = v.logins()?;
         let mut report = ImportReport::default();
@@ -203,7 +222,7 @@ pub fn import_rows(rows: &[onyx_passwords::csv_io::ImportRow]) -> Option<Result<
                 .find(|l| l.origin == r.origin && l.username == r.username);
             match hit {
                 Some(l) => {
-                    let mut changed = l.password.expose_secret() != r.password.expose_secret();
+                    let mut changed = replace && l.password.expose_secret() != r.password.expose_secret();
                     let mut new = l.clone();
                     if changed {
                         new.password = r.password.clone();
@@ -308,12 +327,16 @@ fn old_basic_auth_items() -> Vec<(String, String, String)> {
         .collect()
 }
 
+/// Off for 1.3: the HTTP sign-in sheet still reads only the Keychain, so moving (and deleting)
+/// those items would break HTTP auth. Unifying the two is a 1.3.x job (see PLAN-1.3).
+const MIGRATE_BASIC_AUTH: bool = false;
+
 static MIGRATED: AtomicBool = AtomicBool::new(false);
 
 /// After the first unlock of a run: moves old basic-auth logins in, once. Never touches the real
 /// Keychain under `--self-test` or in tests.
 fn migrate_basic_auth() {
-    if cfg!(test) || crate::features::self_test::instant() || MIGRATED.swap(true, Ordering::SeqCst)
+    if !MIGRATE_BASIC_AUTH || cfg!(test) || crate::features::self_test::instant() || MIGRATED.swap(true, Ordering::SeqCst)
     {
         return;
     }
@@ -468,6 +491,22 @@ mod tests {
     use onyx_passwords::keystore::MemoryKeyStore;
 
     use super::*;
+
+    #[test]
+    fn import_preview_counts_new_replacing_and_unchanged_rows() {
+        use onyx_passwords::csv_io::ImportRow;
+        use secrecy::SecretString;
+        let row = |o: &str, u: &str, p: &str| ImportRow {
+            origin: o.into(),
+            username: u.into(),
+            password: SecretString::from(p.to_owned()),
+            notes: String::new(),
+            totp: None,
+        };
+        let saved = [Login::new("https://a.test", "ann", "pw-1"), Login::new("https://b.test", "bob", "pw-2")];
+        let rows = [row("https://a.test", "ann", "pw-1"), row("https://b.test", "bob", "other"), row("https://c.test", "cy", "pw-3")];
+        assert_eq!(classify(&saved, &rows), (1, 1, 1));
+    }
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner())

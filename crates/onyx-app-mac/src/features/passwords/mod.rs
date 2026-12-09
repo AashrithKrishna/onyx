@@ -27,9 +27,15 @@ pub const SHOW: &str = "passwords.show";
 /// Fills the focused login form (the `FillPassword` shortcut action).
 pub const FILL: &str = "passwords.fill";
 
-pub struct Passwords;
+/// Not zero-sized, so `skip_in_overlay` can tell this feature from the others by address.
+pub struct Passwords(#[allow(dead_code, reason = "gives the static its own address")] u8);
 
-pub static FEATURE: Passwords = Passwords;
+pub static FEATURE: Passwords = Passwords(0);
+
+/// Peek and the Little window get no password script or fill in 1.3 (fill only in normal tabs).
+pub fn skip_in_overlay(f: &dyn Feature) -> bool {
+    std::ptr::addr_eq(f as *const dyn Feature, &FEATURE as *const Passwords)
+}
 
 /// How long a Touch ID check covers autofill (`passwords.autofill_auth`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -161,6 +167,17 @@ fn settings_card(mtm: objc2::MainThreadMarker) -> objc2::rc::Retained<objc2_app_
     sw::titled_card(mtm, "Passwords", &[row])
 }
 
+/// True when Onyx's own fill menu and save prompts may act right now: the manager is on and no
+/// other manager is installed (unless the setting allows both). Read live at every entry point.
+pub fn active(cx: &AppContext) -> bool {
+    let prefs = Prefs::read(&cx.settings.borrow());
+    allowed(&prefs, other_manager_installed())
+}
+
+fn allowed(prefs: &Prefs, other_manager: bool) -> bool {
+    prefs.enabled && (prefs.with_other_managers || !other_manager)
+}
+
 /// A 1Password or Bitwarden extension is installed.
 fn other_manager_installed() -> bool {
     crate::features::extensions::existing()
@@ -179,12 +196,15 @@ impl Feature for Passwords {
     }
 
     fn page_created(&self, cx: &AppContext, tab: uuid::Uuid, page: &onyx_engine_webkit::WebKitPage) {
-        let prefs = Prefs::read(&cx.settings.borrow());
-        if !prefs.enabled || (!prefs.with_other_managers && other_manager_installed()) {
+        if !active(cx) {
             return;
         }
         let hub = std::rc::Rc::new(fill_menu::Hub { private: cx.controller.borrow().is_private() });
         fill_menu::keep_table(tab, script::install(page, tab, hub));
+    }
+
+    fn on_quit(&self, _cx: &AppContext) {
+        page::clear_copied();
     }
 
     fn on_tab_closed(&self, _cx: &AppContext, tab: uuid::Uuid) {
@@ -195,6 +215,7 @@ impl Feature for Passwords {
         match action {
             SHOW => page::show(cx),
             FILL => fill_menu::fill(cx),
+            // Entry points check `active` live; nothing else to undo for pages already open.
             "settings.changed:passwords.idle_lock_mins" => {
                 service::apply_settings(cx);
                 false
@@ -236,6 +257,19 @@ mod tests {
         ] {
             assert!(r.info(key).applied, "{key}");
         }
+    }
+
+    #[test]
+    fn disabled_or_other_manager_stops_prompts_unless_allowed() {
+        let mut r = Settings::default();
+        register(&mut r);
+        let mut p = Prefs::read(&r);
+        assert!(allowed(&p, false));
+        assert!(!allowed(&p, true), "other manager installed, setting off");
+        p.with_other_managers = true;
+        assert!(allowed(&p, true));
+        p.enabled = false;
+        assert!(!allowed(&p, false) && !allowed(&p, true));
     }
 
     #[test]
