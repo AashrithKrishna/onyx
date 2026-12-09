@@ -17,6 +17,7 @@ const F: &str = "passwords fixes";
 struct Seen {
     /// The action of the newest forms message.
     action: Option<String>,
+    msgs: usize,
     saves: usize,
 }
 
@@ -28,7 +29,11 @@ thread_local! {
 struct Rec;
 impl Callbacks for Rec {
     fn form_present(&self, _t: Uuid, _f: &Frame, forms: &[FormInfo]) {
-        SEEN.with(|s| s.borrow_mut().action = forms.first().map(|f| f.action_host.clone()));
+        SEEN.with(|s| {
+            let mut s = s.borrow_mut();
+            s.action = forms.first().map(|f| f.action_host.clone());
+            s.msgs += 1;
+        });
     }
     fn save_candidate(&self, _t: Uuid, _f: &Frame, _c: SaveCandidate) {
         SEEN.with(|s| s.borrow_mut().saves += 1);
@@ -43,8 +48,11 @@ pub fn touch(page: &onyx_engine_webkit::WebKitPage, frame: &objc2_web_kit::WKFra
 
 pub fn steps() -> Vec<Step> {
     vec![
-        step(F, "the login form page opens and the script is installed", 1500, || {
+        step(F, "the login form page opens", 100, || {
             open("/login-form", "Sign in");
+            pass("opened")
+        }),
+        step(F, "the script is installed and the page reloaded", 1500, || {
             SEEN.with(|s| *s.borrow_mut() = Seen::default());
             let page = b().shown_page().expect("page");
             let tab = super::steps::ctl().borrow().selected().expect("selected");
@@ -60,13 +68,13 @@ pub fn steps() -> Vec<Step> {
             })
         }),
         step(F, "an injected <base href> moves the action and is reported as another site", 100, || {
-            eval("pwfix-base", "const e=document.createElement('base'); e.href='https://evil.test/'; document.head.appendChild(e); 'ok'");
+            eval("pwfix-base", "const e=document.createElement('base'); e.href='https://evil.test/'; document.head.appendChild(e); document.querySelector('form').action");
             pass("injected")
         }),
         step(F, "the form now reports the evil origin", 2000, || {
             SEEN.with(|s| {
                 let a = s.borrow().action.clone();
-                expect(a.as_deref() == Some("https://evil.test"), "https://evil.test", format!("{a:?}"))
+                expect(a.as_deref() == Some("https://evil.test"), "https://evil.test", format!("{a:?} msgs {} main-world action {:?}", s.borrow().msgs, super::steps::got("pwfix-base")))
             })
         }),
         step(F, "a page-made requestSubmit() with no person involved", 100, || {
