@@ -569,23 +569,29 @@ pub fn offer(cx: &AppContext) {
     let path = service::vault_path(&cx.data_dir);
     let count = if lock::is_unlocked() { service::saved_logins().map(|l| l.len()) } else { None };
     let private = cx.controller.borrow().is_private();
-    if !should_offer(enabled, not_shown, private, path.exists(), count) {
+    // The memory bench runs a hidden copy: never a card there.
+    if !should_offer(enabled, not_shown, private, path.exists(), count) || std::env::var_os("ONYX_HEADLESS").is_some() {
         return;
     }
-    cx.settings.borrow_mut().set(&keys().offer_import, false);
-    OFFERS.with(|o| o.set(o.get() + 1));
     if testing() {
+        cx.settings.borrow_mut().set(&keys().offer_import, false);
+        OFFERS.with(|o| o.set(o.get() + 1));
         return;
     }
     let Ok(when) = DispatchTime::try_from(Duration::from_millis(1500)) else { return };
     let _ = DispatchQueue::main().after(when, || {
         let Some(mtm) = MainThreadMarker::new() else { return };
+        // Only as a sheet on a visible browser window, never a free-floating box over other
+        // apps; without one it waits for the next launch.
+        let Some(b) = crate::features::window::browser().filter(|b| b.window.isVisible()) else { return };
+        b.cx.settings.borrow_mut().set(&keys().offer_import, false);
+        OFFERS.with(|o| o.set(o.get() + 1));
         let alert = NSAlert::new(mtm);
         alert.setMessageText(&NSString::from_str("Bring your passwords into Onyx"));
         alert.setInformativeText(&NSString::from_str("Import the passwords saved in Chrome, Safari, Firefox or another browser. They stay on your Mac, locked with Touch ID."));
         alert.addButtonWithTitle(&NSString::from_str("Import…"));
         alert.addButtonWithTitle(&NSString::from_str("Not now"));
-        sheet::alert(&alert, mtm, move |r| {
+        sheet::alert_on(&alert, &b.window, move |r| {
             if r == NSAlertFirstButtonReturn
                 && let Some(cx) = crate::context::context()
             {
