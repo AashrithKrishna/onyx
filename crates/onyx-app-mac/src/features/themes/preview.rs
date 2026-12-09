@@ -35,6 +35,8 @@ struct State {
     theme: SpaceTheme,
     look: Look,
     resolved: Option<Resolved>,
+    /// The sample toast (the editor shows it; the store's pictures leave it out).
+    toast: bool,
 }
 
 pub struct ChromeIvars {
@@ -206,6 +208,9 @@ fn draw(size: NSSize, st: &State) {
     text("Open Onyx documentation", (bar.origin.x + 16.0, bar.origin.y + 49.0), &small, &bar_ink(1.0));
     text("Search the web for onyx", (bar.origin.x + 16.0, bar.origin.y + 80.0), &small, &bar_ink(0.75));
 
+    if !st.toast {
+        return;
+    }
     // A sample toast, drawn like the real pill (rounded, padded) and kept inside the preview.
     let toast_bg = l.tint.map_or_else(NSColor::windowBackgroundColor, |t| srgb((t, 1.0)));
     let toast_ink = l.ink.map_or_else(NSColor::labelColor, |i| srgb((i, 1.0)));
@@ -266,6 +271,11 @@ impl Preview {
 
     /// Shows `theme`; `cx` supplies the dark style and the data folder (for the image).
     pub fn show(&self, cx: &AppContext, theme: &SpaceTheme) {
+        self.show_with(cx, theme, true);
+    }
+
+    /// As [`show`](Self::show), with the sample toast left out or in.
+    pub fn show_with(&self, cx: &AppContext, theme: &SpaceTheme, toast: bool) {
         let paint = theme
             .overrides
             .background
@@ -285,6 +295,7 @@ impl Preview {
             theme: theme.clone(),
             look: Look::from(&theme.overrides),
             resolved: self.backdrop.resolved(),
+            toast,
         });
         self.chrome.setNeedsDisplay(true);
     }

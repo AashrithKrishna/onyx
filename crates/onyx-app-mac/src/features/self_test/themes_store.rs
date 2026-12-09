@@ -95,7 +95,7 @@ fn generate(out: &std::path::Path) -> Result<String, String> {
         let zip = package::write_zip(&Package { name: name.into(), theme: theme.clone(), image: None, preview: None })
             .map_err(|e| e.to_string())?;
         let pv = preview::Preview::new(cx.mtm);
-        pv.show(&cx, &theme);
+        pv.show_with(&cx, &theme, false);
         let png = pv.png().ok_or("no preview png")?;
         std::fs::write(out.join(format!("{id}.onyxtheme")), &zip).map_err(|e| e.to_string())?;
         std::fs::write(out.join(format!("{id}.png")), &png).map_err(|e| e.to_string())?;
