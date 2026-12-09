@@ -8,6 +8,7 @@
 
 pub mod fill_menu;
 pub mod gate;
+pub mod import_guide;
 pub mod keychain;
 pub mod lock;
 pub mod page;
@@ -26,6 +27,8 @@ use crate::features::Feature;
 pub const SHOW: &str = "passwords.show";
 /// Fills the focused login form (the `FillPassword` shortcut action).
 pub const FILL: &str = "passwords.fill";
+/// Opens the guide for importing passwords from another browser.
+pub const IMPORT: &str = "passwords.import";
 
 /// Not zero-sized, so `skip_in_overlay` can tell this feature from the others by address.
 pub struct Passwords(#[allow(dead_code, reason = "gives the static its own address")] u8);
@@ -65,6 +68,8 @@ pub struct Keys {
     pub idle_lock_mins: Key<u64>,
     /// False: Onyx's prompts are off while a 1Password or Bitwarden extension is on.
     pub with_other_managers: Key<bool>,
+    /// True until the one-time "Bring your passwords into Onyx" card has been shown.
+    pub offer_import: Key<bool>,
 }
 
 static KEYS: OnceLock<Keys> = OnceLock::new();
@@ -124,6 +129,7 @@ pub fn register(r: &mut Settings) {
             "Show Onyx's password prompts with 1Password or Bitwarden",
             &["passwords", "1password", "bitwarden", "extension", "prompts"],
         ),
+        offer_import: r.register("passwords.offer_import", true, "Offer to import passwords once", &["passwords", "import", "chrome", "safari", "card"]),
     };
     let info = |widget, help| Info { tab: Tab::Privacy, widget, help, applied: true };
     r.describe("passwords.enabled", info(Widget::Switch, "Turns Onyx's built-in password manager on or off. Saved passwords stay in the vault either way."));
@@ -140,6 +146,7 @@ pub fn register(r: &mut Settings) {
     r.describe("passwords.never_save_sites", Info { tab: Tab::Advanced, widget: Widget::List, help: "Set from the save bar and the Passwords page.", applied: true });
     r.describe("passwords.idle_lock_mins", info(Widget::Stepper { min: 1.0, max: 120.0, step: 1.0 }, "Minutes of no activity before the vault locks. It also locks when the screen locks, the Mac sleeps or the last window closes."));
     r.describe("passwords.with_other_managers", info(Widget::Switch, "When a 1Password or Bitwarden extension is on, Onyx hides its own save bar and fill menu unless this is on."));
+    r.describe("passwords.offer_import", Info { tab: Tab::Advanced, widget: Widget::Switch, help: "Shows the \"Bring your passwords into Onyx\" card once, the first time the password manager opens with nothing saved. It turns itself off after it was shown.", applied: true });
     let _ = KEYS.set(k);
 }
 
@@ -203,6 +210,12 @@ impl Feature for Passwords {
         fill_menu::keep_table(tab, script::install(page, tab, hub));
     }
 
+    fn on_launched(&self, cx: &AppContext, _opened_urls: bool) {
+        if !crate::features::self_test::instant() {
+            import_guide::offer(cx);
+        }
+    }
+
     fn on_quit(&self, _cx: &AppContext) {
         page::clear_copied();
     }
@@ -215,6 +228,10 @@ impl Feature for Passwords {
         match action {
             SHOW => page::show(cx),
             FILL => fill_menu::fill(cx),
+            IMPORT => {
+                import_guide::show(cx);
+                true
+            }
             // Entry points check `active` live; nothing else to undo for pages already open.
             "settings.changed:passwords.idle_lock_mins" => {
                 service::apply_settings(cx);
@@ -254,6 +271,7 @@ mod tests {
             "passwords.never_save_sites",
             "passwords.idle_lock_mins",
             "passwords.with_other_managers",
+            "passwords.offer_import",
         ] {
             assert!(r.info(key).applied, "{key}");
         }

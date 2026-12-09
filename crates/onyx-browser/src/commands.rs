@@ -494,6 +494,13 @@ const COMMANDS: &[Command] = &[
     ),
     cmd("new-tab", "New tab", &[], Some(Action::NewTab), Nothing),
     cmd(
+        "import-passwords",
+        "Import passwords",
+        &["passwords", "logins", "csv", "chrome", "safari", "export"],
+        None,
+        Nothing,
+    ),
+    cmd(
         "import-browser",
         "Import from another browser…",
         &[

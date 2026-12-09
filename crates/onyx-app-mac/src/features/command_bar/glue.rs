@@ -63,9 +63,10 @@ pub enum UiCommand {
     Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 49] = [
+const UI_COMMANDS: [(&str, UiCommand); 50] = [
     ("customize", UiCommand::Action("customize.open")),
     ("passwords", UiCommand::Action("passwords.show")),
+    ("import-passwords", UiCommand::Action("passwords.import")),
     ("add-bookmark", UiCommand::Key(Action::AddBookmark)),
     ("show-bookmarks", UiCommand::Key(Action::ShowBookmarks)),
     ("copy-url-as-markdown", UiCommand::Key(Action::CopyUrlMarkdown)),

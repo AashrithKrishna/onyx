@@ -610,6 +610,13 @@ thread_local! {
     static PAGE: RefCell<Option<Rc<Page>>> = const { RefCell::new(None) };
 }
 
+/// Reloads the list if the window is open (after an import from the guide).
+pub fn refresh() {
+    if let Some(p) = page() {
+        p.reload();
+    }
+}
+
 fn page() -> Option<Rc<Page>> {
     PAGE.with(|p| p.borrow().clone())
 }
@@ -781,7 +788,7 @@ fn open_window(cx: &AppContext) {
     };
     window.setTitle(&NSString::from_str("Passwords"));
     window.setAccessibilityLabel(Some(&NSString::from_str("Passwords")));
-    window.setMinSize(NSSize::new(760.0, 480.0));
+    window.setMinSize(NSSize::new(960.0, 480.0));
     // SAFETY: the page keeps the window; closing does not release it.
     unsafe { window.setReleasedWhenClosed(false) };
 
@@ -808,6 +815,7 @@ fn open_window(cx: &AppContext) {
         .setActive(true);
     let add = plain_button(mtm, "Add", "Add a password");
     let import = plain_button(mtm, "Import…", "Import passwords from a CSV file");
+    let from_browser = plain_button(mtm, "Import from another browser…", "Import passwords from another browser");
     let export = plain_button(mtm, "Export…", "Export passwords to a CSV file");
 
     let bar = hstack(mtm, 10.0);
@@ -817,7 +825,7 @@ fn open_window(cx: &AppContext) {
         bottom: 10.0,
         right: 14.0,
     });
-    for v in [&*seg as &NSView, &search, &add, &import, &export] {
+    for v in [&*seg as &NSView, &search, &add, &import, &from_browser, &export] {
         bar.addArrangedSubview(v);
     }
 
@@ -981,6 +989,7 @@ fn open_window(cx: &AppContext) {
     });
     bind(&target, &add, &w, |p| p.begin_add());
     bind(&target, &import, &w, |p| p.import_flow());
+    bind(&target, &from_browser, &w, |_| super::import_guide::show_front());
     bind(&target, &export, &w, |p| p.export_flow());
     bind(&target, &undo_btn, &w, |p| p.undo_delete());
 
@@ -1351,8 +1360,11 @@ impl Page {
         bind(&self.dtarget, &import, &self.me.borrow(), |p| {
             p.import_flow()
         });
+        let from_browser = plain_button(mtm, "Import from another browser…", "Import passwords from another browser");
+        bind(&self.dtarget, &from_browser, &self.me.borrow(), |_| super::import_guide::show_front());
         row.addArrangedSubview(&add);
         row.addArrangedSubview(&import);
+        row.addArrangedSubview(&from_browser);
         stack.addArrangedSubview(&row);
     }
 

@@ -193,6 +193,7 @@ pub static REQUIRED: &[Required] = &[
     r("Sites that never save passwords", "passwords.never_save_sites", PASSWORDS, "1.3", true),
     r("Lock passwords after being idle", "passwords.idle_lock_mins", PASSWORDS, "1.3", true),
     r("Show Onyx's password prompts with 1Password or Bitwarden", "passwords.with_other_managers", PASSWORDS, "1.3", true),
+    r("Offer to import passwords once", "passwords.offer_import", PASSWORDS, "1.3", true),
     // Links and windows
     r("Little window activation", "links.little_window_activation", LITTLE, "12", true),
     // Tweaks and Boosts
