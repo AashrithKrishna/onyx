@@ -161,6 +161,12 @@ fn settings_card(mtm: objc2::MainThreadMarker) -> objc2::rc::Retained<objc2_app_
     sw::titled_card(mtm, "Passwords", &[row])
 }
 
+/// A 1Password or Bitwarden extension is installed.
+fn other_manager_installed() -> bool {
+    crate::features::extensions::existing()
+        .is_some_and(|c| c.installed().iter().any(|i| fill_menu::is_other_manager(&i.id, &i.name)))
+}
+
 impl Feature for Passwords {
     fn register_settings(&self, settings: &mut Settings) {
         register(settings);
@@ -170,6 +176,19 @@ impl Feature for Passwords {
         service::install(cx);
         // The Settings window's Privacy tab gets a button that opens the Passwords window.
         crate::features::settings_ui::contribute(Tab::Privacy, Box::new(|cx| settings_card(cx.mtm)));
+    }
+
+    fn page_created(&self, cx: &AppContext, tab: uuid::Uuid, page: &onyx_engine_webkit::WebKitPage) {
+        let prefs = Prefs::read(&cx.settings.borrow());
+        if !prefs.enabled || (!prefs.with_other_managers && other_manager_installed()) {
+            return;
+        }
+        let hub = std::rc::Rc::new(fill_menu::Hub { private: cx.controller.borrow().is_private() });
+        fill_menu::keep_table(tab, script::install(page, tab, hub));
+    }
+
+    fn on_tab_closed(&self, _cx: &AppContext, tab: uuid::Uuid) {
+        fill_menu::forget_tab(tab);
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {

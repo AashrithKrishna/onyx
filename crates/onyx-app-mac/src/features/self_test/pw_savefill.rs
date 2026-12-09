@@ -1,0 +1,258 @@
+//! Section "passwords save fill": a submitted sign-in is offered for saving (and lands in the
+//! vault), a revisit fills through the menu, an update is offered when the password changed, a
+//! private window and an excluded site get no sheet, and a form that posts to another site asks
+//! before it is filled. Only made-up values; the in-memory key store.
+
+use std::cell::{Cell, RefCell};
+
+use onyx_passwords::origin::Origin;
+use secrecy::ExposeSecret;
+use uuid::Uuid;
+
+use super::steps::{b, eval, got, open};
+use super::*;
+use crate::features::passwords::gate::{self, Action};
+use crate::features::passwords::save_bar::{self, Answer};
+use crate::features::passwords::{AutofillAuth, fill_menu, keychain, lock, page, service};
+
+const F: &str = "passwords save fill";
+
+thread_local! {
+    static TAB: Cell<Option<Uuid>> = const { Cell::new(None) };
+    static N: Cell<usize> = const { Cell::new(0) };
+    static OK: RefCell<Option<bool>> = const { RefCell::new(None) };
+}
+
+fn tab() -> Uuid {
+    TAB.with(|t| t.get()).expect("tab")
+}
+
+fn vault_file() -> std::path::PathBuf {
+    service::vault_path(&crate::context::context().expect("context").data_dir)
+}
+
+fn origin() -> Origin {
+    Origin::parse(&format!("http://127.0.0.1:{}", with(|r| r.port))).expect("origin")
+}
+
+fn saved() -> Vec<(String, String)> {
+    service::with_vault(|v| {
+        v.find_by_origin(&origin())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(l, _)| (l.username, l.password.expose_secret().to_owned()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+fn open_form() {
+    TAB.with(|t| t.set(Some(open("/login-form", "Sign in"))));
+}
+
+/// Types into the form and clicks Sign in like a person.
+fn submit(user: &str, pass: &str) {
+    let page = b().shown_page().expect("page");
+    if let Some(f) = fill_menu::test_main_frame(tab()) {
+        super::pw_fix::touch(&page, &f.info);
+    }
+    eval(
+        "pwsf-submit",
+        &format!(
+            "document.querySelector('[name=username]').value='{user}'; document.querySelector('[name=password]').value='{pass}'; document.querySelector('button').click(); 'ok'"
+        ),
+    );
+}
+
+fn sheets() -> usize {
+    save_bar::test_sheets().len()
+}
+
+fn last_title() -> String {
+    save_bar::test_sheets().last().map(|s| s.0.clone()).unwrap_or_default()
+}
+
+fn pic(v: &objc2_app_kit::NSView, name: &str) {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let b = objc2_app_kit::NSBox::new(mtm);
+    b.setBoxType(objc2_app_kit::NSBoxType::Custom);
+    b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+    b.setBorderWidth(0.0);
+    b.setFillColor(&objc2_app_kit::NSColor::windowBackgroundColor());
+    let size = v.frame().size;
+    b.setContentViewMargins(objc2_foundation::NSSize::new(12.0, 12.0));
+    b.setContentView(Some(v));
+    b.setFrameSize(objc2_foundation::NSSize::new(size.width + 24.0, size.height + 24.0));
+    let dir = with(|r| r.dir.clone());
+    snap::view(&b, &dir.join(format!("{name}.png")));
+}
+
+fn fields() -> &'static str {
+    "document.querySelector('[name=username]').value + '|' + document.querySelector('[name=password]').value"
+}
+
+pub fn steps() -> Vec<Step> {
+    vec![
+        step(F, "start clean with an open vault", 100, || {
+            lock::lock();
+            let _ = keychain::store().delete();
+            let _ = std::fs::remove_file(vault_file());
+            gate::set_test_answer(true);
+            page::test_queue(vec!["<last group>".into()], vec![]);
+            OK.with(|o| *o.borrow_mut() = None);
+            service::ensure_unlocked(Action::Show, AutofillAuth::EveryTime, |ok| OK.with(|o| *o.borrow_mut() = Some(ok)));
+            let ok = OK.with(|o| o.borrow().unwrap_or(false));
+            expect(ok && lock::is_unlocked(), "unlocked", format!("ok {ok}"))
+        }),
+        step(F, "the sign-in page opens", 100, || {
+            open_form();
+            pass("opened")
+        }),
+        step(F, "its form is reported", 2500, || {
+            let f = fill_menu::test_forms(tab());
+            expect(!f.is_empty(), "form seen", "no form reported")
+        }),
+        step(F, "signing in offers to save", 100, || {
+            save_bar::test_answers(vec![Answer::default()]);
+            N.with(|n| n.set(sheets()));
+            submit("ash", "pw-test-1");
+            pass("submitted")
+        }),
+        step(F, "the sheet said save password for the host and the vault has the login", 2000, || {
+            let ok = sheets() == N.with(|n| n.get()) + 1 && last_title() == "Save password for 127.0.0.1?" && saved() == [("ash".to_owned(), "pw-test-1".to_owned())];
+            if let Some((_, v)) = save_bar::test_sheets().last() {
+                pic(v, "pw-save-sheet");
+            }
+            expect(ok, "saved", format!("sheets {}, title {:?}, saved {}", sheets(), last_title(), saved().len()))
+        }),
+        step(F, "revisiting the sign-in page", 100, || {
+            open_form();
+            pass("opened")
+        }),
+        step(F, "the form is reported again", 2500, || {
+            expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form reported")
+        }),
+        step(F, "the fill action opens the menu with the saved login", 100, || {
+            let cx = crate::context::context().expect("context");
+            let opened = fill_menu::fill(&cx);
+            let rows = fill_menu::test_rows();
+            let want = format!("ash · http://127.0.0.1:{}", with(|r| r.port));
+            if let Some(v) = fill_menu::test_view() {
+                pic(&v, "pw-fill-menu");
+            }
+            expect(opened && rows == [want.clone()], format!("one row {want}"), format!("opened {opened}, rows {rows:?}"))
+        }),
+        step(F, "choosing it fills the form", 100, || {
+            fill_menu::test_pick(0);
+            pass("picked")
+        }),
+        step(F, "the page has the values", 1000, || {
+            eval("pwsf-vals", fields());
+            pass("asked")
+        }),
+        step(F, "username and password are in", 600, || {
+            let g = got("pwsf-vals");
+            expect(g == "ash|pw-test-1", "filled", format!("got {g:?}"))
+        }),
+        step(F, "a changed password offers an update", 100, || {
+            open_form();
+            pass("opened")
+        }),
+        step(F, "form reported before the update", 2500, || {
+            save_bar::test_answers(vec![Answer::default()]);
+            N.with(|n| n.set(sheets()));
+            expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form reported")
+        }),
+        step(F, "sign in with a new password", 100, || {
+            submit("ash", "pw-test-2");
+            pass("submitted")
+        }),
+        step(F, "the sheet said update and the vault has the new password, once", 2000, || {
+            let s = saved();
+            let ok = sheets() == N.with(|n| n.get()) + 1 && last_title() == "Update password for 127.0.0.1?" && s == [("ash".to_owned(), "pw-test-2".to_owned())];
+            expect(ok, "updated", format!("title {:?}, saved {s:?}", last_title()).replace("pw-test-2", "<new>"))
+        }),
+        step(F, "the same password again offers nothing", 100, || {
+            open_form();
+            pass("opened")
+        }),
+        step(F, "form reported before the repeat", 2500, || {
+            N.with(|n| n.set(sheets()));
+            expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form reported")
+        }),
+        step(F, "sign in with the saved password", 100, || {
+            submit("ash", "pw-test-2");
+            pass("submitted")
+        }),
+        step(F, "no sheet", 1500, || expect(sheets() == N.with(|n| n.get()), "no sheet", format!("{} sheets", sheets()))),
+        step(F, "an excluded site gets no sheet", 100, || {
+            let ok = matches!(service::add_exclusion(&origin()), Some(Ok(())));
+            open_form();
+            expect(ok, "excluded", "could not exclude")
+        }),
+        step(F, "form reported on the excluded site", 2500, || {
+            N.with(|n| n.set(sheets()));
+            expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form reported")
+        }),
+        step(F, "sign in there", 100, || {
+            submit("zed", "pw-test-3");
+            pass("submitted")
+        }),
+        step(F, "no sheet appeared and nothing was saved", 1500, || {
+            let n = saved().len();
+            service::with_vault(|v| {
+                let _ = v.remove_exclusion(&origin());
+            });
+            expect(sheets() == N.with(|n| n.get()) && n == 1, "nothing", format!("{} sheets, {n} saved", sheets()))
+        }),
+        step(F, "a private window's candidate gets no sheet", 100, || {
+            let before = sheets();
+            if let Some(f) = fill_menu::test_main_frame(tab()) {
+                save_bar::test_candidate(tab(), &f, true, "pat", "pw-test-4");
+            }
+            expect(sheets() == before && saved().len() == 1, "no sheet in private", format!("{} sheets", sheets()))
+        }),
+        step(F, "a form that posts to another site opens", 100, || {
+            let port2 = with(|r| r.port2);
+            open_form();
+            eval("pwsf-act", &format!("document.querySelector('form').action='http://127.0.0.1:{port2}/login-post'; 'ok'"));
+            pass("opened")
+        }),
+        step(F, "its other-site action is reported", 2500, || {
+            let f = fill_menu::test_forms(tab());
+            expect(f.iter().any(|x| !x.action_host.is_empty()), "action host seen", format!("{} forms", f.len()))
+        }),
+        step(F, "choosing the login asks first (answer no)", 100, || {
+            fill_menu::test_confirms(vec![false]);
+            let cx = crate::context::context().expect("context");
+            fill_menu::fill(&cx);
+            fill_menu::test_pick(0);
+            pass("picked")
+        }),
+        step(F, "it asked and the form stayed empty", 1200, || {
+            eval("pwsf-empty", fields());
+            pass("asked")
+        }),
+        step(F, "empty", 600, || {
+            let asked = fill_menu::test_asked();
+            let g = got("pwsf-empty");
+            let want = format!("This form sends to http://127.0.0.1:{}. Fill anyway?", with(|r| r.port2));
+            expect(g == "|" && asked == [want], "asked, empty", format!("got {g:?}, asked {asked:?}"))
+        }),
+        step(F, "choosing it again and saying yes fills", 100, || {
+            fill_menu::test_confirms(vec![true]);
+            let cx = crate::context::context().expect("context");
+            fill_menu::fill(&cx);
+            fill_menu::test_pick(0);
+            pass("picked")
+        }),
+        step(F, "the retry filled", 1200, || {
+            eval("pwsf-yes", fields());
+            pass("asked")
+        }),
+        step(F, "values are in", 600, || {
+            let g = got("pwsf-yes");
+            expect(g == "ash|pw-test-2", "filled", format!("got {g:?}").replace("pw-test-2", "<pw>"))
+        }),
+    ]
+}

@@ -255,6 +255,16 @@
     el.dispatchEvent(new Event("input", { bubbles: true }));
     el.dispatchEvent(new Event("change", { bubbles: true }));
   };
+  // Fills a generated password into the new-password fields of one form (sign-up or change).
+  state.fillNew = (p, allowCross) => {
+    const gs = analyze();
+    const g = gs.find((x) => x.kind === "new_password" && x.nw && visible(x.nw)) || gs.find((x) => x.kind === "change" && x.nw && visible(x.nw));
+    if (!g || !p) return { ok: false, reason: "no_form" };
+    const ah = actionHost(g.form);
+    if (ah && !allowCross) return { ok: false, reason: "action_host", action_host: ah };
+    for (const e of g.nwAll) if (visible(e)) setv(e, p);
+    return { ok: true, filled: ["pass"] };
+  };
   state.fill = (u, p, allowCross) => {
     const g = analyze().find((x) => (x.kind === "login" || x.kind === "change") ? x.cur && visible(x.cur) : x.kind === "username_only");
     if (!g) return { ok: false, reason: "no_form" };
