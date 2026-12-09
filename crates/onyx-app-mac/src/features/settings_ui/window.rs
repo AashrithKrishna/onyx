@@ -229,7 +229,17 @@ define_class!(
 
         #[unsafe(method(searchChanged:))]
         fn search_changed(&self, sender: &NSSearchField) {
-            show_search(&sender.stringValue().to_string());
+            // Rebuilding the results on every key made typing lag: wait for a short pause.
+            let q = sender.stringValue().to_string();
+            let n = SEARCH_GEN.with(|g| {
+                g.set(g.get() + 1);
+                g.get()
+            });
+            crate::later(150, move || {
+                if SEARCH_GEN.with(|g| g.get()) == n {
+                    show_search(&q);
+                }
+            });
         }
 
         #[unsafe(method(jumpTo:))]
@@ -1709,6 +1719,11 @@ pub fn save_now() {
     }
 }
 
+thread_local! {
+    /// The latest search keystroke; older pending searches are dropped.
+    static SEARCH_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Search results replace the page; an empty query brings the tab back.
 fn show_search(q: &str) {
     let Some(ui) = ui() else { return };
@@ -1734,7 +1749,9 @@ fn build_search(ui: &Ui, q: &str) {
         r.text.setTextColor(Some(&ink(0.8)));
         r.view.setAccessibilitySelected(false);
     }
-    let hits = model::search(&cx.settings.borrow(), q);
+    // The best 30 are plenty, and far fewer rows to build.
+    let mut hits = model::search(&cx.settings.borrow(), q);
+    hits.truncate(30);
     let title = heading(mtm, "Search results");
     ui.page.addArrangedSubview(&title);
     space_after(ui, &title, 14.0);

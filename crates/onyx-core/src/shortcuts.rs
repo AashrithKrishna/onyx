@@ -30,7 +30,7 @@ pub enum Action {
     GoToSpace7,
     GoToSpace8,
     GoToSpace9,
-    /// Ctrl+Shift+P: a menu of profiles for the current space.
+    /// Ctrl+P: a menu of profiles for the current space.
     SwitchProfile,
     ShowMemoryHungry,
     NewSpace,
@@ -317,7 +317,7 @@ impl Registry {
                 (GoToSpace7, Binding::ctrl('7')),
                 (GoToSpace8, Binding::ctrl('8')),
                 (GoToSpace9, Binding::ctrl('9')),
-                (SwitchProfile, Binding::ctrl_shift('p')),
+                (SwitchProfile, Binding::ctrl('p')),
                 (
                     NewSpace,
                     Binding {
@@ -666,7 +666,7 @@ mod tests {
             let k = char::from_digit(i as u32 + 1, 10).unwrap();
             assert_eq!(key(*a), Binding::ctrl(k));
         }
-        assert_eq!(key(Action::SwitchProfile), Binding::ctrl_shift('p'));
+        assert_eq!(key(Action::SwitchProfile), Binding::ctrl('p'));
         // Ctrl+3 is the third space by key code, whatever the layout types.
         let ctrl = Mods {
             ctrl: true,

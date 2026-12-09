@@ -409,14 +409,14 @@ thread_local! {
 
 /// Closes the guide sheet; its completion then imports the dropped file or opens the chooser.
 fn end_sheet() {
-    GUIDE.with(|g| {
-        if let Some(alert) = g.borrow().as_ref() {
-            let window = alert.window();
-            if let Some(parent) = window.sheetParent() {
-                parent.endSheet_returnCode(&window, NSModalResponseStop);
-            }
+    // Clone out first: ending the sheet runs its completion at once, which clears GUIDE.
+    let alert = GUIDE.with(|g| g.borrow().clone());
+    if let Some(alert) = alert {
+        let window = alert.window();
+        if let Some(parent) = window.sheetParent() {
+            parent.endSheet_returnCode(&window, NSModalResponseStop);
         }
-    });
+    }
 }
 
 fn choose_file(mtm: MainThreadMarker) {
