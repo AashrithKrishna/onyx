@@ -361,6 +361,8 @@ impl Home {
         root.setAutomaticallyAdjustsContentInsets(false);
         root.setContentInsets(objc2_foundation::NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 });
         root.setAutohidesScrollers(true);
+        // SAFETY: NSScrollerStyleOverlay is 1; overlay scrollers leave the band and bar edge to edge.
+        let () = unsafe { msg_send![&root, setScrollerStyle: 1isize] };
         root.setDrawsBackground(true);
         root.setBackgroundColor(&rgb(0xffffff));
         root.setAppearance(aqua.as_deref());
