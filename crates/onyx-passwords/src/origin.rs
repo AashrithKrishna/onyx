@@ -75,10 +75,39 @@ impl Origin {
     }
 }
 
-/// How `saved` matches `page`, or None for no match. Stub: the matching builder (P1) fills
-/// this in; for now only an exact match is recognised.
+impl std::fmt::Display for Origin {
+    /// "https://example.com" or "http://localhost:8080": the default port is omitted.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let default = if self.scheme == "https" { 443 } else { 80 };
+        if self.port == default {
+            write!(f, "{}://{}", self.scheme, self.host)
+        } else {
+            write!(f, "{}://{}:{}", self.scheme, self.host, self.port)
+        }
+    }
+}
+
+/// How `saved` matches `page`, or None for no match.
+/// - `Exact`: same scheme, host and port.
+/// - `SameSite`: same scheme and port, a different host with the same registrable domain.
+///   Never for IP hosts, `localhost`, or hosts that are themselves a public suffix. Suffixes
+///   from the private registry (github.io, herokuapp.com) count, so `a.github.io` and
+///   `b.github.io` are different sites. http and https never match each other.
 pub fn match_tier(saved: &Origin, page: &Origin) -> Option<MatchTier> {
-    (saved == page).then_some(MatchTier::Exact)
+    if saved == page {
+        return Some(MatchTier::Exact);
+    }
+    if saved.scheme != page.scheme || saved.port != page.port {
+        return None;
+    }
+    let local = |h: &str| h == "localhost" || h.ends_with(".localhost");
+    if local(&saved.host) || local(&page.host) {
+        return None;
+    }
+    match (saved.registrable_domain(), page.registrable_domain()) {
+        (Some(a), Some(b)) if a == b && saved.host != page.host => Some(MatchTier::SameSite),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -145,13 +174,94 @@ mod tests {
         );
     }
 
+    fn tier(a: &str, b: &str) -> Option<MatchTier> {
+        match_tier(&Origin::parse(a).unwrap(), &Origin::parse(b).unwrap())
+    }
+
     #[test]
-    fn exact_match_only_for_now() {
-        let a = Origin::parse("https://a.test").unwrap();
-        assert_eq!(match_tier(&a, &a), Some(MatchTier::Exact));
-        assert_eq!(
-            match_tier(&a, &Origin::parse("http://a.test").unwrap()),
-            None
-        );
+    fn match_tiers_table() {
+        use MatchTier::*;
+        let rows: &[(&str, &str, Option<MatchTier>)] = &[
+            ("https://a.test", "https://a.test/x", Some(Exact)),
+            ("https://a.test", "https://A.TEST:443", Some(Exact)),
+            ("https://a.test", "http://a.test", None),
+            ("http://a.test", "https://a.test", None),
+            ("https://a.test", "https://a.test:8443", None),
+            (
+                "https://example.com",
+                "https://login.example.com",
+                Some(SameSite),
+            ),
+            (
+                "https://login.example.com",
+                "https://www.example.com",
+                Some(SameSite),
+            ),
+            (
+                "https://a.example.co.uk",
+                "https://b.example.co.uk",
+                Some(SameSite),
+            ),
+            ("https://a.example.co.uk", "https://a.other.co.uk", None),
+            ("https://example.com", "https://example.org", None),
+            ("https://login.example.com", "http://www.example.com", None),
+            ("https://example.com", "https://www.example.com:444", None),
+            ("https://evil-example.com", "https://example.com", None),
+            ("https://example.com.evil.test", "https://example.com", None),
+            // private-registry suffixes: each subdomain is its own site
+            ("https://alice.github.io", "https://bob.github.io", None),
+            (
+                "https://alice.github.io",
+                "https://alice.github.io",
+                Some(Exact),
+            ),
+            (
+                "https://x.alice.github.io",
+                "https://y.alice.github.io",
+                Some(SameSite),
+            ),
+            ("https://a.herokuapp.com", "https://b.herokuapp.com", None),
+            ("https://github.io", "https://alice.github.io", None),
+            ("https://co.uk", "https://a.co.uk", None),
+            // IPs and localhost: exact only
+            (
+                "http://127.0.0.1:3000",
+                "http://127.0.0.1:3000",
+                Some(Exact),
+            ),
+            ("http://127.0.0.1", "http://127.0.0.2", None),
+            ("http://[::1]:8080", "http://[::1]:8080", Some(Exact)),
+            ("http://localhost", "http://localhost", Some(Exact)),
+            ("http://localhost:3000", "http://localhost:4000", None),
+            ("http://a.localhost", "http://b.localhost", None),
+            ("http://intranet", "http://other", None),
+            // IDN is compared in punycode
+            (
+                "https://bücher.example",
+                "https://xn--bcher-kva.example",
+                Some(Exact),
+            ),
+            (
+                "https://www.bücher.de",
+                "https://shop.xn--bcher-kva.de",
+                Some(SameSite),
+            ),
+            ("https://example.com.", "https://example.com", Some(Exact)),
+        ];
+        for (a, b, want) in rows {
+            assert_eq!(tier(a, b), *want, "{a} vs {b}");
+            assert_eq!(tier(b, a), *want, "{b} vs {a} (symmetric)");
+        }
+    }
+
+    #[test]
+    fn display_round_trips() {
+        for u in [
+            "https://a.test",
+            "http://a.test:8080",
+            "https://xn--bcher-kva.de",
+        ] {
+            assert_eq!(Origin::parse(u).unwrap().to_string(), u);
+        }
     }
 }

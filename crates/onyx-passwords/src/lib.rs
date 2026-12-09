@@ -30,6 +30,29 @@ pub enum Error {
     Invalid(&'static str),
     #[error("storage error")]
     Storage,
+    /// A stored value failed its authentication check: the file was altered or damaged.
+    #[error("the vault is damaged or was changed")]
+    Corrupt,
+}
+
+/// Fills `buf` from the OS random source. Failure here is not recoverable for a key or nonce.
+pub(crate) fn random_bytes(buf: &mut [u8]) -> Result<()> {
+    getrandom::fill(buf).map_err(|_| Error::Storage)
+}
+
+/// A uniform random number in `0..n` (rejection sampling, no modulo bias).
+pub(crate) fn random_below(n: usize) -> Result<usize> {
+    debug_assert!(n > 0 && n <= u32::MAX as usize);
+    let n = n as u32;
+    let zone = u32::MAX - (u32::MAX % n);
+    loop {
+        let mut b = [0u8; 4];
+        random_bytes(&mut b)?;
+        let v = u32::from_le_bytes(b);
+        if v < zone {
+            return Ok((v % n) as usize);
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
