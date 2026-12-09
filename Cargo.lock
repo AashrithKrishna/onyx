@@ -1436,6 +1436,7 @@ dependencies = [
  "psl",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-script",
  "url",
  "uuid",

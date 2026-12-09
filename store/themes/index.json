@@ -1,0 +1,191 @@
+{
+  "format": 1,
+  "themes": [
+    {
+      "id": "onyx",
+      "name": "Onyx",
+      "author": "Onyx",
+      "description": "The deep teal from the welcome tour. Calm, dark and easy on the eyes.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "a6a20fcf60df56d20677cd2d87a60f1e3de998a218007ea34e2f52439b6f7633",
+      "preview": "onyx.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "dune",
+      "name": "Dune",
+      "author": "Onyx",
+      "description": "Warm sand with a soft glow. A quiet light theme for long reading.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "231a8065659b4b498b00e392a014d6e5a0109afe69a14cf86b3d1f554a63507a",
+      "preview": "dune.png",
+      "tags": [
+        "light",
+        "warm",
+        "minimal"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "citron",
+      "name": "Citron",
+      "author": "Onyx",
+      "description": "Sunny yellow that stays gentle. Bright without shouting.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "51e5cacab68faf85f5e65e351c9766926f89c7e310ade0cca1b4c41846d10498",
+      "preview": "citron.png",
+      "tags": [
+        "light",
+        "warm",
+        "colourful"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "meadow",
+      "name": "Meadow",
+      "author": "Onyx",
+      "description": "Fresh mint green for a clear head.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "fa5485b110d333655ff0f02134c4372616eb2672668aa6c062576f5757d75777",
+      "preview": "meadow.png",
+      "tags": [
+        "light",
+        "colourful",
+        "cool"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "lagoon",
+      "name": "Lagoon",
+      "author": "Onyx",
+      "description": "A clear blue, like shallow water.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "8931221a79ad6cf9bd01bcd8fb8b7c4b0ef21ca8f3df4542309cbac38261f5f4",
+      "preview": "lagoon.png",
+      "tags": [
+        "light",
+        "cool",
+        "colourful"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "dusk",
+      "name": "Dusk",
+      "author": "Onyx",
+      "description": "Muted slate with a hint of violet. Dark and restful.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "fd5456de9280d78763e612452bdfeb95ff21c34430879c87eb33ff382bb7d1fc",
+      "preview": "dusk.png",
+      "tags": [
+        "dark",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "mist",
+      "name": "Mist",
+      "author": "Onyx",
+      "description": "A pale lavender haze. Soft, light and quiet.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "0a79da66abdcedc1ac2d790637c4a53cad168d3bd0c23f838d6daac1cf8c51f8",
+      "preview": "mist.png",
+      "tags": [
+        "light",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "copper",
+      "name": "Copper",
+      "author": "Onyx",
+      "description": "Earthy brown with a warm edge.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "a5402bd6a1cebd1d6997478f01c1fa28c02f1a5d4ffce264a32bff57740b0ed7",
+      "preview": "copper.png",
+      "tags": [
+        "warm",
+        "colourful"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "midnight",
+      "name": "Midnight",
+      "author": "Onyx",
+      "description": "Deep navy fading to black. Made for evenings.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "a57a6714c5a518b7753e01d0e0633a335b00ace3552256b6b0972e7386539fe9",
+      "preview": "midnight.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "forest",
+      "name": "Forest",
+      "author": "Onyx",
+      "description": "Dark pine and moss greens, grounded and calm.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "83ae997529cc701f5bd196761f85ffb9e4d28cbee307af8d8efcba2b663fb80c",
+      "preview": "forest.png",
+      "tags": [
+        "dark",
+        "warm"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "graphite",
+      "name": "Graphite",
+      "author": "Onyx",
+      "description": "Neutral greys with no colour at all. Stays out of the way.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "bb3b58a3b1caa60dc2003a2ddb421e90c1970cc0c9744abdb666cf6fd83ef620",
+      "preview": "graphite.png",
+      "tags": [
+        "dark",
+        "minimal"
+      ],
+      "created": "2026-12-09"
+    },
+    {
+      "id": "paper",
+      "name": "Paper",
+      "author": "Onyx",
+      "description": "Off-white with a cool grey shadow. Clean and quiet.",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "3ae2417f07472a0f4c652e204464c2467f3fd716baa1c99502638f5676f75b01",
+      "preview": "paper.png",
+      "tags": [
+        "light",
+        "minimal"
+      ],
+      "created": "2026-12-09"
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 //! `textureType`) plus Onyx's `harmony` and `scheme`. When `harmony` and `scheme` are both
 //! absent the JSON is Zen's own and dot positions are pixels on its 364 px pad.
 
+pub mod catalogue;
 pub mod color;
 pub mod contrast;
 pub mod file;

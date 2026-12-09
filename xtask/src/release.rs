@@ -342,6 +342,15 @@ fn do_step(step: &Step, ctx: &mut Ctx, signed: &mut Option<(String, u64)>) -> Re
             std::fs::create_dir_all(&pages)?;
             std::fs::write(pages.join(".nojekyll"), "")?;
             std::fs::copy(dist.join("appcast.xml"), pages.join("appcast.xml"))?;
+            // The themes store's catalogue (`themes/index.json` and its files) is served from here too.
+            let themes = pages.join("themes");
+            std::fs::create_dir_all(&themes)?;
+            for f in std::fs::read_dir(root.join("store/themes"))? {
+                let f = f?.path();
+                if f.is_file() {
+                    std::fs::copy(&f, themes.join(f.file_name().unwrap()))?;
+                }
+            }
             let in_pages = |ctx: &mut Ctx, a: &[&str]| {
                 ctx.runner.run(
                     "git",
