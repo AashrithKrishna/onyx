@@ -48,7 +48,7 @@ Repo: https://github.com/AashrithKrishna/onyx. Releases: GitHub Releases. Update
 
 - Pins: objc2 `=0.6.5`; objc2-foundation, objc2-app-kit and objc2-web-kit `=0.3.2`. Hold a `MainThreadMarker` for every AppKit call.
 - Private WebKit selectors go only in `crates/onyx-engine-webkit/src/private.rs`. Guard each with `respondsToSelector:`, and give every `unsafe` a `// SAFETY:` comment.
-- Bundle ID `io.github.aashrithkrishna.onyx`. Data lives in `~/Library/Application Support/Onyx`. Never write anything under `com.gstudios.nook`. Imports read Nook's and Zen's data read-only; passwords and logins are never imported.
+- Bundle ID `io.github.aashrithkrishna.onyx`. Data lives in `~/Library/Application Support/Onyx`. Never write anything under `com.gstudios.nook`. Imports read Nook's and Zen's data read-only; Nook's and Zen's passwords are never imported; the user may import a CSV they exported themselves into the password manager.
 - Never disable `isFraudulentWebsiteWarningEnabled`. UI copy is in sentence case, and every control has a VoiceOver label. No pink in the UI.
 - Fonts and sizes: every native label takes its font from the typography roles and the one type scale in `context.rs` and `onyx-core::fonts`. Never hard-code `systemFontOfSize`, `fontWithName` or a literal size in a view. A fresh install uses the system font everywhere.
 - Window chrome: lay out anything near the window buttons from the real `standardWindowButton` frames, never from fixed offsets.
