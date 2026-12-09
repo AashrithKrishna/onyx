@@ -1046,6 +1046,11 @@ impl Editor {
         }
         *self.last_title.borrow_mut() = title.clone();
         self.meta.borrow_mut().title = title.clone();
+        // The sidebar's Onyx Docs rows read saved titles: keep them in step as the name changes.
+        if !force {
+            store::save_meta(&self.cx, self.doc, &self.meta.borrow());
+            super::sidebar::refresh_all();
+        }
         super::set_tab_title(&self.cx, self.tab, &title);
         if let Some(b) = for_context(&self.cx) {
             b.window.setTitle(&NSString::from_str(&title));
