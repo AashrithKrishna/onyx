@@ -737,10 +737,46 @@ impl Vault {
             .collect())
     }
 
-    /// Replaces the recovery-wrapped key (after the user makes a new recovery code).
+    /// Keeps the recovery code itself inside the vault, sealed with the vault key like every
+    /// other secret, so "Show recovery code" can display it again. Only the vault key opens it.
+    pub fn set_recovery_code(&self, code: &str) -> Result<()> {
+        let blob = seal(
+            &self.key,
+            &self.vid(),
+            "meta",
+            "header",
+            "recovery_code",
+            code.as_bytes(),
+        )?;
+        self.write(|| meta_set(&self.conn, "recovery_code", &blob))
+    }
+
+    /// The stored recovery code (None for a vault made before it was kept).
+    pub fn recovery_code(&self) -> Result<Option<String>> {
+        meta_get(&self.conn, "recovery_code")?
+            .map(|b| {
+                unseal_string(
+                    &self.key,
+                    &self.vid(),
+                    "meta",
+                    "header",
+                    "recovery_code",
+                    &b,
+                )
+            })
+            .transpose()
+    }
+
+    /// Replaces the recovery-wrapped key (after the user makes a new recovery code). The stored
+    /// code no longer matches it, so it is dropped: call `set_recovery_code` with the new one.
     pub fn set_recovery_wrapped_key(&mut self, wrapped: &[u8]) -> Result<()> {
         let old = std::mem::replace(&mut self.header.recovery_wrapped_key, wrapped.to_vec());
-        let r = self.write(|| meta_set(&self.conn, "recovery_wrapped_key", wrapped));
+        let r = self.write(|| {
+            db(self
+                .conn
+                .execute("DELETE FROM meta WHERE key = 'recovery_code'", []))?;
+            meta_set(&self.conn, "recovery_wrapped_key", wrapped)
+        });
         if r.is_err() {
             self.header.recovery_wrapped_key = old;
         }
@@ -1557,5 +1593,23 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    #[test]
+    fn the_recovery_code_is_kept_sealed_and_dropped_with_a_new_wrapped_key() {
+        let d = tmp();
+        let mut v = Vault::create(&d.file(), &K1, b"w1").unwrap();
+        assert_eq!(v.recovery_code().unwrap(), None);
+        v.set_recovery_code("ABCD-EFGH").unwrap();
+        assert_eq!(v.recovery_code().unwrap().as_deref(), Some("ABCD-EFGH"));
+        let raw = std::fs::read(d.file()).unwrap();
+        assert!(
+            !raw.windows(9).any(|w| w == b"ABCD-EFGH"),
+            "not stored in the clear"
+        );
+        let v2 = Vault::open(&d.file(), &K1).unwrap();
+        assert_eq!(v2.recovery_code().unwrap().as_deref(), Some("ABCD-EFGH"));
+        v.set_recovery_wrapped_key(b"w2").unwrap();
+        assert_eq!(v.recovery_code().unwrap(), None);
     }
 }

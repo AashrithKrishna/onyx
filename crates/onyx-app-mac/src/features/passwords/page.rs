@@ -18,7 +18,7 @@ use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSAlert, NSAlertFirstButtonReturn, NSBackingStoreType, NSButton, NSColor,
-    NSControlTextEditingDelegate, NSImageView, NSLayoutAttribute, NSOpenPanel, NSPasteboard,
+    NSControlTextEditingDelegate, NSImageView, NSMenu, NSMenuItem, NSLayoutAttribute, NSOpenPanel, NSPasteboard,
     NSSavePanel, NSScrollView, NSSearchField, NSSecureTextField, NSSegmentSwitchTracking,
     NSSegmentedControl, NSStackView, NSTableColumn, NSTableView, NSTableViewDataSource,
     NSTableViewDelegate, NSTextField, NSTextView, NSUserInterfaceLayoutOrientation, NSView,
@@ -235,7 +235,6 @@ pub fn code_now(secret: &str) -> Option<(String, u64)> {
 // ---- sheets and the clipboard -----------------------------------------------------------
 
 thread_local! {
-    static TEST_TYPED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static TEST_CODES: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
     static SHEETS: RefCell<Vec<Retained<NSView>>> = const { RefCell::new(Vec::new()) };
     static LAST_CODE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -358,28 +357,38 @@ fn hstack(mtm: MainThreadMarker, spacing: f64) -> Retained<NSStackView> {
 }
 const NLA_CENTER: NSLayoutAttribute = NSLayoutAttribute::CenterY;
 
-fn last_group(code: &str) -> &str {
-    code.rsplit('-').next().unwrap_or("")
+/// Shows the stored recovery code (after Touch ID) with Copy and Save to file. Setup is silent,
+/// so this is where the code is read, and the "Save your recovery code" card goes away once it
+/// was shown.
+fn show_recovery_code(mtm: MainThreadMarker) {
+    super::gate::authorize(Action::Show, AutofillAuth::EveryTime, move |ok| {
+        if !ok {
+            return;
+        }
+        match service::recovery_code() {
+            Some(code) => {
+                present_recovery(mtm, code);
+                service::dismiss_reminder();
+                if let Some(p) = page() {
+                    p.show_reminder();
+                }
+            }
+            None => notice(
+                mtm,
+                "No recovery code is stored",
+                "This vault was made before Onyx kept its recovery code. The code you saved when you set it up still works.",
+            ),
+        }
+    });
 }
 
-/// Shows the recovery code once, with Copy and Save to file, and does not let go until the user
-/// types the last group back. `done` runs after that. The code is only ever in this sheet.
-pub fn recovery_sheet(cx: &AppContext, code: String, done: impl FnOnce() + 'static) {
-    present_recovery(cx.mtm, code, None, Box::new(done));
-}
-
-fn present_recovery(
-    mtm: MainThreadMarker,
-    code: String,
-    error: Option<&str>,
-    done: Box<dyn FnOnce()>,
-) {
+fn present_recovery(mtm: MainThreadMarker, code: String) {
     let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str("Save your recovery code"));
+    alert.setMessageText(&NSString::from_str("Your recovery code"));
     alert.setInformativeText(&NSString::from_str(
-        "If your Mac's Keychain is ever reset or you move to a new Mac, this code is the only way to get your passwords back. Onyx can't show it again. Keep it somewhere safe, like a printout or a password manager.",
+        "If your Mac's Keychain is ever reset or you move to a new Mac, this code is the only way to get your passwords back. Keep it somewhere safe, like a printout or a password manager.",
     ));
-    alert.addButtonWithTitle(&NSString::from_str("I've saved it"));
+    alert.addButtonWithTitle(&NSString::from_str("Done"));
 
     let stack = vstack(mtm, 10.0);
     let code_label = text_label(&code, Text::Title, Weight::Medium, false, mtm);
@@ -399,73 +408,14 @@ fn present_recovery(
     row.addArrangedSubview(&copy);
     row.addArrangedSubview(&save);
     stack.addArrangedSubview(&row);
-
-    let group = last_group(&code).to_owned();
-    let field = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
-    field.setPlaceholderString(Some(&NSString::from_str(&format!(
-        "Type the last group ({group}) to confirm"
-    ))));
-    field.setAccessibilityLabel(Some(&NSString::from_str(
-        "Type the last group of the recovery code",
-    )));
-    field.setFont(Some(&Typography.code(Text::Body)));
-    stack.addArrangedSubview(&field);
-    if let Some(e) = error {
-        let l = text_label(e, Text::Caption, Weight::Regular, false, mtm);
-        l.setTextColor(Some(&NSColor::systemRedColor()));
-        stack.addArrangedSubview(&l);
-    }
-    stack.setFrame(NSRect::new(
-        NSPoint::ZERO,
-        NSSize::new(380.0, if error.is_some() { 150.0 } else { 124.0 }),
-    ));
-    field
-        .widthAnchor()
-        .constraintEqualToConstant(380.0)
-        .setActive(true);
+    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(380.0, 60.0)));
     alert.setAccessoryView(Some(&stack));
     if testing() {
         SHEETS.with(|s| s.borrow_mut().push(Retained::into_super(stack.clone())));
-        LAST_CODE.with(|c| c.borrow_mut().clone_from(&code));
-    }
-
-    let confirm = move |typed: String, done: Box<dyn FnOnce()>| {
-        if typed.trim().eq_ignore_ascii_case(&group) {
-            done();
-        } else {
-            present_recovery(
-                mtm,
-                code,
-                Some("That isn't the last group. Check the code you saved."),
-                done,
-            );
-        }
-    };
-    if testing() {
-        // The test answers the sheet with the next typed value it queued.
-        let typed = TEST_TYPED.with(|t| {
-            if t.borrow().is_empty() {
-                None
-            } else {
-                Some(t.borrow_mut().remove(0))
-            }
-        });
-        if let Some(t) = typed {
-            confirm(
-                if t == "<last group>" {
-                    last_group(&LAST_CODE.with(|c| c.borrow().clone())).to_owned()
-                } else {
-                    t
-                },
-                done,
-            );
-        }
+        LAST_CODE.with(|c| *c.borrow_mut() = code);
         return;
     }
-    alert.window().setInitialFirstResponder(Some(&field));
-    sheet::alert(&alert, mtm, move |_| {
-        confirm(field.stringValue().to_string(), done)
-    });
+    sheet::alert(&alert, mtm, |_| {});
 }
 
 fn save_code_file(mtm: MainThreadMarker, code: &str) {
@@ -590,6 +540,10 @@ pub struct Page {
     status: Retained<NSTextField>,
     detail: Retained<NSView>,
     undo_bar: Retained<NSStackView>,
+    reminder: Retained<NSStackView>,
+    reminder_rule: Retained<objc2_app_kit::NSBox>,
+    more_menu: Retained<NSMenu>,
+    more: Retained<NSButton>,
     undo_label: Retained<NSTextField>,
     #[allow(
         dead_code,
@@ -813,10 +767,10 @@ fn open_window(cx: &AppContext) {
         .widthAnchor()
         .constraintGreaterThanOrEqualToConstant(160.0)
         .setActive(true);
-    let add = plain_button(mtm, "Add", "Add a password");
-    let import = plain_button(mtm, "Import…", "Import passwords from a CSV file");
-    let from_browser = plain_button(mtm, "Import from another browser…", "Import passwords from another browser");
-    let export = plain_button(mtm, "Export…", "Export passwords to a CSV file");
+    let add = plain_button(mtm, "+", "Add a password");
+    let more = plain_button(mtm, "…", "More: import, export and recovery code");
+    let menu = NSMenu::new(mtm);
+    menu.setAutoenablesItems(false);
 
     let bar = hstack(mtm, 10.0);
     bar.setEdgeInsets(NSEdgeInsets {
@@ -825,9 +779,30 @@ fn open_window(cx: &AppContext) {
         bottom: 10.0,
         right: 14.0,
     });
-    for v in [&*seg as &NSView, &search, &add, &import, &from_browser, &export] {
+    for v in [&*seg as &NSView, &search, &add, &more] {
         bar.addArrangedSubview(v);
     }
+
+    // The one-time "Save your recovery code" card (silent setup leaves it for later).
+    let reminder_label = text_label(
+        "Save your recovery code. It's the only way to get your passwords back if your Mac's Keychain is reset.",
+        Text::Body,
+        Weight::Regular,
+        false,
+        mtm,
+    );
+    let reminder_show = plain_button(mtm, "Show recovery code…", "Show the recovery code");
+    let reminder_close = plain_button(mtm, "Dismiss", "Dismiss this reminder");
+    let reminder = hstack(mtm, 10.0);
+    reminder.setEdgeInsets(NSEdgeInsets { top: 8.0, left: 14.0, bottom: 8.0, right: 14.0 });
+    for v in [&*reminder_label as &NSView, &reminder_show, &reminder_close] {
+        reminder.addArrangedSubview(v);
+    }
+    reminder.setHidden(true);
+    let reminder_rule = objc2_app_kit::NSBox::new(mtm);
+    reminder_rule.setBoxType(objc2_app_kit::NSBoxType::Separator);
+    reminder_rule.setAccessibilityElement(false);
+    reminder_rule.setHidden(true);
 
     let table = NSTableView::new(mtm);
     let col =
@@ -903,10 +878,10 @@ fn open_window(cx: &AppContext) {
     let sep = objc2_app_kit::NSBox::new(mtm);
     sep.setBoxType(objc2_app_kit::NSBoxType::Separator);
     sep.setAccessibilityElement(false);
-    for v in [&*bar as &NSView, &sep, &split, &undo_bar] {
+    for v in [&*bar as &NSView, &sep, &*reminder, &reminder_rule, &split, &undo_bar] {
         root.addArrangedSubview(v);
     }
-    for v in [&*bar as &NSView, &sep, &split, &undo_bar] {
+    for v in [&*bar as &NSView, &sep, &*reminder, &reminder_rule, &split, &undo_bar] {
         v.widthAnchor()
             .constraintEqualToAnchor(&root.widthAnchor())
             .setActive(true);
@@ -931,6 +906,10 @@ fn open_window(cx: &AppContext) {
         status,
         detail,
         undo_bar,
+        reminder: reminder.clone(),
+        reminder_rule: reminder_rule.clone(),
+        more_menu: menu.clone(),
+        more: more.clone(),
         undo_label,
         target: target.clone(),
         dtarget: FnTarget::new(mtm),
@@ -988,9 +967,25 @@ fn open_window(cx: &AppContext) {
         }
     });
     bind(&target, &add, &w, |p| p.begin_add());
-    bind(&target, &import, &w, |p| p.import_flow());
-    bind(&target, &from_browser, &w, |_| super::import_guide::show_front());
-    bind(&target, &export, &w, |p| p.export_flow());
+    for (title, act) in MENU {
+        let item = NSMenuItem::new(mtm);
+        item.setTitle(&NSString::from_str(title));
+        let w = w.clone();
+        target.bind_item(&item, move || {
+            if let Some(p) = w.upgrade() {
+                act(&p);
+            }
+        });
+        menu.addItem(&item);
+    }
+    bind(&target, &more, &w, |p| {
+        p.more_menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, p.more.bounds().size.height + 2.0), Some(&p.more));
+    });
+    bind(&target, &reminder_show, &w, |p| show_recovery_code(p.mtm));
+    bind(&target, &reminder_close, &w, |p| {
+        service::dismiss_reminder();
+        p.show_reminder();
+    });
     bind(&target, &undo_btn, &w, |p| p.undo_delete());
 
     PAGE.with(|s| *s.borrow_mut() = Some(p.clone()));
@@ -999,6 +994,15 @@ fn open_window(cx: &AppContext) {
     window.center();
     window.makeKeyAndOrderFront(None);
 }
+
+/// The "…" menu: title and what it does.
+type MenuAction = fn(&Rc<Page>);
+const MENU: [(&str, MenuAction); 4] = [
+    ("Import CSV…", |p| p.import_flow()),
+    ("Import from another browser…", |_| super::import_guide::show_front()),
+    ("Export…", |p| p.export_flow()),
+    ("Show recovery code…", |p| show_recovery_code(p.mtm)),
+];
 
 fn bind(t: &FnTarget, b: &NSButton, w: &Weak<Page>, f: impl Fn(&Rc<Page>) + 'static) {
     let w = w.clone();
@@ -1109,8 +1113,16 @@ impl Page {
         self.rebuild_rows();
     }
 
+    /// Shows or hides the recovery-code card to match the marker silent setup left.
+    fn show_reminder(&self) {
+        let on = service::reminder_pending();
+        self.reminder.setHidden(!on);
+        self.reminder_rule.setHidden(!on);
+    }
+
     /// Reads the vault again and redraws everything.
     fn reload(&self) {
+        self.show_reminder();
         let Some((logins, excl)) = service::with_vault(|v| {
             (
                 v.logins().unwrap_or_default(),
@@ -1347,7 +1359,7 @@ impl Page {
             mtm,
         ));
         stack.addArrangedSubview(&text_label(
-            "When you sign in to a site, Onyx offers to save the password here. You can also add one yourself or import a CSV file from another browser.",
+            "When you sign in to a site, Onyx offers to save the password here. You can also add one yourself or bring them over from another browser.",
             Text::Body,
             Weight::Regular,
             true,
@@ -1355,15 +1367,10 @@ impl Page {
         ));
         let row = hstack(mtm, 8.0);
         let add = plain_button(mtm, "Add a password", "Add a password");
-        let import = plain_button(mtm, "Import…", "Import passwords from a CSV file");
         bind(&self.dtarget, &add, &self.me.borrow(), |p| p.begin_add());
-        bind(&self.dtarget, &import, &self.me.borrow(), |p| {
-            p.import_flow()
-        });
         let from_browser = plain_button(mtm, "Import from another browser…", "Import passwords from another browser");
         bind(&self.dtarget, &from_browser, &self.me.borrow(), |_| super::import_guide::show_front());
         row.addArrangedSubview(&add);
-        row.addArrangedSubview(&import);
         row.addArrangedSubview(&from_browser);
         stack.addArrangedSubview(&row);
     }
@@ -2129,10 +2136,9 @@ fn open_change_password(origin: &str) {
 
 // ---- self-test access -------------------------------------------------------------------
 
-/// Answers for the next sheets: what the user "types" for the recovery sheet's last group, and
-/// the recovery codes typed into the prompt (None is Cancel).
-pub fn test_queue(typed: Vec<String>, codes: Vec<Option<String>>) {
-    TEST_TYPED.with(|t| *t.borrow_mut() = typed);
+/// Answers for the next sheets: the recovery codes typed into the prompt (None is Cancel).
+/// `_typed` is ignored (setup no longer asks to type the last group); it keeps old callers building.
+pub fn test_queue(_typed: Vec<String>, codes: Vec<Option<String>>) {
     TEST_CODES.with(|t| *t.borrow_mut() = codes);
 }
 
@@ -2155,6 +2161,25 @@ pub fn test_rows() -> Option<Vec<(String, String)>> {
             .map(|r| (r.title.clone(), r.subtitle.clone()))
             .collect()
     })
+}
+
+/// The "…" menu's item titles.
+pub fn test_menu() -> Vec<String> {
+    page().map_or_else(Vec::new, |p| {
+        (0..p.more_menu.numberOfItems()).filter_map(|i| p.more_menu.itemAtIndex(i)).map(|m| m.title().to_string()).collect()
+    })
+}
+
+/// Runs the "…" menu item at `i` as if chosen.
+pub fn test_menu_pick(i: usize) {
+    if let (Some(p), Some((_, act))) = (page(), MENU.get(i)) {
+        act(&p);
+    }
+}
+
+/// Whether the recovery-code card shows.
+pub fn test_reminder_visible() -> bool {
+    page().is_some_and(|p| !p.reminder.isHidden())
 }
 
 pub fn test_view() -> Option<Retained<NSView>> {
@@ -2259,7 +2284,6 @@ mod tests {
             "https://a.test/.well-known/change-password"
         );
         assert_eq!(grouped("123456"), "123 456");
-        assert_eq!(last_group("ABCD-EFGH-IJKL"), "IJKL");
         let (c, left) = code_now("JBSWY3DPEHPK3PXP").unwrap();
         assert!(c.len() == 6 && (1..=30).contains(&left));
     }

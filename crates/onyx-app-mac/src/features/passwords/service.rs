@@ -1,14 +1,13 @@
 //! The one place that opens the vault (`<data dir>/passwords.vault`). It owns the four key
-//! states (first-time setup, unlock, recovery, start fresh with an existing key), the recovery
-//! code sheet, the Keychain-unavailable notice and the one-time move of basic-auth logins into
+//! states (first-time setup, unlock, recovery, start fresh with an existing key), the Keychain-unavailable notice and the one-time move of basic-auth logins into
 //! the vault. The page, the save bar and the fill menu all go through here.
 //!
 //! Safety rules, from the plan: a vault with no key never gets a new key (the recovery code
 //! restores the old one); creating a key is add-only; nothing here logs or shows a secret except
-//! the recovery code, once, in its sheet.
+//! the recovery code, which only the vault key (and "Show recovery code") can read back.
 //!
 //! API for the save bar and the fill menu:
-//! - [`ensure_unlocked`] runs the whole flow (setup sheet, Touch ID, recovery) and calls back
+//! - [`ensure_unlocked`] runs the whole flow (silent setup, Touch ID, recovery) and calls back
 //!   with whether the vault is now unlocked.
 //! - [`with_vault`] runs a closure on the open vault (None while locked): `logins`, `add_login`,
 //!   `update_login`, `find_by_origin`, `is_excluded` and the rest of `Vault`.
@@ -96,7 +95,8 @@ pub fn create_vault(path: &Path, store: &dyn VaultKeyStore) -> Result<String> {
     let result = (|| {
         let code = recovery::generate()?;
         let wrapped = recovery::wrap(&key, &code)?;
-        Vault::create(path, &key, &wrapped)?;
+        // The code is kept in the vault, sealed with the vault key, so Settings can show it again.
+        Vault::create(path, &key, &wrapped)?.set_recovery_code(&code)?;
         Ok(code)
     })();
     if result.is_ok() {
@@ -181,6 +181,32 @@ pub fn save_login(login: &Login) -> Option<Result<bool>> {
 /// "Never save for this site".
 pub fn add_exclusion(origin: &Origin) -> Option<Result<()>> {
     with_vault(|v| v.add_exclusion(origin))
+}
+
+/// The recovery code kept in the vault (None while locked, or for a vault made before it was kept).
+pub fn recovery_code() -> Option<String> {
+    with_vault(|v| v.recovery_code().ok().flatten()).flatten()
+}
+
+fn reminder_file(vault: &Path) -> PathBuf {
+    vault.with_file_name("passwords.recovery-reminder")
+}
+
+/// True from silent setup until the person dismisses the "Save your recovery code" card.
+pub fn reminder_pending() -> bool {
+    data_vault_path().is_some_and(|p| reminder_file(&p).exists())
+}
+
+fn set_reminder(vault: &Path, on: bool) {
+    let f = reminder_file(vault);
+    // A marker file, not a secret: only says the card is still to be shown.
+    let _ = if on { std::fs::write(f, b"") } else { std::fs::remove_file(f) };
+}
+
+pub fn dismiss_reminder() {
+    if let Some(p) = data_vault_path() {
+        set_reminder(&p, false);
+    }
 }
 
 /// What an import changed.
@@ -368,8 +394,8 @@ pub fn install(cx: &AppContext) {
     apply_settings(cx);
 }
 
-/// Makes sure the vault is unlocked, asking for whatever is needed: the setup sheet the first
-/// time, Touch ID (`action`, `mode`) every time, the recovery code when the key is gone.
+/// Makes sure the vault is unlocked, asking for whatever is needed: setup the first
+/// time (silently), Touch ID (`action`, `mode`) every time, the recovery code when the key is gone.
 /// Calls `done(true)` once unlocked. `done(false)` when the user said no, or nothing could be
 /// done (a notice says why). The callback runs on the main thread, maybe later.
 pub fn ensure_unlocked(action: Action, mode: AutofillAuth, done: impl FnOnce(bool) + 'static) {
@@ -393,9 +419,14 @@ pub fn ensure_unlocked(action: Action, mode: AutofillAuth, done: impl FnOnce(boo
             done(false)
         }
         Status::Ready(KeyState::Fresh | KeyState::KeyOnly) => {
-            // Nothing to protect yet: set up first, then ask Touch ID for the action.
+            // Nothing to protect yet: set up silently (the recovery code goes into the vault, and a
+            // reminder card and a toast point to it), then ask Touch ID for the action.
             match create_vault(&path, store) {
-                Ok(code) => page::recovery_sheet(&cx, code, move || {
+                Ok(_) => {
+                    set_reminder(&path, true);
+                    if let Some(b) = crate::features::window::browser() {
+                        b.toast("Passwords are on. Save your recovery code in Settings → Passwords.");
+                    }
                     gate::authorize(action, mode, move |ok| {
                         if ok {
                             migrate_basic_auth();
@@ -404,7 +435,7 @@ pub fn ensure_unlocked(action: Action, mode: AutofillAuth, done: impl FnOnce(boo
                         }
                         done(ok)
                     })
-                }),
+                }
                 Err(_) => {
                     page::notice(
                         cx.mtm,

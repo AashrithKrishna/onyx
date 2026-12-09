@@ -13,7 +13,7 @@ use super::steps::{b, eval, got, open};
 use super::*;
 use crate::features::passwords::gate::{self, Action};
 use crate::features::passwords::save_bar::{self, Answer};
-use crate::features::passwords::{AutofillAuth, fill_menu, keychain, lock, page, service};
+use crate::features::passwords::{AutofillAuth, fill_menu, keychain, lock, service};
 
 const F: &str = "passwords save fill";
 
@@ -87,6 +87,29 @@ fn pic(v: &objc2_app_kit::NSView, name: &str) {
     snap::view(&b, &dir.join(format!("{name}.png")));
 }
 
+/// The bubble on a card like the popover's, in the light or dark appearance (it was never on
+/// screen, so there is no popover material behind it).
+fn bubble_pic(v: &objc2_app_kit::NSView, name: &str, dark: bool) {
+    use objc2_app_kit::{NSAppearance, NSAppearanceCustomization as _, NSAppearanceNameAqua, NSAppearanceNameDarkAqua};
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let b = objc2_app_kit::NSBox::new(mtm);
+    b.setBoxType(objc2_app_kit::NSBoxType::Custom);
+    b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
+    b.setBorderWidth(0.0);
+    b.setCornerRadius(10.0);
+    b.setFillColor(&objc2_app_kit::NSColor::controlBackgroundColor());
+    b.setContentViewMargins(objc2_foundation::NSSize::ZERO);
+    let size = v.frame().size;
+    b.setContentView(Some(v));
+    b.setFrameSize(size);
+    // SAFETY: immutable extern statics.
+    let name_ap = unsafe { if dark { NSAppearanceNameDarkAqua } else { NSAppearanceNameAqua } };
+    b.setAppearance(NSAppearance::appearanceNamed(name_ap).as_deref());
+    let dir = with(|r| r.dir.clone());
+    snap::view(&b, &dir.join(format!("{name}.png")));
+    b.setAppearance(None);
+}
+
 fn fields() -> &'static str {
     "document.querySelector('[name=username]').value + '|' + document.querySelector('[name=password]').value"
 }
@@ -98,7 +121,6 @@ pub fn steps() -> Vec<Step> {
             let _ = keychain::store().delete();
             let _ = std::fs::remove_file(vault_file());
             gate::set_test_answer(true);
-            page::test_queue(vec!["<last group>".into()], vec![]);
             OK.with(|o| *o.borrow_mut() = None);
             service::ensure_unlocked(Action::Show, AutofillAuth::EveryTime, |ok| OK.with(|o| *o.borrow_mut() = Some(ok)));
             let ok = OK.with(|o| o.borrow().unwrap_or(false));
@@ -118,10 +140,11 @@ pub fn steps() -> Vec<Step> {
             submit("ash", "pw-test-1");
             pass("submitted")
         }),
-        step(F, "the sheet said save password for the host and the vault has the login", 2000, || {
-            let ok = sheets() == N.with(|n| n.get()) + 1 && last_title() == "Save password for 127.0.0.1?" && saved() == [("ash".to_owned(), "pw-test-1".to_owned())];
+        step(F, "the bubble said Save password? and the vault has the login", 2000, || {
+            let ok = sheets() == N.with(|n| n.get()) + 1 && last_title() == "Save password?" && saved() == [("ash".to_owned(), "pw-test-1".to_owned())];
             if let Some((_, v)) = save_bar::test_sheets().last() {
-                pic(v, "pw-save-sheet");
+                bubble_pic(v, "pw-save-bubble", false);
+                bubble_pic(v, "pw-save-bubble-dark", true);
             }
             expect(ok, "saved", format!("sheets {}, title {:?}, saved {}", sheets(), last_title(), saved().len()))
         }),
@@ -167,9 +190,12 @@ pub fn steps() -> Vec<Step> {
             submit("ash", "pw-test-2");
             pass("submitted")
         }),
-        step(F, "the sheet said update and the vault has the new password, once", 2000, || {
+        step(F, "the bubble said update and the vault has the new password, once", 2000, || {
             let s = saved();
-            let ok = sheets() == N.with(|n| n.get()) + 1 && last_title() == "Update password for 127.0.0.1?" && s == [("ash".to_owned(), "pw-test-2".to_owned())];
+            if let Some((_, v)) = save_bar::test_sheets().last() {
+                bubble_pic(v, "pw-update-bubble", false);
+            }
+            let ok = sheets() == N.with(|n| n.get()) + 1 && last_title() == "Update password?" && s == [("ash".to_owned(), "pw-test-2".to_owned())];
             expect(ok, "updated", format!("title {:?}, saved {s:?}", last_title()).replace("pw-test-2", "<new>"))
         }),
         step(F, "the same password again offers nothing", 100, || {

@@ -222,6 +222,13 @@ impl Feature for Passwords {
 
     fn on_tab_closed(&self, _cx: &AppContext, tab: uuid::Uuid) {
         fill_menu::forget_tab(tab);
+        save_bar::tab_left(tab, None);
+    }
+
+    fn on_page_event(&self, _cx: &AppContext, tab: uuid::Uuid, event: &onyx_engine::PageEvent) {
+        if let onyx_engine::PageEvent::UrlChanged(u) = event {
+            save_bar::tab_left(tab, u.host_str());
+        }
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {

@@ -1,6 +1,8 @@
-//! The "Save password?" sheet attached to the window: Save, Never for this site, Not now, with
-//! the username and password editable before saving. Also the decision of what to offer (save,
-//! update, or nothing) and the 60-second memory of a two-step login's username.
+//! The Chrome-style "Save password?" bubble: a small popover on the address bar's leading edge
+//! with the site icon, the user name (editable), the password (masked, with a show toggle), and
+//! Save / Never. It does not block the page, goes away after 20 seconds or when the tab leaves
+//! the site, and says "Update password?" when a saved login changed. Also the decision of what to
+//! offer (save, update, or nothing) and the 60-second memory of a two-step login's username.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -9,10 +11,10 @@ use std::time::{Duration, Instant};
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAccessibility as _, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSButton,
-    NSColor, NSLayoutAttribute, NSTextAlignment, NSSecureTextField, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSAccessibility as _, NSButton, NSColor, NSImage, NSImageView, NSLayoutAttribute, NSPopover, NSPopoverBehavior,
+    NSSecureTextField, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSRectEdge, NSSize, NSString};
 use onyx_core::fonts::{Text, Weight};
 use onyx_passwords::origin::{MatchTier, Origin};
 use onyx_passwords::vault::Login;
@@ -26,11 +28,14 @@ use super::service::{self, Status};
 use super::{AutofillAuth, keychain, lock};
 use crate::context::Typography;
 use crate::features::boosts::fn_target::FnTarget;
-use crate::features::window::sheet;
 
-const LABEL_W: f64 = 76.0;
-const FIELD_W: f64 = 280.0;
-const TOGGLE_W: f64 = 60.0;
+/// The bubble's width, and the room inside its padding.
+const BUBBLE_W: f64 = 300.0;
+const PAD: f64 = 16.0;
+const INNER_W: f64 = BUBBLE_W - 2.0 * PAD;
+const TOGGLE_W: f64 = 24.0;
+/// Seconds before the bubble goes away on its own (it waits while the person is typing in it).
+const TTL_SECS: u64 = 20;
 const STEP_TTL: Duration = Duration::from_secs(60);
 
 /// What a submitted form should lead to.
@@ -60,14 +65,14 @@ pub fn decide(existing: &[(&str, &str)], user: &str, pass: &str, old: Option<&st
     existing.iter().find(|(u, _)| *u == user).map_or(Offer::Save, judge)
 }
 
-pub fn title_for(offer: &Offer, host: &str) -> String {
+pub fn title_for(offer: &Offer) -> &'static str {
     match offer {
-        Offer::Update { .. } => format!("Update password for {host}?"),
-        _ => format!("Save password for {host}?"),
+        Offer::Update { .. } => "Update password?",
+        _ => "Save password?",
     }
 }
 
-/// A test's answer to the sheet.
+/// A test's answer to the bubble.
 #[derive(Clone, Debug, Default)]
 pub struct Answer {
     /// 0 save or update, 1 never for this site, 2 not now.
@@ -79,6 +84,7 @@ pub struct Answer {
 thread_local! {
     static STEPS: RefCell<HashMap<Uuid, (String, SecretString, Instant)>> = RefCell::default();
     static SHEETS: RefCell<Vec<(String, Retained<NSView>)>> = const { RefCell::new(Vec::new()) };
+    static OPEN: RefCell<Option<Open>> = const { RefCell::new(None) };
     static ANSWERS: RefCell<Vec<Answer>> = const { RefCell::new(Vec::new()) };
     static TARGET: RefCell<Option<Retained<FnTarget>>> = const { RefCell::new(None) };
     /// Windows with a save sheet showing: further candidates from their pages are dropped.
@@ -163,95 +169,193 @@ fn start(req: Req) {
     }
 }
 
+/// The bubble now on screen (one per window; the popover is gone when this is None).
+struct Open {
+    popover: Retained<NSPopover>,
+    tab: Uuid,
+    window: u64,
+    host: String,
+    at: Instant,
+}
+
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Closes the bubble (and frees its window's slot).
+fn dismiss() {
+    if let Some(o) = OPEN.with(|o| o.borrow_mut().take()) {
+        o.popover.close();
+        SHOWING.with(|s| s.borrow_mut().remove(&o.window));
+    }
+}
+
+/// The tab went to another site or closed: its bubble no longer applies. The sign-in's own
+/// redirects in the first seconds don't count.
+pub fn tab_left(tab: Uuid, now_host: Option<&str>) {
+    let gone = |o: &Open| o.tab == tab && now_host.is_none_or(|h| h != o.host && o.at.elapsed() > Duration::from_secs(3));
+    if OPEN.with(|o| o.borrow().as_ref().is_some_and(gone)) {
+        dismiss();
+    }
+}
+
+fn arm_timeout(gen_: u64) {
+    use dispatch2::{DispatchQueue, DispatchTime};
+    if let Ok(when) = DispatchTime::try_from(Duration::from_secs(TTL_SECS)) {
+        let _ = DispatchQueue::main().after(when, move || {
+            if GENERATION.load(std::sync::atomic::Ordering::SeqCst) != gen_ {
+                return;
+            }
+            // Typing in the bubble: wait another round.
+            let busy = OPEN.with(|o| o.borrow().as_ref().and_then(|o| o.popover.contentViewController()).and_then(|c| c.view().window()).is_some_and(|w| w.isKeyWindow()));
+            if busy { arm_timeout(gen_) } else { dismiss() }
+        });
+    }
+}
+
+fn symbol(name: &str, a11y: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(a11y)))
+}
+
+fn label(mtm: MainThreadMarker, text: &str, role: Text, weight: Weight, secondary: bool) -> Retained<NSTextField> {
+    let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    l.setFont(Some(&Typography.font(role, weight)));
+    if secondary {
+        l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+    }
+    l
+}
+
+/// The bubble's contents: (view, user field, password-in-use getter parts, buttons).
+struct Built {
+    view: Retained<NSStackView>,
+    user: Retained<NSTextField>,
+    secure: Retained<NSSecureTextField>,
+    plain: Retained<NSTextField>,
+    toggle: Retained<NSButton>,
+    never: Retained<NSButton>,
+    save: Retained<NSButton>,
+    close: Retained<NSButton>,
+}
+
+fn build(mtm: MainThreadMarker, icon: Option<Retained<NSImage>>, host: &str, update: bool, username: &str, pass: &str) -> Built {
+    let vstack = |spacing: f64| {
+        let s = NSStackView::new(mtm);
+        s.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+        s.setAlignment(NSLayoutAttribute::Leading);
+        s.setSpacing(spacing);
+        s
+    };
+    let hstack = |spacing: f64| {
+        let s = NSStackView::new(mtm);
+        s.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        s.setAlignment(NSLayoutAttribute::CenterY);
+        s.setSpacing(spacing);
+        s
+    };
+    let spacer = || {
+        let v = NSView::new(mtm);
+        v.setContentHuggingPriority_forOrientation(1.0, objc2_app_kit::NSLayoutConstraintOrientation::Horizontal);
+        v
+    };
+    let row_w = |v: &NSView| v.widthAnchor().constraintEqualToConstant(INNER_W).setActive(true);
+
+    // Header: site icon, title with the site under it, close.
+    let image = NSImageView::new(mtm);
+    image.setImage(icon.as_deref().or(symbol("key.fill", "Password").as_deref()));
+    image.setAccessibilityElement(false);
+    image.widthAnchor().constraintEqualToConstant(24.0).setActive(true);
+    image.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
+    let titles = vstack(0.0);
+    let title = label(mtm, title_for(&if update { Offer::Update { username: String::new() } } else { Offer::Save }), Text::Heading, Weight::Semibold, false);
+    titles.addArrangedSubview(&title);
+    titles.addArrangedSubview(&label(mtm, host, Text::Caption, Weight::Regular, true));
+    // SAFETY: no target or action yet; `FnTarget::bind` sets them.
+    let close = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(""), None, None, mtm) };
+    close.setImage(symbol("xmark", "Close").as_deref());
+    close.setBordered(false);
+    close.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    close.setAccessibilityLabel(Some(&NSString::from_str("Close without saving")));
+    let header = hstack(10.0);
+    for v in [&*image as &NSView, &titles, &spacer(), &close] {
+        header.addArrangedSubview(v);
+    }
+
+    let user = NSTextField::textFieldWithString(&NSString::from_str(username), mtm);
+    user.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
+    user.setPlaceholderString(Some(&NSString::from_str("Username")));
+    user.setAccessibilityLabel(Some(&NSString::from_str("Username")));
+    user.setEditable(!update);
+    let field_w = INNER_W - TOGGLE_W - 6.0;
+    let secure = NSSecureTextField::new(mtm);
+    secure.setStringValue(&NSString::from_str(pass));
+    secure.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
+    secure.setPlaceholderString(Some(&NSString::from_str("Password")));
+    secure.setAccessibilityLabel(Some(&NSString::from_str("Password")));
+    let plain = NSTextField::textFieldWithString(&NSString::from_str(pass), mtm);
+    plain.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
+    plain.setAccessibilityLabel(Some(&NSString::from_str("Password, shown")));
+    plain.setHidden(true);
+    for f in [&*secure as &NSView, &plain] {
+        f.widthAnchor().constraintEqualToConstant(field_w).setActive(true);
+    }
+    // SAFETY: as above.
+    let toggle = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(""), None, None, mtm) };
+    toggle.setImage(symbol("eye", "Show password").as_deref());
+    toggle.setBordered(false);
+    toggle.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    toggle.setAccessibilityLabel(Some(&NSString::from_str("Show or hide the password")));
+    toggle.widthAnchor().constraintEqualToConstant(TOGGLE_W).setActive(true);
+    let pass_row = hstack(6.0);
+    for v in [&*secure as &NSView, &plain, &toggle] {
+        pass_row.addArrangedSubview(v);
+    }
+
+    // SAFETY: as above.
+    let never = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Never"), None, None, mtm) };
+    never.setAccessibilityLabel(Some(&NSString::from_str("Never save passwords for this site")));
+    // SAFETY: as above.
+    let save = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(if update { "Update" } else { "Save" }), None, None, mtm) };
+    save.setKeyEquivalent(&NSString::from_str("\r"));
+    save.setBezelColor(Some(&NSColor::controlAccentColor()));
+    let footer = hstack(8.0);
+    for v in [&*spacer() as &NSView, &never, &save] {
+        footer.addArrangedSubview(v);
+    }
+
+    let view = vstack(12.0);
+    view.setEdgeInsets(NSEdgeInsets { top: PAD, left: PAD, bottom: PAD, right: PAD });
+    for v in [&*header as &NSView, &user, &pass_row, &footer] {
+        view.addArrangedSubview(v);
+        row_w(v);
+    }
+    view.setFrameSize(NSSize::new(BUBBLE_W, view.fittingSize().height));
+    Built { view, user, secure, plain, toggle, never, save, close }
+}
+
 fn present(req: Req, offer: Offer) {
     let Some(mtm) = MainThreadMarker::new() else { return };
-    let window = browser_of(req.tab).map_or(0, |(b, _)| b.id);
+    let browser = browser_of(req.tab).map(|(b, _)| b);
+    let window = browser.as_ref().map_or(0, |b| b.id);
     if !testing() && !SHOWING.with(|s| claim(s, window)) {
         return;
     }
     let host = req.origin.host.clone();
-    let title = title_for(&offer, &host);
+    let title = title_for(&offer).to_owned();
     let update = matches!(offer, Offer::Update { .. });
     let username = match &offer {
         Offer::Update { username } => username.clone(),
         _ => req.user.clone(),
     };
-    let alert = NSAlert::new(mtm);
-    alert.setMessageText(&NSString::from_str(&title));
-    alert.setInformativeText(&NSString::from_str(if update {
-        "The saved password for this account will be replaced."
-    } else {
-        "Saved in Onyx's encrypted password vault."
-    }));
-    let icon = browser_of(req.tab)
+    let icon = browser
+        .as_ref()
         .zip(url::Url::parse(&req.origin.to_string()).ok())
-        .and_then(|((b, _), u)| b.favicons().image(&u))
-        .or_else(|| objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str("key.fill"), None));
-    if let Some(i) = icon {
-        i.setSize(NSSize::new(48.0, 48.0));
-        // SAFETY: an image with a size, set on an alert we own.
-        unsafe { alert.setIcon(Some(&i)) };
-    }
-    alert.addButtonWithTitle(&NSString::from_str(if update { "Update" } else { "Save" }));
-    alert.addButtonWithTitle(&NSString::from_str("Never for this site"));
-    alert.addButtonWithTitle(&NSString::from_str("Not now"));
-
-    let stack = NSStackView::new(mtm);
-    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
-    stack.setAlignment(NSLayoutAttribute::Leading);
-    stack.setSpacing(8.0);
-    let field = |value: &str, a11y: &str| -> Retained<NSTextField> {
-        let f = NSTextField::textFieldWithString(&NSString::from_str(value), mtm);
-        f.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
-        f.setAccessibilityLabel(Some(&NSString::from_str(a11y)));
-        f.widthAnchor().constraintEqualToConstant(FIELD_W).setActive(true);
-        f
-    };
-    let user_field = field(&username, "Username");
-    user_field.setEditable(!update);
-    user_field.setPlaceholderString(Some(&NSString::from_str("Username")));
-    let secure = NSSecureTextField::new(mtm);
-    secure.setStringValue(&NSString::from_str(req.pass.expose_secret()));
-    secure.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
-    secure.setAccessibilityLabel(Some(&NSString::from_str("Password")));
-    secure.widthAnchor().constraintEqualToConstant(FIELD_W - TOGGLE_W - 8.0).setActive(true);
-    let plain = field(req.pass.expose_secret(), "Password, shown");
-    plain.widthAnchor().constraintEqualToConstant(FIELD_W - TOGGLE_W - 8.0).setActive(true);
-    plain.setHidden(true);
-    // SAFETY: a button with no target or action yet; `FnTarget::bind` sets them.
-    let toggle = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Show"), None, None, mtm) };
-    toggle.setAccessibilityLabel(Some(&NSString::from_str("Show or hide the password")));
-    toggle.widthAnchor().constraintEqualToConstant(TOGGLE_W).setActive(true);
-    let row = NSStackView::new(mtm);
-    row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-    row.setSpacing(8.0);
-    row.addArrangedSubview(&secure);
-    row.addArrangedSubview(&plain);
-    row.addArrangedSubview(&toggle);
-    let labelled = |name: &str, body: &NSView| {
-        let l = NSTextField::labelWithString(&NSString::from_str(name), mtm);
-        l.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
-        l.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        l.setAlignment(NSTextAlignment::Right);
-        l.widthAnchor().constraintEqualToConstant(LABEL_W).setActive(true);
-        let r = NSStackView::new(mtm);
-        r.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        r.setAlignment(NSLayoutAttribute::CenterY);
-        r.setSpacing(8.0);
-        r.addArrangedSubview(&l);
-        r.addArrangedSubview(body);
-        r
-    };
-    stack.addArrangedSubview(&labelled("User name", &user_field));
-    stack.addArrangedSubview(&labelled("Password", &row));
-    let fit = stack.fittingSize();
-    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(LABEL_W + 8.0 + FIELD_W, fit.height)));
-    alert.setAccessoryView(Some(&stack));
+        .and_then(|(b, u)| b.favicons().image(&u));
+    let ui = build(mtm, icon, &host, update, &username, req.pass.expose_secret());
     {
-        let (secure, plain) = (secure.clone(), plain.clone());
+        let (secure, plain) = (ui.secure.clone(), ui.plain.clone());
         TARGET.with(|t| {
             let t = t.borrow_mut().get_or_insert_with(|| FnTarget::new(mtm)).clone();
-            t.bind(&toggle, move |b| {
+            t.reset();
+            t.bind(&ui.toggle, move |b| {
                 let show = secure.isHidden();
                 if show {
                     secure.setHidden(false);
@@ -263,42 +367,63 @@ fn present(req: Req, offer: Offer) {
                     secure.setHidden(true);
                 }
                 if let Some(b) = b.downcast_ref::<NSButton>() {
-                    b.setTitle(&NSString::from_str(if show { "Show" } else { "Hide" }));
+                    b.setImage(symbol(if show { "eye" } else { "eye.slash" }, "Show password").as_deref());
                 }
             });
+            let origin = req.origin.clone();
+            let tab = req.tab;
+            let finish = {
+                let (user, secure, plain) = (ui.user.clone(), ui.secure.clone(), ui.plain.clone());
+                move |button: usize| {
+                    let pass = if secure.isHidden() { plain.stringValue() } else { secure.stringValue() };
+                    let user = user.stringValue().to_string();
+                    dismiss();
+                    match button {
+                        0 => save(tab, &origin, &user, &pass.to_string(), update),
+                        1 => never(&origin),
+                        _ => {}
+                    }
+                }
+            };
+            let (f0, f1, f2) = (finish.clone(), finish.clone(), finish);
+            t.bind(&ui.save, move |_| f0(0));
+            t.bind(&ui.never, move |_| f1(1));
+            t.bind(&ui.close, move |_| f2(2));
         });
     }
 
-    let origin = req.origin.clone();
-    let tab = req.tab;
-    let finish = move |button: usize, user: String, pass: String| match button {
-        0 => save(tab, &origin, &user, &pass, update),
-        1 => never(&origin),
-        _ => {}
-    };
     if testing() {
-        SHEETS.with(|s| s.borrow_mut().push((title, Retained::into_super(stack.clone()))));
+        let (pass, user) = (req.pass.expose_secret().to_owned(), username);
+        SHEETS.with(|s| s.borrow_mut().push((title, Retained::into_super(ui.view.clone()))));
         let a = ANSWERS.with(|a| {
             let mut a = a.borrow_mut();
             (!a.is_empty()).then(|| a.remove(0))
         });
         if let Some(a) = a {
-            finish(a.button, a.username.unwrap_or(username), a.password.unwrap_or_else(|| req.pass.expose_secret().to_owned()));
+            let (user, pass) = (a.username.unwrap_or(user), a.password.unwrap_or(pass));
+            match a.button {
+                0 => save(req.tab, &req.origin, &user, &pass, update),
+                1 => never(&req.origin),
+                _ => {}
+            }
         }
         return;
     }
-    sheet::alert(&alert, mtm, move |r| {
-        SHOWING.with(|s| s.borrow_mut().remove(&window));
-        let button = if r == NSAlertFirstButtonReturn {
-            0
-        } else if r == NSAlertSecondButtonReturn {
-            1
-        } else {
-            2
-        };
-        let pass = if secure.isHidden() { plain.stringValue() } else { secure.stringValue() };
-        finish(button, user_field.stringValue().to_string(), pass.to_string());
-    });
+    let Some(b) = browser else { return };
+    let controller = NSViewController::new(mtm);
+    controller.setView(&ui.view);
+    let popover = NSPopover::new(mtm);
+    // The page stays usable: only Save, Never, the close button, the timer or leaving the site closes it.
+    popover.setBehavior(NSPopoverBehavior::ApplicationDefined);
+    popover.setContentViewController(Some(&controller));
+    let field = b.field.bounds();
+    let at = NSRect::new(NSPoint::new(field.origin.x, field.origin.y), NSSize::new(24.0, field.size.height));
+    popover.showRelativeToRect_ofView_preferredEdge(at, &b.field, NSRectEdge::MaxY);
+    if let Some(w) = ui.view.window() {
+        w.makeFirstResponder(Some(&ui.save));
+    }
+    OPEN.with(|o| *o.borrow_mut() = Some(Open { popover, tab: req.tab, window, host, at: Instant::now() }));
+    arm_timeout(GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1);
 }
 
 fn save(tab: Uuid, origin: &Origin, user: &str, pass: &str, update: bool) {
@@ -410,7 +535,7 @@ mod tests {
 
     #[test]
     fn titles_say_save_or_update() {
-        assert_eq!(title_for(&Offer::Save, "a.test"), "Save password for a.test?");
-        assert_eq!(title_for(&Offer::Update { username: "x".into() }, "a.test"), "Update password for a.test?");
+        assert_eq!(title_for(&Offer::Save), "Save password?");
+        assert_eq!(title_for(&Offer::Update { username: "x".into() }), "Update password?");
     }
 }

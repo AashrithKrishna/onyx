@@ -80,30 +80,33 @@ pub fn steps() -> Vec<Step> {
         }),
         step(
             F,
-            "first setup makes the vault and key and asks for the last group (a wrong one is refused)",
+            "first setup is silent: vault, key and a stored recovery code, no sheet, a reminder is left",
             100,
             || {
-                page::test_queue(vec!["NOPE".into(), "<last group>".into()], vec![]);
+                let sheets_before = page::test_sheets().len();
                 let ok = unlock_flow();
                 let key = keychain::store().load().ok().flatten();
                 KEY.with(|k| *k.borrow_mut() = key);
-                CODE.with(|c| *c.borrow_mut() = page::test_last_code());
-                let sheets = page::test_sheets();
-                if let [first, retry] = &sheets[..] {
-                    pic_sheet(first, "pw-recovery-sheet");
-                    pic_sheet(retry, "pw-recovery-sheet-retry");
-                }
+                let code = service::recovery_code().unwrap_or_default();
+                CODE.with(|c| *c.borrow_mut() = code.clone());
+                let wraps_key = key.is_some()
+                    && service::with_vault(|v| {
+                        onyx_passwords::recovery::unwrap(&v.header().recovery_wrapped_key, &code).ok() == key
+                    }) == Some(true);
                 expect(
                     ok && vault_file().exists()
                         && key.is_some()
                         && lock::is_unlocked()
-                        && sheets.len() == 2,
-                    "vault, key, two sheets",
+                        && page::test_sheets().len() == sheets_before
+                        && service::reminder_pending()
+                        && wraps_key,
+                    "vault, key, no sheet, reminder, code opens the key",
                     format!(
-                        "ok {ok}, vault {}, key {}, sheets {}",
+                        "ok {ok}, vault {}, key {}, new sheets {}, reminder {}, wraps {wraps_key}",
                         vault_file().exists(),
                         key.is_some(),
-                        sheets.len()
+                        page::test_sheets().len() - sheets_before,
+                        service::reminder_pending()
                     ),
                 )
             },
@@ -154,9 +157,40 @@ pub fn steps() -> Vec<Step> {
                 )
             },
         ),
-        step(F, "shot: the empty state", 600, || {
+        step(F, "shot: the empty state with the recovery reminder", 600, || {
             if let Some(v) = page::test_view() {
                 pic(&v, "pw-page-empty");
+            }
+            expect(page::test_reminder_visible(), "card shows", "no reminder card")
+        }),
+        step(F, "the \"…\" menu has import, import from another browser, export and show recovery code", 100, || {
+            let m = page::test_menu();
+            expect(
+                m == ["Import CSV…", "Import from another browser…", "Export…", "Show recovery code…"],
+                "four items",
+                format!("{m:?}"),
+            )
+        }),
+        step(F, "show recovery code asks Touch ID first: no shows nothing, yes shows the stored code and drops the card", 100, || {
+            let n = page::test_sheets().len();
+            gate::set_test_answer(false);
+            page::test_menu_pick(3);
+            let denied = page::test_sheets().len() == n && page::test_reminder_visible();
+            gate::set_test_answer(true);
+            page::test_menu_pick(3);
+            if let Some(v) = page::test_sheets().last() {
+                pic_sheet(v, "pw-recovery-shown");
+            }
+            let shown = page::test_sheets().len() == n + 1 && page::test_last_code() == CODE.with(|c| c.borrow().clone());
+            expect(
+                denied && shown && !page::test_reminder_visible() && !service::reminder_pending(),
+                "gated, shown, card gone",
+                format!("denied {denied}, shown {shown}"),
+            )
+        }),
+        step(F, "shot: the empty state after the card is gone", 400, || {
+            if let Some(v) = page::test_view() {
+                pic(&v, "pw-page-empty-2");
             }
             pass("shot")
         }),
