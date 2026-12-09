@@ -211,6 +211,9 @@ impl Style {
 }
 
 pub(super) const BODY: f64 = 14.0;
+/// Heading sizes of H1 to H6: the editor's own (`format::Style`), so the outline and the style
+/// popup know imported headings.
+pub(super) const HEADING_SIZES: [f64; 6] = [24.0, 19.0, 16.0, 16.0, 14.7, 14.0];
 
 struct Builder {
     out: Retained<NSMutableAttributedString>,
@@ -584,7 +587,7 @@ pub fn from_markdown(md: &str) -> Retained<NSAttributedString> {
         if (1..=6).contains(&hashes) && t[hashes..].starts_with(' ') {
             let mut st = Style::body();
             st.heading = hashes as u8;
-            st.size = BODY * [2.0, 1.6, 1.35, 1.15, 1.05, 1.0][hashes - 1];
+            st.size = HEADING_SIZES[hashes - 1];
             st.bold = true;
             let mut v = vec![];
             inline_runs(t[hashes + 1..].trim(), &Fmt::default(), &mut v);
@@ -1056,7 +1059,7 @@ mod docx_read {
                         if heading > 0 {
                             style.heading = heading;
                             style.size =
-                                BODY * [2.0, 1.6, 1.35, 1.15, 1.05, 1.0][usize::from(heading) - 1];
+                                super::HEADING_SIZES[usize::from(heading) - 1];
                             style.bold = true;
                         } else if !num_id.is_empty() && num_id != "0" {
                             let numbered =

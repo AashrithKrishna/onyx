@@ -265,6 +265,27 @@ pub fn steps() -> Vec<Step> {
                 )
             },
         ),
+        step("docs editor", "imported Markdown and Word headings appear in the outline", 200, || {
+            let Some(e) = ed() else { return fail("no editor") };
+            let md = "# Big\n\ntext\n\n## Medium\n\nmore\n\n### Small\n\nend\n";
+            e.replace_all(&import::from_markdown(md));
+            let from_md: Vec<(u8, String)> = e.outline.headings.borrow().iter().map(|h| (h.level, h.title.clone())).collect();
+            let bytes = match crate::features::docs::export::to_docx(&import::from_markdown(md)) {
+                Ok(b) => b,
+                Err(err) => return fail(err),
+            };
+            let path = std::env::temp_dir().join("onyx-docs-ed-outline.docx");
+            if std::fs::write(&path, bytes).is_err() {
+                return fail("couldn't write the temp .docx");
+            }
+            let docx = import::from_docx(&path);
+            let _ = std::fs::remove_file(&path);
+            let Ok(docx) = docx else { return fail("the .docx would not import") };
+            e.replace_all(&docx.attr);
+            let from_docx: Vec<(u8, String)> = e.outline.headings.borrow().iter().map(|h| (h.level, h.title.clone())).collect();
+            let want = vec![(1, "Big".to_owned()), (2, "Medium".to_owned()), (3, "Small".to_owned())];
+            expect(from_md == want && from_docx == want, "both imports list 3 headings", format!("markdown {from_md:?}, word {from_docx:?}"))
+        }),
         step(
             "docs editor",
             "the ruler can be hidden from View",
