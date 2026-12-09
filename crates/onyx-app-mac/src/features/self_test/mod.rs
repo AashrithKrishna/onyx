@@ -28,6 +28,7 @@ mod pw_fix;
 mod pw_savefill;
 mod pw_sec2;
 mod pw_direct;
+mod pw_firefox;
 mod pw_import;
 mod pw_skeleton;
 mod page_keys;

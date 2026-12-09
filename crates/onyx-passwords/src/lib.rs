@@ -6,6 +6,7 @@
 pub mod breach;
 pub mod browser_import;
 pub mod csv_io;
+pub mod firefox;
 pub mod generator;
 pub mod keystore;
 pub mod origin;
