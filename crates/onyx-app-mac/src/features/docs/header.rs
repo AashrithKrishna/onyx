@@ -266,6 +266,8 @@ impl Header {
         unsafe {
             title.setTarget(Some(target));
             title.setAction(Some(sel!(docTitle:)));
+            // controlTextDidChange: keeps the field as wide as the text while typing.
+            let _: () = msg_send![&*title, setDelegate: target];
         }
 
         let saved = NSTextField::labelWithString(&NSString::from_str("Saved to this Mac"), mtm);
@@ -477,9 +479,15 @@ impl Header {
         if !editing && self.title.stringValue().to_string() != title {
             self.title.setStringValue(&NSString::from_str(title));
         }
-        // Wide enough for the text (at most 420 px), so the save state sits 12 px after it.
-        let text = self.title.cell().map_or(0.0, |c| c.cellSize().width);
-        self.title_width.setConstant((text + 14.0).clamp(60.0, 420.0).ceil());
+        self.fit_title();
+    }
+
+    /// Wide enough for the text (at most 420 px), so the save state sits 12 px after it.
+    pub fn fit_title(&self) {
+        let shown = self.title.attributedStringValue();
+        // SAFETY: NSAttributedString's `size` (NSStringDrawing) takes no arguments.
+        let size: NSSize = unsafe { msg_send![&*shown, size] };
+        self.title_width.setConstant((size.width + 14.0).clamp(60.0, 420.0).ceil());
     }
 }
 

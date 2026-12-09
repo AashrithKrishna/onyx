@@ -133,6 +133,13 @@ define_class!(
             }
         }
 
+        #[unsafe(method(controlTextDidChange:))]
+        fn title_typed(&self, _n: &NSNotification) {
+            if let Some(e) = ed(self) {
+                e.header.fit_title();
+            }
+        }
+
         #[unsafe(method(docTitle:))]
         fn doc_title(&self, _sender: Option<&AnyObject>) {
             if let Some(e) = ed(self) {
