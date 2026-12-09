@@ -6,6 +6,7 @@
 //! Phase 0 skeleton: every submodule is an empty stub that a builder fills in. Each builder
 //! edits only its own file(s); the settings below are shared and already registered.
 
+pub mod direct_import;
 pub mod fill_menu;
 pub mod gate;
 pub mod import_guide;

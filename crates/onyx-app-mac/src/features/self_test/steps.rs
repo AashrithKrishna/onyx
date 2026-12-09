@@ -202,6 +202,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::pw_savefill::steps());
     v.extend(super::pw_sec2::steps());
     v.extend(super::pw_import::steps());
+    v.extend(super::pw_direct::steps());
     v.extend(super::page_keys::steps());
     v.extend(super::d_tools::steps());
     v.extend(super::mem::steps());

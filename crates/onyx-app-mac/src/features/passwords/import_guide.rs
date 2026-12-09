@@ -25,6 +25,7 @@ use onyx_core::fonts::{Text, Weight};
 use onyx_passwords::csv_io::{self, ImportRow};
 
 use super::gate::Action;
+use super::direct_import;
 use super::service::{self, ImportReport};
 use super::{Prefs, keys, lock, page};
 use crate::context::{AppContext, Typography};
@@ -45,7 +46,7 @@ pub struct Spec {
 
 /// Chromium browsers take their settings page as a URL. Arc has no page we can name from
 /// outside, so it opens the app and the steps give the menu path.
-pub const SPECS: [Spec; 7] = [
+pub const SPECS: [Spec; 11] = [
     Spec {
         name: "Chrome",
         bundle: "com.google.Chrome",
@@ -88,6 +89,30 @@ pub const SPECS: [Spec; 7] = [
         bundle: "com.apple.Safari",
         url: None,
         steps: "1. Onyx opens Safari. Choose Safari > Settings > Passwords.\n2. Click the more button, then Export All Passwords.\n3. Save the file, then add it below.",
+    },
+    Spec {
+        name: "Vivaldi",
+        bundle: "com.vivaldi.Vivaldi",
+        url: None,
+        steps: "1. Click Import to read the passwords saved in Vivaldi.\n2. Onyx shows what is new before it adds anything.\n3. Or open Vivaldi, export a CSV file and add it below.",
+    },
+    Spec {
+        name: "Opera",
+        bundle: "com.operasoftware.Opera",
+        url: None,
+        steps: "1. Click Import to read the passwords saved in Opera.\n2. Onyx shows what is new before it adds anything.\n3. Or open Opera, export a CSV file and add it below.",
+    },
+    Spec {
+        name: "Dia",
+        bundle: "company.thebrowser.dia",
+        url: None,
+        steps: "1. Click Import to read the passwords saved in Dia.\n2. Onyx shows what is new before it adds anything.\n3. Or open Dia, export a CSV file and add it below.",
+    },
+    Spec {
+        name: "Chromium",
+        bundle: "org.chromium.Chromium",
+        url: None,
+        steps: "1. Click Import to read the passwords saved in Chromium.\n2. Onyx shows what is new before it adds anything.\n3. Or open Chromium, export a CSV file and add it below.",
     },
 ];
 
@@ -253,9 +278,20 @@ fn browser_row(mtm: MainThreadMarker, spec: &'static Spec) -> Retained<NSStackVi
     text.widthAnchor().constraintEqualToConstant(TEXT_WIDTH).setActive(true);
     let open = button(mtm, "Open export", &format!("Open the password export in {}", spec.name));
     target(mtm).bind(&open, move |_| open_export(spec));
+    let buttons = stack(mtm, true, 6.0);
+    buttons.setAlignment(NSLayoutAttribute::Leading);
+    if direct_import::for_bundle(spec.bundle).is_some() {
+        let import = button(mtm, "Import", &format!("Import the saved passwords from {}", spec.name));
+        target(mtm).bind(&import, move |_| {
+            DIRECT_PICK.with(|d| d.set(Some(spec.bundle)));
+            end_sheet();
+        });
+        buttons.addArrangedSubview(&import);
+    }
+    buttons.addArrangedSubview(&open);
     row.addArrangedSubview(&icon);
     row.addArrangedSubview(&text);
-    row.addArrangedSubview(&open);
+    row.addArrangedSubview(&buttons);
     row
 }
 
@@ -263,7 +299,7 @@ fn browser_row(mtm: MainThreadMarker, spec: &'static Spec) -> Retained<NSStackVi
 fn guide_view(mtm: MainThreadMarker, browsers: &[&'static Spec], on_file: OnFile, on_choose: Rc<dyn Fn()>) -> Retained<NSView> {
     let all = stack(mtm, true, 14.0);
     all.addArrangedSubview(&label(
-        "Export your passwords from the browser that has them, then add the file here. Onyx never reads another browser's data by itself.",
+        "Click Import to bring over a browser's saved passwords, or export them and add the file here. Onyx reads another browser's passwords only when you click Import.",
         Text::Caption,
         Weight::Regular,
         true,
@@ -275,7 +311,7 @@ fn guide_view(mtm: MainThreadMarker, browsers: &[&'static Spec], on_file: OnFile
     }
     if browsers.is_empty() {
         all.addArrangedSubview(&label(
-            "Onyx didn't find Chrome, Arc, Brave, Edge, Firefox or Safari. Export a CSV file from your password manager, then add it below.",
+            "Onyx didn't find a browser it can import from. Export a CSV file from your password manager, then add it below.",
             Text::Body,
             Weight::Regular,
             false,
@@ -329,6 +365,11 @@ pub fn show(cx: &AppContext) {
         let dropped = DROPPED.with(|d| d.borrow_mut().take());
         match dropped {
             Some(path) => import_file(path),
+            None if DIRECT_PICK.with(|d| d.get()).is_some() => {
+                if let Some(bundle) = DIRECT_PICK.with(|d| d.take()) {
+                    direct_import::run(bundle);
+                }
+            }
             None if CHOOSE.with(|c| c.replace(false)) => choose_file(mtm),
             None => {}
         }
@@ -338,6 +379,8 @@ pub fn show(cx: &AppContext) {
 thread_local! {
     static GUIDE: RefCell<Option<Retained<NSAlert>>> = const { RefCell::new(None) };
     static CHOOSE: Cell<bool> = const { Cell::new(false) };
+    /// The browser whose "Import" button closed the sheet; its completion runs the import.
+    static DIRECT_PICK: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
 /// Closes the guide sheet; its completion then imports the dropped file or opens the chooser.
@@ -399,6 +442,19 @@ pub fn import_file(path: PathBuf) {
     });
 }
 
+/// Rows read straight from a browser (no file): unlock, then the same preview and confirmations.
+pub fn import_direct(rows: Vec<ImportRow>, skipped: usize) {
+    let Some(cx) = crate::context::context() else { return };
+    let mtm = cx.mtm;
+    let mode = Prefs::read(&cx.settings.borrow()).autofill_auth;
+    let rows = Rc::new(rows);
+    service::ensure_unlocked(Action::Show, mode, move |ok| {
+        if ok {
+            preview(mtm, PathBuf::new(), rows, skipped);
+        }
+    });
+}
+
 fn preview(mtm: MainThreadMarker, path: PathBuf, rows: Rc<Vec<ImportRow>>, skipped: usize) {
     let existing = service::saved_logins().unwrap_or_default();
     let (added, replace, same) = service::classify(&existing, &rows);
@@ -445,6 +501,10 @@ fn finish(mtm: MainThreadMarker, path: PathBuf, rows: &[ImportRow], skipped: usi
 }
 
 fn ask_trash(mtm: MainThreadMarker, path: PathBuf, summary: &str) {
+    if path.as_os_str().is_empty() {
+        // Imported straight from a browser: there is no exported file to move.
+        return page::notice(mtm, "Passwords imported", summary);
+    }
     if testing() {
         return PENDING_TRASH.with(|p| *p.borrow_mut() = Some(path));
     }
@@ -530,6 +590,14 @@ pub fn test_open(name: &str) -> Vec<String> {
         open_export(spec);
     }
     OPENED.with(|o| o.borrow().clone())
+}
+
+/// Clicks "Import" for a browser (fakes from `direct_import::test_fake`).
+pub fn test_import_direct(bundle: &str) {
+    direct_import::run(match direct_import::for_bundle(bundle) {
+        Some(d) => d.bundle,
+        None => return,
+    });
 }
 
 /// A file arriving from the drop zone or the chooser.

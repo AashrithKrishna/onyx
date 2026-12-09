@@ -4,6 +4,7 @@
 //! "Revisions after the brutal review".
 
 pub mod breach;
+pub mod browser_import;
 pub mod csv_io;
 pub mod generator;
 pub mod keystore;

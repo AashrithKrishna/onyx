@@ -33,7 +33,7 @@ fn col(headers: &csv::StringRecord, names: &[&str]) -> Option<usize> {
         .position(|h| names.contains(&h.trim().to_lowercase().as_str()))
 }
 
-fn origin_of(url: &str) -> Option<String> {
+pub(crate) fn origin_of(url: &str) -> Option<String> {
     // Bitwarden may hold several URIs, one per line: use the first.
     let u = url.lines().next()?.trim();
     if u.is_empty() {
