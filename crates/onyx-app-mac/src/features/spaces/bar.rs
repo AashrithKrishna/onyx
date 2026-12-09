@@ -966,8 +966,11 @@ pub fn run(cmd: &str) {
     }
     if cmd == "profile-switcher" {
         let m = menu(b.window.mtm());
-        let c = b.controller.borrow();
-        profile_items(b.window.mtm(), &m, &c, c.current_space());
+        {
+            let c = b.controller.borrow();
+            profile_items(b.window.mtm(), &m, &c, c.current_space());
+        }
+        // The menu runs its own loop: nothing may hold the controller while it's open.
         pop_up(&m, &b.sidebar.header_view());
         return;
     }

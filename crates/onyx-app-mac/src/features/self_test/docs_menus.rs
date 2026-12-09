@@ -332,7 +332,35 @@ pub fn steps() -> Vec<Step> {
                     bad.push((i + 1, page_text.chars().take(60).collect::<String>()));
                 }
             }
-            expect(n >= 2 && bad.is_empty(), format!("{n} pages, each with header, footer and its number"), format!("{n} pages, problems {bad:?}"))
+            // Where they sit: PDF space has its origin at the bottom left, so the header is high, the footer low.
+            let mid_ys = |needle: &str| -> Vec<(f64, f64)> {
+                // SAFETY: PDFDocument findString:withOptions:, PDFSelection pages and boundsForPage:, PDFPage boundsForBox:.
+                unsafe {
+                    let found: Option<objc2::rc::Retained<objc2_foundation::NSArray<objc2::runtime::AnyObject>>> =
+                        objc2::msg_send![&*doc, findString: &*NSString::from_str(needle), withOptions: 0usize];
+                    found
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|sel| {
+                                    let pages: objc2::rc::Retained<objc2_foundation::NSArray<objc2::runtime::AnyObject>> = objc2::msg_send![&*sel, pages];
+                                    let page = pages.firstObject()?;
+                                    let r: objc2_foundation::NSRect = objc2::msg_send![&*sel, boundsForPage: &*page];
+                                    let media: objc2_foundation::NSRect = objc2::msg_send![&*page, boundsForBox: 0isize];
+                                    Some((r.origin.y + r.size.height / 2.0, media.size.height))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+            };
+            let heads = mid_ys("Quarterly plan header");
+            let feet = mid_ys("Draft footer");
+            let placed = !heads.is_empty() && !feet.is_empty() && heads.iter().all(|(y, h)| *y > h * 0.85) && feet.iter().all(|(y, h)| *y < h * 0.15);
+            expect(
+                n >= 2 && bad.is_empty() && placed,
+                format!("{n} pages, each with header at the top, footer at the bottom and its number"),
+                format!("{n} pages, problems {bad:?}, header ys {heads:?}, footer ys {feet:?}"),
+            )
         }),
         action("Word export carries the header, footer and a PAGE field", |e| {
             e.set_header_footer("Quarterly plan header", "Draft footer", true);

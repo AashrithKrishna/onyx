@@ -245,10 +245,11 @@ pub fn schedule_save_check() {
     let when = DispatchTime::try_from(Duration::from_secs(1)).unwrap_or(DispatchTime::NOW);
     let _ = DispatchQueue::main().after(when, || {
         if let Some(b) = crate::features::window::normal() {
-            let mut c = b.controller.borrow_mut();
-            c.check_save();
-            b.banner.setHidden(c.save_error().is_none());
-            drop(c);
+            // A menu or sheet running its own loop may hold the controller: check on the next tick.
+            if let Ok(mut c) = b.controller.try_borrow_mut() {
+                c.check_save();
+                b.banner.setHidden(c.save_error().is_none());
+            }
             schedule_save_check();
         }
     });
