@@ -10,7 +10,7 @@ use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAccessibility as _, NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSButton,
-    NSLayoutAttribute, NSSecureTextField, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
+    NSColor, NSLayoutAttribute, NSTextAlignment, NSSecureTextField, NSStackView, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use onyx_core::fonts::{Text, Weight};
@@ -28,6 +28,9 @@ use crate::context::Typography;
 use crate::features::boosts::fn_target::FnTarget;
 use crate::features::window::sheet;
 
+const LABEL_W: f64 = 76.0;
+const FIELD_W: f64 = 280.0;
+const TOGGLE_W: f64 = 60.0;
 const STEP_TTL: Duration = Duration::from_secs(60);
 
 /// What a submitted form should lead to.
@@ -172,8 +175,17 @@ fn present(req: Req, offer: Offer) {
     alert.setInformativeText(&NSString::from_str(if update {
         "The saved password for this account will be replaced."
     } else {
-        "It is kept in Onyx's password vault, locked with your Mac."
+        "Saved in Onyx's encrypted password vault."
     }));
+    let icon = browser_of(req.tab)
+        .zip(url::Url::parse(&req.origin.to_string()).ok())
+        .and_then(|((b, _), u)| b.favicons().image(&u))
+        .or_else(|| objc2_app_kit::NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str("key.fill"), None));
+    if let Some(i) = icon {
+        i.setSize(NSSize::new(48.0, 48.0));
+        // SAFETY: an image with a size, set on an alert we own.
+        unsafe { alert.setIcon(Some(&i)) };
+    }
     alert.addButtonWithTitle(&NSString::from_str(if update { "Update" } else { "Save" }));
     alert.addButtonWithTitle(&NSString::from_str("Never for this site"));
     alert.addButtonWithTitle(&NSString::from_str("Not now"));
@@ -186,7 +198,7 @@ fn present(req: Req, offer: Offer) {
         let f = NSTextField::textFieldWithString(&NSString::from_str(value), mtm);
         f.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
         f.setAccessibilityLabel(Some(&NSString::from_str(a11y)));
-        f.widthAnchor().constraintEqualToConstant(300.0).setActive(true);
+        f.widthAnchor().constraintEqualToConstant(FIELD_W).setActive(true);
         f
     };
     let user_field = field(&username, "Username");
@@ -196,22 +208,38 @@ fn present(req: Req, offer: Offer) {
     secure.setStringValue(&NSString::from_str(req.pass.expose_secret()));
     secure.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
     secure.setAccessibilityLabel(Some(&NSString::from_str("Password")));
-    secure.widthAnchor().constraintEqualToConstant(240.0).setActive(true);
+    secure.widthAnchor().constraintEqualToConstant(FIELD_W - TOGGLE_W - 8.0).setActive(true);
     let plain = field(req.pass.expose_secret(), "Password, shown");
-    plain.widthAnchor().constraintEqualToConstant(240.0).setActive(true);
+    plain.widthAnchor().constraintEqualToConstant(FIELD_W - TOGGLE_W - 8.0).setActive(true);
     plain.setHidden(true);
     // SAFETY: a button with no target or action yet; `FnTarget::bind` sets them.
     let toggle = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str("Show"), None, None, mtm) };
     toggle.setAccessibilityLabel(Some(&NSString::from_str("Show or hide the password")));
+    toggle.widthAnchor().constraintEqualToConstant(TOGGLE_W).setActive(true);
     let row = NSStackView::new(mtm);
     row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
     row.setSpacing(8.0);
     row.addArrangedSubview(&secure);
     row.addArrangedSubview(&plain);
     row.addArrangedSubview(&toggle);
-    stack.addArrangedSubview(&user_field);
-    stack.addArrangedSubview(&row);
-    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(380.0, 62.0)));
+    let labelled = |name: &str, body: &NSView| {
+        let l = NSTextField::labelWithString(&NSString::from_str(name), mtm);
+        l.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
+        l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        l.setAlignment(NSTextAlignment::Right);
+        l.widthAnchor().constraintEqualToConstant(LABEL_W).setActive(true);
+        let r = NSStackView::new(mtm);
+        r.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        r.setAlignment(NSLayoutAttribute::CenterY);
+        r.setSpacing(8.0);
+        r.addArrangedSubview(&l);
+        r.addArrangedSubview(body);
+        r
+    };
+    stack.addArrangedSubview(&labelled("User name", &user_field));
+    stack.addArrangedSubview(&labelled("Password", &row));
+    let fit = stack.fittingSize();
+    stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(LABEL_W + 8.0 + FIELD_W, fit.height)));
     alert.setAccessoryView(Some(&stack));
     {
         let (secure, plain) = (secure.clone(), plain.clone());

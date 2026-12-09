@@ -7,12 +7,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use objc2::MainThreadMarker;
 use objc2::rc::Retained;
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, AnyThread, define_class, msg_send};
+use url::Url;
 use objc2_app_kit::{
-    NSAccessibility as _, NSAlert, NSAlertFirstButtonReturn, NSButton, NSColor, NSLayoutAttribute, NSPopover,
-    NSPopoverBehavior, NSStackView, NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
-    NSViewController,
+    NSAccessibility as _, NSAccessibilityButtonRole, NSAlert, NSAlertFirstButtonReturn, NSBezierPath, NSBox, NSBoxType, NSColor,
+    NSEvent, NSFontWeightRegular, NSImage, NSImageSymbolConfiguration, NSImageSymbolScale, NSImageView, NSLayoutAttribute,
+    NSLineBreakMode, NSPopover, NSPopoverBehavior, NSStackView, NSTextField, NSTrackingArea, NSTrackingAreaOptions,
+    NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 use objc2_foundation::{NSEdgeInsets, NSPoint, NSRect, NSRectEdge, NSSize, NSString};
 use onyx_core::fonts::{Text, Weight};
@@ -28,7 +30,8 @@ use super::script::{self, Callbacks, FieldKind, FillOutcome, Frame, FormInfo, Fo
 use super::service::{self, Status};
 use super::{AutofillAuth, keychain, lock};
 use crate::context::{AppContext, Typography};
-use crate::features::boosts::fn_target::FnTarget;
+use crate::features::window::look::color;
+use crate::features::window::theme_look::Tone;
 use crate::features::window::{self, Browser, sheet};
 
 const FILL_NEW_JS: &str = include_str!("../../../resources/passwords/fill_new.js");
@@ -76,7 +79,6 @@ pub enum Item {
 struct Open {
     popover: Retained<NSPopover>,
     view: Retained<NSView>,
-    _target: Retained<FnTarget>,
     actions: Vec<(String, Rc<dyn Fn()>)>,
 }
 
@@ -128,11 +130,8 @@ pub(super) fn browser_of(tab: Uuid) -> Option<(Rc<Browser>, Rc<WebKitPage>)> {
 
 /// The rows for a page's logins: this site's first, then "Other logins for <domain>", then the
 /// strong-password row on a new-password field. Empty means no menu.
-pub fn build_items(found: &[(Login, MatchTier)], origin: &str, domain: Option<&str>, field: FieldKind, can_generate: bool) -> Vec<Item> {
-    let label = |l: &Login| {
-        let u = if l.username.is_empty() { "No username" } else { l.username.as_str() };
-        format!("{u} · {origin}")
-    };
+pub fn build_items(found: &[(Login, MatchTier)], _origin: &str, domain: Option<&str>, field: FieldKind, can_generate: bool) -> Vec<Item> {
+    let label = |l: &Login| if l.username.is_empty() { "No username".to_owned() } else { l.username.clone() };
     let mut out: Vec<Item> = found.iter().filter(|(_, t)| *t == MatchTier::Exact).map(|(l, _)| Item::Login(l.id, label(l))).collect();
     let others: Vec<Item> = found.iter().filter(|(_, t)| *t == MatchTier::SameSite).map(|(l, _)| Item::Login(l.id, label(l))).collect();
     if !others.is_empty() {
@@ -176,31 +175,222 @@ pub fn open(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>) {
     }
 }
 
+const PAD: f64 = 8.0;
+const ROW_W: f64 = MENU_WIDTH - 2.0 * PAD;
+
+#[derive(Default)]
+struct RowIvars {
+    on: std::cell::Cell<bool>,
+    act: RefCell<Option<Rc<dyn Fn()>>>,
+}
+
+define_class!(
+    /// One menu row: draws the theme's selection colour while hovered or chosen by key.
+    // SAFETY: NSView may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxFillRow"]
+    #[ivars = RowIvars]
+    struct FillRow;
+
+    impl FillRow {
+        #[unsafe(method(drawRect:))]
+        fn draw_rect(&self, _dirty: NSRect) {
+            if self.ivars().on.get() {
+                color(Tone::Selected).setFill();
+                NSBezierPath::bezierPathWithRoundedRect_xRadius_yRadius(self.bounds(), 6.0, 6.0).fill();
+            }
+        }
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _e: &NSEvent) {
+            self.mark(true);
+        }
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &NSEvent) {
+            self.mark(false);
+        }
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _e: &NSEvent) {
+            self.press();
+        }
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
+            true
+        }
+        #[unsafe(method(accessibilityPerformPress))]
+        fn ax_press(&self) -> bool {
+            self.press();
+            true
+        }
+    }
+);
+
+impl FillRow {
+    fn mark(&self, on: bool) {
+        self.ivars().on.set(on);
+        self.setNeedsDisplay(true);
+    }
+
+    fn press(&self) {
+        let act = self.ivars().act.borrow().clone();
+        close();
+        if let Some(a) = act {
+            a();
+        }
+    }
+}
+
+#[derive(Default)]
+struct MenuIvars {
+    rows: RefCell<Vec<Retained<FillRow>>>,
+    at: std::cell::Cell<Option<usize>>,
+}
+
+define_class!(
+    /// The menu's column: Up and Down move the highlight, Return chooses, Escape closes.
+    // SAFETY: NSStackView may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSStackView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxFillMenu"]
+    #[ivars = MenuIvars]
+    struct FillMenu;
+
+    impl FillMenu {
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            true
+        }
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, e: &NSEvent) {
+            let n = self.ivars().rows.borrow().len();
+            let at = self.ivars().at.get();
+            match e.keyCode() {
+                125 if n > 0 => self.select(Some(at.map_or(0, |i| (i + 1) % n))),
+                126 if n > 0 => self.select(Some(at.map_or(n - 1, |i| (i + n - 1) % n))),
+                36 | 76 => {
+                    if let Some(r) = at.and_then(|i| self.ivars().rows.borrow().get(i).cloned()) {
+                        r.press();
+                    }
+                }
+                53 => close(),
+                _ => {}
+            }
+        }
+    }
+);
+
+impl FillMenu {
+    fn select(&self, i: Option<usize>) {
+        for (k, r) in self.ivars().rows.borrow().iter().enumerate() {
+            r.mark(Some(k) == i);
+        }
+        self.ivars().at.set(i);
+    }
+}
+
+fn label(mtm: MainThreadMarker, text: &str, role: Text, weight: Weight, secondary: bool) -> Retained<NSTextField> {
+    let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
+    l.setFont(Some(&Typography.font(role, weight)));
+    let c = if secondary { NSColor::secondaryLabelColor() } else { NSColor::labelColor() };
+    l.setTextColor(Some(&c));
+    l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    l
+}
+
+fn symbol(name: &str) -> Option<Retained<NSImage>> {
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), None)
+}
+
+/// A row: icon, title (body) and an optional caption line, with comfortable padding.
+fn menu_row(mtm: MainThreadMarker, icon: Option<Retained<NSImage>>, title: &str, caption: Option<&str>, a11y: &str, act: &Rc<dyn Fn()>) -> Retained<FillRow> {
+    let this = FillRow::alloc(mtm).set_ivars(RowIvars::default());
+    // SAFETY: NSView's `init` on a freshly allocated instance of this subclass.
+    let row: Retained<FillRow> = unsafe { msg_send![super(this), init] };
+    row.setTranslatesAutoresizingMaskIntoConstraints(false);
+    *row.ivars().act.borrow_mut() = Some(act.clone());
+    row.setAccessibilityElement(true);
+    row.setAccessibilityRole(Some(unsafe { NSAccessibilityButtonRole }));
+    row.setAccessibilityLabel(Some(&NSString::from_str(a11y)));
+    let img = NSImageView::imageViewWithImage(&icon.unwrap_or_default(), mtm);
+    img.setTranslatesAutoresizingMaskIntoConstraints(false);
+    img.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
+    img.setSymbolConfiguration(Some(&NSImageSymbolConfiguration::configurationWithPointSize_weight_scale(15.0, unsafe { NSFontWeightRegular }, NSImageSymbolScale::Medium)));
+    let text = NSStackView::new(mtm);
+    text.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    text.setAlignment(NSLayoutAttribute::Leading);
+    text.setSpacing(1.0);
+    text.setTranslatesAutoresizingMaskIntoConstraints(false);
+    text.addArrangedSubview(&label(mtm, title, Text::Body, Weight::Regular, false));
+    if let Some(c) = caption {
+        text.addArrangedSubview(&label(mtm, c, Text::Caption, Weight::Regular, true));
+    }
+    row.addSubview(&img);
+    row.addSubview(&text);
+    let cs = [
+        row.widthAnchor().constraintEqualToConstant(ROW_W),
+        img.leadingAnchor().constraintEqualToAnchor_constant(&row.leadingAnchor(), 10.0),
+        img.centerYAnchor().constraintEqualToAnchor(&row.centerYAnchor()),
+        img.widthAnchor().constraintEqualToConstant(20.0),
+        img.heightAnchor().constraintEqualToConstant(20.0),
+        text.leadingAnchor().constraintEqualToAnchor_constant(&img.trailingAnchor(), 10.0),
+        text.trailingAnchor().constraintEqualToAnchor_constant(&row.trailingAnchor(), -10.0),
+        text.topAnchor().constraintEqualToAnchor_constant(&row.topAnchor(), 8.0),
+        row.bottomAnchor().constraintEqualToAnchor_constant(&text.bottomAnchor(), 8.0),
+    ];
+    for c in &cs {
+        c.setActive(true);
+    }
+    // SAFETY: tracking areas hold their owner weakly; the row owns the area through its view.
+    let area = unsafe {
+        NSTrackingArea::initWithRect_options_owner_userInfo(
+            NSTrackingArea::alloc(),
+            NSRect::ZERO,
+            NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect,
+            Some(&*row as &objc2::runtime::AnyObject),
+            None,
+        )
+    };
+    row.addTrackingArea(&area);
+    row
+}
+
 fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Vec<Item>) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some((b, page)) = browser_of(tab) else { return };
     close();
-    let target = FnTarget::new(mtm);
-    let stack = NSStackView::new(mtm);
+    let host = frame.origin.host.clone();
+    let site = Url::parse(&frame.origin_string()).ok();
+    let key = || symbol("key.fill");
+    let stack = FillMenu::alloc(mtm).set_ivars(MenuIvars::default());
+    // SAFETY: NSStackView's `init` on a freshly allocated instance of this subclass.
+    let stack: Retained<FillMenu> = unsafe { msg_send![super(stack), init] };
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     stack.setAlignment(NSLayoutAttribute::Leading);
     stack.setSpacing(2.0);
-    stack.setEdgeInsets(NSEdgeInsets { top: 8.0, left: 8.0, bottom: 8.0, right: 8.0 });
+    stack.setEdgeInsets(NSEdgeInsets { top: PAD, left: PAD, bottom: PAD, right: PAD });
+    let header = |text: &str, top: f64| {
+        let l = label(mtm, text, Text::Caption, Weight::Medium, true);
+        let pad = NSStackView::new(mtm);
+        pad.setEdgeInsets(NSEdgeInsets { top, left: 10.0, bottom: 2.0, right: 10.0 });
+        pad.addArrangedSubview(&l);
+        pad
+    };
+    stack.addArrangedSubview(&header(&format!("Passwords for {host}"), 2.0));
     let mut actions: Vec<(String, Rc<dyn Fn()>)> = Vec::new();
+    let mut rows: Vec<Retained<FillRow>> = Vec::new();
     let generated: Rc<RefCell<Option<SecretString>>> = Rc::default();
+    let origin = frame.origin_string();
     for item in items {
         match item {
-            Item::Header(text) => {
-                let l = NSTextField::labelWithString(&NSString::from_str(&text), mtm);
-                l.setFont(Some(&Typography.font(Text::Caption, Weight::Medium)));
-                l.setTextColor(Some(&NSColor::secondaryLabelColor()));
-                stack.addArrangedSubview(&l);
-            }
-            Item::Login(id, title) => {
+            Item::Header(text) => stack.addArrangedSubview(&header(&text, 6.0)),
+            Item::Login(id, user) => {
                 let f = frame.clone();
                 let act: Rc<dyn Fn()> = Rc::new(move || pick(tab, f.clone(), Pick::Saved(id)));
-                stack.addArrangedSubview(&row_button(mtm, &target, &title, &title, &act));
-                actions.push((title, act));
+                let icon = site.as_ref().and_then(|u| b.favicons().image(u)).or_else(key);
+                let r = menu_row(mtm, icon, &user, Some(&host), &format!("{user}, {host}"), &act);
+                stack.addArrangedSubview(&r);
+                rows.push(r);
+                actions.push((format!("{user} · {origin}"), act));
             }
             Item::Generate => {
                 let pw = generated
@@ -208,11 +398,14 @@ fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Ve
                     .get_or_insert_with(|| SecretString::from(onyx_passwords::generator::generate(onyx_passwords::generator::Options::default())))
                     .expose_secret()
                     .to_owned();
+                let masked = "•".repeat(pw.chars().count().min(16));
                 let f = frame.clone();
                 let secret = SecretString::from(pw);
                 let act: Rc<dyn Fn()> = Rc::new(move || pick(tab, f.clone(), Pick::Generated(secret.expose_secret().to_owned())));
                 let title = "Use a strong password";
-                stack.addArrangedSubview(&row_button(mtm, &target, title, "Use a strong password. Onyx fills it in and offers to save it", &act));
+                let r = menu_row(mtm, symbol("sparkles"), title, Some(&masked), "Use a strong password. Onyx fills it in and offers to save it", &act);
+                stack.addArrangedSubview(&r);
+                rows.push(r);
                 actions.push((title.to_owned(), act));
             }
             Item::Unlock => {
@@ -227,11 +420,26 @@ fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Ve
                     });
                 });
                 let title = "Unlock passwords…";
-                stack.addArrangedSubview(&row_button(mtm, &target, title, "Unlock your saved passwords", &act));
+                let r = menu_row(mtm, symbol("lock.fill"), title, Some("Locked"), "Unlock your saved passwords", &act);
+                stack.addArrangedSubview(&r);
+                rows.push(r);
                 actions.push((title.to_owned(), act));
             }
         }
     }
+    let sep = NSBox::new(mtm);
+    sep.setBoxType(NSBoxType::Separator);
+    stack.addArrangedSubview(&sep);
+    sep.widthAnchor().constraintEqualToConstant(ROW_W).setActive(true);
+    let manage: Rc<dyn Fn()> = Rc::new(|| {
+        if let Some(cx) = crate::context::context() {
+            super::page::show(&cx);
+        }
+    });
+    let r = menu_row(mtm, symbol("gearshape"), "Manage passwords…", None, "Manage passwords", &manage);
+    stack.addArrangedSubview(&r);
+    rows.push(r);
+    *stack.ivars().rows.borrow_mut() = rows;
     let size = stack.fittingSize();
     stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(MENU_WIDTH, size.height)));
     let controller = NSViewController::new(mtm);
@@ -239,7 +447,7 @@ fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Ve
     let popover = NSPopover::new(mtm);
     popover.setBehavior(NSPopoverBehavior::Transient);
     popover.setContentViewController(Some(&controller));
-    let view: Retained<NSView> = Retained::into_super(stack);
+    let view: Retained<NSView> = Retained::into_super(Retained::into_super(stack));
     if !testing() {
         let page_view: &NSView = page.web_view();
         match rect {
@@ -251,24 +459,11 @@ fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Ve
             }
             _ => popover.showRelativeToRect_ofView_preferredEdge(b.field.bounds(), &b.field, NSRectEdge::MaxY),
         }
+        if let Some(w) = view.window() {
+            w.makeFirstResponder(Some(&view));
+        }
     }
-    OPEN.with(|o| *o.borrow_mut() = Some(Open { popover, view, _target: target, actions }));
-}
-
-fn row_button(mtm: MainThreadMarker, target: &FnTarget, title: &str, a11y: &str, act: &Rc<dyn Fn()>) -> Retained<NSButton> {
-    // SAFETY: a button with no target or action yet; `FnTarget::bind` sets them.
-    let b = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(title), None, None, mtm) };
-    b.setBordered(false);
-    b.setAlignment(NSTextAlignment::Left);
-    b.setFont(Some(&Typography.font(Text::Body, Weight::Regular)));
-    b.setAccessibilityLabel(Some(&NSString::from_str(a11y)));
-    b.widthAnchor().constraintEqualToConstant(MENU_WIDTH - 16.0).setActive(true);
-    let act = act.clone();
-    target.bind(&b, move |_| {
-        close();
-        act();
-    });
-    b
+    OPEN.with(|o| *o.borrow_mut() = Some(Open { popover, view, actions }));
 }
 
 fn close() {
@@ -449,9 +644,9 @@ mod tests {
             (login("bob", "https://shop.example.com"), MatchTier::SameSite),
         ];
         let items = build_items(&found, "https://www.example.com", Some("example.com"), FieldKind::Password, false);
-        assert!(matches!(&items[0], Item::Login(_, t) if t == "ann · https://www.example.com"));
+        assert!(matches!(&items[0], Item::Login(_, t) if t == "ann"));
         assert_eq!(items[1], Item::Header("Other logins for example.com".into()));
-        assert!(matches!(&items[2], Item::Login(_, t) if t == "bob · https://www.example.com"));
+        assert!(matches!(&items[2], Item::Login(_, t) if t == "bob"));
         assert_eq!(items.len(), 3);
     }
 
