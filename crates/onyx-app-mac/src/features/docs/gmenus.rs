@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use objc2::rc::Retained;
-use objc2::runtime::AnyObject;
+use objc2::runtime::{AnyObject, NSObjectProtocol};
 use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSBezierPath, NSButton, NSEvent, NSEventModifierFlags, NSMenu, NSMenuItem, NSPopUpButton, NSStackView, NSTextAlignment,
@@ -1305,47 +1305,134 @@ fn image_url_sheet(ed: &Rc<Editor>) {
     });
 }
 
-/// Fills the rest of the page with blank lines so the text after the caret starts the next page.
+/// A page break: a form feed line that the paginator sizes to end its page, so the text after it
+/// starts the next page and stays there when the text above changes.
 fn page_break(ed: &Rc<Editor>) {
-    let tv = &ed.text;
-    let g = ed.geom();
-    let lines = format::layout_of_view(tv).zip(format::container_of_view(tv)).map_or(1, |(l, c)| {
-        let at = tv.selectedRange().location.min(l.numberOfGlyphs().saturating_sub(1));
-        // SAFETY: no effective range wanted.
-        let r = unsafe { l.lineFragmentRectForGlyphAtIndex_effectiveRange(at, std::ptr::null_mut()) };
-        let _ = c;
-        let y = r.origin.y % g.per_page();
-        (((g.text_h() - y) / r.size.height.max(10.0)).ceil() as usize).clamp(1, 200)
-    });
-    format::insert_plain(ed, &"\n".repeat(lines));
+    let lead = if ed.text.selectedRange().location == 0 || ed.text.string().substringWithRange(NSRange::new(ed.text.selectedRange().location - 1, 1)).to_string() == "\n" { "" } else { "\n" };
+    format::insert_plain(ed, &format!("{lead}\u{c}\n"));
+    format::reset_typing_paragraph(ed);
+}
+
+/// Every enabled item of the menus: ("Format > Text > Bold", tag).
+pub fn flatten(ed: &Editor) -> Vec<(String, isize)> {
+    fn walk(nodes: &[Node], path: &str, out: &mut Vec<(String, isize)>) {
+        for n in nodes {
+            match n {
+                Node::Item(i) if i.enabled => out.push((format!("{path} > {}", i.title), i.tag)),
+                Node::Sub(t, inner) => walk(inner, &format!("{path} > {t}"), out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for m in MENUS {
+        walk(&spec(ed, m), m, &mut out);
+    }
+    out
+}
+
+/// The items whose last title holds `q` (case ignored): their indexes in `all`, at most 8.
+pub fn search_matches(all: &[(String, isize)], q: &str) -> Vec<usize> {
+    let q = q.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    all.iter().enumerate().filter(|(_, (p, _))| p.rsplit(" > ").next().is_some_and(|t| t.to_lowercase().contains(&q))).map(|(i, _)| i).take(8).collect()
+}
+
+pub struct SearchIvars {
+    all: Vec<(String, isize)>,
+    shown: RefCell<Vec<usize>>,
+    sel: Cell<usize>,
+    label: Retained<NSTextField>,
+}
+
+define_class!(
+    /// The search field's delegate: the matches list follows the typing and the arrow keys.
+    // SAFETY: NSObject may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(objc2::runtime::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocMenuSearch"]
+    #[ivars = SearchIvars]
+    pub struct MenuSearch;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for MenuSearch {}
+
+    impl MenuSearch {
+        #[unsafe(method(controlTextDidChange:))]
+        fn changed(&self, n: &objc2_foundation::NSNotification) {
+            // SAFETY: the notification's object is the text field.
+            let text: Option<Retained<NSString>> = unsafe {
+                let f: Option<Retained<AnyObject>> = msg_send![n, object];
+                f.map(|f| msg_send![&*f, stringValue])
+            };
+            let q = text.map(|t| t.to_string()).unwrap_or_default();
+            *self.ivars().shown.borrow_mut() = search_matches(&self.ivars().all, &q);
+            self.ivars().sel.set(0);
+            self.refresh();
+        }
+
+        #[unsafe(method(control:textView:doCommandBySelector:))]
+        fn command(&self, _c: &AnyObject, _t: &AnyObject, command: objc2::runtime::Sel) -> objc2::runtime::Bool {
+            let n = self.ivars().shown.borrow().len();
+            if n == 0 {
+                return objc2::runtime::Bool::NO;
+            }
+            let sel = self.ivars().sel.get();
+            if command == sel!(moveDown:) {
+                self.ivars().sel.set((sel + 1).min(n - 1));
+            } else if command == sel!(moveUp:) {
+                self.ivars().sel.set(sel.saturating_sub(1));
+            } else {
+                return objc2::runtime::Bool::NO;
+            }
+            self.refresh();
+            objc2::runtime::Bool::YES
+        }
+    }
+);
+
+impl MenuSearch {
+    /// The tag of the highlighted match.
+    fn chosen(&self) -> Option<isize> {
+        let i = *self.ivars().shown.borrow().get(self.ivars().sel.get())?;
+        self.ivars().all.get(i).map(|a| a.1)
+    }
+
+    fn refresh(&self) {
+        let iv = self.ivars();
+        let shown = iv.shown.borrow();
+        let text: Vec<String> = shown.iter().enumerate().filter_map(|(row, i)| iv.all.get(*i).map(|a| format!("{} {}", if row == iv.sel.get() { "\u{25B8}" } else { "\u{2003}" }, a.0))).collect();
+        iv.label.setStringValue(&NSString::from_str(&if text.is_empty() { "No matches yet".to_owned() } else { text.join("\n") }));
+    }
 }
 
 fn search_sheet(ed: &Rc<Editor>) {
-    let f = field(280.0, "Search the menus", "");
-    let read = f.clone();
+    let mtm = ed.cx.mtm;
+    let f = field(340.0, "Search the menus", "");
+    let label = caption(mtm, "No matches yet");
+    label.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(340.0, 150.0)));
+    let delegate = MenuSearch::alloc(mtm).set_ivars(SearchIvars { all: flatten(ed), shown: RefCell::new(Vec::new()), sel: Cell::new(0), label: label.clone() });
+    // SAFETY: NSObject's init.
+    let delegate: Retained<MenuSearch> = unsafe { msg_send![super(delegate), init] };
+    // SAFETY: the delegate is kept alive by the sheet's completion handler below.
+    unsafe {
+        let _: () = msg_send![&*f, setDelegate: &*delegate];
+    }
+    let body = column(mtm, &[&f, &label]);
     let tab = ed.tab;
-    toolbar::sheet_alert(&ed.cx, "Search the menus", "Type part of a menu item's name; Return runs the first match.", "Run", &f, move |r| {
+    toolbar::sheet_alert(&ed.cx, "Search the menus", "Type to list matching items; arrows pick one, Return runs it.", "Run", &body, move |r| {
+        let _keep = &delegate;
         if r != NSAlertFirstButtonReturn {
             return;
         }
-        let Some(e) = super_editor(tab) else { return };
-        let q = read.stringValue().to_string().to_lowercase();
-        if q.trim().is_empty() {
-            return;
-        }
-        if let Some(tag) = MENUS.iter().find_map(|m| search_in(&spec(&e, m), &q)) {
+        if let Some(tag) = delegate.chosen()
+            && let Some(e) = super_editor(tab)
+        {
             act(&e, tag);
         }
     });
-}
-
-/// The tag of the first enabled item whose title holds `q`.
-pub fn search_in(nodes: &[Node], q: &str) -> Option<isize> {
-    nodes.iter().find_map(|n| match n {
-        Node::Item(i) if i.enabled && i.title.to_lowercase().contains(q) => Some(i.tag),
-        Node::Sub(_, inner) => search_in(inner, q),
-        _ => None,
-    })
 }
 
 fn help_sheet(ed: &Rc<Editor>) {
@@ -1420,54 +1507,92 @@ fn look_up(ed: &Rc<Editor>) {
     }
 }
 
-const PREF_KEYS: [(&str, &str); 5] = [("quotes", "OnyxDocsSmartQuotes"), ("links", "OnyxDocsAutoLinks"), ("lists", "OnyxDocsAutoLists"), ("correct", "OnyxDocsAutoCorrect"), ("replace", "OnyxDocsReplacements")];
+/// (name, setting key, label) of each Preferences switch.
+const PREF_LIST: [(&str, &str, &str); 6] = [
+    ("quotes", "docs.prefs.smart_quotes", "Docs: smart quotes and dashes"),
+    ("links", "docs.prefs.detect_links", "Docs: detect links"),
+    ("lists", "docs.prefs.auto_lists", "Docs: detect lists while typing"),
+    ("correct", "docs.prefs.correct_spelling", "Docs: correct spelling automatically"),
+    ("replace", "docs.prefs.replacements", "Docs: use text replacements"),
+    ("capitalise", "docs.prefs.capitalise", "Docs: capitalise the first letter of sentences"),
+];
 
-/// A Preferences switch (all on until turned off).
-pub fn pref(name: &str) -> bool {
-    let key = PREF_KEYS.iter().find(|k| k.0 == name).map_or("", |k| k.1);
-    let d = objc2_foundation::NSUserDefaults::standardUserDefaults();
-    let k = NSString::from_str(key);
-    d.objectForKey(&k).is_none_or(|_| d.boolForKey(&k))
+static PREF_KEYS: std::sync::OnceLock<Vec<(&'static str, onyx_settings::Key<bool>)>> = std::sync::OnceLock::new();
+
+/// Registers the Preferences switches (all on).
+pub fn register_settings(settings: &mut onyx_settings::Registry) {
+    let keys = PREF_LIST
+        .iter()
+        .map(|(n, k, label)| {
+            let key = settings.register(k, true, label, &["docs", "onyx docs", "typing", "preferences"]);
+            settings.describe(
+                k,
+                onyx_settings::Info { tab: onyx_settings::Tab::General, widget: onyx_settings::Widget::Switch, help: "Applies to Onyx Docs while you type.", applied: true },
+            );
+            (*n, key)
+        })
+        .collect();
+    let _ = PREF_KEYS.set(keys);
 }
 
-pub fn set_pref(name: &str, on: bool) {
-    if let Some(k) = PREF_KEYS.iter().find(|k| k.0 == name) {
-        objc2_foundation::NSUserDefaults::standardUserDefaults().setBool_forKey(on, &NSString::from_str(k.1));
+/// A Preferences switch (all on until turned off).
+pub fn pref(cx: &crate::context::AppContext, name: &str) -> bool {
+    PREF_KEYS.get().and_then(|k| k.iter().find(|k| k.0 == name)).is_none_or(|(_, key)| cx.settings.borrow().get(key))
+}
+
+pub fn set_pref(cx: &crate::context::AppContext, name: &str, on: bool) {
+    if let Some((_, key, _)) = PREF_LIST.iter().find(|k| k.0 == name) {
+        crate::features::settings_ui::set(cx, key, serde_json::Value::Bool(on));
     }
 }
 
 /// Applies the Preferences to a text view.
-pub fn apply_prefs(tv: &objc2_app_kit::NSTextView) {
-    tv.setAutomaticQuoteSubstitutionEnabled(pref("quotes"));
-    tv.setAutomaticDashSubstitutionEnabled(pref("quotes"));
-    tv.setAutomaticLinkDetectionEnabled(pref("links"));
-    tv.setAutomaticSpellingCorrectionEnabled(pref("correct"));
-    tv.setAutomaticTextReplacementEnabled(pref("replace"));
+pub fn apply_prefs(cx: &crate::context::AppContext, tv: &objc2_app_kit::NSTextView) {
+    tv.setAutomaticQuoteSubstitutionEnabled(pref(cx, "quotes"));
+    tv.setAutomaticDashSubstitutionEnabled(pref(cx, "quotes"));
+    tv.setAutomaticLinkDetectionEnabled(pref(cx, "links"));
+    tv.setAutomaticSpellingCorrectionEnabled(pref(cx, "correct"));
+    tv.setAutomaticTextReplacementEnabled(pref(cx, "replace"));
+}
+
+/// Where the word being finished starts when it opens a sentence in lower case: the index (in
+/// chars) of its first letter in `before` (the paragraph up to the typed space).
+pub fn sentence_start_word(before: &str) -> Option<usize> {
+    let chars: Vec<char> = before.chars().collect();
+    let end = chars.len();
+    let start = chars.iter().rposition(|c| c.is_whitespace()).map_or(0, |i| i + 1);
+    if start >= end || !chars[start].is_lowercase() || chars[start..].iter().any(|c| !c.is_alphanumeric() && *c != '\'' && *c != '\u{2019}') {
+        return None;
+    }
+    // The paragraph's first word, or one after . ! ? and spaces.
+    let sentence_start = chars[..start].iter().rev().find(|c| !c.is_whitespace()).is_none_or(|c| ".!?".contains(*c));
+    sentence_start.then_some(start)
 }
 
 fn prefs_sheet(ed: &Rc<Editor>) {
     let mtm = ed.cx.mtm;
-    let boxes: Vec<(&str, Retained<NSButton>)> = [("quotes", "Use smart quotes and dashes"), ("links", "Automatically detect links"), ("lists", "Automatically detect lists (type - or 1. and a space)"), ("correct", "Automatically correct spelling"), ("replace", "Use text replacements")]
+    let cx = ed.cx.clone();
+    let boxes: Vec<(&str, Retained<NSButton>)> = [("capitalise", "Automatically capitalise"), ("quotes", "Use smart quotes and dashes"), ("links", "Automatically detect links"), ("lists", "Automatically detect lists (type - or 1. and a space)"), ("correct", "Automatically correct spelling"), ("replace", "Use text replacements")]
         .iter()
         .map(|(k, t)| {
             // SAFETY: a checkbox with no target.
             let b = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(t), None, None, mtm) };
-            b.setState(isize::from(pref(k)));
+            b.setState(isize::from(pref(&cx, k)));
             (*k, b)
         })
         .collect();
     let views: Vec<&NSView> = boxes.iter().map(|b| &**b.1 as &NSView).collect();
     let body = column(mtm, &views);
-    let tab = ed.tab;
+    let (tab, cx2) = (ed.tab, ed.cx.clone());
     toolbar::sheet_alert(&ed.cx, "Preferences", "", "OK", &body, move |r| {
         if r != NSAlertFirstButtonReturn {
             return;
         }
         for (k, b) in &boxes {
-            set_pref(k, b.state() == 1);
+            set_pref(&cx2, k, b.state() == 1);
         }
         if let Some(e) = crate::features::docs::editor_of(tab) {
-            apply_prefs(&e.text);
+            apply_prefs(&e.cx, &e.text);
             e.focus();
         }
     });
@@ -1491,6 +1616,25 @@ fn shortcuts_sheet(ed: &Rc<Editor>) {
 mod tests {
     use crate::features::docs::editor::paper_size;
     use crate::features::docs::header::gmenus::*;
+
+    #[test]
+    fn sentences_start_with_a_capital() {
+        assert_eq!(sentence_start_word("hello"), Some(0));
+        assert_eq!(sentence_start_word("One. two"), Some(5));
+        assert_eq!(sentence_start_word("Really? yes"), Some(8));
+        assert_eq!(sentence_start_word("and then"), None);
+        assert_eq!(sentence_start_word("Hello"), None);
+        assert_eq!(sentence_start_word("end of it"), None);
+    }
+
+    #[test]
+    fn menu_search_lists_matches_by_item_name() {
+        let all = vec![("Format > Text > Bold".to_owned(), 1), ("Tools > Word count".to_owned(), 2), ("Insert > Break > Page break".to_owned(), 3)];
+        assert_eq!(search_matches(&all, "BREAK"), vec![2]);
+        assert_eq!(search_matches(&all, "o"), vec![0, 1]);
+        assert!(search_matches(&all, "  ").is_empty());
+        assert!(search_matches(&all, "zzz").is_empty());
+    }
 
     #[test]
     fn toc_indents_by_level() {

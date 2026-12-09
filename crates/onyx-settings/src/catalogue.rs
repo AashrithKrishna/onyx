@@ -142,6 +142,12 @@ pub static REQUIRED: &[Required] = &[
     r("Open safe files after downloading", "downloads.open_safe", STEP13, "13", true),
     r("Remove finished downloads from the list", "downloads.remove_after", STEP13, "13", true),
     r("Open Word documents with", "docs.open_word_with", STEP13, "13", true),
+    r("Docs: smart quotes and dashes", "docs.prefs.smart_quotes", STEP13, "13", true),
+    r("Docs: detect links", "docs.prefs.detect_links", STEP13, "13", true),
+    r("Docs: detect lists while typing", "docs.prefs.auto_lists", STEP13, "13", true),
+    r("Docs: correct spelling automatically", "docs.prefs.correct_spelling", STEP13, "13", true),
+    r("Docs: use text replacements", "docs.prefs.replacements", STEP13, "13", true),
+    r("Docs: capitalise the first letter of sentences", "docs.prefs.capitalise", STEP13, "13", true),
     // Feel
     r("Haptics", "ui.haptics", UNOWNED, "10", true),
     r("Opening animation", "ui.launch_intro", UNOWNED, "1.2.3", true),

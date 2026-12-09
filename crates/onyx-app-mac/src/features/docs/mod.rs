@@ -360,6 +360,7 @@ mod menu_target {
 impl Feature for Docs {
     fn register_settings(&self, settings: &mut onyx_settings::Registry) {
         word::register_settings(settings);
+        header::gmenus::register_settings(settings);
     }
 
     fn page_created(&self, _cx: &AppContext, _tab: Uuid, page: &onyx_engine_webkit::WebKitPage) {

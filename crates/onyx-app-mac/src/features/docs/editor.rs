@@ -449,7 +449,7 @@ impl Editor {
         text.setAutomaticQuoteSubstitutionEnabled(true);
         text.setAutomaticDashSubstitutionEnabled(true);
         text.setAutomaticLinkDetectionEnabled(true);
-        header::gmenus::apply_prefs(&text);
+        header::gmenus::apply_prefs(cx, &text);
         text.setAutomaticTextReplacementEnabled(true);
         text.setSmartInsertDeleteEnabled(true);
         text.setUsesRuler(false);
@@ -765,14 +765,58 @@ impl Editor {
         }
         let needed = |h: f64| if h <= g.text_h() { 1 } else { 1 + ((h - g.text_h()) / per_page).ceil() as usize };
         let mut pages = c.exclusionPaths().count() + 1;
-        for _ in 0..12 {
-            let n = needed(set(pages));
-            if n == pages {
+        for _ in 0..4 {
+            for _ in 0..12 {
+                let n = needed(set(pages));
+                if n == pages {
+                    break;
+                }
+                pages = n;
+            }
+            // A page break line grows or shrinks to end its page; then the pages are counted again.
+            if !self.fit_page_breaks(l) {
                 break;
             }
-            pages = n;
         }
         pages
+    }
+
+    /// Sizes each page break (a form feed paragraph) so it fills the rest of its page and the next
+    /// paragraph starts the next one. True when a break changed.
+    fn fit_page_breaks(&self, l: &NSLayoutManager) -> bool {
+        let Some(st) = storage_of_view(&self.text) else { return false };
+        let text = st.string().to_string();
+        if !text.contains('\u{c}') {
+            return false;
+        }
+        let g = self.geom();
+        let print = self.print_layout.get();
+        let mut changed = false;
+        for (i, u) in text.encode_utf16().enumerate().filter(|(_, u)| *u == 12) {
+            let gi = l.glyphIndexForCharacterAtIndex(i);
+            // SAFETY: no effective range wanted.
+            let y = unsafe { l.lineFragmentRectForGlyphAtIndex_effectiveRange(gi, std::ptr::null_mut()) }.origin.y;
+            // The form feed and its paragraph end are two lines of the same height.
+            let want = if print { (((y / g.per_page()).floor() * g.per_page() + g.text_h() - y) / 2.0).max(1.0) } else { 0.0 };
+            let p = format::paragraph_range(&self.text, NSRange::new(i, 0));
+            let style = format::mutable_style(format::attr_at(&st, &format::k_para(), i));
+            let _ = u;
+            if (style.minimumLineHeight() - want).abs() < 0.5 {
+                continue;
+            }
+            style.setMinimumLineHeight(want);
+            style.setMaximumLineHeight(want);
+            self.suppress_anchor.set(true);
+            st.beginEditing();
+            // SAFETY: paragraph style over the break's paragraph.
+            unsafe {
+                let _: () = msg_send![&*st, addAttribute: &*format::k_para(), value: &*style, range: p];
+            }
+            st.endEditing();
+            self.suppress_anchor.set(false);
+            changed = true;
+        }
+        changed
     }
 
     /// The page as set up (size, orientation, margins).

@@ -1410,9 +1410,40 @@ pub fn trigger_for(prefix: &str) -> Option<Trigger> {
     })
 }
 
+/// Typing a space after a lower-case word that opens a sentence capitalises it (when switched on).
+fn capitalise_sentence(ed: &Editor, at: usize) {
+    if !super::header::gmenus::pref(&ed.cx, "capitalise") {
+        return;
+    }
+    let tv = &ed.text;
+    let p = paragraph_range(tv, NSRange::new(at, 0));
+    if at <= p.location {
+        return;
+    }
+    let before = tv.string().substringWithRange(NSRange::new(p.location, at - p.location)).to_string();
+    let Some(i) = super::header::gmenus::sentence_start_word(&before) else { return };
+    let Some(c) = before.chars().nth(i) else { return };
+    let upper: String = c.to_uppercase().collect();
+    if upper.encode_utf16().count() != c.len_utf16() {
+        return;
+    }
+    let loc = p.location + before.chars().take(i).map(char::len_utf16).sum::<usize>();
+    let r = NSRange::new(loc, c.len_utf16());
+    if let Some(st) = storage(ed)
+        && begin(ed, r)
+    {
+        st.replaceCharactersInRange_withString(r, &NSString::from_str(&upper));
+        done(ed);
+    }
+}
+
 /// Called before a change; true means the change was handled here and must not happen.
 pub fn before_typing(ed: &Editor, range: NSRange, replacement: Option<&str>) -> bool {
-    if replacement != Some(" ") || range.length != 0 || !super::header::gmenus::pref("lists") {
+    if replacement != Some(" ") || range.length != 0 {
+        return false;
+    }
+    capitalise_sentence(ed, range.location);
+    if !super::header::gmenus::pref(&ed.cx, "lists") {
         return false;
     }
     let tv = &ed.text;
@@ -2134,6 +2165,16 @@ pub fn paste_format(ed: &Editor) {
         let v = look.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         map_runs(ed, r, &ak(k), &|_| v.clone());
     }
+}
+
+/// What is typed next gets a plain paragraph style (after a page break, whose line is stretched).
+pub fn reset_typing_paragraph(ed: &Editor) {
+    let t = typing(&ed.text);
+    let style = mutable_style(dict_get(&tv_typing_obj(&ed.text), &k_para()));
+    style.setMinimumLineHeight(0.0);
+    style.setMaximumLineHeight(0.0);
+    dict_set(&t, &k_para(), &style);
+    set_typing(&ed.text, &t);
 }
 
 /// Puts the selected picture back to its own size (or the column, if narrower).

@@ -247,9 +247,11 @@ pub fn steps() -> Vec<Step> {
         }),
         action("Search the menus finds Word count and Page break by name", |_| {
             let e = ed().expect("editor");
-            let find = |q: &str| ["File", "Edit", "View", "Insert", "Format", "Tools", "Help"].iter().find_map(|m| gmenus::search_in(&gmenus::spec(&e, m), q));
-            let (a, b) = (find("word count"), find("page break"));
-            expect(a.is_some() && b.is_some() && a != b, "both found", format!("{a:?} {b:?}"))
+            let all = gmenus::flatten(&e);
+            let tag_of = |q: &str| gmenus::search_matches(&all, q).first().map(|i| all[*i].1);
+            let (a, b) = (tag_of("word count"), tag_of("page break"));
+            let many = gmenus::search_matches(&all, "list").len();
+            expect(a.is_some() && b.is_some() && a != b && many >= 2, format!("both found, {many} list items"), format!("{a:?} {b:?} {many}"))
         }),
         action("Headers, footers and page numbers are kept and drawn on the page", |e| {
             e.set_header_footer("Quarterly plan", "Draft", true);
@@ -266,6 +268,44 @@ pub fn steps() -> Vec<Step> {
             format::insert_plain(e, "after");
             e.relayout();
             expect(e.pages() == 2 && e.lines_in_bands() == 0, "two pages", format!("{} pages", e.pages()))
+        }),
+        action("Preferences: Automatically capitalise follows its setting", |e| {
+            let key = "docs.prefs.capitalise";
+            crate::features::settings_ui::set(&e.cx, key, serde_json::Value::Bool(true));
+            set_text(e, "hello there. next");
+            e.text.setSelectedRange(NSRange::new(17, 0));
+            format::insert_plain(e, " ");
+            let on = plain(e);
+            crate::features::settings_ui::set(&e.cx, key, serde_json::Value::Bool(false));
+            set_text(e, "one. two");
+            e.text.setSelectedRange(NSRange::new(8, 0));
+            format::insert_plain(e, " ");
+            let off = plain(e);
+            crate::features::settings_ui::set(&e.cx, key, serde_json::Value::Bool(true));
+            expect(on == "hello there. Next " && off == "one. two ", "capitalised only when on", format!("{on:?} / {off:?}"))
+        }),
+        action("a page break stays a break when text above it changes", |e| {
+            set_text(e, "a\nb\nc\n");
+            let end = plain(e).encode_utf16().count();
+            e.text.setSelectedRange(NSRange::new(end, 0));
+            gmenus::act(e, 10_000 + 46 * 1000);
+            format::insert_plain(e, "after");
+            e.relayout();
+            let at_top = |e: &Editor| {
+                let i = plain(e).find("after").map_or(0, |b| plain(e)[..b].encode_utf16().count());
+                let l = format::layout_of_view(&e.text).expect("layout");
+                let gi = l.glyphIndexForCharacterAtIndex(i);
+                // SAFETY: no effective range wanted.
+                let y = unsafe { l.lineFragmentRectForGlyphAtIndex_effectiveRange(gi, std::ptr::null_mut()) }.origin.y;
+                (y % e.geom().per_page(), e.pages())
+            };
+            let first = at_top(e);
+            e.text.setSelectedRange(NSRange::new(0, 0));
+            format::insert_plain(e, "x\ny\nz\nw\n");
+            e.relayout();
+            let second = at_top(e);
+            shot("docs-menus-page-break");
+            expect(first.0 < 1.0 && first.1 == 2 && second.0 < 1.0 && second.1 == 2, "next page's first line both times", format!("{first:?} {second:?}"))
         }),
         action("cleanup: window and doc closed", |_| {
             if let Some(t) = id("docs menus tab") {
