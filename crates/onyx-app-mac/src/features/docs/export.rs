@@ -904,13 +904,22 @@ mod docx {
             };
             body.push_str(&para(p, &mut c, level, num));
         }
-        let (w, h) = match page {
-            Page::A4 => (11906, 16838),
-            Page::Letter => (12240, 15840),
+        let d = super::decor();
+        let (w, h) = match d.paper_pt {
+            Some((pw, ph)) => ((pw * 20.0).round() as u32, (ph * 20.0).round() as u32),
+            None => match page {
+                Page::A4 => (11906, 16838),
+                Page::Letter => (12240, 15840),
+            },
         };
+        let margin = d.margin_pt.map_or(1440, |m| (m * 20.0).round() as u32);
+        let has_header = !d.header.is_empty();
+        let has_footer = !d.footer.is_empty() || d.numbers;
         let ns = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"";
+        let hdr_ref = if has_header { "<w:headerReference w:type=\"default\" r:id=\"rIdH\"/>" } else { "" };
+        let ftr_ref = if has_footer { "<w:footerReference w:type=\"default\" r:id=\"rIdF\"/>" } else { "" };
         let document = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document {ns}><w:body>{body}<w:sectPr><w:pgSz w:w=\"{w}\" w:h=\"{h}\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:document {ns}><w:body>{body}<w:sectPr>{hdr_ref}{ftr_ref}<w:pgSz w:w=\"{w}\" w:h=\"{h}\"/><w:pgMar w:top=\"{margin}\" w:right=\"{margin}\" w:bottom=\"{margin}\" w:left=\"{margin}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr></w:body></w:document>"
         );
         let mut rels = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rIdS\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/><Relationship Id=\"rIdN\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>",
@@ -918,7 +927,21 @@ mod docx {
         for (i, l) in c.links.iter().enumerate() {
             rels.push_str(&format!("<Relationship Id=\"rIdL{i}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>", esc(l)));
         }
+        if has_header {
+            rels.push_str("<Relationship Id=\"rIdH\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/header\" Target=\"header1.xml\"/>");
+        }
+        if has_footer {
+            rels.push_str("<Relationship Id=\"rIdF\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer\" Target=\"footer1.xml\"/>");
+        }
         rels.push_str("</Relationships>");
+        let text_para = |t: &str| format!("<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>", esc(t));
+        let header_xml = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:hdr {ns}>{}</w:hdr>", text_para(&d.header));
+        let page_field = "<w:p><w:pPr><w:jc w:val=\"right\"/></w:pPr><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+        let footer_xml = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><w:ftr {ns}>{}{}</w:ftr>",
+            if d.footer.is_empty() { String::new() } else { text_para(&d.footer) },
+            if d.numbers { page_field } else { "" }
+        );
         let mut heads = String::new();
         for (n, half_points) in [(1, 40), (2, 32), (3, 28), (4, 24), (5, 22), (6, 22)] {
             heads.push_str(&format!("<w:style w:type=\"paragraph\" w:styleId=\"Heading{n}\"><w:name w:val=\"heading {n}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"240\" w:after=\"80\"/><w:outlineLvl w:val=\"{}\"/></w:pPr><w:rPr><w:sz w:val=\"{}\"/><w:szCs w:val=\"{}\"/></w:rPr></w:style>", n - 1, half_points, half_points));
@@ -948,18 +971,19 @@ mod docx {
             numbering.push_str(&format!("<w:num w:numId=\"{}\"><w:abstractNumId w:val=\"{}\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride w:val=\"1\"/></w:lvlOverride></w:num>", i + 3, if *kind == 0 { 1 } else { 2 }));
         }
         numbering.push_str("</w:numbering>");
-        let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/><Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/></Types>";
+        let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/><Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/><Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/><Override PartName=\"/word/header1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml\"/><Override PartName=\"/word/footer1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml\"/></Types>";
         let root_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>";
         let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         let o = zip::write::SimpleFileOptions::default();
-        for (name, data) in [
-            ("[Content_Types].xml", content_types),
-            ("_rels/.rels", root_rels),
-            ("word/document.xml", &document),
-            ("word/styles.xml", &styles),
-            ("word/numbering.xml", &numbering),
-            ("word/_rels/document.xml.rels", &rels),
-        ] {
+        let mut parts: Vec<(&str, &String)> = vec![("word/document.xml", &document), ("word/styles.xml", &styles), ("word/numbering.xml", &numbering), ("word/_rels/document.xml.rels", &rels)];
+        if has_header {
+            parts.push(("word/header1.xml", &header_xml));
+        }
+        if has_footer {
+            parts.push(("word/footer1.xml", &footer_xml));
+        }
+        let fixed: [(&str, &str); 2] = [("[Content_Types].xml", content_types), ("_rels/.rels", root_rels)];
+        for (name, data) in fixed.into_iter().chain(parts.into_iter().map(|(n, d)| (n, d.as_str()))) {
             z.start_file(name, o).map_err(|e| e.to_string())?;
             z.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
         }

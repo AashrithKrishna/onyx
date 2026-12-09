@@ -334,6 +334,23 @@ pub fn steps() -> Vec<Step> {
             }
             expect(n >= 2 && bad.is_empty(), format!("{n} pages, each with header, footer and its number"), format!("{n} pages, problems {bad:?}"))
         }),
+        action("Word export carries the header, footer and a PAGE field", |e| {
+            e.set_header_footer("Quarterly plan header", "Draft footer", true);
+            set_text(e, "one\ntwo");
+            let attr = e.export_copy();
+            let docx = crate::features::docs::export::to_docx(&attr);
+            e.set_header_footer("", "", false);
+            let Ok(bytes) = docx else { return fail("no docx") };
+            let Ok(mut z) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return fail("not a zip") };
+            let read = |z: &mut zip::ZipArchive<std::io::Cursor<Vec<u8>>>, name: &str| {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut z.by_name(name).ok()?, &mut s).ok()?;
+                Some(s)
+            };
+            let (h, f) = (read(&mut z, "word/header1.xml"), read(&mut z, "word/footer1.xml"));
+            let ok = h.as_deref().is_some_and(|h| h.contains("Quarterly plan header")) && f.as_deref().is_some_and(|f| f.contains("Draft footer") && f.contains("PAGE"));
+            expect(ok, "header, footer and PAGE field are in the .docx", format!("{h:?} {f:?}"))
+        }),
         action("cleanup: window and doc closed", |_| {
             if let Some(t) = id("docs menus tab") {
                 let _ = ctl().borrow_mut().close(t);
