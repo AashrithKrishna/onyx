@@ -54,6 +54,7 @@ const COMPACT: &str = "app-mac/compact";
 const LITTLE: &str = "app-mac/little_window";
 const STEP13: &str = "app-mac/step13";
 const PRIVACY: &str = "app-mac/privacy";
+const PASSWORDS: &str = "app-mac/passwords";
 
 #[rustfmt::skip]
 pub static REQUIRED: &[Required] = &[
@@ -183,6 +184,15 @@ pub static REQUIRED: &[Required] = &[
     r("Annoyances filter list", "adblock.list.annoyances", SECURITY, "1.2.7", true),
     r("Cookie banners filter list", "adblock.list.cookie_banners", SECURITY, "1.2.7", true),
     r("Social widgets filter list", "adblock.list.social", SECURITY, "1.2.7", true),
+    // Password manager (1.3)
+    r("Password manager", "passwords.enabled", PASSWORDS, "1.3", true),
+    r("Offer to save passwords", "passwords.offer_to_save", PASSWORDS, "1.3", true),
+    r("Ask for Touch ID before filling", "passwords.autofill_auth", PASSWORDS, "1.3", true),
+    r("Check passwords against known breaches", "passwords.breach_check", PASSWORDS, "1.3", true),
+    r("Clear copied passwords after", "passwords.clear_clipboard_secs", PASSWORDS, "1.3", true),
+    r("Sites that never save passwords", "passwords.never_save_sites", PASSWORDS, "1.3", true),
+    r("Lock passwords after being idle", "passwords.idle_lock_mins", PASSWORDS, "1.3", true),
+    r("Show Onyx's password prompts with 1Password or Bitwarden", "passwords.with_other_managers", PASSWORDS, "1.3", true),
     // Links and windows
     r("Little window activation", "links.little_window_activation", LITTLE, "12", true),
     // Tweaks and Boosts

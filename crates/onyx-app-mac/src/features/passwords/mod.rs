@@ -1,0 +1,186 @@
+//! The password manager's Mac side (1.3). The pure part (vault, crypto, matching, TOTP, CSV)
+//! is the `onyx-passwords` crate; this folder is the glue: the Keychain key store, the Touch ID
+//! gate, the isolated page script and its message handler, the save bar, the fill menu, the
+//! Passwords page and the lock rules. Plan: `PLAN-1.3.md` (A1-A6 plus its revisions).
+//!
+//! Phase 0 skeleton: every submodule is an empty stub that a builder fills in. Each builder
+//! edits only its own file(s); the settings below are shared and already registered.
+
+pub mod fill_menu;
+pub mod gate;
+pub mod keychain;
+pub mod lock;
+pub mod page;
+pub mod save_bar;
+pub mod script;
+
+use std::sync::OnceLock;
+
+use onyx_settings::{Info, Key, Registry as Settings, Tab, Widget};
+
+use crate::context::AppContext;
+use crate::features::Feature;
+
+/// Opens the Passwords page (the `ShowPasswords` shortcut action and the command bar command).
+pub const SHOW: &str = "passwords.show";
+/// Fills the focused login form (the `FillPassword` shortcut action).
+pub const FILL: &str = "passwords.fill";
+
+pub struct Passwords;
+
+pub static FEATURE: Passwords = Passwords;
+
+/// How long a Touch ID check covers autofill (`passwords.autofill_auth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutofillAuth {
+    EveryTime,
+    FiveMin,
+    PerLaunch,
+}
+
+impl AutofillAuth {
+    pub fn from_setting(s: &str) -> AutofillAuth {
+        match s {
+            "every_time" => AutofillAuth::EveryTime,
+            "per_launch" => AutofillAuth::PerLaunch,
+            _ => AutofillAuth::FiveMin,
+        }
+    }
+}
+
+pub struct Keys {
+    pub enabled: Key<bool>,
+    pub offer_to_save: Key<bool>,
+    pub autofill_auth: Key<String>,
+    pub breach_check: Key<bool>,
+    pub clear_clipboard_secs: Key<u64>,
+    pub never_save_sites: Key<Vec<String>>,
+    pub idle_lock_mins: Key<u64>,
+    /// False: Onyx's prompts are off while a 1Password or Bitwarden extension is on.
+    pub with_other_managers: Key<bool>,
+}
+
+static KEYS: OnceLock<Keys> = OnceLock::new();
+
+pub fn keys() -> &'static Keys {
+    KEYS.get().expect("password settings are registered before install")
+}
+
+/// Every password setting as plain values, read once per use.
+#[allow(dead_code, reason = "the builders read these; until then the settings audit reads them here")]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prefs {
+    pub enabled: bool,
+    pub offer_to_save: bool,
+    pub autofill_auth: AutofillAuth,
+    pub breach_check: bool,
+    pub clear_clipboard_secs: u64,
+    pub never_save_sites: Vec<String>,
+    pub idle_lock_mins: u64,
+    pub with_other_managers: bool,
+}
+
+#[allow(dead_code, reason = "the builders read these; until then the settings audit reads them here")]
+impl Prefs {
+    pub fn read(s: &Settings) -> Prefs {
+        let k = keys();
+        Prefs {
+            enabled: s.get(&k.enabled),
+            offer_to_save: s.get(&k.offer_to_save),
+            autofill_auth: AutofillAuth::from_setting(&s.get(&k.autofill_auth)),
+            breach_check: s.get(&k.breach_check),
+            clear_clipboard_secs: s.get(&k.clear_clipboard_secs),
+            never_save_sites: s.get(&k.never_save_sites),
+            idle_lock_mins: s.get(&k.idle_lock_mins),
+            with_other_managers: s.get(&k.with_other_managers),
+        }
+    }
+}
+
+pub fn register(r: &mut Settings) {
+    let k = Keys {
+        enabled: r.register("passwords.enabled", true, "Password manager", &["passwords", "logins", "autofill", "keychain"]),
+        offer_to_save: r.register("passwords.offer_to_save", true, "Offer to save passwords", &["passwords", "save", "logins", "prompt"]),
+        autofill_auth: r.register(
+            "passwords.autofill_auth",
+            "five_min".to_owned(),
+            "Ask for Touch ID before filling",
+            &["passwords", "touch id", "autofill", "authentication", "fill"],
+        ),
+        breach_check: r.register("passwords.breach_check", false, "Check passwords against known breaches", &["passwords", "breach", "leaked", "pwned", "security check"]),
+        clear_clipboard_secs: r.register("passwords.clear_clipboard_secs", 60u64, "Clear copied passwords after", &["passwords", "clipboard", "copy", "clear"]),
+        never_save_sites: r.register("passwords.never_save_sites", Vec::<String>::new(), "Sites that never save passwords", &["passwords", "never", "exceptions", "sites"]),
+        idle_lock_mins: r.register("passwords.idle_lock_mins", 10u64, "Lock passwords after being idle", &["passwords", "lock", "idle", "minutes"]),
+        with_other_managers: r.register(
+            "passwords.with_other_managers",
+            false,
+            "Show Onyx's password prompts with 1Password or Bitwarden",
+            &["passwords", "1password", "bitwarden", "extension", "prompts"],
+        ),
+    };
+    let info = |widget, help| Info { tab: Tab::Privacy, widget, help, applied: true };
+    r.describe("passwords.enabled", info(Widget::Switch, "Turns Onyx's built-in password manager on or off. Saved passwords stay in the vault either way."));
+    r.describe("passwords.offer_to_save", info(Widget::Switch, "Asks to save a password after you sign in to a site."));
+    r.describe(
+        "passwords.autofill_auth",
+        info(
+            Widget::Popup(&[("every_time", "Every time"), ("five_min", "Once every 5 minutes"), ("per_launch", "Once per launch")]),
+            "How often Touch ID or your Mac password is asked before Onyx fills a password. This is a screen lock for Onyx; it does not stop other apps running as you from reading the Keychain.",
+        ),
+    );
+    r.describe("passwords.breach_check", info(Widget::Switch, "Checks saved passwords against a list of leaked ones. Only the first five characters of a one-way hash leave your Mac."));
+    r.describe("passwords.clear_clipboard_secs", info(Widget::Stepper { min: 10.0, max: 300.0, step: 10.0 }, "Seconds before a copied password is removed from the clipboard, if you have not copied anything else."));
+    r.describe("passwords.never_save_sites", Info { tab: Tab::Advanced, widget: Widget::List, help: "Set from the save bar and the Passwords page.", applied: true });
+    r.describe("passwords.idle_lock_mins", info(Widget::Stepper { min: 1.0, max: 120.0, step: 1.0 }, "Minutes of no activity before the vault locks. It also locks when the screen locks, the Mac sleeps or the last window closes."));
+    r.describe("passwords.with_other_managers", info(Widget::Switch, "When a 1Password or Bitwarden extension is on, Onyx hides its own save bar and fill menu unless this is on."));
+    let _ = KEYS.set(k);
+}
+
+impl Feature for Passwords {
+    fn register_settings(&self, settings: &mut Settings) {
+        register(settings);
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        match action {
+            SHOW => page::show(cx),
+            FILL => fill_menu::fill(cx),
+            _ => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_register_with_their_defaults() {
+        let mut r = Settings::default();
+        register(&mut r);
+        let p = Prefs::read(&r);
+        assert!(p.enabled && p.offer_to_save && !p.breach_check && !p.with_other_managers);
+        assert_eq!(p.autofill_auth, AutofillAuth::FiveMin);
+        assert_eq!((p.clear_clipboard_secs, p.idle_lock_mins), (60, 10));
+        assert!(p.never_save_sites.is_empty());
+        for key in [
+            "passwords.enabled",
+            "passwords.offer_to_save",
+            "passwords.autofill_auth",
+            "passwords.breach_check",
+            "passwords.clear_clipboard_secs",
+            "passwords.never_save_sites",
+            "passwords.idle_lock_mins",
+            "passwords.with_other_managers",
+        ] {
+            assert!(r.info(key).applied, "{key}");
+        }
+    }
+
+    #[test]
+    fn autofill_auth_reads_each_choice() {
+        assert_eq!(AutofillAuth::from_setting("every_time"), AutofillAuth::EveryTime);
+        assert_eq!(AutofillAuth::from_setting("per_launch"), AutofillAuth::PerLaunch);
+        assert_eq!(AutofillAuth::from_setting("junk"), AutofillAuth::FiveMin);
+    }
+}
