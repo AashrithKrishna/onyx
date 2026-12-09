@@ -29,7 +29,7 @@ use crate::features::boosts::fn_target::FnTarget;
 const BAR: f64 = 64.0;
 const MAX_COL: f64 = 1092.0;
 const TILE: (f64, f64) = (144.0, 186.0);
-const TILE_GAP: f64 = 16.0;
+const TILE_GAP: f64 = 14.0; // 7 tiles fill the 1092 column, as in Google
 const TILE_LABEL: f64 = 28.0;
 const CARD_W: f64 = 208.0;
 const THUMB_H: f64 = 270.0;

@@ -17,10 +17,12 @@ pub enum Template {
     Letter,
     Essay,
     Todo,
+    Resume,
+    Report,
 }
 
 impl Template {
-    pub const ALL: [Template; 5] = [Template::Blank, Template::Notes, Template::Letter, Template::Essay, Template::Todo];
+    pub const ALL: [Template; 7] = [Template::Blank, Template::Resume, Template::Report, Template::Notes, Template::Letter, Template::Essay, Template::Todo];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -29,6 +31,8 @@ impl Template {
             Template::Letter => "Letter",
             Template::Essay => "Essay",
             Template::Todo => "To-do list",
+            Template::Resume => "Resume",
+            Template::Report => "Report",
         }
     }
 
@@ -40,6 +44,8 @@ impl Template {
             Template::Letter => Some("Letter"),
             Template::Essay => Some("Essay"),
             Template::Todo => Some("To-do list"),
+            Template::Resume => Some("Your name"),
+            Template::Report => Some("Report title"),
         }
     }
 
@@ -51,6 +57,8 @@ impl Template {
             Template::Letter => "# Letter\n\nYour name\nYour address\n\nDate\n\nDear name,\n\nWrite your letter here.\n\nYours sincerely,\n\nYour name\n",
             Template::Essay => "# Essay title\n\n## Introduction\n\nState the question and your answer in a few lines.\n\n## Main points\n\nOne paragraph for each point, with the evidence for it.\n\n## Conclusion\n\nSum up and say why it matters.\n",
             Template::Todo => "# To-do list\n\n- [ ] First task\n- [ ] Second task\n- [ ] Third task\n",
+            Template::Resume => "# Your name\n\nCity · phone · email\n\n## Experience\n\n### Job title, Company\n\nMonth year to month year\n\n- What you did and what came of it\n\n## Education\n\n### School\n\nYear\n\n## Skills\n\n- Skill\n",
+            Template::Report => "# Report title\n\nYour name · date\n\n## Summary\n\nThe main finding in two or three lines.\n\n## Background\n\nWhy this report was written.\n\n## Findings\n\n- First finding\n- Second finding\n\n## Next steps\n\nWhat should happen now.\n",
         }
     }
 }
@@ -231,7 +239,7 @@ mod tests {
             assert_eq!(t.markdown().is_empty(), t == Template::Blank);
             assert_eq!(t.title().is_none(), t == Template::Blank);
         }
-        assert_eq!(Template::ALL.len(), 5);
+        assert_eq!(Template::ALL.len(), 7);
         assert!(Template::Notes.markdown().starts_with("# Meeting notes"));
         assert!(Template::Todo.markdown().contains("- [ ] "));
     }

@@ -228,7 +228,7 @@ fn symbol(name: &str, label: &str) -> Option<Retained<NSImage>> {
     let i = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(label)))?;
     // SAFETY: an immutable extern static.
     let weight = unsafe { objc2_app_kit::NSFontWeightRegular };
-    i.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPointSize_weight(20.0, weight))
+    i.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPointSize_weight(15.0, weight))
 }
 
 fn styled(cx: &AppContext, text: &str) -> Retained<objc2_foundation::NSMutableAttributedString> {
@@ -562,7 +562,7 @@ impl Toolbar {
         families.extend(NSFontManagerFamilies::all());
         let font_items: Vec<(String, isize)> = families.iter().enumerate().map(|(i, f)| (f.clone(), FONT_ITEM + i as isize)).collect();
         let font_menu = list_menu(cx, target, &font_items);
-        let font_b = face_button(cx, "Font", SYSTEM_FONT, 96.0, &font_menu);
+        let font_b = face_button(cx, "Font", SYSTEM_FONT, 84.0, &font_menu);
         g.addArrangedSubview(&font_b);
         entries.push(vec![Entry::Sub("Font".into(), font_items)]);
         groups.push(g);

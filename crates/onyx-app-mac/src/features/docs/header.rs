@@ -326,9 +326,9 @@ impl Header {
         }
 
         // Star, move and the cloud (its tooltip and pop-up are the save state), 20 px each.
-        let star = round_button(cx, target, "star", "Star", STAR, 28.0, 20.0);
-        let move_to = round_button(cx, target, "folder", "Move", MOVE, 28.0, 20.0);
-        let cloud = round_button(cx, target, "checkmark.icloud", "Saved to this Mac", CLOUD, 28.0, 20.0);
+        let star = round_button(cx, target, "star", "Star", STAR, 28.0, 15.0);
+        let move_to = round_button(cx, target, "folder", "Move", MOVE, 28.0, 15.0);
+        let cloud = round_button(cx, target, "checkmark.icloud", "Saved to this Mac", CLOUD, 28.0, 15.0);
 
         // The menu row: 14 px menus, 24 tall, #e8eaed on hover.
         let row = NSStackView::new(mtm);
@@ -363,7 +363,7 @@ impl Header {
         last_edit.setAccessibilityLabel(Some(&NSString::from_str("Last edit. Opens version history")));
         last_edit.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
 
-        let notes = round_button(cx, target, "bubble.left", "Comments", COMMENTS, 40.0, 24.0);
+        let notes = round_button(cx, target, "bubble.left", "Comments", COMMENTS, 36.0, 17.0);
 
         // The Share pill: 36 tall, radius 18, with the button on it.
         let share: Retained<NSView> = Retained::into_super(Fill::new(mtm, 0xc2e7ff, 18.0));
@@ -375,7 +375,7 @@ impl Header {
         share_button.setTag(SHARE);
         share_button.setAccessibilityLabel(Some(&NSString::from_str("Share")));
         share_button.setToolTip(Some(&NSString::from_str("Share this doc")));
-        let lock = objc2_app_kit::NSImageView::imageViewWithImage(&symbol("lock", "Share", 18.0).unwrap_or_default(), mtm);
+        let lock = objc2_app_kit::NSImageView::imageViewWithImage(&symbol("lock", "Share", 14.0).unwrap_or_default(), mtm);
         lock.setContentTintColor(Some(&hex(0x001d35)));
         lock.setAccessibilityElement(false);
         let word = NSTextField::labelWithString(&NSString::from_str("Share"), mtm);
@@ -407,13 +407,13 @@ impl Header {
         icon.leadingAnchor().constraintEqualToAnchor_constant(&v.leadingAnchor(), 16.0).setActive(true);
         icon.topAnchor().constraintEqualToAnchor_constant(&v.topAnchor(), 12.0).setActive(true);
         fixed(&icon, 40.0, 40.0);
-        // Title row 28 tall at the top, 8 px gap, menu row 24 tall: 62 of the 64.
+        // Title row 26 tall at 8 from the top, 2 px gap, menu row 24 tall: 60 of the 64.
         title.leadingAnchor().constraintEqualToAnchor_constant(&icon.trailingAnchor(), 4.0).setActive(true);
-        title.topAnchor().constraintEqualToAnchor_constant(&v.topAnchor(), 2.0).setActive(true);
+        title.topAnchor().constraintEqualToAnchor_constant(&v.topAnchor(), 8.0).setActive(true);
         // The title is as wide as its text, so the icons follow right after it.
         let title_width = title.widthAnchor().constraintEqualToConstant(80.0);
         title_width.setActive(true);
-        title.heightAnchor().constraintEqualToConstant(28.0).setActive(true);
+        title.heightAnchor().constraintEqualToConstant(26.0).setActive(true);
         let mut prev = title.trailingAnchor();
         for b in [&star, &move_to, &cloud] {
             b.leadingAnchor().constraintEqualToAnchor_constant(&prev, 4.0).setActive(true);
@@ -421,7 +421,7 @@ impl Header {
             prev = b.trailingAnchor();
         }
         row.leadingAnchor().constraintEqualToAnchor_constant(&icon.trailingAnchor(), 0.0).setActive(true);
-        row.topAnchor().constraintEqualToAnchor_constant(&title.bottomAnchor(), 8.0).setActive(true);
+        row.topAnchor().constraintEqualToAnchor_constant(&title.bottomAnchor(), 2.0).setActive(true);
         row.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
         share.trailingAnchor().constraintEqualToAnchor_constant(&v.trailingAnchor(), -16.0).setActive(true);
         share.centerYAnchor().constraintEqualToAnchor(&v.centerYAnchor()).setActive(true);
