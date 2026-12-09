@@ -1358,13 +1358,17 @@ impl Page {
             false,
             mtm,
         ));
-        stack.addArrangedSubview(&text_label(
+        let about = text_label(
             "When you sign in to a site, Onyx offers to save the password here. You can also add one yourself or bring them over from another browser.",
             Text::Body,
             Weight::Regular,
             true,
             mtm,
-        ));
+        );
+        // Wraps inside the pane instead of running past its right edge.
+        about.setPreferredMaxLayoutWidth(520.0);
+        about.widthAnchor().constraintLessThanOrEqualToConstant(520.0).setActive(true);
+        stack.addArrangedSubview(&about);
         let row = hstack(mtm, 8.0);
         let add = plain_button(mtm, "Add a password", "Add a password");
         bind(&self.dtarget, &add, &self.me.borrow(), |p| p.begin_add());
