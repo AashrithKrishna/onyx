@@ -559,7 +559,7 @@ impl Editor {
             return;
         }
         self.apply_panels();
-        let vis = self.scroll.contentSize();
+        let vis = self.scroll.contentView().bounds().size;
         let width = (vis.width - 2.0 * GUTTER).clamp(280.0, PAGE_WIDTH);
         let inset_x = if width < PAGE_WIDTH { (MARGIN_X * width / PAGE_WIDTH).max(24.0) } else { MARGIN_X };
         self.text.setTextContainerInset(NSSize::new(inset_x, MARGIN_Y));
