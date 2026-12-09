@@ -688,6 +688,11 @@ pub fn on_finished(id: Uuid) {
     if item.state != onyx_downloads::list::State::Done {
         return;
     }
+    if let Some(path) = &item.path
+        && crate::features::docs::word::finished(&item.url, path)
+    {
+        return;
+    }
     if setting_bool(&cx, |k| &k.open_safe) && popover::safe_to_open(&item.name) {
         perform(Action::Open, id);
     }

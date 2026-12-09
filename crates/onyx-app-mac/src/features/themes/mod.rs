@@ -690,7 +690,7 @@ pub(crate) fn perform_drop(mtm: MainThreadMarker, info: &ProtocolObject<dyn NSDr
         return true;
     }
     // Word, Markdown and RTF files become new docs.
-    let docs = paths.iter().filter(|p| crate::features::docs::ENABLED && crate::features::docs::import::open_path(p)).count();
+    let docs = paths.iter().filter(|p| crate::features::docs::ENABLED && crate::features::docs::word::open_file(p)).count();
     if docs > 0 {
         return true;
     }

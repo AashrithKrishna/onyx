@@ -261,6 +261,17 @@ pub(crate) fn response(
         delegate.emit(onyx_engine::PageEvent::OpenPdf { url });
         return;
     }
+    // A Word document in the main frame goes to the host, attachment or not.
+    if delegate.word_handoff().get()
+        // SAFETY: property getter on a live navigation response, on the main thread.
+        && unsafe { response.isForMainFrame() }
+        && let Some(url) = resp.URL().and_then(|u| to_url(&u))
+        && is_word_response(resp.MIMEType().map(|m| m.to_string()).as_deref(), &url)
+    {
+        handler.call((WKNavigationResponsePolicy::Cancel,));
+        delegate.emit(onyx_engine::PageEvent::OpenWord { url });
+        return;
+    }
     handler.call((if !can_show || attachment {
         WKNavigationResponsePolicy::Download
     } else {
@@ -268,9 +279,50 @@ pub(crate) fn response(
     },));
 }
 
+/// Whether a response is a Word document: its MIME type, or a `.docx`/`.doc` path. http(s) only.
+pub(crate) fn is_word_response(mime: Option<&str>, url: &url::Url) -> bool {
+    if !matches!(url.scheme(), "http" | "https") {
+        return false;
+    }
+    let mime_word = mime.is_some_and(|m| {
+        let m = m.split(';').next().unwrap_or("").trim();
+        m.eq_ignore_ascii_case(
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ) || m.eq_ignore_ascii_case("application/msword")
+    });
+    let path = url.path().to_ascii_lowercase();
+    mime_word || path.ends_with(".docx") || path.ends_with(".doc")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_responses_are_found() {
+        let u = |s: &str| url::Url::parse(s).unwrap();
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        assert!(is_word_response(Some(docx), &u("https://a.test/get?id=1")));
+        assert!(is_word_response(
+            Some("application/msword; x=y"),
+            &u("http://a.test/x")
+        ));
+        assert!(is_word_response(None, &u("https://a.test/dir/Report.DOCX")));
+        assert!(is_word_response(
+            Some("application/octet-stream"),
+            &u("https://a.test/a.doc")
+        ));
+        assert!(!is_word_response(
+            Some("text/html"),
+            &u("https://a.test/page")
+        ));
+        assert!(!is_word_response(
+            Some("application/pdf"),
+            &u("https://a.test/a.pdf")
+        ));
+        assert!(!is_word_response(Some(docx), &u("file:///tmp/a.docx")));
+        assert!(!is_word_response(None, &u("https://a.test/a.docx.html")));
+    }
 
     #[test]
     fn navigation_types_map_to_kinds() {

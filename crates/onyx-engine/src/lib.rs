@@ -59,6 +59,12 @@ pub enum PageEvent {
     OpenPdf {
         url: url::Url,
     },
+    /// The main frame's response is a Word document (`.docx` or `.doc`) and the page was told to
+    /// hand those over (`WebKitPage::set_word_handoff`): the navigation was cancelled, and the
+    /// host opens it the way the person chose.
+    OpenWord {
+        url: url::Url,
+    },
     /// The server's certificate was refused. The host shows its interstitial instead of the page.
     CertificateError {
         url: url::Url,

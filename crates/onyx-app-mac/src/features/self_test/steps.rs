@@ -209,6 +209,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::d_tools::steps());
     v.extend(super::mem::steps());
     v.extend(super::pdf::steps());
+    v.extend(super::word_open::steps());
     v.extend(super::docs::steps());
     v.extend(super::docs_io::steps());
     v.extend(super::docs_tb::steps());

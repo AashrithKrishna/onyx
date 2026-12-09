@@ -303,6 +303,11 @@ impl WebKitPage {
         self.delegate.pdf_handoff().set(on);
     }
 
+    /// Main-frame Word documents are handed to the host as `PageEvent::OpenWord`.
+    pub fn set_word_handoff(&self, on: bool) {
+        self.delegate.word_handoff().set(on);
+    }
+
     /// Puts this page under `lists`: they apply to every navigation it makes.
     pub fn use_rule_lists(&self, lists: Rc<RuleLists>) {
         self.delegate.set_rule_lists(lists);

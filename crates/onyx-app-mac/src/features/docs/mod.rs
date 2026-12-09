@@ -26,6 +26,7 @@ pub mod outline;
 pub mod store;
 pub mod toolbar;
 pub mod versions;
+pub mod word;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -357,6 +358,20 @@ mod menu_target {
 }
 
 impl Feature for Docs {
+    fn register_settings(&self, settings: &mut onyx_settings::Registry) {
+        word::register_settings(settings);
+    }
+
+    fn page_created(&self, _cx: &AppContext, _tab: Uuid, page: &onyx_engine_webkit::WebKitPage) {
+        page.set_word_handoff(true);
+    }
+
+    fn on_page_event(&self, cx: &AppContext, tab: Uuid, event: &onyx_engine::PageEvent) {
+        if let onyx_engine::PageEvent::OpenWord { url } = event {
+            word::open_web(cx, tab, url);
+        }
+    }
+
     fn menu_items(&self, _cx: &AppContext) -> Vec<MenuItem> {
         if !ENABLED {
             return Vec::new();

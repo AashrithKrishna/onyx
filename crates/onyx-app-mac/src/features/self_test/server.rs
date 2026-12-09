@@ -128,6 +128,17 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
         let _ = s.write_all(&body);
         return;
     }
+    if route == "/sample.docx" {
+        // A real Word file, made on the main thread by the "word open" steps.
+        let body = WORD_DOCX.lock().unwrap().clone();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = s.write_all(head.as_bytes());
+        let _ = s.write_all(&body);
+        return;
+    }
     if route == "/slowdl" {
         // A download that takes about eight seconds: 20 chunks of 32 KiB, 400 ms apart, with
         // its size promised up front.
@@ -152,6 +163,9 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
     let _ = s.write_all(reply.as_bytes());
     let _ = s.write_all(body.as_bytes());
 }
+
+/// The bytes `/sample.docx` serves.
+pub static WORD_DOCX: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
 /// Theme ids whose `.onyxtheme` is served with one byte changed (the tamper check).
 pub static TAMPERED: Mutex<Vec<String>> = Mutex::new(Vec::new());

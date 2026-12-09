@@ -640,6 +640,8 @@ impl Browser {
             PageEvent::FirstPaint => self.cover_off(Some(id)),
             // The pdf feature takes the tab over (its `on_page_event` ran first).
             PageEvent::OpenPdf { .. } => {}
+            // The docs feature opens it (its `on_page_event` ran first).
+            PageEvent::OpenWord { .. } => {}
             PageEvent::FormDirty(dirty) => self.pages.borrow_mut().set_dirty(id, dirty),
             PageEvent::IconLinks(json) => {
                 let url = self.pages.borrow().page_info(id).and_then(|(u, _)| u);

@@ -53,6 +53,8 @@ pub(crate) struct Ivars {
     crashed_at: Cell<Option<std::time::Instant>>,
     /// Main-frame PDFs are handed to the host (`PageEvent::OpenPdf`) instead of shown here.
     pdf_handoff: Cell<bool>,
+    /// Main-frame Word documents are handed to the host (`PageEvent::OpenWord`).
+    word_handoff: Cell<bool>,
     /// Swipe back to the opener tab, for a page with no history of its own.
     opener_swipe: RefCell<Option<Rc<crate::gestures::OpenerSwipe>>>,
     /// Navigation gestures begun so far (the snapshot clean-up waits for the newest).
@@ -394,6 +396,10 @@ impl NavigationDelegate {
 
     pub(crate) fn pdf_handoff(&self) -> &Cell<bool> {
         &self.ivars().pdf_handoff
+    }
+
+    pub(crate) fn word_handoff(&self) -> &Cell<bool> {
+        &self.ivars().word_handoff
     }
 
     pub(crate) fn set_opener_swipe(&self, s: Rc<crate::gestures::OpenerSwipe>) {

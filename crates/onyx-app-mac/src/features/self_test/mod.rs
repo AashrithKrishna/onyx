@@ -14,6 +14,7 @@ mod other_macs;
 mod docs;
 mod docs_ed;
 mod pdf;
+mod word_open;
 mod downloads_ui;
 mod hide;
 mod lights;

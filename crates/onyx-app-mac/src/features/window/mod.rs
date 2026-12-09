@@ -861,7 +861,7 @@ impl Browser {
                 .filter(|u| u.scheme() == "file")
                 .and_then(|u| u.to_file_path().ok())
                 && crate::features::docs::ENABLED
-                && crate::features::docs::import::open_path(&path)
+                && crate::features::docs::word::open_file(&path)
             {
                 continue;
             }

@@ -141,6 +141,7 @@ pub static REQUIRED: &[Required] = &[
     r("Notify when a download finishes", "downloads.notify", STEP13, "13", true),
     r("Open safe files after downloading", "downloads.open_safe", STEP13, "13", true),
     r("Remove finished downloads from the list", "downloads.remove_after", STEP13, "13", true),
+    r("Open Word documents with", "docs.open_word_with", STEP13, "13", true),
     // Feel
     r("Haptics", "ui.haptics", UNOWNED, "10", true),
     r("Opening animation", "ui.launch_intro", UNOWNED, "1.2.3", true),
