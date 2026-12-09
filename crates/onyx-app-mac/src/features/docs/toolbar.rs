@@ -17,7 +17,7 @@ use objc2_app_kit::{
     NSImageSymbolConfiguration, NSLineBreakMode, NSMenu, NSMenuItem, NSOpenPanel, NSPopUpButton, NSStackView,
     NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
 };
-use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
+use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRange, NSRect, NSSize, NSString};
 use onyx_core::fonts::Weight;
 
 use super::editor::{Editor, Target};
@@ -55,6 +55,17 @@ pub const SIZE_DOWN: isize = 20;
 pub const SIZE_UP: isize = 21;
 pub const PRINT: isize = 22;
 pub const COMMENTS: isize = 24;
+pub const SEARCH: isize = 30;
+pub const SPELL: isize = 31;
+pub const PAINT: isize = 32;
+pub const CLEAR: isize = 33;
+pub const INDENT_LESS: isize = 34;
+pub const INDENT_MORE: isize = 35;
+pub const MODE_EDIT: isize = 36;
+pub const MODE_VIEW: isize = 37;
+pub const UPLOAD: isize = 38;
+pub const BY_URL: isize = 39;
+pub const CHECK_STRIKE: isize = 46;
 // Popup tags.
 pub const STYLE_POPUP: isize = 101;
 pub const FONT_POPUP: isize = 102;
@@ -64,38 +75,9 @@ pub const SPACING_ITEM: isize = 400;
 pub const STYLE_ITEM: isize = 500;
 pub const ZOOM_ITEM: isize = 600;
 pub const FONT_ITEM: isize = 1000;
-// Colour menu items: tag = base + index into `PALETTE` (0 is "automatic" / "none").
-pub const TEXT_COLOUR: isize = 200;
-pub const HIGHLIGHT: isize = 300;
 
 const SYSTEM_FONT: &str = "System font";
-const SPACINGS: [(&str, f64); 4] = [("1", 1.0), ("1.15", 1.15), ("1.5", 1.5), ("2", 2.0)];
-
-/// Name, red, green, blue.
-const PALETTE: [(&str, f64, f64, f64); 9] = [
-    ("Black", 0.0, 0.0, 0.0),
-    ("Grey", 0.45, 0.45, 0.48),
-    ("Red", 0.80, 0.13, 0.13),
-    ("Orange", 0.90, 0.45, 0.05),
-    ("Yellow", 0.93, 0.75, 0.05),
-    ("Green", 0.10, 0.55, 0.25),
-    ("Teal", 0.05, 0.50, 0.50),
-    ("Blue", 0.12, 0.38, 0.85),
-    ("Purple", 0.50, 0.25, 0.75),
-];
-const HIGHLIGHTS: [(&str, f64, f64, f64); 6] = [
-    ("Yellow", 1.0, 0.93, 0.45),
-    ("Green", 0.70, 0.92, 0.70),
-    ("Blue", 0.70, 0.84, 1.0),
-    ("Pink", 1.0, 0.78, 0.86),
-    ("Orange", 1.0, 0.82, 0.60),
-    ("Grey", 0.86, 0.86, 0.88),
-];
-
-fn colour(c: (&str, f64, f64, f64)) -> Retained<NSColor> {
-    NSColor::colorWithSRGBRed_green_blue_alpha(c.1, c.2, c.3, 1.0)
-}
-
+const SPACINGS: [(&str, f64); 4] = [("Single", 1.0), ("1.15", 1.15), ("1.5", 1.5), ("Double", 2.0)];
 fn hex(v: u32) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(
         f64::from((v >> 16) & 255) / 255.0,
@@ -104,6 +86,7 @@ fn hex(v: u32) -> Retained<NSColor> {
         1.0,
     )
 }
+
 
 /// How many of the groups (widths in points, first to last) fit in `avail`: all of them, or as
 /// many as leave room for the "more" button (`more` wide). Always at least the first group.
@@ -182,7 +165,10 @@ define_class!(
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, e: &NSEvent) {
-            if let Some(menu) = self.menu() {
+            // A split button (an action and a menu): the icon acts, the arrow at the right opens the menu.
+            let at = self.convertPoint_fromView(e.locationInWindow(), None);
+            let split_click = self.action().is_some() && at.x < self.bounds().size.width - 16.0;
+            if !split_click && let Some(menu) = self.menu() {
                 let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -2.0), Some(self));
                 self.ivars().hover.set(false);
                 redraw(self);
@@ -384,6 +370,241 @@ fn list_menu(cx: &AppContext, target: &Target, items: &[(String, isize)]) -> Ret
     menu
 }
 
+// MARK: the helper object (colour panel, menu search)
+
+#[derive(Default)]
+pub struct AuxIvars {
+    target: RefCell<Option<Retained<Target>>>,
+    popover: RefCell<Option<Retained<objc2_app_kit::NSPopover>>>,
+    field: RefCell<Option<Retained<NSTextField>>>,
+    rows: RefCell<Option<Retained<NSStackView>>>,
+}
+
+define_class!(
+    /// Receives the colour panel's colour and runs the menu search.
+    // SAFETY: NSObject has no subclassing requirements and this class has no Drop.
+    #[unsafe(super(objc2_foundation::NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocToolbarAux"]
+    #[ivars = AuxIvars]
+    pub struct Aux;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for Aux {}
+
+    impl Aux {
+        #[unsafe(method(searchRun:))]
+        fn search_run(&self, _sender: Option<&AnyObject>) {
+            let q = self.ivars().field.borrow().as_ref().map(|f| f.stringValue().to_string()).unwrap_or_default();
+            if let Some((_, tag)) = search(&q).first() {
+                self.close();
+                self.forward(*tag);
+            }
+        }
+
+        #[unsafe(method(runRow:))]
+        fn run_row(&self, sender: Option<&AnyObject>) {
+            // SAFETY: a button.
+            let tag: isize = sender.map_or(0, |s| unsafe { msg_send![s, tag] });
+            self.close();
+            self.forward(tag);
+        }
+
+        #[unsafe(method(controlTextDidChange:))]
+        fn text_changed(&self, _n: &objc2_foundation::NSNotification) {
+            self.refresh();
+        }
+    }
+);
+
+impl Aux {
+    fn new(mtm: MainThreadMarker, target: &Target) -> Retained<Aux> {
+        let this = Self::alloc(mtm).set_ivars(AuxIvars::default());
+        // SAFETY: NSObject's `init`.
+        let this: Retained<Aux> = unsafe { msg_send![super(this), init] };
+        *this.ivars().target.borrow_mut() = Some(target.retain());
+        this
+    }
+
+    /// Runs the toolbar action `tag` as if its button was pressed.
+    fn forward(&self, tag: isize) {
+        let Some(t) = self.ivars().target.borrow().clone() else { return };
+        let item = NSMenuItem::new(self.mtm());
+        item.setTag(tag);
+        // SAFETY: `docAct:` reads only the sender's tag.
+        unsafe {
+            let _: () = msg_send![&*t, docAct: &*item];
+        }
+    }
+
+    fn close(&self) {
+        if let Some(p) = self.ivars().popover.borrow().as_ref() {
+            p.close();
+        }
+    }
+
+    /// Rebuilds the result rows for the text in the field.
+    fn refresh(&self) {
+        let q = self.ivars().field.borrow().as_ref().map(|f| f.stringValue().to_string()).unwrap_or_default();
+        let found = search(&q);
+        let Some(rows) = self.ivars().rows.borrow().clone() else { return };
+        for v in rows.arrangedSubviews().iter() {
+            rows.removeArrangedSubview(&v);
+            v.removeFromSuperview();
+        }
+        for (name, tag) in found.iter().take(8) {
+            let b = TbButton::new(self.mtm());
+            b.setAlignment(NSTextAlignment::Left);
+            b.setTitle(&NSString::from_str(name));
+            b.setTag(*tag);
+            label_it(&b, name);
+            // SAFETY: `runRow:` is on this object, which the toolbar keeps alive.
+            unsafe {
+                b.setTarget(Some(self));
+                b.setAction(Some(sel!(runRow:)));
+            }
+            size_it(&b, 260.0);
+            rows.addArrangedSubview(&b);
+        }
+        let h = 44.0 + 28.0 * found.len().min(8) as f64;
+        if let Some(p) = self.ivars().popover.borrow().as_ref() {
+            p.setContentSize(NSSize::new(280.0, h));
+        }
+    }
+}
+
+/// Everything the menu search can run: (name, toolbar tag).
+pub fn search_entries() -> Vec<(String, isize)> {
+    let mut v: Vec<(String, isize)> = vec![
+        ("Undo".into(), UNDO),
+        ("Redo".into(), REDO),
+        ("Print".into(), PRINT),
+        ("Spell check".into(), SPELL),
+        ("Paint format".into(), PAINT),
+        ("Bold".into(), BOLD),
+        ("Italic".into(), ITALIC),
+        ("Underline".into(), UNDERLINE),
+        ("Strikethrough".into(), STRIKE),
+        ("Insert link".into(), LINK),
+        ("Add comment".into(), COMMENT),
+        ("Insert image from computer".into(), UPLOAD),
+        ("Insert image by URL".into(), BY_URL),
+        ("Insert table".into(), TABLE),
+        ("Align left".into(), LEFT),
+        ("Align centre".into(), CENTRE),
+        ("Align right".into(), RIGHT),
+        ("Justify".into(), JUSTIFY),
+        ("Bulleted list".into(), BULLETS),
+        ("Numbered list".into(), NUMBERS),
+        ("Checklist".into(), CHECKLIST),
+        ("Decrease indent".into(), INDENT_LESS),
+        ("Increase indent".into(), INDENT_MORE),
+        ("Clear formatting".into(), CLEAR),
+        ("Editing mode".into(), MODE_EDIT),
+        ("Viewing mode".into(), MODE_VIEW),
+        ("Share".into(), SHARE),
+    ];
+    v.extend(Style::ALL.iter().enumerate().map(|(i, s)| (s.name().to_owned(), STYLE_ITEM + i as isize)));
+    v.extend(SPACINGS.iter().enumerate().map(|(i, s)| (format!("Line spacing: {}", s.0), SPACING_ITEM + i as isize)));
+    v.extend(zoom::LEVELS.iter().enumerate().map(|(i, l)| (format!("Zoom: {}", l.0), ZOOM_ITEM + i as isize)));
+    v
+}
+
+/// The actions whose name matches `query`: exact matches first, then names that start with it,
+/// then names that contain it. An empty query lists everything.
+pub fn search(query: &str) -> Vec<(String, isize)> {
+    let q = query.trim().to_lowercase();
+    let all = search_entries();
+    let rank = |n: &str| {
+        let n = n.to_lowercase();
+        if n == q {
+            0
+        } else if n.starts_with(&q) {
+            1
+        } else if n.contains(&q) {
+            2
+        } else {
+            3
+        }
+    };
+    let mut hits: Vec<(usize, (String, isize))> = all.into_iter().map(|e| (rank(&e.0), e)).filter(|(r, _)| *r < 3 || q.is_empty()).collect();
+    hits.sort_by_key(|h| h.0);
+    hits.into_iter().map(|h| h.1).collect()
+}
+
+/// The search popover under the magnifier.
+fn open_search(ed: &Editor) {
+    let t = &ed.toolbar;
+    let mtm = ed.cx.mtm;
+    let field = objc2_app_kit::NSSearchField::new(mtm);
+    field.setPlaceholderString(Some(&NSString::from_str("Search the menus")));
+    field.setAccessibilityLabel(Some(&NSString::from_str("Search the menus")));
+    field.setSendsWholeSearchString(true);
+    field.setTranslatesAutoresizingMaskIntoConstraints(false);
+    field.widthAnchor().constraintEqualToConstant(260.0).setActive(true);
+    // SAFETY: the helper object is kept alive by the toolbar; it receives Return and text changes.
+    unsafe {
+        field.setTarget(Some(&t.aux));
+        field.setAction(Some(sel!(searchRun:)));
+        let center = objc2_foundation::NSNotificationCenter::defaultCenter();
+        let _: () = msg_send![&*center, removeObserver: &*t.aux];
+        let name = NSString::from_str("NSControlTextDidChangeNotification");
+        let _: () = msg_send![&*center, addObserver: &*t.aux, selector: sel!(controlTextDidChange:), name: &*name, object: &*field];
+    }
+    let rows = NSStackView::new(mtm);
+    rows.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    rows.setSpacing(0.0);
+    let stack = NSStackView::new(mtm);
+    stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
+    stack.setSpacing(8.0);
+    stack.setEdgeInsets(NSEdgeInsets { top: 10.0, left: 10.0, bottom: 10.0, right: 10.0 });
+    stack.addArrangedSubview(&field);
+    stack.addArrangedSubview(&rows);
+    let view: Retained<NSView> = Retained::into_super(stack);
+    let vc = objc2_app_kit::NSViewController::new(mtm);
+    vc.setView(&view);
+    let pop = objc2_app_kit::NSPopover::new(mtm);
+    pop.setBehavior(objc2_app_kit::NSPopoverBehavior::Transient);
+    pop.setContentViewController(Some(&vc));
+    *t.aux.ivars().field.borrow_mut() = Some(Retained::into_super(field));
+    *t.aux.ivars().rows.borrow_mut() = Some(rows);
+    *t.aux.ivars().popover.borrow_mut() = Some(pop.clone());
+    t.aux.refresh();
+    pop.showRelativeToRect_ofView_preferredEdge(NSRect::ZERO, &t.search_btn, objc2_foundation::NSRectEdge::MinY);
+}
+
+define_class!(
+    /// The font size box: a click also drops down the preset sizes.
+    // SAFETY: NSTextField may be subclassed; the ivars need no special Drop handling.
+    #[unsafe(super(NSTextField))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocSizeField"]
+    #[ivars = SizeIvars]
+    pub struct SizeField;
+
+    // SAFETY: NSObjectProtocol has no extra requirements.
+    unsafe impl NSObjectProtocol for SizeField {}
+
+    impl SizeField {
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, e: &NSEvent) {
+            // SAFETY: NSTextField's own click (it starts editing).
+            unsafe {
+                let _: () = msg_send![super(self), mouseDown: e];
+            }
+            if let Some(m) = self.ivars().menu.borrow().as_ref() {
+                let _ = m.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -4.0), Some(self));
+            }
+        }
+    }
+);
+
+#[derive(Default)]
+pub struct SizeIvars {
+    menu: RefCell<Option<Retained<NSMenu>>>,
+}
+
+
 // MARK: folding
 
 /// One line of the "more" menu: an item, or a submenu of items.
@@ -504,24 +725,55 @@ fn menu_item_for(mtm: MainThreadMarker, target: &Target, title: &str, tag: isize
     item
 }
 
+/// What Paint format picked up: the look to give the next selection.
+struct Paint {
+    attrs: Retained<AnyObject>,
+    source: NSRange,
+    last: Option<NSRange>,
+    sticky: bool,
+}
+
 pub struct Toolbar {
     /// The pill itself (height [`HEIGHT`], rounded, no outer margins).
     pub view: Retained<NSView>,
     pill: Retained<Pill>,
     buttons: Vec<(usize, isize, Retained<TbButton>)>,
+    /// Every control's accessibility label, left to right.
+    labels: Vec<(String, Retained<NSView>)>,
     style: Retained<TbButton>,
     style_menu: Retained<NSMenu>,
     font: Retained<TbButton>,
     font_menu: Retained<NSMenu>,
     families: Vec<String>,
-    recent_fonts: RefCell<Vec<String>>,
+    recent: RefCell<Vec<String>>,
     zoom: Retained<TbButton>,
     zoom_menu: Retained<NSMenu>,
-    size: Retained<NSTextField>,
+    size: Retained<SizeField>,
     spacing_menu: Retained<NSMenu>,
+    check_menu: Retained<NSMenu>,
+    mode_menu: Retained<NSMenu>,
+    search_btn: Retained<TbButton>,
+    aux: Retained<Aux>,
+    paint: RefCell<Option<Paint>>,
+    paint_pressed: Cell<Option<std::time::Instant>>,
+    monitor: RefCell<Option<Retained<AnyObject>>>,
+    strike_checked: Cell<bool>,
+    viewing: Cell<bool>,
     shown: RefCell<[String; 3]>,
     spacing_value: Cell<f64>,
     syncing: Cell<bool>,
+}
+
+/// An icon with a down arrow whose icon part acts (tag `tag`) and whose arrow opens `menu`.
+fn split_button(cx: &AppContext, target: &Target, name: &str, label: &str, tag: isize, menu: &NSMenu) -> Retained<TbButton> {
+    let b = icon_menu(cx, name, label, menu);
+    // SAFETY: `docAct:` is on `Target`, which the editor keeps alive.
+    unsafe {
+        b.setTarget(Some(target));
+        b.setAction(Some(sel!(docAct:)));
+    }
+    b.setTag(tag);
+    b
 }
 
 impl Toolbar {
@@ -538,7 +790,9 @@ impl Toolbar {
         }
         pill.setAccessibilityLabel(Some(&NSString::from_str("Formatting toolbar")));
 
-        let mut buttons: Vec<(usize, isize, Retained<TbButton>)> = Vec::new();
+        let aux = Aux::new(mtm, target);
+        let buttons: RefCell<Vec<(usize, isize, Retained<TbButton>)>> = RefCell::new(Vec::new());
+        let labels: RefCell<Vec<(String, Retained<NSView>)>> = RefCell::new(Vec::new());
         let mut groups: Vec<Retained<NSStackView>> = Vec::new();
         let mut entries: Vec<Vec<Entry>> = Vec::new();
         let new_group = |first: bool| {
@@ -552,31 +806,41 @@ impl Toolbar {
             }
             g
         };
-        let icon = |g: &NSStackView, buttons: &mut Vec<(usize, isize, Retained<TbButton>)>, gi: usize, name: &str, label: &str, tag: isize| {
+        // Adds a control to group `g` and notes its label for the order check.
+        let add = |g: &NSStackView, label: &str, v: &NSView| {
+            g.addArrangedSubview(v);
+            labels.borrow_mut().push((label.to_owned(), v.retain()));
+        };
+        let icon = |g: &NSStackView, gi: usize, name: &str, label: &str, tag: isize| {
             let b = icon_button(cx, target, name, label, tag);
-            g.addArrangedSubview(&b);
-            buttons.push((gi, tag, b));
+            add(g, label, &b);
+            buttons.borrow_mut().push((gi, tag, b));
         };
         let item = |label: &str, tag: isize| Entry::Item(label.to_owned(), tag);
 
-        // 0: undo, redo, print.
+        // 0: search, undo, redo, print, spell check, paint format.
         let g = new_group(true);
-        icon(&g, &mut buttons, 0, "arrow.uturn.backward", "Undo", UNDO);
-        icon(&g, &mut buttons, 0, "arrow.uturn.forward", "Redo", REDO);
-        icon(&g, &mut buttons, 0, "printer", "Print", PRINT);
-        entries.push(vec![item("Undo", UNDO), item("Redo", REDO), item("Print", PRINT)]);
+        let search_btn = icon_button(cx, target, "magnifyingglass", "Search the menus", SEARCH);
+        add(&g, "Search the menus", &search_btn);
+        buttons.borrow_mut().push((0, SEARCH, search_btn.clone()));
+        icon(&g, 0, "arrow.uturn.backward", "Undo", UNDO);
+        icon(&g, 0, "arrow.uturn.forward", "Redo", REDO);
+        icon(&g, 0, "printer", "Print", PRINT);
+        icon(&g, 0, "textformat.abc.dottedunderline", "Spell check", SPELL);
+        icon(&g, 0, "paintbrush", "Paint format", PAINT);
+        entries.push(vec![item("Search the menus", SEARCH), item("Undo", UNDO), item("Redo", REDO), item("Print", PRINT), item("Spell check", SPELL), item("Paint format", PAINT)]);
         groups.push(g);
 
-        // 1: zoom.
+        // 1: zoom (Fit first, then the percentages).
         let g = new_group(false);
-        let zoom_items: Vec<(String, isize)> = zoom::LEVELS.iter().enumerate().map(|(i, l)| (l.0.to_owned(), ZOOM_ITEM + i as isize)).collect();
+        let zoom_items: Vec<(String, isize)> = zoom::menu_order().into_iter().map(|i| (zoom::LEVELS[i].0.to_owned(), ZOOM_ITEM + i as isize)).collect();
         let zoom_menu = list_menu(cx, target, &zoom_items);
-        let zoom_b = face_button(cx, "Zoom", "100%", 56.0, &zoom_menu);
-        g.addArrangedSubview(&zoom_b);
+        let zoom_b = face_button(cx, "Zoom", "100%", 60.0, &zoom_menu);
+        add(&g, "Zoom", &zoom_b);
         entries.push(vec![Entry::Sub("Zoom".into(), zoom_items)]);
         groups.push(g);
 
-        // 2: paragraph style.
+        // 2: paragraph style, each entry drawn in its own style.
         let g = new_group(false);
         let style_items: Vec<(String, isize)> = Style::ALL.iter().enumerate().map(|(i, s)| (s.name().to_owned(), STYLE_ITEM + i as isize)).collect();
         let style_menu = list_menu(cx, target, &style_items);
@@ -603,8 +867,8 @@ impl Toolbar {
                 let _: () = msg_send![&*item, setAttributedTitle: &*attr];
             }
         }
-        let style_b = face_button(cx, "Paragraph style", Style::Normal.name(), 100.0, &style_menu);
-        g.addArrangedSubview(&style_b);
+        let style_b = face_button(cx, "Paragraph style", Style::Normal.name(), 108.0, &style_menu);
+        add(&g, "Paragraph style", &style_b);
         entries.push(vec![Entry::Sub("Style".into(), style_items)]);
         groups.push(g);
 
@@ -612,27 +876,32 @@ impl Toolbar {
         let g = new_group(false);
         let mut families = vec![SYSTEM_FONT.to_owned()];
         families.extend(NSFontManagerFamilies::all());
-        let font_items: Vec<(String, isize)> = families.iter().enumerate().map(|(i, f)| (f.clone(), FONT_ITEM + i as isize)).collect();
-        let font_menu = NSMenu::new(cx.mtm);
-        let recent_fonts: RefCell<Vec<String>> = RefCell::default();
+        let font_menu = NSMenu::new(mtm);
         rebuild_font_menu(cx, target, &font_menu, &families, &[]);
-        let _ = &font_items;
-        let font_b = face_button(cx, "Font", SYSTEM_FONT, 84.0, &font_menu);
-        g.addArrangedSubview(&font_b);
+        let font_b = face_button(cx, "Font", SYSTEM_FONT, 96.0, &font_menu);
+        add(&g, "Font", &font_b);
+        let font_items: Vec<(String, isize)> = super::header::gmenus::COMMON_FONTS.iter().filter_map(|n| families.iter().position(|f| f == n).map(|i| ((*n).to_owned(), FONT_ITEM + i as isize))).collect();
         entries.push(vec![Entry::Sub("Font".into(), font_items)]);
         groups.push(g);
 
         // 4: size.
         let g = new_group(false);
-        icon(&g, &mut buttons, 4, "minus", "Smaller text", SIZE_DOWN);
-        let size = NSTextField::textFieldWithString(&NSString::from_str("11"), mtm);
+        icon(&g, 4, "minus", "Decrease font size", SIZE_DOWN);
+        let size = SizeField::alloc(mtm).set_ivars(SizeIvars::default());
+        // SAFETY: NSTextField's `init`.
+        let size: Retained<SizeField> = unsafe { msg_send![super(size), init] };
+        size.setStringValue(&NSString::from_str("11"));
         size.setFont(Some(&super::header::docs_font(cx, 14.0, Weight::Regular)));
         size.setTextColor(Some(&hex(0x202124)));
         size.setAlignment(NSTextAlignment::Center);
         size.setBordered(false);
+        size.setEditable(true);
         size.setDrawsBackground(false);
         size.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
         size.setAccessibilityLabel(Some(&NSString::from_str("Font size")));
+        let size_menu = NSMenu::new(mtm);
+        super::header::gmenus::fill_into(mtm, target, &size_menu, super::header::gmenus::SIZES.iter().map(|p| super::header::gmenus::size_node(*p)).collect());
+        *size.ivars().menu.borrow_mut() = Some(size_menu);
         // SAFETY: `docSize:` is on `Target`.
         unsafe {
             size.setTarget(Some(target));
@@ -657,85 +926,101 @@ impl Toolbar {
         boxed.setTranslatesAutoresizingMaskIntoConstraints(false);
         boxed.widthAnchor().constraintEqualToConstant(30.0).setActive(true);
         boxed.heightAnchor().constraintEqualToConstant(22.0).setActive(true);
-        g.addArrangedSubview(&boxed);
-        // The size presets (Google opens them from the box).
-        let size_menu = NSMenu::new(cx.mtm);
-        super::header::gmenus::fill_into(mtm, target, &size_menu, super::header::gmenus::SIZES.iter().map(|p| super::header::gmenus::size_node(*p)).collect());
-        let chevron = TbButton::new(mtm);
-        chevron.setAttributedTitle(&styled(cx, "\u{25BE}"));
-        // SAFETY: a menu the button keeps for its press.
-        unsafe { chevron.setMenu(Some(&size_menu)) };
-        label_it(&chevron, "Font size presets");
-        chevron.widthAnchor().constraintEqualToConstant(16.0).setActive(true);
-        chevron.heightAnchor().constraintEqualToConstant(28.0).setActive(true);
-        g.addArrangedSubview(&chevron);
-        icon(&g, &mut buttons, 4, "plus", "Larger text", SIZE_UP);
-        entries.push(vec![item("Smaller text", SIZE_DOWN), item("Larger text", SIZE_UP)]);
+        add(&g, "Font size", &boxed);
+        icon(&g, 4, "plus", "Increase font size", SIZE_UP);
+        let size_entries = vec![item("Decrease font size", SIZE_DOWN), item("Increase font size", SIZE_UP)];
+        entries.push(size_entries);
         groups.push(g);
 
-        // 5: bold, italic, underline, colours.
+        // 5: bold, italic, underline, text colour, highlight.
         let g = new_group(false);
-        icon(&g, &mut buttons, 5, "bold", "Bold", BOLD);
-        icon(&g, &mut buttons, 5, "italic", "Italic", ITALIC);
-        icon(&g, &mut buttons, 5, "underline", "Underline", UNDERLINE);
+        icon(&g, 5, "bold", "Bold", BOLD);
+        icon(&g, 5, "italic", "Italic", ITALIC);
+        icon(&g, 5, "underline", "Underline", UNDERLINE);
         let text_menu = grid_menu(cx, target, "Reset", false);
-        g.addArrangedSubview(&icon_menu(cx, "textformat", "Text colour", &text_menu));
+        add(&g, "Text colour", &icon_menu(cx, "textformat", "Text colour", &text_menu));
         let hi_menu = grid_menu(cx, target, "None", true);
-        g.addArrangedSubview(&icon_menu(cx, "highlighter", "Highlight colour", &hi_menu));
-        let text_items: Vec<(String, isize)> =
-            std::iter::once("Automatic").chain(PALETTE.iter().map(|c| c.0)).enumerate().map(|(i, n)| (n.to_owned(), TEXT_COLOUR + i as isize)).collect();
-        let hi_items: Vec<(String, isize)> =
-            std::iter::once("No highlight").chain(HIGHLIGHTS.iter().map(|c| c.0)).enumerate().map(|(i, n)| (n.to_owned(), HIGHLIGHT + i as isize)).collect();
+        add(&g, "Highlight colour", &icon_menu(cx, "highlighter", "Highlight colour", &hi_menu));
+        let swatch_subs = |base: isize, none: &str| {
+            let mut v = vec![(none.to_owned(), base)];
+            v.extend(super::header::gmenus::palette()[1].iter().enumerate().map(|(i, c)| (format!("#{c:06x}"), base + 1 + i as isize)));
+            v
+        };
         entries.push(vec![
             item("Bold", BOLD),
             item("Italic", ITALIC),
             item("Underline", UNDERLINE),
-            Entry::Sub("Text colour".into(), text_items),
-            Entry::Sub("Highlight colour".into(), hi_items),
+            Entry::Sub("Text colour".into(), swatch_subs(super::header::gmenus::tag_of("text_colour", 0), "Reset")),
+            Entry::Sub("Highlight colour".into(), swatch_subs(super::header::gmenus::tag_of("highlight", 0), "None")),
         ]);
         groups.push(g);
 
         // 6: link, comment, image.
         let g = new_group(false);
-        icon(&g, &mut buttons, 6, "link", "Insert link", LINK);
-        icon(&g, &mut buttons, 6, "plus.bubble", "Add comment", COMMENT);
-        icon(&g, &mut buttons, 6, "photo", "Insert image", IMAGE);
-        entries.push(vec![item("Insert link", LINK), item("Add comment", COMMENT), item("Insert image", IMAGE)]);
+        icon(&g, 6, "link", "Insert link", LINK);
+        icon(&g, 6, "plus.bubble", "Add comment", COMMENT);
+        let image_items: Vec<(String, isize)> = vec![("Upload from computer".into(), UPLOAD), ("By URL".into(), BY_URL)];
+        add(&g, "Insert image", &icon_menu(cx, "photo", "Insert image", &list_menu(cx, target, &image_items)));
+        entries.push(vec![item("Insert link", LINK), item("Add comment", COMMENT), Entry::Sub("Insert image".into(), image_items)]);
         groups.push(g);
 
-        // 7: alignment, spacing, lists, table.
+        // 7: alignment, spacing, checklist, bullets, numbers.
         let g = new_group(false);
         let align_items: Vec<(String, isize)> =
             [("Align left", LEFT), ("Align centre", CENTRE), ("Align right", RIGHT), ("Justify", JUSTIFY)].iter().map(|(t, k)| ((*t).to_owned(), *k)).collect();
-        let align_menu = NSMenu::new(cx.mtm);
+        let align_menu = NSMenu::new(mtm);
         super::header::gmenus::fill_into(mtm, target, &align_menu, super::header::gmenus::align_nodes());
-        g.addArrangedSubview(&icon_menu(cx, "text.alignleft", "Align", &align_menu));
+        add(&g, "Align", &icon_menu(cx, "text.alignleft", "Align", &align_menu));
+        let spacing_menu = NSMenu::new(mtm);
         let spacing_items: Vec<(String, isize)> = SPACINGS.iter().enumerate().map(|(i, s)| (s.0.to_owned(), SPACING_ITEM + i as isize)).collect();
-        let spacing_menu = NSMenu::new(cx.mtm);
         super::header::gmenus::fill_into(mtm, target, &spacing_menu, super::header::gmenus::spacing_nodes(None));
-        g.addArrangedSubview(&icon_menu(cx, "arrow.up.and.down.text.horizontal", "Line spacing", &spacing_menu));
-        icon(&g, &mut buttons, 7, "checklist", "Checklist", CHECKLIST);
-        icon(&g, &mut buttons, 7, "list.bullet", "Bulleted list", BULLETS);
-        icon(&g, &mut buttons, 7, "list.number", "Numbered list", NUMBERS);
-        let styles_menu = NSMenu::new(cx.mtm);
-        super::header::gmenus::fill_into(mtm, target, &styles_menu, super::header::gmenus::list_style_nodes());
-        g.addArrangedSubview(&icon_menu(cx, "list.bullet.below.rectangle", "List styles", &styles_menu));
-        icon(&g, &mut buttons, 7, "tablecells", "Insert table", TABLE);
+        add(&g, "Line & paragraph spacing", &icon_menu(cx, "arrow.up.and.down.text.horizontal", "Line & paragraph spacing", &spacing_menu));
+        let check_menu = NSMenu::new(mtm);
+        check_menu.addItem(&menu_item(cx, target, "Checklist", CHECKLIST));
+        check_menu.addItem(&menu_item(cx, target, "Strike through checked items", CHECK_STRIKE));
+        let b = split_button(cx, target, "checklist", "Checklist", CHECKLIST, &check_menu);
+        add(&g, "Checklist", &b);
+        buttons.borrow_mut().push((7, CHECKLIST, b));
+        let styles_nodes = || super::header::gmenus::list_style_nodes();
+        let bullet_menu = NSMenu::new(mtm);
+        super::header::gmenus::fill_into(mtm, target, &bullet_menu, styles_nodes());
+        let b = split_button(cx, target, "list.bullet", "Bulleted list", BULLETS, &bullet_menu);
+        add(&g, "Bulleted list", &b);
+        buttons.borrow_mut().push((7, BULLETS, b));
+        let number_menu = NSMenu::new(mtm);
+        super::header::gmenus::fill_into(mtm, target, &number_menu, styles_nodes());
+        let b = split_button(cx, target, "list.number", "Numbered list", NUMBERS, &number_menu);
+        add(&g, "Numbered list", &b);
+        buttons.borrow_mut().push((7, NUMBERS, b));
         entries.push(vec![
             Entry::Sub("Align".into(), align_items),
-            Entry::Sub("Line spacing".into(), spacing_items),
+            Entry::Sub("Line & paragraph spacing".into(), spacing_items),
             item("Checklist", CHECKLIST),
             item("Bulleted list", BULLETS),
             item("Numbered list", NUMBERS),
-            item("Insert table", TABLE),
         ]);
         groups.push(g);
 
-        // The "more" button, last in the row.
+        // 8: indent and clear formatting.
+        let g = new_group(false);
+        icon(&g, 8, "decrease.indent", "Decrease indent", INDENT_LESS);
+        icon(&g, 8, "increase.indent", "Increase indent", INDENT_MORE);
+        icon(&g, 8, "pencil.slash", "Clear formatting", CLEAR);
+        entries.push(vec![item("Decrease indent", INDENT_LESS), item("Increase indent", INDENT_MORE), item("Clear formatting", CLEAR)]);
+        groups.push(g);
+
+        // The "more" button, then a spring, then the editing-mode menu at the right end.
         let more = icon_button(cx, target, "ellipsis", "More tools", 0);
         // SAFETY: no action: a press opens the menu.
         unsafe { more.setAction(None) };
         more.setHidden(true);
+        let spring = NSView::new(mtm);
+        spring.setTranslatesAutoresizingMaskIntoConstraints(false);
+        spring.setContentHuggingPriority_forOrientation(1.0, objc2_app_kit::NSLayoutConstraintOrientation::Horizontal);
+        let mode_menu = list_menu(cx, target, &[("Editing".to_owned(), MODE_EDIT), ("Viewing".to_owned(), MODE_VIEW)]);
+        let mode = icon_menu(cx, "pencil", "Editing mode", &mode_menu);
+        mark(&mode_menu, MODE_EDIT);
+        labels.borrow_mut().push(("Editing mode".to_owned(), Retained::into_super(Retained::into_super(Retained::into_super(mode.clone())))));
 
         let row = NSStackView::new(mtm);
         row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
@@ -746,10 +1031,16 @@ impl Toolbar {
             row.addArrangedSubview(g);
         }
         row.addArrangedSubview(&more);
+        row.addArrangedSubview(&spring);
+        row.addArrangedSubview(&mode);
         pill.addSubview(&row);
         row.leadingAnchor().constraintEqualToAnchor(&pill.leadingAnchor()).setActive(true);
         row.topAnchor().constraintEqualToAnchor(&pill.topAnchor()).setActive(true);
         row.bottomAnchor().constraintEqualToAnchor(&pill.bottomAnchor()).setActive(true);
+        // Pins the mode menu to the right end while the pill is wider than the groups.
+        let pin = row.trailingAnchor().constraintEqualToAnchor(&pill.trailingAnchor());
+        pin.setPriority(100.0);
+        pin.setActive(true);
 
         let widths: Vec<f64> = groups
             .iter()
@@ -759,7 +1050,8 @@ impl Toolbar {
             })
             .collect();
         *pill.ivars().row.borrow_mut() = Some(row);
-        let more_width = 36.0;
+        // The "more" button and the mode menu always show: the groups fold to make room for both.
+        let more_width = 36.0 + 5.0 + 40.0 + 10.0;
         *pill.ivars().fold.borrow_mut() = Some(Fold {
             groups: groups.into_iter().zip(widths).collect(),
             more,
@@ -773,22 +1065,48 @@ impl Toolbar {
         Toolbar {
             view,
             pill,
-            buttons,
+            buttons: buttons.into_inner(),
+            labels: labels.into_inner(),
             style: style_b,
             style_menu,
             font: font_b,
             font_menu,
             families,
-            recent_fonts,
+            recent: RefCell::new(Vec::new()),
             zoom: zoom_b,
             zoom_menu,
             size,
             spacing_menu,
+            check_menu,
+            mode_menu,
+            search_btn,
+            aux,
+            paint: RefCell::new(None),
+            paint_pressed: Cell::new(None),
+            monitor: RefCell::new(None),
+            strike_checked: Cell::new(true),
+            viewing: Cell::new(false),
             shown: RefCell::new(Default::default()),
             spacing_value: Cell::new(1.15),
             syncing: Cell::new(false),
         }
     }
+
+    /// The labels of the controls that show, left to right, for tests.
+    pub fn order(&self) -> Vec<String> {
+        self.labels.iter().filter(|(_, v)| !v.isHiddenOrHasHiddenAncestor()).map(|(l, _)| l.clone()).collect()
+    }
+
+    /// Whether Paint format is waiting for a selection, for tests.
+    pub fn paint_armed(&self) -> bool {
+        self.paint.borrow().is_some()
+    }
+
+    /// Whether the doc is in Viewing mode, for tests.
+    pub fn viewing(&self) -> bool {
+        self.viewing.get()
+    }
+
 
     fn button(&self, tag: isize) -> Option<&Retained<TbButton>> {
         self.buttons.iter().find(|(_, t, _)| *t == tag).map(|(_, _, b)| b)
@@ -896,6 +1214,10 @@ pub fn sync(ed: &Editor) {
     if t.syncing.replace(true) {
         return;
     }
+    paint_follow(ed);
+    set_on_tag(t, PAINT, t.paint_armed());
+    mark(&t.check_menu, if t.strike_checked.get() { CHECK_STRIKE } else { CHECKLIST });
+    restyle_checks(ed);
     set_on_tag(t, BOLD, format::is_bold(ed));
     set_on_tag(t, ITALIC, format::is_italic(ed));
     set_on_tag(t, UNDERLINE, format::is_underline(ed));
@@ -969,12 +1291,34 @@ pub fn act(ed: &Rc<Editor>, tag: isize) {
         CENTRE => format::set_alignment(ed, NSTextAlignment::Center),
         RIGHT => format::set_alignment(ed, NSTextAlignment::Right),
         JUSTIFY => format::set_alignment(ed, NSTextAlignment::Justified),
-        IMAGE => image_panel(ed),
+        IMAGE | UPLOAD => image_panel(ed),
+        BY_URL => url_sheet(ed),
         TABLE => table_sheet(ed),
         COMMENT => super::comments::add_sheet(ed),
         COMMENTS => ed.show_comments(!ed.comments_shown()),
         SHARE => share(ed),
         PRINT => ed.print(),
+        SEARCH => {
+            open_search(ed);
+            return;
+        }
+        SPELL => {
+            // SAFETY: NSTextView's spelling actions (the panel, then the next misspelling).
+            unsafe {
+                let _: () = msg_send![&**tv, showGuessPanel: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![&**tv, checkSpelling: std::ptr::null::<AnyObject>()];
+            }
+            return;
+        }
+        PAINT => paint_press(ed),
+        CLEAR => format::clear_formatting(ed),
+        INDENT_LESS => format::indent(ed, -1),
+        INDENT_MORE => format::indent(ed, 1),
+        MODE_EDIT | MODE_VIEW => set_viewing(ed, tag == MODE_VIEW),
+        CHECK_STRIKE => {
+            ed.toolbar.strike_checked.set(!ed.toolbar.strike_checked.get());
+            restyle_checks(ed);
+        }
         t if (SPACING_ITEM..SPACING_ITEM + 10).contains(&t) => {
             format::set_line_spacing(ed, SPACINGS.get((t - SPACING_ITEM) as usize).map_or(1.15, |s| s.1));
         }
@@ -996,18 +1340,221 @@ pub fn act(ed: &Rc<Editor>, tag: isize) {
         OUTLINE => ed.show_outline(!ed.outline_shown()),
         SIZE_DOWN => format::set_font_size(ed, format::font_size(ed) - step(format::font_size(ed), false)),
         SIZE_UP => format::set_font_size(ed, format::font_size(ed) + step(format::font_size(ed), true)),
-        t if (TEXT_COLOUR..TEXT_COLOUR + 100).contains(&t) => {
-            let i = (t - TEXT_COLOUR) as usize;
-            format::set_text_color(ed, if i == 0 { None } else { PALETTE.get(i - 1).map(|c| colour(*c)) });
-        }
-        t if (HIGHLIGHT..HIGHLIGHT + 100).contains(&t) => {
-            let i = (t - HIGHLIGHT) as usize;
-            format::set_highlight(ed, if i == 0 { None } else { HIGHLIGHTS.get(i - 1).map(|c| colour(*c)) });
-        }
         _ => {}
     }
     ed.focus();
     sync(ed);
+}
+
+/// Viewing makes the text read-only; Editing makes it editable again.
+pub fn set_viewing(ed: &Editor, viewing: bool) {
+    ed.toolbar.viewing.set(viewing);
+    ed.text.setEditable(!viewing);
+    mark(&ed.toolbar.mode_menu, if viewing { MODE_VIEW } else { MODE_EDIT });
+}
+
+/// Checked items strike through, or not, as the checklist menu says.
+fn restyle_checks(ed: &Editor) {
+    if ed.toolbar.strike_checked.get() {
+        return;
+    }
+    let Some(st) = format::storage_of_view(&ed.text) else { return };
+    let len = st.length();
+    let mut i = 0;
+    while i < len {
+        let p = format::paragraph_range(&ed.text, NSRange::new(i, 0));
+        if format::check_in_paragraph(ed, p.location) == Some(true) && p.length > 2 {
+            let r = NSRange::new(p.location + 2, p.length - 2);
+            // SAFETY: removing the strike and grey a ticked item got.
+            unsafe {
+                let _: () = msg_send![&*st, removeAttribute: &*NSString::from_str("NSStrikethrough"), range: r];
+                let _: () = msg_send![&*st, removeAttribute: &*NSString::from_str("NSColor"), range: r];
+            }
+        }
+        i = (p.location + p.length).max(i + 1);
+    }
+}
+
+// MARK: clear formatting and paint format
+
+const LOOK_KEYS: [&str; 6] = ["NSFont", "NSColor", "NSBackgroundColor", "NSUnderline", "NSStrikethrough", "NSParagraphStyle"];
+
+fn attr_value(ed: &Editor, key: &str) -> Option<Retained<AnyObject>> {
+    let r = ed.text.selectedRange();
+    let k = NSString::from_str(key);
+    if r.length > 0
+        && let Some(st) = format::storage_of_view(&ed.text)
+    {
+        // SAFETY: attribute lookup inside the string.
+        return unsafe { msg_send![&*st, attribute: &*k, atIndex: r.location, effectiveRange: std::ptr::null_mut::<NSRange>()] };
+    }
+    let t = ed.text.typingAttributes();
+    // SAFETY: NSDictionary objectForKey:.
+    unsafe { msg_send![&*t, objectForKey: &*k] }
+}
+
+fn paint_press(ed: &Rc<Editor>) {
+    let t = &ed.toolbar;
+    let now = std::time::Instant::now();
+    let double = t.paint_pressed.replace(Some(now)).is_some_and(|p| now.duration_since(p).as_millis() < 450);
+    if t.paint.borrow().is_some() {
+        if double {
+            // A double click keeps it on until Esc.
+            if let Some(p) = t.paint.borrow_mut().as_mut() {
+                p.sticky = true;
+            }
+        } else {
+            paint_stop(ed);
+        }
+        return;
+    }
+    // SAFETY: a mutable dictionary of the look at the selection.
+    let attrs: Retained<AnyObject> = unsafe { msg_send![objc2::class!(NSMutableDictionary), new] };
+    for k in LOOK_KEYS {
+        if let Some(v) = attr_value(ed, k) {
+            // SAFETY: setting an attribute value under its name.
+            unsafe {
+                let _: () = msg_send![&*attrs, setObject: &*v, forKey: &*NSString::from_str(k)];
+            }
+        }
+    }
+    *t.paint.borrow_mut() = Some(Paint { attrs, source: ed.text.selectedRange(), last: None, sticky: false });
+    let weak = Rc::downgrade(ed);
+    let block = block2::RcBlock::new(move |e: std::ptr::NonNull<NSEvent>| -> *mut NSEvent {
+        // SAFETY: the event the monitor was given.
+        if unsafe { e.as_ref() }.keyCode() == 53
+            && let Some(ed) = weak.upgrade()
+            && ed.toolbar.paint_armed()
+        {
+            paint_stop(&ed);
+            return std::ptr::null_mut();
+        }
+        e.as_ptr()
+    });
+    // SAFETY: removed again in `paint_stop`.
+    let m = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(objc2_app_kit::NSEventMask::KeyDown, &block) };
+    *t.monitor.borrow_mut() = m;
+}
+
+/// Ends Paint format (Esc, a second press, or the one selection it painted).
+pub fn paint_stop(ed: &Editor) {
+    ed.toolbar.paint.borrow_mut().take();
+    if let Some(m) = ed.toolbar.monitor.borrow_mut().take() {
+        // SAFETY: the monitor `paint_press` added.
+        unsafe { NSEvent::removeMonitor(&m) };
+    }
+    sync(ed);
+}
+
+/// Gives the selection the copied look, once the selection is a new one (called from `sync`).
+fn paint_follow(ed: &Editor) {
+    let t = &ed.toolbar;
+    let sel = ed.text.selectedRange();
+    let (attrs, source, last, sticky) = match t.paint.borrow().as_ref() {
+        Some(p) => (p.attrs.clone(), p.source, p.last, p.sticky),
+        None => return,
+    };
+    if sel.length == 0 {
+        // Clicking away after painting ends the one-shot.
+        if last.is_some() && !sticky {
+            t.paint.borrow_mut().take();
+            if let Some(m) = t.monitor.borrow_mut().take() {
+                // SAFETY: the monitor `paint_press` added.
+                unsafe { NSEvent::removeMonitor(&m) };
+            }
+        }
+        return;
+    }
+    if sel == source && last.is_none() || last == Some(sel) {
+        return;
+    }
+    let Some(st) = format::storage_of_view(&ed.text) else { return };
+    if !ed.text.shouldChangeTextInRange_replacementString(sel, None) {
+        return;
+    }
+    st.beginEditing();
+    for k in LOOK_KEYS {
+        let key = NSString::from_str(k);
+        // SAFETY: copying or removing one attribute over the selection.
+        unsafe {
+            let v: Option<Retained<AnyObject>> = msg_send![&*attrs, objectForKey: &*key];
+            match v {
+                Some(v) => {
+                    let _: () = msg_send![&*st, addAttribute: &*key, value: &*v, range: sel];
+                }
+                None if k != "NSParagraphStyle" => {
+                    let _: () = msg_send![&*st, removeAttribute: &*key, range: sel];
+                }
+                None => {}
+            }
+        }
+    }
+    st.endEditing();
+    ed.text.didChangeText();
+    if let Some(p) = t.paint.borrow_mut().as_mut() {
+        p.last = Some(sel);
+    }
+}
+
+// MARK: pictures by address
+
+fn notice(cx: &AppContext, text: &str) {
+    let alert = NSAlert::new(cx.mtm);
+    alert.setMessageText(&NSString::from_str(text));
+    alert.addButtonWithTitle(&NSString::from_str("OK"));
+    if let Some(b) = crate::features::window::for_context(cx) {
+        crate::features::window::sheet::alert_on(&alert, &b.window, |_| {});
+    } else {
+        crate::features::window::sheet::alert(&alert, cx.mtm, |_| {});
+    }
+}
+
+/// The "By URL" sheet: asks for an address, fetches the picture and puts it in at the caret.
+pub fn url_sheet(ed: &Editor) {
+    let cx = ed.cx.clone();
+    let field = NSTextField::textFieldWithString(&NSString::from_str(""), cx.mtm);
+    field.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(320.0, 24.0)));
+    field.setPlaceholderString(Some(&NSString::from_str("https://example.com/picture.png")));
+    field.setAccessibilityLabel(Some(&NSString::from_str("Image address")));
+    let read = field.clone();
+    let tab = ed.tab;
+    sheet_alert(&cx, "Insert image by URL", "Paste the address of a picture.", "Insert", &field, move |r| {
+        if r == NSAlertFirstButtonReturn {
+            fetch_image(tab, read.stringValue().to_string().trim().to_owned());
+        }
+    });
+}
+
+fn fetch_image(tab: uuid::Uuid, url: String) {
+    let ok = url.starts_with("https://") || url.starts_with("http://");
+    if !ok {
+        if let Some(e) = super::editor_of(tab) {
+            notice(&e.cx, "That is not a web address. Start it with https://");
+        }
+        return;
+    }
+    std::thread::spawn(move || {
+        let got = ureq::get(&url).call().ok().and_then(|mut r| r.body_mut().with_config().limit(25 * 1024 * 1024).read_to_vec().ok());
+        let path = got.and_then(|bytes| {
+            let p = std::env::temp_dir().join(format!("onyx-docimg-{}", uuid::Uuid::new_v4()));
+            std::fs::write(&p, bytes).ok().map(|()| p)
+        });
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            let Some(e) = super::editor_of(tab) else { return };
+            match path {
+                Some(p) => {
+                    let done = format::insert_image(&e, &p);
+                    let _ = std::fs::remove_file(&p);
+                    if done {
+                        e.focus();
+                    } else {
+                        notice(&e.cx, "That address is not a picture Onyx Docs can show.");
+                    }
+                }
+                None => notice(&e.cx, "Onyx Docs could not fetch that picture."),
+            }
+        });
+    });
 }
 
 /// How far the -/+ buttons move the size (Google Docs steps by 1 up to 12, then by 2 or more).
@@ -1046,12 +1593,13 @@ pub fn popup(ed: &Rc<Editor>, tag: isize, index: usize, title: &str) {
             format::set_family(ed, title);
             let t = &ed.toolbar;
             {
-                let mut r = t.recent_fonts.borrow_mut();
+                let mut r = t.recent.borrow_mut();
                 r.retain(|f| f != title);
                 r.insert(0, title.to_owned());
                 r.truncate(5);
             }
-            rebuild_font_menu(&ed.cx, &ed.target, &t.font_menu, &t.families, &t.recent_fonts.borrow());
+            t.shown.borrow_mut()[1].clear();
+            rebuild_font_menu(&ed.cx, &ed.target, &t.font_menu, &t.families, &t.recent.borrow());
         }
         SPACING_POPUP => format::set_line_spacing(ed, SPACINGS.get(index).map_or(1.15, |s| s.1)),
         _ => {}
@@ -1175,7 +1723,33 @@ pub fn share(ed: &Editor) {
 
 #[cfg(test)]
 mod tests {
-    use super::groups_that_fit;
+    use super::{groups_that_fit, search};
+    use crate::features::docs::header::gmenus::{palette, COMMON_FONTS as GOOGLE_FONTS, SIZES as SIZE_PRESETS};
+
+    #[test]
+    fn the_palette_is_googles_80_distinct_colours() {
+        let p: Vec<u32> = palette().iter().flatten().copied().collect();
+        assert_eq!(p.len(), 80);
+        let mut sorted = p.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 80);
+        assert_eq!((p[0], p[9], p[60], p[79]), (0x000000, 0xffffff, 0x85200c, 0x4c1130));
+    }
+
+    #[test]
+    fn size_presets_and_fonts_are_googles() {
+        assert_eq!(SIZE_PRESETS, [8, 9, 10, 11, 12, 14, 18, 24, 30, 36, 48, 60, 72, 96]);
+        assert_eq!(GOOGLE_FONTS[0], "Arial");
+        assert_eq!(GOOGLE_FONTS.len(), 9);
+    }
+
+    #[test]
+    fn menu_search_ranks_exact_names_first() {
+        assert_eq!(search("heading 1").first().map(|h| h.0.as_str()), Some("Heading 1"));
+        assert!(search("zzzz").is_empty());
+        assert!(search("").len() > 30);
+    }
 
     const W: [f64; 4] = [100.0, 80.0, 120.0, 60.0];
 

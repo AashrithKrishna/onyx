@@ -90,7 +90,7 @@ pub fn steps() -> Vec<Step> {
             let font = get("font");
             let style = get("style");
             let spacing = get("spacing");
-            let ok = zoom == ["50%", "75%", "90%", "100%", "125%", "150%", "200%", "Fit"]
+            let ok = zoom == ["Fit", "50%", "75%", "90%", "100%", "125%", "150%", "200%"]
                 && font.first().map(String::as_str) == Some("More fonts\u{2026}")
                 && font.iter().any(|f| f == "Arial" || f == "Georgia")
                 && style == ["Normal text", "Title", "Subtitle", "Heading 1", "Heading 2", "Heading 3", "Heading 4"]

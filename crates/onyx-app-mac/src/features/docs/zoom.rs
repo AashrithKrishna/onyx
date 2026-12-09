@@ -6,6 +6,11 @@ use crate::features::docs::editor::{Editor, PAGE_WIDTH};
 pub const LEVELS: [(&str, f64); 8] =
     [("50%", 0.5), ("75%", 0.75), ("90%", 0.9), ("100%", 1.0), ("125%", 1.25), ("150%", 1.5), ("200%", 2.0), ("Fit", 0.0)];
 
+/// The order the zoom menu lists [`LEVELS`] in, as indexes: Fit first, then 50 to 200 percent.
+pub fn menu_order() -> [usize; 8] {
+    [7, 0, 1, 2, 3, 4, 5, 6]
+}
+
 /// The page's width plus the grey gutter either side.
 const FIT_WIDTH: f64 = PAGE_WIDTH + 56.0;
 
@@ -29,6 +34,12 @@ pub fn apply(ed: &Editor, index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_lists_fit_then_the_percentages() {
+        let names: Vec<&str> = menu_order().iter().map(|i| LEVELS[*i].0).collect();
+        assert_eq!(names, ["Fit", "50%", "75%", "90%", "100%", "125%", "150%", "200%"]);
+    }
 
     #[test]
     fn fit_is_clamped() {

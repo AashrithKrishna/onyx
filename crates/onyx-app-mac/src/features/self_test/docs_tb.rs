@@ -98,7 +98,7 @@ pub fn steps() -> Vec<Step> {
         br.window.setContentSize(NSSize::new(600.0, 600.0));
         e.container.layoutSubtreeIfNeeded();
         let narrow = e.toolbar.groups_shown();
-        expect(wide == 8 && (1..8).contains(&narrow) && e.toolbar.audit().is_ok(), format!("{wide} groups wide, {narrow} narrow"), format!("{wide} groups wide, {narrow} narrow, audit {:?}", e.toolbar.audit()))
+        expect(wide == 9 && (1..9).contains(&narrow) && e.toolbar.audit().is_ok(), format!("{wide} groups wide, {narrow} narrow"), format!("{wide} groups wide, {narrow} narrow, audit {:?}", e.toolbar.audit()))
     }));
     v.push(step("docs toolbar", "cleanup: window back to 1280x800 and the system look, doc closed", 100, || {
         let br = b();
