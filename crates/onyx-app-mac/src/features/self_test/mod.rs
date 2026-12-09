@@ -7,11 +7,8 @@
 
 mod d_tools;
 mod docs_io;
-<<<<<<< HEAD
 mod docs_tb;
-=======
 mod docs_home;
->>>>>>> docs-home
 mod mem;
 mod other_macs;
 mod docs;
