@@ -23,9 +23,20 @@ const ACCOUNT: &str = "vault-key";
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
 const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
 
-/// The service name this build uses. Self-test uses an in-memory store and never reaches this.
+/// Is this process signed with the stable "Onyx Signing" identity? Checked at run time because
+/// xtask signs after cargo has built the binary, so a build-time flag cannot know. An ad hoc
+/// release build (a friend building from source) is not, and must not touch the release item.
+fn signed_with_onyx_identity() -> bool {
+    use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement};
+    let Ok(req) = r#"certificate leaf[subject.CN] = "Onyx Signing""#.parse::<SecRequirement>() else { return false };
+    SecCode::for_self(Flags::NONE).and_then(|c| c.check_validity(Flags::NONE, &req)).is_ok()
+}
+
+/// The service name this build uses: the release one only for a release build signed with the
+/// Onyx identity. Self-test uses an in-memory store and never reaches this.
 pub fn service() -> &'static str {
-    if cfg!(debug_assertions) { SERVICE_DEV } else { SERVICE }
+    static RELEASE: OnceLock<bool> = OnceLock::new();
+    if !cfg!(debug_assertions) && *RELEASE.get_or_init(signed_with_onyx_identity) { SERVICE } else { SERVICE_DEV }
 }
 
 pub struct KeychainKeyStore {
@@ -103,6 +114,13 @@ mod tests {
     fn debug_builds_use_the_dev_service() {
         assert_eq!(service(), SERVICE_DEV);
         assert!(SERVICE_DEV.starts_with(SERVICE));
+    }
+
+    #[test]
+    fn an_unsigned_binary_is_not_the_onyx_identity() {
+        // the test binary is ad hoc signed (or unsigned): it must never pick the release item
+        assert!(!signed_with_onyx_identity());
+        assert_eq!(service(), SERVICE_DEV);
     }
 
     #[test]

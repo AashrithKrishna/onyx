@@ -52,6 +52,13 @@ fn needs_prompt(action: Action, mode: AutofillAuth, last_ok: Option<Instant>, no
     }
 }
 
+/// Records a passed fill check, unless the vault locked (or unlocked) since `generation` was read.
+fn remember_fill_ok(generation: u64) {
+    if super::lock::generation() == generation {
+        *LAST_OK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+}
+
 /// Forgets the fill check, so the next fill asks again (the vault locking calls this).
 pub fn forget() {
     *LAST_OK.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -64,9 +71,11 @@ pub fn authorize(action: Action, mode: AutofillAuth, done: impl FnOnce(bool) + '
     if fresh {
         return done(true);
     }
+    // A lock while the sheet is open makes this answer stale: it must not start a fresh window.
+    let generation = super::lock::generation();
     let finish = move |ok: bool| {
         if ok && action == Action::Fill {
-            *LAST_OK.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+            remember_fill_ok(generation);
         }
         done(ok)
     };
@@ -149,6 +158,20 @@ mod tests {
         for m in [AutofillAuth::EveryTime, AutofillAuth::FiveMin, AutofillAuth::PerLaunch] {
             assert!(ask(Action::Show, m, recent) && ask(Action::Export, m, recent));
         }
+    }
+
+    #[test]
+    fn a_lock_during_the_prompt_does_not_start_a_fresh_window() {
+        let _g = super::super::lock::TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        forget();
+        let g0 = super::super::lock::generation();
+        super::super::lock::unlock(&[5; 32]);
+        super::super::lock::lock();
+        remember_fill_ok(g0);
+        assert!(LAST_OK.lock().unwrap_or_else(|e| e.into_inner()).is_none());
+        remember_fill_ok(super::super::lock::generation());
+        assert!(LAST_OK.lock().unwrap_or_else(|e| e.into_inner()).is_some());
+        forget();
     }
 
     #[test]
