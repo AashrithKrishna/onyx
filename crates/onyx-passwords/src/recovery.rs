@@ -13,8 +13,8 @@ const MEM_KIB: u32 = 64 * 1024;
 const TIME: u32 = 3;
 const LANES: u32 = 1;
 /// A header read from disk is not trusted to ask for unbounded work.
-const MAX_MEM_KIB: u32 = 1024 * 1024;
-const MAX_TIME: u32 = 16;
+const MAX_MEM_KIB: u32 = 256 * 1024;
+const MAX_TIME: u32 = 8;
 // layout: salt(16) | mem(4) | time(4) | lanes(4) | nonce(12) | sealed key(32 + 16 tag)
 const HDR: usize = 16 + 12 + 12;
 
@@ -115,6 +115,20 @@ pub fn unwrap(wrapped: &[u8], code: &str) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kdf_cost_caps_are_clamped() {
+        let code = generate().unwrap();
+        let mut w = wrap(&[9; 32], &code).unwrap();
+        for (at, v) in [(16, MAX_MEM_KIB + 1), (20, MAX_TIME + 1)] {
+            let mut bad = w.clone();
+            bad[at..at + 4].copy_from_slice(&v.to_le_bytes());
+            assert_eq!(unwrap(&bad, &code), Err(Error::Corrupt));
+        }
+        // the shipped cost is well inside the caps
+        w[16..20].copy_from_slice(&MEM_KIB.to_le_bytes());
+        assert_eq!(unwrap(&w, &code), Ok([9; 32]));
+    }
 
     #[test]
     fn code_shape_and_parse() {

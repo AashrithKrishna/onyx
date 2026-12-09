@@ -11,8 +11,10 @@ use std::path::{Path, PathBuf};
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
+use hmac::{Hmac, Mac};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use secrecy::{ExposeSecret, SecretString};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::origin::{MatchTier, Origin, match_tier};
@@ -111,16 +113,26 @@ impl KeyState {
 
 const KEY_CHECK_PLAIN: &[u8] = b"onyx-vault-key-check-v1";
 
-fn aad(vault_id: &uuid::Uuid, row: &str, column: &str) -> Vec<u8> {
-    let mut a = vault_id.as_bytes().to_vec();
-    a.extend_from_slice(row.as_bytes());
-    a.extend_from_slice(column.as_bytes());
+/// Length-prefixed `[table, vault id, row, column]`: a sealed value only opens in the exact
+/// place it was written, and the parts cannot run together.
+fn aad(table: &str, vault_id: &uuid::Uuid, row: &str, column: &str) -> Vec<u8> {
+    let mut a = Vec::new();
+    for part in [
+        table.as_bytes(),
+        vault_id.as_bytes(),
+        row.as_bytes(),
+        column.as_bytes(),
+    ] {
+        a.extend_from_slice(&(part.len() as u32).to_le_bytes());
+        a.extend_from_slice(part);
+    }
     a
 }
 
 fn seal(
     key: &[u8; 32],
     vid: &uuid::Uuid,
+    table: &str,
     row: &str,
     column: &str,
     plain: &[u8],
@@ -133,7 +145,7 @@ fn seal(
             Nonce::from_slice(&nonce),
             Payload {
                 msg: plain,
-                aad: &aad(vid, row, column),
+                aad: &aad(table, vid, row, column),
             },
         )
         .map_err(|_| Error::Storage)?;
@@ -145,6 +157,7 @@ fn seal(
 fn unseal(
     key: &[u8; 32],
     vid: &uuid::Uuid,
+    table: &str,
     row: &str,
     column: &str,
     blob: &[u8],
@@ -159,7 +172,7 @@ fn unseal(
             Nonce::from_slice(nonce),
             Payload {
                 msg: ct,
-                aad: &aad(vid, row, column),
+                aad: &aad(table, vid, row, column),
             },
         )
         .map(Zeroizing::new)
@@ -169,11 +182,14 @@ fn unseal(
 fn unseal_string(
     key: &[u8; 32],
     vid: &uuid::Uuid,
+    table: &str,
     row: &str,
     column: &str,
     blob: &[u8],
 ) -> Result<String> {
-    String::from_utf8(unseal(key, vid, row, column, blob)?.to_vec()).map_err(|_| Error::Corrupt)
+    let mut plain = unseal(key, vid, table, row, column, blob)?;
+    // Moves the buffer out: no second copy of the secret is left behind.
+    String::from_utf8(std::mem::take(&mut *plain)).map_err(|_| Error::Corrupt)
 }
 
 fn db<T>(r: rusqlite::Result<T>) -> Result<T> {
@@ -215,7 +231,131 @@ fn connect(path: &Path, flags: OpenFlags) -> Result<Connection> {
     db(conn.query_row("PRAGMA journal_mode = DELETE", [], |r| {
         r.get::<_, String>(0)
     }))?;
+    // Deleted and replaced rows are overwritten with zeros, not left in free pages.
+    db(conn.execute_batch("PRAGMA secure_delete = ON"))?;
     Ok(conn)
+}
+
+/// Appends a length-prefixed field to a hash.
+fn put(h: &mut Sha256, b: &[u8]) {
+    h.update((b.len() as u32).to_le_bytes());
+    h.update(b);
+}
+
+/// A digest of every sealed row (ids, sealed blobs, timestamps), sorted by id. Changing,
+/// swapping, adding or dropping a row changes it.
+fn row_digest(conn: &Connection) -> Result<[u8; 32]> {
+    let mut h = Sha256::new();
+    let mut st = db(conn.prepare(
+        "SELECT id, origin, username, password, notes, totp, created, updated FROM logins ORDER BY id",
+    ))?;
+    let mut rows = db(st.query([]))?;
+    while let Some(r) = db(rows.next())? {
+        put(&mut h, b"L");
+        put(&mut h, db(r.get::<_, String>(0))?.as_bytes());
+        for i in 1..=4 {
+            put(&mut h, &db(r.get::<_, Vec<u8>>(i))?);
+        }
+        match db(r.get::<_, Option<Vec<u8>>>(5))? {
+            Some(t) => {
+                put(&mut h, b"1");
+                put(&mut h, &t);
+            }
+            None => put(&mut h, b"0"),
+        }
+        put(&mut h, &db(r.get::<_, i64>(6))?.to_le_bytes());
+        put(&mut h, &db(r.get::<_, i64>(7))?.to_le_bytes());
+    }
+    let mut st = db(conn.prepare("SELECT id, origin FROM exclusions ORDER BY id"))?;
+    let mut rows = db(st.query([]))?;
+    while let Some(r) = db(rows.next())? {
+        put(&mut h, b"E");
+        put(&mut h, db(r.get::<_, String>(0))?.as_bytes());
+        put(&mut h, &db(r.get::<_, Vec<u8>>(1))?);
+    }
+    Ok(h.finalize().into())
+}
+
+/// The header MAC: HMAC-SHA256, keyed by a key derived from the vault key, over the format
+/// version, vault id, recovery blob and the row digest. It catches an edited header (a forced
+/// format downgrade, a swapped recovery blob) and mixed, replaced, added or dropped rows.
+/// It cannot catch a rollback of the whole file to an older consistent state: that needs state
+/// outside the file (a counter in the Keychain), which this format does not have.
+fn header_mac(
+    key: &[u8; 32],
+    version: u32,
+    vid: &uuid::Uuid,
+    recovery: &[u8],
+    digest: &[u8; 32],
+) -> Result<Hmac<Sha256>> {
+    let mut kdf = <Hmac<Sha256> as Mac>::new_from_slice(key).map_err(|_| Error::Storage)?;
+    kdf.update(b"onyx-vault-header-mac-v1");
+    let mac_key = Zeroizing::new(<[u8; 32]>::from(kdf.finalize().into_bytes()));
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(&*mac_key).map_err(|_| Error::Storage)?;
+    m.update(&version.to_le_bytes());
+    m.update(vid.as_bytes());
+    m.update(&(recovery.len() as u32).to_le_bytes());
+    m.update(recovery);
+    m.update(digest);
+    Ok(m)
+}
+
+fn write_mac(
+    conn: &Connection,
+    key: &[u8; 32],
+    version: u32,
+    vid: &uuid::Uuid,
+    recovery: &[u8],
+) -> Result<()> {
+    let m = header_mac(key, version, vid, recovery, &row_digest(conn)?)?;
+    meta_set(conn, "mac", &m.finalize().into_bytes())
+}
+
+fn check_mac(
+    conn: &Connection,
+    key: &[u8; 32],
+    version: u32,
+    vid: &uuid::Uuid,
+    recovery: &[u8],
+) -> Result<()> {
+    let stored = meta_get(conn, "mac")?.ok_or(Error::Corrupt)?;
+    header_mac(key, version, vid, recovery, &row_digest(conn)?)?
+        .verify_slice(&stored)
+        .map_err(|_| Error::Corrupt)
+}
+
+fn sync_file(p: &Path) -> Result<()> {
+    std::fs::File::open(p)
+        .and_then(|f| f.sync_all())
+        .map_err(|_| Error::Storage)
+}
+
+/// Makes renames in the vault's folder durable.
+fn sync_dir(p: &Path) {
+    if let Some(d) = p.parent().and_then(|d| std::fs::File::open(d).ok()) {
+        let _ = d.sync_all();
+    }
+}
+
+/// Deletes the `<vault>.bak-v*` copies (made before a migration; kept only until it succeeds).
+fn remove_backups(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let prefix = format!("{name}.bak-v");
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&prefix) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut n = path.as_os_str().to_owned();
+    n.push(suffix);
+    PathBuf::from(n)
 }
 
 /// An open vault. Holds the key until dropped; has no Debug.
@@ -240,12 +380,13 @@ fn init_file(
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     private(path);
-    let key_check = seal(key, vid, "header", "key_check", KEY_CHECK_PLAIN)?;
+    let key_check = seal(key, vid, "meta", "header", "key_check", KEY_CHECK_PLAIN)?;
     db(conn.execute_batch(SCHEMA))?;
     meta_set(&conn, "format_version", &FORMAT_VERSION.to_le_bytes())?;
     meta_set(&conn, "vault_id", vid.as_bytes())?;
     meta_set(&conn, "key_check", &key_check)?;
     meta_set(&conn, "recovery_wrapped_key", recovery)?;
+    write_mac(&conn, key, FORMAT_VERSION, vid, recovery)?;
     let header = VaultHeader {
         format_version: FORMAT_VERSION,
         vault_id: *vid,
@@ -257,7 +398,7 @@ fn init_file(
 
 fn insert_login(conn: &Connection, key: &[u8; 32], vid: &uuid::Uuid, l: &Login) -> Result<()> {
     let id = l.id.to_string();
-    let s = |col: &str, v: &str| seal(key, vid, &id, col, v.as_bytes());
+    let s = |col: &str, v: &str| seal(key, vid, "logins", &id, col, v.as_bytes());
     let totp = l
         .totp
         .as_ref()
@@ -270,7 +411,14 @@ fn insert_login(conn: &Connection, key: &[u8; 32], vid: &uuid::Uuid, l: &Login) 
     Ok(())
 }
 
-fn read_logins(conn: &Connection, key: &[u8; 32], vid: &uuid::Uuid) -> Result<Vec<Login>> {
+/// The logins whose origin passes `keep`. The origin is decrypted first; every other column of
+/// a row that does not pass stays sealed.
+fn read_logins(
+    conn: &Connection,
+    key: &[u8; 32],
+    vid: &uuid::Uuid,
+    keep: &dyn Fn(&str) -> bool,
+) -> Result<Vec<Login>> {
     type Raw = (
         String,
         Vec<u8>,
@@ -295,23 +443,27 @@ fn read_logins(conn: &Connection, key: &[u8; 32], vid: &uuid::Uuid) -> Result<Ve
         ))
     }))?
     .collect())?;
-    raws.into_iter()
-        .map(|(id, o, u, p, n, t, created, updated)| {
-            let uuid = id.parse().map_err(|_| Error::Corrupt)?;
-            Ok(Login {
-                id: uuid,
-                origin: unseal_string(key, vid, &id, "origin", &o)?,
-                username: unseal_string(key, vid, &id, "username", &u)?,
-                password: SecretString::from(unseal_string(key, vid, &id, "password", &p)?),
-                notes: unseal_string(key, vid, &id, "notes", &n)?,
-                totp: t
-                    .map(|t| unseal_string(key, vid, &id, "totp", &t).map(SecretString::from))
-                    .transpose()?,
-                created,
-                updated,
-            })
-        })
-        .collect()
+    let mut out = Vec::new();
+    for (id, o, u, p, n, t, created, updated) in raws {
+        let uuid = id.parse().map_err(|_| Error::Corrupt)?;
+        let origin = unseal_string(key, vid, "logins", &id, "origin", &o)?;
+        if !keep(&origin) {
+            continue;
+        }
+        out.push(Login {
+            id: uuid,
+            origin,
+            username: unseal_string(key, vid, "logins", &id, "username", &u)?,
+            password: SecretString::from(unseal_string(key, vid, "logins", &id, "password", &p)?),
+            notes: unseal_string(key, vid, "logins", &id, "notes", &n)?,
+            totp: t
+                .map(|t| unseal_string(key, vid, "logins", &id, "totp", &t).map(SecretString::from))
+                .transpose()?,
+            created,
+            updated,
+        });
+    }
+    Ok(out)
 }
 
 fn read_exclusions(
@@ -323,7 +475,12 @@ fn read_exclusions(
     let raws: Vec<(String, Vec<u8>)> =
         db(db(st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))))?.collect())?;
     raws.into_iter()
-        .map(|(id, o)| Ok((unseal_string(key, vid, &id, "origin", &o)?, id)))
+        .map(|(id, o)| {
+            Ok((
+                unseal_string(key, vid, "exclusions", &id, "origin", &o)?,
+                id,
+            ))
+        })
         .collect()
 }
 
@@ -378,10 +535,11 @@ impl Vault {
         let vault_id = uuid::Uuid::from_slice(&need("vault_id")?).map_err(|_| Error::Corrupt)?;
         let key_check = need("key_check")?;
         let recovery_wrapped_key = need("recovery_wrapped_key")?;
-        match unseal(key, &vault_id, "header", "key_check", &key_check) {
+        match unseal(key, &vault_id, "meta", "header", "key_check", &key_check) {
             Ok(p) if p.as_slice() == KEY_CHECK_PLAIN => {}
             _ => return Err(Error::WrongKey),
         }
+        check_mac(&conn, key, version, &vault_id, &recovery_wrapped_key)?;
         let mut v = Vault {
             conn,
             path: path.to_owned(),
@@ -401,18 +559,49 @@ impl Vault {
 
     /// Copies the vault file to `<path>.bak-v<version>` before a migration.
     fn backup(&self) -> Result<()> {
-        let mut name = self.path.clone().into_os_string();
-        name.push(format!(".bak-v{}", self.header.format_version));
-        std::fs::copy(&self.path, PathBuf::from(name)).map_err(|_| Error::Storage)?;
+        let bak = sibling(&self.path, &format!(".bak-v{}", self.header.format_version));
+        std::fs::copy(&self.path, bak).map_err(|_| Error::Storage)?;
         Ok(())
     }
 
     fn migrate(&mut self) -> Result<()> {
-        self.backup()?;
         // One arm per format step, each `from -> from + 1`. None exist yet: 1 is the first format.
+        self.migrate_with(|_| Ok(()))
+    }
+
+    /// Backs up, runs `steps`, bumps the version and re-signs. The backup is deleted only after
+    /// all of that succeeded; a failure leaves it (and the untouched file) in place.
+    fn migrate_with(&mut self, steps: impl FnOnce(&mut Self) -> Result<()>) -> Result<()> {
+        self.backup()?;
+        steps(self)?;
+        let tx = db(self.conn.unchecked_transaction())?;
         meta_set(&self.conn, "format_version", &FORMAT_VERSION.to_le_bytes())?;
         self.header.format_version = FORMAT_VERSION;
+        self.sign()?;
+        db(tx.commit())?;
+        remove_backups(&self.path);
         Ok(())
+    }
+
+    /// Re-signs the header MAC over the current rows.
+    fn sign(&self) -> Result<()> {
+        write_mac(
+            &self.conn,
+            &self.key,
+            self.header.format_version,
+            &self.header.vault_id,
+            &self.header.recovery_wrapped_key,
+        )
+    }
+
+    /// Runs a change and re-signs, all in one transaction: the file never holds rows the MAC
+    /// does not cover.
+    fn write<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        let tx = db(self.conn.unchecked_transaction())?;
+        let r = f()?;
+        self.sign()?;
+        db(tx.commit())?;
+        Ok(r)
     }
 
     fn vid(&self) -> uuid::Uuid {
@@ -421,26 +610,28 @@ impl Vault {
 
     /// Every login, decrypted, oldest first.
     pub fn logins(&self) -> Result<Vec<Login>> {
-        read_logins(&self.conn, &self.key, &self.vid())
+        read_logins(&self.conn, &self.key, &self.vid(), &|_| true)
     }
 
     pub fn add_login(&self, login: &Login) -> Result<()> {
-        insert_login(&self.conn, &self.key, &self.vid(), login)
+        self.write(|| insert_login(&self.conn, &self.key, &self.vid(), login))
     }
 
     /// Replaces everything but the id and creation time; `updated` becomes now.
     pub fn update_login(&self, login: &Login) -> Result<()> {
         let id = login.id.to_string();
-        let s = |col: &str, v: &str| seal(&self.key, &self.vid(), &id, col, v.as_bytes());
+        let s = |col: &str, v: &str| seal(&self.key, &self.vid(), "logins", &id, col, v.as_bytes());
         let totp = login
             .totp
             .as_ref()
             .map(|t| s("totp", t.expose_secret()))
             .transpose()?;
-        let n = db(self.conn.execute(
-            "UPDATE logins SET origin=?2, username=?3, password=?4, notes=?5, totp=?6, updated=?7 WHERE id=?1",
-            params![id, s("origin", &login.origin)?, s("username", &login.username)?, s("password", login.password.expose_secret())?, s("notes", &login.notes)?, totp, now()],
-        ))?;
+        let n = self.write(|| {
+            db(self.conn.execute(
+                "UPDATE logins SET origin=?2, username=?3, password=?4, notes=?5, totp=?6, updated=?7 WHERE id=?1",
+                params![id, s("origin", &login.origin)?, s("username", &login.username)?, s("password", login.password.expose_secret())?, s("notes", &login.notes)?, totp, now()],
+            ))
+        })?;
         if n == 0 {
             Err(Error::Invalid("no such login"))
         } else {
@@ -449,9 +640,11 @@ impl Vault {
     }
 
     pub fn delete_login(&self, id: uuid::Uuid) -> Result<()> {
-        let n = db(self
-            .conn
-            .execute("DELETE FROM logins WHERE id = ?1", [id.to_string()]))?;
+        let n = self.write(|| {
+            db(self
+                .conn
+                .execute("DELETE FROM logins WHERE id = ?1", [id.to_string()]))
+        })?;
         if n == 0 {
             Err(Error::Invalid("no such login"))
         } else {
@@ -460,17 +653,22 @@ impl Vault {
     }
 
     /// The logins for a page, best match first (Exact before SameSite, then oldest first).
-    /// Several accounts on one site all come back.
+    /// Several accounts on one site all come back. Only matching rows are decrypted past their
+    /// origin, so a lookup does not bring every password into memory.
     pub fn find_by_origin(&self, page: &Origin) -> Result<Vec<(Login, MatchTier)>> {
-        let mut out: Vec<(Login, MatchTier)> = self
-            .logins()?
-            .into_iter()
-            .filter_map(|l| {
-                let saved = Origin::parse(&l.origin).ok()?;
-                let t = match_tier(&saved, page)?;
-                Some((l, t))
-            })
-            .collect();
+        let tier = |o: &str| {
+            Origin::parse(o)
+                .ok()
+                .and_then(|saved| match_tier(&saved, page))
+        };
+        let mut out: Vec<(Login, MatchTier)> =
+            read_logins(&self.conn, &self.key, &self.vid(), &|o| tier(o).is_some())?
+                .into_iter()
+                .filter_map(|l| {
+                    let t = tier(&l.origin)?;
+                    Some((l, t))
+                })
+                .collect();
         out.sort_by_key(|(_, t)| *t);
         Ok(out)
     }
@@ -484,14 +682,17 @@ impl Vault {
         let blob = seal(
             &self.key,
             &self.vid(),
+            "exclusions",
             &id,
             "origin",
             origin.to_string().as_bytes(),
         )?;
-        db(self.conn.execute(
-            "INSERT INTO exclusions (id, origin) VALUES (?1, ?2)",
-            params![id, blob],
-        ))?;
+        self.write(|| {
+            db(self.conn.execute(
+                "INSERT INTO exclusions (id, origin) VALUES (?1, ?2)",
+                params![id, blob],
+            ))
+        })?;
         Ok(())
     }
 
@@ -499,9 +700,11 @@ impl Vault {
         let want = origin.to_string();
         for (o, id) in read_exclusions(&self.conn, &self.key, &self.vid())? {
             if o == want {
-                db(self
-                    .conn
-                    .execute("DELETE FROM exclusions WHERE id = ?1", [id]))?;
+                self.write(|| {
+                    db(self
+                        .conn
+                        .execute("DELETE FROM exclusions WHERE id = ?1", [id]))
+                })?;
             }
         }
         Ok(())
@@ -524,22 +727,30 @@ impl Vault {
 
     /// Replaces the recovery-wrapped key (after the user makes a new recovery code).
     pub fn set_recovery_wrapped_key(&mut self, wrapped: &[u8]) -> Result<()> {
-        meta_set(&self.conn, "recovery_wrapped_key", wrapped)?;
-        self.header.recovery_wrapped_key = wrapped.to_vec();
-        Ok(())
+        let old = std::mem::replace(&mut self.header.recovery_wrapped_key, wrapped.to_vec());
+        let r = self.write(|| meta_set(&self.conn, "recovery_wrapped_key", wrapped));
+        if r.is_err() {
+            self.header.recovery_wrapped_key = old;
+        }
+        r
     }
 
-    /// Re-encrypts everything under `new_key` into a temp file next to the vault, then swaps
-    /// it in with an atomic rename. On any failure the old vault is untouched. The caller
-    /// stores `new_key` in the key store only after this returns Ok, and passes the matching
-    /// `recovery::wrap(new_key, code)`.
-    pub fn rekey(&mut self, new_key: &[u8; 32], new_recovery_wrapped_key: &[u8]) -> Result<()> {
+    /// Rekey, phase 1. Builds the whole vault under `new_key` in `<path>.rekey.tmp` and fsyncs
+    /// it. The live file is not touched, so the disk is never ahead of the key store.
+    ///
+    /// The caller's order: show and confirm the new recovery code, `rekey_prepare`, store
+    /// `new_key` in the key store, then `rekey_commit` (or `rekey_abort` if the key store write
+    /// failed). Write nothing to the vault in between. After a crash, `recover_rekey` at
+    /// startup finishes or undoes it, whichever matches the key the key store holds.
+    pub fn rekey_prepare(
+        &self,
+        new_key: &[u8; 32],
+        new_recovery_wrapped_key: &[u8],
+    ) -> Result<RekeyHandle> {
         let vid = self.vid();
         let logins = self.logins()?;
         let exclusions = read_exclusions(&self.conn, &self.key, &vid)?;
-        let mut tmp_name = self.path.clone().into_os_string();
-        tmp_name.push(".rekey.tmp");
-        let tmp = PathBuf::from(tmp_name);
+        let tmp = sibling(&self.path, ".rekey.tmp");
         let _ = std::fs::remove_file(&tmp);
         let build = || -> Result<VaultHeader> {
             let (conn, header) = init_file(&tmp, new_key, &vid, new_recovery_wrapped_key)?;
@@ -549,34 +760,126 @@ impl Vault {
             }
             for (origin, _) in &exclusions {
                 let id = uuid::Uuid::new_v4().to_string();
-                let blob = seal(new_key, &vid, &id, "origin", origin.as_bytes())?;
+                let blob = seal(
+                    new_key,
+                    &vid,
+                    "exclusions",
+                    &id,
+                    "origin",
+                    origin.as_bytes(),
+                )?;
                 db(conn.execute(
                     "INSERT INTO exclusions (id, origin) VALUES (?1, ?2)",
                     params![id, blob],
                 ))?;
             }
+            write_mac(
+                &conn,
+                new_key,
+                FORMAT_VERSION,
+                &vid,
+                new_recovery_wrapped_key,
+            )?;
             db(conn.execute_batch("COMMIT"))?;
+            drop(conn);
+            sync_file(&tmp)?;
             Ok(header)
         };
-        let header = match build() {
-            Ok(h) => h,
+        match build() {
+            Ok(header) => Ok(RekeyHandle {
+                tmp,
+                old: sibling(&self.path, ".rekey-old"),
+                key: Zeroizing::new(*new_key),
+                header,
+                digest: row_digest(&self.conn)?,
+            }),
             Err(e) => {
                 let _ = std::fs::remove_file(&tmp);
+                Err(e)
+            }
+        }
+    }
+
+    /// Rekey, phase 2: call only after the key store holds the new key. Moves the live file to
+    /// `<path>.rekey-old`, renames the new one in, reconnects and only then deletes the old file
+    /// and any `.bak-v*`. A failure at any step puts the old file back and returns Err.
+    pub fn rekey_commit(&mut self, h: RekeyHandle) -> Result<()> {
+        if row_digest(&self.conn)? != h.digest {
+            let _ = std::fs::remove_file(&h.tmp);
+            return Err(Error::Invalid("the vault changed during the rekey"));
+        }
+        let undo = |path: &Path, h: &RekeyHandle| {
+            let _ = std::fs::rename(path, &h.tmp);
+            let _ = std::fs::rename(&h.old, path);
+        };
+        std::fs::rename(&self.path, &h.old).map_err(|_| Error::Storage)?;
+        if std::fs::rename(&h.tmp, &self.path).is_err() {
+            let _ = std::fs::rename(&h.old, &self.path);
+            return Err(Error::Storage);
+        }
+        sync_dir(&self.path);
+        let conn = match connect(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(c) => c,
+            Err(e) => {
+                undo(&self.path, &h);
                 return Err(e);
             }
         };
-        if std::fs::rename(&tmp, &self.path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(Error::Storage);
-        }
-        self.conn = connect(
-            &self.path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        self.key = Zeroizing::new(*new_key);
-        self.header = header;
+        self.conn = conn;
+        self.key = h.key;
+        self.header = h.header;
+        let _ = std::fs::remove_file(&h.old);
+        remove_backups(&self.path);
+        sync_dir(&self.path);
         Ok(())
     }
+
+    /// Rekey, undo: the key store write failed. Drops the new file; if a failed commit left the
+    /// live file missing, puts the old one back.
+    pub fn rekey_abort(&mut self, h: RekeyHandle) -> Result<()> {
+        let _ = std::fs::remove_file(&h.tmp);
+        if !self.path.exists() && h.old.exists() {
+            std::fs::rename(&h.old, &self.path).map_err(|_| Error::Storage)?;
+        }
+        sync_dir(&self.path);
+        Ok(())
+    }
+
+    /// Startup repair after a crash during a rekey. `key` is what the key store holds now.
+    /// Whichever of the live file, `.rekey.tmp` and `.rekey-old` opens with it becomes the live
+    /// file and the others are deleted. None opens: Err(WrongKey) and nothing is touched.
+    pub fn recover_rekey(path: &Path, key: &[u8; 32]) -> Result<()> {
+        let (tmp, old) = (sibling(path, ".rekey.tmp"), sibling(path, ".rekey-old"));
+        if !tmp.exists() && !old.exists() {
+            return Ok(());
+        }
+        let opens = |p: &Path| p.exists() && Vault::open(p, key).is_ok();
+        if opens(path) {
+            // Nothing to promote; the rest is stale.
+        } else if opens(&tmp) {
+            std::fs::rename(&tmp, path).map_err(|_| Error::Storage)?;
+        } else if opens(&old) {
+            std::fs::rename(&old, path).map_err(|_| Error::Storage)?;
+        } else {
+            return Err(Error::WrongKey);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&old);
+        sync_dir(path);
+        Ok(())
+    }
+}
+
+/// A prepared rekey (see [`Vault::rekey_prepare`]). Holds the new key; has no Debug.
+pub struct RekeyHandle {
+    tmp: PathBuf,
+    old: PathBuf,
+    key: Zeroizing<[u8; 32]>,
+    header: VaultHeader,
+    digest: [u8; 32],
 }
 
 #[cfg(test)]
@@ -787,7 +1090,7 @@ mod tests {
             .unwrap();
         assert_eq!(v.logins().err(), Some(Error::Corrupt));
         drop(v);
-        assert!(Vault::open(&d.file(), &K1).unwrap().logins().is_err());
+        assert_eq!(Vault::open(&d.file(), &K1).err(), Some(Error::Corrupt));
 
         // 2. swap sealed blobs between rows (AAD binds row id)
         let d = tmp();
@@ -846,38 +1149,191 @@ mod tests {
         assert!(matches!(Vault::open(&d.file(), &K1), Err(Error::Corrupt)));
     }
 
+    /// Makes `path` look like a legitimately written older-format vault (valid MAC, version 0).
+    fn forge_old_version(path: &Path, key: &[u8; 32]) {
+        let conn = Connection::open(path).unwrap();
+        meta_set(&conn, "format_version", &0u32.to_le_bytes()).unwrap();
+        let hdr = Vault::open_raw_header(&conn);
+        write_mac(&conn, key, 0, &hdr.0, &hdr.1).unwrap();
+    }
+
+    impl Vault {
+        fn open_raw_header(conn: &Connection) -> (uuid::Uuid, Vec<u8>) {
+            (
+                uuid::Uuid::from_slice(&meta_get(conn, "vault_id").unwrap().unwrap()).unwrap(),
+                meta_get(conn, "recovery_wrapped_key").unwrap().unwrap(),
+            )
+        }
+    }
+
     #[test]
-    fn newer_format_is_refused_and_older_is_backed_up_then_migrated() {
+    fn newer_format_is_refused_and_downgrade_is_caught() {
         let d = tmp();
         let v = Vault::create(&d.file(), &K1, b"r").unwrap();
         v.add_login(&Login::new("https://a.test", "u", "p"))
             .unwrap();
-        meta_set(
-            &v.conn,
-            "format_version",
-            &(FORMAT_VERSION + 1).to_le_bytes(),
-        )
-        .unwrap();
+        // an unsigned edit of the version (a forced downgrade, or "newer") is detected
+        meta_set(&v.conn, "format_version", &0u32.to_le_bytes()).unwrap();
         drop(v);
+        assert_eq!(Vault::open(&d.file(), &K1).err(), Some(Error::Corrupt));
+        let conn = Connection::open(d.file()).unwrap();
+        meta_set(&conn, "format_version", &(FORMAT_VERSION + 1).to_le_bytes()).unwrap();
+        drop(conn);
         assert!(matches!(
             Vault::open(&d.file(), &K1),
             Err(Error::Invalid(_))
         ));
+    }
 
-        let conn = Connection::open(d.file()).unwrap();
-        meta_set(&conn, "format_version", &0u32.to_le_bytes()).unwrap();
-        drop(conn);
+    #[test]
+    fn older_format_is_backed_up_migrated_and_the_backup_goes_after_success() {
+        let d = tmp();
+        let v = Vault::create(&d.file(), &K1, b"r").unwrap();
+        v.add_login(&Login::new("https://a.test", "u", "p"))
+            .unwrap();
+        drop(v);
+        forge_old_version(&d.file(), &K1);
         let v = Vault::open(&d.file(), &K1).unwrap();
         assert_eq!(v.header().format_version, FORMAT_VERSION);
         assert_eq!(v.logins().unwrap().len(), 1);
-        let bak = d.0.join("passwords.vault.bak-v0");
-        assert!(bak.exists());
-        // the backup is the pre-migration file: it still says version 0
-        let c = Connection::open(&bak).unwrap();
-        assert_eq!(
-            meta_get(&c, "format_version").unwrap().unwrap(),
-            0u32.to_le_bytes()
+        assert!(
+            !d.0.join("passwords.vault.bak-v0").exists(),
+            "backup deleted after success"
         );
+        drop(v);
+        assert!(
+            Vault::open(&d.file(), &K1).is_ok(),
+            "re-signed at the new version"
+        );
+
+        // a failing step keeps the backup (and the file is unchanged)
+        forge_old_version(&d.file(), &K1);
+        let conn = connect(&d.file(), OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        let (vid, rec) = Vault::open_raw_header(&conn);
+        let mut v = Vault {
+            conn,
+            path: d.file(),
+            key: Zeroizing::new(K1),
+            header: VaultHeader {
+                format_version: 0,
+                vault_id: vid,
+                key_check: vec![],
+                recovery_wrapped_key: rec,
+            },
+        };
+        assert!(v.migrate_with(|_| Err(Error::Storage)).is_err());
+        assert!(d.0.join("passwords.vault.bak-v0").exists());
+    }
+
+    #[test]
+    fn header_and_row_edits_are_caught_by_the_mac() {
+        let d = tmp();
+        let v = Vault::create(&d.file(), &K1, b"recovery").unwrap();
+        let (a, b) = (
+            Login::new("https://a.test", "u", "pa"),
+            Login::new("https://b.test", "u", "pb"),
+        );
+        v.add_login(&a).unwrap();
+        v.add_login(&b).unwrap();
+        drop(v);
+        let edit = |sql: &str| {
+            let c = Connection::open(d.file()).unwrap();
+            c.execute(sql, []).unwrap();
+        };
+        // swapped recovery blob
+        edit("UPDATE meta SET value = x'00' WHERE key = 'recovery_wrapped_key'");
+        assert_eq!(Vault::open(&d.file(), &K1).err(), Some(Error::Corrupt));
+        edit("UPDATE meta SET value = CAST('recovery' AS BLOB) WHERE key = 'recovery_wrapped_key'");
+        assert!(Vault::open(&d.file(), &K1).is_ok());
+        // a dropped row
+        edit("DELETE FROM logins WHERE rowid = 1");
+        assert_eq!(Vault::open(&d.file(), &K1).err(), Some(Error::Corrupt));
+    }
+
+    #[test]
+    fn old_blob_under_the_same_id_is_caught() {
+        let d = tmp();
+        let v = Vault::create(&d.file(), &K1, b"r").unwrap();
+        let mut l = Login::new("https://a.test", "u", "old-pw");
+        v.add_login(&l).unwrap();
+        let old: Vec<u8> = v
+            .conn
+            .query_row("SELECT password FROM logins", [], |r| r.get(0))
+            .unwrap();
+        l.password = SecretString::from("new-pw".to_owned());
+        v.update_login(&l).unwrap();
+        // restoring the old sealed password (valid AAD) is a rollback of one column
+        v.conn
+            .execute("UPDATE logins SET password = ?1", [old])
+            .unwrap();
+        drop(v);
+        assert_eq!(Vault::open(&d.file(), &K1).err(), Some(Error::Corrupt));
+    }
+
+    #[test]
+    fn aad_binds_the_table() {
+        let d = tmp();
+        let v = Vault::create(&d.file(), &K1, b"r").unwrap();
+        v.add_exclusion(&o("https://never.test")).unwrap();
+        let l = Login::new("https://a.test", "u", "p");
+        v.add_login(&l).unwrap();
+        // an exclusion's sealed origin moved into a login with the same id fails to open
+        let (eid, blob): (String, Vec<u8>) = v
+            .conn
+            .query_row("SELECT id, origin FROM exclusions", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        v.conn
+            .execute("UPDATE exclusions SET id = ?1", [l.id.to_string()])
+            .unwrap();
+        v.conn
+            .execute("UPDATE logins SET origin = ?1", [blob.clone()])
+            .unwrap();
+        assert_eq!(v.logins().err(), Some(Error::Corrupt));
+        assert_eq!(
+            read_exclusions(&v.conn, &v.key, &v.vid()).err(),
+            Some(Error::Corrupt)
+        );
+        let _ = eid;
+    }
+
+    #[test]
+    fn deleted_rows_are_overwritten_in_the_file() {
+        let d = tmp();
+        let v = Vault::create(&d.file(), &K1, b"r").unwrap();
+        let l = Login::new("https://a.test", "u", "p");
+        v.add_login(&l).unwrap();
+        let blob: Vec<u8> = v
+            .conn
+            .query_row("SELECT password FROM logins", [], |r| r.get(0))
+            .unwrap();
+        v.delete_login(l.id).unwrap();
+        let raw = std::fs::read(d.file()).unwrap();
+        assert!(!raw.windows(blob.len()).any(|w| w == blob.as_slice()));
+    }
+
+    #[test]
+    fn find_by_origin_decrypts_only_matches() {
+        let d = tmp();
+        let v = Vault::create(&d.file(), &K1, b"r").unwrap();
+        let (a, b) = (
+            Login::new("https://a.test", "u", "pa"),
+            Login::new("https://b.test", "u", "pb"),
+        );
+        v.add_login(&a).unwrap();
+        v.add_login(&b).unwrap();
+        // b's password is damaged: only a lookup that decrypts it would notice
+        v.conn
+            .execute(
+                "UPDATE logins SET password = x'00' WHERE id = ?1",
+                [b.id.to_string()],
+            )
+            .unwrap();
+        let r = v.find_by_origin(&o("https://a.test")).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].0.password.expose_secret(), "pa");
+        assert!(v.logins().is_err());
     }
 
     #[test]
@@ -932,15 +1388,35 @@ mod tests {
         assert!(!raw.windows(10).any(|w| w == b"never.test"));
     }
 
-    #[test]
-    fn rekey_reencrypts_and_swaps_atomically() {
-        let d = tmp();
-        let mut v = Vault::create(&d.file(), &K1, b"old").unwrap();
+    fn seeded(d: &tempdir::T) -> Vault {
+        let v = Vault::create(&d.file(), &K1, b"old").unwrap();
         v.add_login(&Login::new("https://a.test", "u", "pw"))
             .unwrap();
         v.add_exclusion(&o("https://never.test")).unwrap();
+        v
+    }
+
+    fn opens_with(d: &tempdir::T, k: &[u8; 32]) -> bool {
+        Vault::open(&d.file(), k).is_ok_and(|v| {
+            v.logins().unwrap().len() == 1 && v.is_excluded(&o("https://never.test")).unwrap()
+        })
+    }
+
+    fn files(d: &tempdir::T) -> usize {
+        std::fs::read_dir(&d.0).unwrap().count()
+    }
+
+    #[test]
+    fn rekey_two_phase_happy_path() {
+        let d = tmp();
+        let mut v = seeded(&d);
+        std::fs::write(d.0.join("passwords.vault.bak-v0"), b"x").unwrap();
         let id = v.header().vault_id;
-        v.rekey(&K2, b"new").unwrap();
+        let h = v.rekey_prepare(&K2, b"new").unwrap();
+        // crash point 1: after prepare the disk is still the old key
+        assert!(opens_with(&d, &K1));
+        assert!(Vault::open(&d.file(), &K2).is_err());
+        v.rekey_commit(h).unwrap();
         assert_eq!(v.logins().unwrap()[0].password.expose_secret(), "pw");
         assert_eq!(v.header().recovery_wrapped_key, b"new");
         assert_eq!(v.header().vault_id, id);
@@ -948,25 +1424,105 @@ mod tests {
             .unwrap();
         drop(v);
         assert!(matches!(Vault::open(&d.file(), &K1), Err(Error::WrongKey)));
-        let v = Vault::open(&d.file(), &K2).unwrap();
-        assert_eq!(v.logins().unwrap().len(), 2);
-        assert!(v.is_excluded(&o("https://never.test")).unwrap());
-        let names: Vec<_> = std::fs::read_dir(&d.0).unwrap().collect();
-        assert_eq!(names.len(), 1, "temp file is gone");
+        assert_eq!(
+            Vault::open(&d.file(), &K2).unwrap().logins().unwrap().len(),
+            2
+        );
+        assert_eq!(files(&d), 1, "temp, old-key copy and .bak are gone");
     }
 
     #[test]
-    fn failed_rekey_leaves_the_old_vault_intact() {
+    fn rekey_crash_after_prepare_keeps_the_old_key_working() {
         let d = tmp();
-        let mut v = Vault::create(&d.file(), &K1, b"old").unwrap();
-        v.add_login(&Login::new("https://a.test", "u", "pw"))
-            .unwrap();
-        // a directory squatting on the temp name makes the build fail
-        std::fs::create_dir(d.0.join("passwords.vault.rekey.tmp")).unwrap();
-        assert!(v.rekey(&K2, b"new").is_err());
+        let v = seeded(&d);
+        let h = v.rekey_prepare(&K2, b"new").unwrap();
+        drop((v, h)); // crash: key store never written
+        Vault::recover_rekey(&d.file(), &K1).unwrap();
+        assert!(opens_with(&d, &K1));
+        assert_eq!(files(&d), 1);
+    }
+
+    #[test]
+    fn rekey_crash_after_key_store_write_is_finished_at_startup() {
+        let d = tmp();
+        let v = seeded(&d);
+        let h = v.rekey_prepare(&K2, b"new").unwrap();
+        drop((v, h)); // crash: key store has K2, vault still K1
+        assert!(Vault::open(&d.file(), &K2).is_err());
+        Vault::recover_rekey(&d.file(), &K2).unwrap();
+        assert!(opens_with(&d, &K2));
+        assert_eq!(files(&d), 1);
+    }
+
+    #[test]
+    fn rekey_crash_mid_commit_recovers_either_way() {
+        for (key, new) in [(K2, true), (K1, false)] {
+            let d = tmp();
+            let v = seeded(&d);
+            let h = v.rekey_prepare(&K2, b"new").unwrap();
+            drop(v);
+            // crash between the two renames: live file moved aside, new one not in yet
+            std::fs::rename(d.file(), &h.old).unwrap();
+            assert!(!d.file().exists());
+            drop(h);
+            Vault::recover_rekey(&d.file(), &key).unwrap();
+            assert!(opens_with(&d, &key), "new={new}");
+            assert_eq!(files(&d), 1);
+        }
+    }
+
+    #[test]
+    fn rekey_crash_before_old_is_deleted_leaves_no_stale_copy() {
+        let d = tmp();
+        let mut v = seeded(&d);
+        let h = v.rekey_prepare(&K2, b"new").unwrap();
+        let old = h.old.clone();
+        v.rekey_commit(h).unwrap();
+        drop(v);
+        // crash: the old-key file is still there
+        std::fs::copy(d.file(), &old).unwrap();
+        Vault::recover_rekey(&d.file(), &K2).unwrap();
+        assert!(opens_with(&d, &K2));
+        assert_eq!(files(&d), 1);
+    }
+
+    #[test]
+    fn rekey_commit_failure_restores_the_old_vault() {
+        let d = tmp();
+        let mut v = seeded(&d);
+        let h = v.rekey_prepare(&K2, b"new").unwrap();
+        std::fs::remove_file(&h.tmp).unwrap(); // the second rename will fail
+        assert!(v.rekey_commit(h).is_err());
         assert_eq!(v.logins().unwrap().len(), 1);
         drop(v);
-        assert!(Vault::open(&d.file(), &K1).is_ok());
+        assert!(opens_with(&d, &K1));
+        assert_eq!(files(&d), 1);
+    }
+
+    #[test]
+    fn rekey_abort_removes_the_temp_and_changed_vault_is_refused() {
+        let d = tmp();
+        let mut v = seeded(&d);
+        let h = v.rekey_prepare(&K2, b"new").unwrap();
+        v.rekey_abort(h).unwrap();
+        assert_eq!(files(&d), 1);
+        let h = v.rekey_prepare(&K2, b"new").unwrap();
+        v.add_login(&Login::new("https://b.test", "u", "x"))
+            .unwrap();
+        assert!(matches!(v.rekey_commit(h), Err(Error::Invalid(_))));
+        assert_eq!(files(&d), 1);
+        assert_eq!(v.logins().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn failed_prepare_leaves_the_old_vault_intact() {
+        let d = tmp();
+        let v = seeded(&d);
+        // a directory squatting on the temp name makes the build fail
+        std::fs::create_dir(d.0.join("passwords.vault.rekey.tmp")).unwrap();
+        assert!(v.rekey_prepare(&K2, b"new").is_err());
+        drop(v);
+        assert!(opens_with(&d, &K1));
     }
 
     #[test]
