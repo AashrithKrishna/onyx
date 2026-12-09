@@ -14,6 +14,10 @@
 #![allow(dead_code, reason = "the public API is used by the docs import, export and share code")]
 
 pub mod comments;
+pub mod export;
+pub mod import;
+pub mod search;
+pub mod share;
 pub mod editor;
 pub mod format;
 pub mod outline;

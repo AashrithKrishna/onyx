@@ -6,6 +6,7 @@
 //! Space and cannot reach any other app. It refuses to run unless `ONYX_DATA_DIR` is set.
 
 mod d_tools;
+mod docs_io;
 mod mem;
 mod other_macs;
 mod docs;

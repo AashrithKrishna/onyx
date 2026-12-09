@@ -3,6 +3,7 @@
 
 pub mod autofill;
 pub mod db;
+pub mod docs;
 pub mod engines;
 pub mod learner;
 pub mod library;
@@ -15,6 +16,7 @@ pub mod url_utils;
 
 pub use autofill::HostStat;
 pub use db::{HistoryDb, HistoryRow, ImportedVisit, RETENTION_DAYS, Visit};
+pub use docs::DocMatch;
 pub use engines::{CustomEngine, EngineList, SearchEngine, UserEngine, fill_template, search_sets};
 pub use learner::LearnerScores;
 pub use library::{

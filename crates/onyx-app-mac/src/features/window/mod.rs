@@ -850,6 +850,15 @@ impl Browser {
             if taken && Url::parse(s).is_ok_and(|u| matches!(u.scheme(), "http" | "https")) {
                 continue;
             }
+            // A Word, Markdown or RTF file becomes a new doc.
+            if let Some(path) = Url::parse(s)
+                .ok()
+                .filter(|u| u.scheme() == "file")
+                .and_then(|u| u.to_file_path().ok())
+                && crate::features::docs::import::open_path(&path)
+            {
+                continue;
+            }
             // A PDF from Finder opens in the viewer, in a tab of its own.
             if let Ok(u) = Url::parse(s)
                 && crate::features::pdf::is_pdf_file(&u)

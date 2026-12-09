@@ -461,10 +461,16 @@ impl Bar {
             return;
         }
         if let Some(h) = history() {
+            // Docs are found by title and text too (never from a private window).
+            let docs_dir = (!is_private(b)).then(|| b.context().data_dir.clone());
+            let docs_query = typed.to_owned();
             h.search_text(
                 typed.to_owned(),
                 token,
-                Box::new(move |token, matches| {
+                Box::new(move |token, mut matches| {
+                    if let Some(dir) = &docs_dir {
+                        matches.extend(crate::features::docs::search::page_matches(dir, &docs_query));
+                    }
                     DispatchQueue::main().exec_async(move || on_text_matches(token, matches));
                 }),
             );
