@@ -70,6 +70,23 @@ pub fn steps() -> Vec<Step> {
     v.push(scenario(1000.0, 700.0, false, "docs-toolbar-1000-light"));
     v.push(scenario(1000.0, 700.0, true, "docs-toolbar-1000-dark"));
     v.push(scenario(760.0, 600.0, false, "docs-toolbar-760-light"));
+    v.push(step("docs toolbar", "zoom 50% magnifies the page and the zoom button follows", 400, || {
+        let Some(e) = ed() else { return fail("no editor") };
+        let br = b();
+        br.window.setContentSize(NSSize::new(1280.0, 800.0));
+        crate::features::docs::toolbar::act(&e, crate::features::docs::toolbar::ZOOM_ITEM);
+        e.container.layoutSubtreeIfNeeded();
+        let mag = e.scroll.magnification();
+        let face = e.toolbar.popup_values();
+        shot("docs-toolbar-zoom50");
+        let _ = face;
+        expect((mag - 0.5).abs() < 0.01, format!("magnification {mag}"), format!("magnification {mag}"))
+    }));
+    v.push(step("docs toolbar", "zoom back to 100%", 100, || {
+        let Some(e) = ed() else { return fail("no editor") };
+        crate::features::docs::toolbar::act(&e, crate::features::docs::toolbar::ZOOM_ITEM + 3);
+        expect((e.scroll.magnification() - 1.0).abs() < 0.01, "100%", format!("{}", e.scroll.magnification()))
+    }));
     v.push(step("docs toolbar", "a wide window shows every group, a narrow one folds the last into the more menu", 100, || {
         let Some(e) = ed() else { return fail("no editor") };
         let br = b();

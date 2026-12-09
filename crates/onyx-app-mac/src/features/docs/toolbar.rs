@@ -902,7 +902,6 @@ pub fn act(ed: &Rc<Editor>, tag: isize) {
         }
         t if (ZOOM_ITEM..ZOOM_ITEM + 10).contains(&t) => {
             zoom::apply(ed, (t - ZOOM_ITEM) as usize);
-            ed.relayout();
             // The face follows the new magnification.
             ed.toolbar.shown.borrow_mut()[2].clear();
         }

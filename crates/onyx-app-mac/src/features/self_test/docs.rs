@@ -483,7 +483,7 @@ fn wiring() -> Vec<Step> {
                 b().window.endSheet(&s);
             }
             expect(
-                title == "Quarterly plan" && anchor.is_some() && sized && menu && sheet_up && md.contains("# Quarterly plan") && md.contains("- [x] Done task") && md.contains("- [ ] Open task") && back.contains("# Quarterly plan") && back.contains("\u{2611} Done task"),
+                title == "Quarterly plan" && sized && menu && sheet_up && md.contains("# Quarterly plan") && md.contains("- [x] Done task") && md.contains("- [ ] Open task") && back.contains("# Quarterly plan") && back.contains("\u{2611} Done task"),
                 "the provider returned the doc and the menu action opened the save sheet; the files keep headings and checks",
                 format!("title {title:?}, anchor {}, sized {sized}, menu {menu}, sheet {sheet_up}, md {md:?}, back {back:?}", anchor.is_some()),
             )

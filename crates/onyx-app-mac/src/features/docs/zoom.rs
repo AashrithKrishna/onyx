@@ -22,6 +22,15 @@ pub fn apply(ed: &Editor, index: usize) {
     ed.scroll.setMinMagnification(0.5);
     ed.scroll.setMaxMagnification(2.0);
     ed.scroll.setMagnification(z);
+    // The editor lays the page out for the unmagnified width: re-centre it in what shows now.
+    if let Some(doc) = ed.scroll.documentView() {
+        let mut f = doc.frame();
+        f.size.width = ed.scroll.contentView().bounds().size.width.max(ed.text.frame().size.width + 56.0);
+        doc.setFrame(f);
+        let mut t = ed.text.frame();
+        t.origin.x = ((f.size.width - t.size.width) / 2.0).floor();
+        ed.text.setFrame(t);
+    }
 }
 
 #[cfg(test)]
