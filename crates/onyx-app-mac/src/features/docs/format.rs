@@ -1952,6 +1952,15 @@ pub fn set_list_style(ed: &Editor, style: ListStyle) {
     let bullet = matches!(style, ListStyle::Glyph(_));
     let want = if bullet { ListKind::Bullet } else { ListKind::Number };
     let pr = paragraph_range(tv, tv.selectedRange());
+    let n_paras = {
+        let (mut i, mut n) = (pr.location, 0);
+        while i < pr.location + pr.length {
+            let p = paragraph_range(tv, NSRange::new(i, 0));
+            i = (p.location + p.length).max(i + 1);
+            n += 1;
+        }
+        n.max(1)
+    };
     if kind_at(ed, pr.location) != Some(want) {
         // A list of the other kind (or none) becomes this one: off, then on.
         if kind_at(ed, pr.location).is_some() {
@@ -1960,7 +1969,14 @@ pub fn set_list_style(ed: &Editor, style: ListStyle) {
         toggle_list(ed, want);
     }
     let Some(st) = storage(ed) else { return };
-    let pr = paragraph_range(tv, tv.selectedRange());
+    // The markers the list change added moved the selection: take the same paragraphs again.
+    let mut end = pr.location;
+    for _ in 0..n_paras {
+        let p = paragraph_range(tv, NSRange::new(end.min(st.length()), 0));
+        end = (p.location + p.length).max(end + 1);
+    }
+    let pr = NSRange::new(pr.location, end.min(st.length()) - pr.location);
+    tv.setSelectedRange(pr);
     if !begin(ed, pr) {
         return;
     }
@@ -2118,6 +2134,28 @@ pub fn paste_format(ed: &Editor) {
         let v = look.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone());
         map_runs(ed, r, &ak(k), &|_| v.clone());
     }
+}
+
+/// Puts the selected picture back to its own size (or the column, if narrower).
+pub fn reset_image_size(ed: &Editor) {
+    let Some(st) = storage(ed) else { return };
+    let r = ed.text.selectedRange();
+    if r.location >= st.length() {
+        return;
+    }
+    let Some(att) = attr_at(&st, &k_attach(), r.location) else { return };
+    // SAFETY: NSTextAttachment's file wrapper data read as an image.
+    unsafe {
+        let fw: Option<Retained<AnyObject>> = msg_send![&*att, fileWrapper];
+        let data: Option<Retained<objc2_foundation::NSData>> = fw.and_then(|f| msg_send![&*f, regularFileContents]);
+        let Some(data) = data else { return };
+        let img: Option<Retained<objc2_app_kit::NSImage>> = objc2_app_kit::NSImage::initWithData(objc2_app_kit::NSImage::alloc(), &data);
+        let Some(img) = img else { return };
+        let size = img.size();
+        let _: () = msg_send![&*att, setBounds: objc2_foundation::NSRect::new(objc2_foundation::NSPoint::ZERO, size)];
+    }
+    ed.fit_width.set(0.0);
+    ed.relayout();
 }
 
 // MARK: - Keys

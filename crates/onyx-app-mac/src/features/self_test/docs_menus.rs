@@ -34,7 +34,7 @@ fn menu_titles(e: &Editor, name: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut in_move = false;
     for t in all {
-        if t == "Move" {
+        if t == "Language" {
             in_move = true;
         } else if in_move && t.starts_with('>') {
             continue;
@@ -76,13 +76,13 @@ pub fn steps() -> Vec<Step> {
             set_id("docs menus tab", t);
             expect(ed().is_some(), "editor found", "no editor")
         }),
-        menu_step("File", &["New", ">Document", ">From template gallery", "Open", "Make a copy", "-", "Share", "Download", ">Microsoft Word (.docx)", ">Rich Text Format (.rtf)", ">PDF Document (.pdf)", ">Plain Text (.txt)", ">Web Page (.html)", ">Markdown (.md)", "-", "Rename", "Move", "Move to trash", "-", "Version history", ">Name current version", ">See version history", "-", "Details", "Page setup", "Print"]),
+        menu_step("File", &["New", ">Document", ">From template gallery", "Open", "Make a copy", "-", "Share", ">Share with others", "Email", ">Email this file", "Download", ">Microsoft Word (.docx)", ">PDF Document (.pdf)", ">Rich Text Format (.rtf)", ">Plain Text (.txt)", ">Web Page (.html)", ">Markdown (.md)", "-", "Rename", "Move to trash", "-", "Version history", ">Name current version", ">See version history", "-", "Details", "Language", "-", "Page setup", "Print preview", "Print"]),
         menu_step("Edit", &["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Paste without formatting", "-", "Select all", "Delete", "-", "Find and replace"]),
-        menu_step("View", &["Mode", ">Editing", ">Viewing", "-", "Show print layout", "Show ruler", "Show outline", "Show non-printing characters", "-", "Full screen"]),
-        menu_step("Insert", &["Image", ">Upload from computer", "Table", ">[table size]", "Horizontal line", "Date", "Checkbox", "Special characters", "-", "Link", "Comment", "Table of contents"]),
-        menu_step("Format", &["Text", ">Bold", ">Italic", ">Underline", ">Strikethrough", ">Superscript", ">Subscript", ">-", ">Size", ">>Increase font size", ">>Decrease font size", ">Capitalization", ">>lowercase", ">>UPPERCASE", ">>Title Case", "Paragraph styles", ">Normal text", ">Title", ">Subtitle", ">Heading 1", ">Heading 2", ">Heading 3", ">Heading 4", "Align & indent", ">Left", ">Center", ">Right", ">Justified", ">-", ">Increase indent", ">Decrease indent", "Line & paragraph spacing", ">Single", ">1.15", ">1.5", ">Double", ">-", ">Add space before paragraph", ">Add space after paragraph", ">-", ">Custom spacing", "Bullets & numbering", ">Numbered list", ">Bulleted list", ">Checklist", "Table", ">Insert row above", ">Insert row below", ">Insert column left", ">Insert column right", ">-", ">Delete row", ">Delete column", ">Delete table", "-", "Clear formatting"]),
-        menu_step("Tools", &["Spelling and grammar", ">Check spelling and grammar", ">Check spelling while typing", ">Check grammar with spelling", "Word count", "Dictionary", "-", "Preferences"]),
-        menu_step("Help", &["Keyboard shortcuts"]),
+        menu_step("View", &["Mode", ">Editing", ">Viewing", "Comments", ">Show comments", "-", "Show print layout", "Show ruler", "Show outline", "Show non-printing characters", "-", "Full screen"]),
+        menu_step("Insert", &["Image", ">Upload from computer", ">By URL", "Table", ">[table size]", "Building blocks", ">Meeting notes", ">Email draft", ">Date", ">Checkbox list", "Link", "Symbols", ">Special characters", ">Emoji", "-", "Horizontal line", "Break", ">Page break", "Page elements", ">Page numbers", ">Headers", ">Footers", ">Table of contents", "-", "Comment"]),
+        menu_step("Format", &["Text", ">Bold", ">Italic", ">Underline", ">Strikethrough", ">Superscript", ">Subscript", ">-", ">Size", ">>Increase font size", ">>Decrease font size", ">Capitalisation", ">>lowercase", ">>UPPERCASE", ">>Title Case", "Paragraph styles", ">Normal text", ">Title", ">Subtitle", ">Heading 1", ">Heading 2", ">Heading 3", ">Heading 4", "Align & indent", ">Left", ">Centre", ">Right", ">Justified", ">-", ">Increase indent", ">Decrease indent", ">-", ">Indentation options", "Line & paragraph spacing", ">Single", ">1.15", ">1.5", ">Double", ">-", ">Add space before paragraph", ">Add space after paragraph", ">-", ">Custom spacing", "Bullets & numbering", ">Bulleted list", ">Numbered list", ">Checklist", ">List options", ">>\u{2022}  Disc", ">>\u{25E6}  Circle", ">>\u{25AA}  Square", ">>\u{27A2}  Arrow", ">>\u{2713}  Check mark", ">>1.  Numbers", ">>a.  Letters", ">>i.  Roman numerals", "-", "Headers & footers", "Page numbers", "Page orientation", "Switch to Pageless format", "-", "Table", ">Insert row above", ">Insert row below", ">Insert column left", ">Insert column right", ">-", ">Delete row", ">Delete column", ">Delete table", "Image", ">Replace image", ">Reset image size", "-", "Clear formatting"]),
+        menu_step("Tools", &["Spelling and grammar", ">Spelling and grammar check", ">Show spelling suggestions", ">Show grammar suggestions", "Word count", "Dictionary", "-", "Preferences"]),
+        menu_step("Help", &["Search the menus", "-", "Docs Help", "Keyboard shortcuts"]),
         action("the toolbar dropdowns follow Google: zoom, fonts with More fonts first, styles, spacing with custom", |e| {
             let d = e.toolbar.dropdown_titles();
             let get = |n: &str| d.iter().find(|x| x.0 == n).map(|x| x.1.clone()).unwrap_or_default();
@@ -244,6 +244,28 @@ pub fn steps() -> Vec<Step> {
             let grid = gmenus::colour_grid(e.cx.mtm, tab, false);
             grid.click(1, 1);
             expect(true, "clicked red", "")
+        }),
+        action("Search the menus finds Word count and Page break by name", |_| {
+            let e = ed().expect("editor");
+            let find = |q: &str| ["File", "Edit", "View", "Insert", "Format", "Tools", "Help"].iter().find_map(|m| gmenus::search_in(&gmenus::spec(&e, m), q));
+            let (a, b) = (find("word count"), find("page break"));
+            expect(a.is_some() && b.is_some() && a != b, "both found", format!("{a:?} {b:?}"))
+        }),
+        action("Headers, footers and page numbers are kept and drawn on the page", |e| {
+            e.set_header_footer("Quarterly plan", "Draft", true);
+            e.relayout();
+            shot("docs-menus-header-footer");
+            let x = e.extra.borrow().clone();
+            e.set_header_footer("", "", false);
+            expect(x.header == "Quarterly plan" && x.footer == "Draft" && x.page_numbers, "stored", format!("{x:?}"))
+        }),
+        action("Page break pushes the next line onto the next page", |e| {
+            set_text(e, "before");
+            e.text.setSelectedRange(NSRange::new(6, 0));
+            gmenus::act(e, 10_000 + 46 * 1000);
+            format::insert_plain(e, "after");
+            e.relayout();
+            expect(e.pages() == 2 && e.lines_in_bands() == 0, "two pages", format!("{} pages", e.pages()))
         }),
         action("cleanup: window and doc closed", |_| {
             if let Some(t) = id("docs menus tab") {

@@ -166,7 +166,7 @@ fn title_of(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
-fn compose_email(file: &Path, subject: &str) -> bool {
+pub(super) fn compose_email(file: &Path, subject: &str) -> bool {
     let Some(svc) =
         NSSharingService::sharingServiceNamed(unsafe { NSSharingServiceNameComposeEmail })
     else {

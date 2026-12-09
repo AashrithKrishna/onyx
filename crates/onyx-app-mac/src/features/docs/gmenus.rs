@@ -51,14 +51,13 @@ pub const SIZES: [u32; 14] = [8, 9, 10, 11, 12, 14, 18, 24, 30, 36, 48, 60, 72, 
 const SPACINGS: [(&str, f64); 4] = [("Single", 1.0), ("1.15", 1.15), ("1.5", 1.5), ("Double", 2.0)];
 const DOWNLOADS: [(&str, Format); 6] = [
     ("Microsoft Word (.docx)", Format::Docx),
-    ("Rich Text Format (.rtf)", Format::Rtf),
     ("PDF Document (.pdf)", Format::Pdf),
+    ("Rich Text Format (.rtf)", Format::Rtf),
     ("Plain Text (.txt)", Format::Text),
     ("Web Page (.html)", Format::Html),
     ("Markdown (.md)", Format::Markdown),
 ];
-const PAPERS: [(&str, &str); 3] = [("Letter", "letter"), ("A4", "a4"), ("Legal", "legal")];
-const MARGINS: [(&str, u32); 3] = [("Narrow (0.5 in)", 48), ("Normal (1 in)", 96), ("Wide (1.5 in)", 144)];
+const PAPERS: [(&str, &str); 4] = [("Letter", "letter"), ("A4", "a4"), ("Legal", "legal"), ("Tabloid", "tabloid")];
 const PAGE_COLOURS: [(&str, u32); 6] = [("White", 0xffffff), ("Light yellow", 0xfff8e1), ("Light grey", 0xf1f3f4), ("Light blue", 0xe8f0fe), ("Light green", 0xe6f4ea), ("Dark", 0x202124)];
 
 // MARK: - Menu spec
@@ -81,6 +80,23 @@ const SEE_VERSIONS: isize = 11;
 const DETAILS: isize = 12;
 const PAGE_SETUP: isize = 13;
 const PRINT: isize = 14;
+const EMAIL: isize = 15;
+const LANGUAGE: isize = 16;
+const PREVIEW: isize = 17;
+const COMMENTS_VIEW: isize = 36;
+const IMAGE_URL: isize = 41;
+const PAGE_BREAK: isize = 46;
+const BLOCK: isize = 50;
+const EMOJI: isize = 51;
+const PAGE_NUMS: isize = 52;
+const HEADERS: isize = 53;
+const ORIENT: isize = 55;
+const PAGELESS: isize = 56;
+const INDENT_OPTS: isize = 57;
+const IMG_REPLACE: isize = 58;
+const IMG_RESET: isize = 59;
+const SEARCH: isize = 97;
+const HELP_DOCS: isize = 98;
 const UNDO: isize = 20;
 const REDO: isize = 21;
 const CUT: isize = 22;
@@ -211,7 +227,7 @@ pub const MENUS: [&str; 7] = ["File", "Edit", "View", "Insert", "Format", "Tools
 pub fn align_nodes() -> Vec<Node> {
     vec![
         it("Left", t(ALIGN, 0)).key("l", true, false),
-        it("Center", t(ALIGN, 1)).key("e", true, false),
+        it("Centre", t(ALIGN, 1)).key("e", true, false),
         it("Right", t(ALIGN, 2)).key("r", true, false),
         it("Justified", t(ALIGN, 3)).key("j", true, false),
     ]
@@ -252,68 +268,99 @@ pub fn list_style_nodes() -> Vec<Node> {
     format::LIST_STYLES.iter().enumerate().map(|(i, (n, _))| it(n, t(LIST_STYLE, i as isize))).collect()
 }
 
+/// The spelling languages the system offers (code, name).
+pub fn languages() -> Vec<(String, String)> {
+    // SAFETY: NSSpellChecker's language list, and NSLocale's names for the codes.
+    unsafe {
+        let sc: Retained<AnyObject> = msg_send![objc2::class!(NSSpellChecker), sharedSpellChecker];
+        let list: Retained<objc2_foundation::NSArray<NSString>> = msg_send![&*sc, availableLanguages];
+        let loc: Retained<AnyObject> = msg_send![objc2::class!(NSLocale), currentLocale];
+        list.iter()
+            .take(60)
+            .map(|c| {
+                let name: Option<Retained<NSString>> = msg_send![&*loc, localizedStringForLocaleIdentifier: &*c];
+                (c.to_string(), name.map_or_else(|| c.to_string(), |n| n.to_string()))
+            })
+            .collect()
+    }
+}
+
 /// The menu named `name` as data.
 pub fn spec(ed: &Editor, name: &str) -> Vec<Node> {
-    let sel = ed.text.selectedRange();
-    let _ = sel;
+    let has_sel = ed.text.selectedRange().length > 0;
     match name {
         "File" => {
-            let here = ed.meta.borrow().space.clone();
-            let spaces: Vec<(String, String)> = ed.cx.controller.borrow().tree().ordered_spaces().iter().map(|s| (s.id.to_string(), s.name.clone())).collect();
+            // SAFETY: NSSpellChecker's current language.
+            let here: String = unsafe {
+                let sc: Retained<AnyObject> = msg_send![objc2::class!(NSSpellChecker), sharedSpellChecker];
+                let l: Retained<NSString> = msg_send![&*sc, language];
+                l.to_string()
+            };
             vec![
                 sub("New", vec![it("Document", t(NEW, 0)), it("From template gallery", t(TEMPLATES, 0))]),
                 it("Open", t(OPEN, 0)).key("o", false, false),
                 it("Make a copy", t(COPY_DOC, 0)),
                 Node::Sep,
-                it("Share", t(SHARE, 0)),
+                sub("Share", vec![it("Share with others", t(SHARE, 0))]),
+                sub("Email", vec![it("Email this file", t(EMAIL, 0))]),
                 sub("Download", DOWNLOADS.iter().enumerate().map(|(i, (n, _))| it(n, t(DOWNLOAD, i as isize))).collect()),
                 Node::Sep,
                 it("Rename", t(RENAME, 0)),
-                sub("Move", spaces.iter().enumerate().map(|(i, (id, n))| it(n, t(MOVE_TO, i as isize)).on(*id == here)).collect()),
                 it("Move to trash", t(TRASH, 0)),
                 Node::Sep,
                 sub("Version history", vec![it("Name current version", t(NAME_VERSION, 0)), it("See version history", t(SEE_VERSIONS, 0)).key("h", true, true)]),
                 Node::Sep,
                 it("Details", t(DETAILS, 0)),
+                sub("Language", languages().iter().enumerate().map(|(i, (c, n))| it(n, t(LANGUAGE, i as isize)).on(*c == here)).collect()),
+                Node::Sep,
                 it("Page setup", t(PAGE_SETUP, 0)),
+                it("Print preview", t(PREVIEW, 0)),
                 it("Print", t(PRINT, 0)).key("p", false, false),
             ]
         }
         "Edit" => vec![
             it("Undo", t(UNDO, 0)).key("z", false, false),
-            it("Redo", t(REDO, 0)).key("z", true, false),
+            it("Redo", t(REDO, 0)).key("y", false, false),
             Node::Sep,
-            it("Cut", t(CUT, 0)).key("x", false, false),
-            it("Copy", t(COPY, 0)).key("c", false, false),
+            it("Cut", t(CUT, 0)).key("x", false, false).when(has_sel),
+            it("Copy", t(COPY, 0)).key("c", false, false).when(has_sel),
             it("Paste", t(PASTE, 0)).key("v", false, false),
             it("Paste without formatting", t(PASTE_PLAIN, 0)).key("v", true, false),
             Node::Sep,
             it("Select all", t(SELECT_ALL, 0)).key("a", false, false),
-            it("Delete", t(DELETE, 0)),
+            it("Delete", t(DELETE, 0)).when(has_sel),
             Node::Sep,
             it("Find and replace", t(FIND_REPLACE, 0)).key("h", true, false),
         ],
         "View" => vec![
             sub("Mode", vec![it("Editing", t(MODE, 0)).on(!ed.viewing()), it("Viewing", t(MODE, 1)).on(ed.viewing())]),
+            sub("Comments", vec![it(if ed.comments_shown() { "Hide comments" } else { "Show comments" }, t(COMMENTS_VIEW, 0))]),
             Node::Sep,
             it("Show print layout", t(PRINT_LAYOUT, 0)).on(ed.print_layout()),
             it("Show ruler", t(RULER, 0)).on(ed.ruler_shown()),
             it("Show outline", t(OUTLINE, 0)).on(ed.outline_shown()),
-            it("Show non-printing characters", t(NONPRINTING, 0)).on(ed.nonprinting()),
+            it("Show non-printing characters", t(NONPRINTING, 0)).key("p", true, false).on(ed.nonprinting()),
             Node::Sep,
             it("Full screen", t(FULLSCREEN, 0)),
         ],
         "Insert" => vec![
-            sub("Image", vec![it("Upload from computer", t(IMAGE, 0))]),
+            sub("Image", vec![it("Upload from computer", t(IMAGE, 0)), it("By URL", t(IMAGE_URL, 0))]),
             sub("Table", vec![Node::Table]),
-            it("Horizontal line", t(HRULE, 0)),
-            it("Date", t(DATE, 0)),
-            it("Checkbox", t(CHECKBOX, 0)),
-            it("Special characters", t(SPECIAL, 0)),
-            Node::Sep,
+            sub(
+                "Building blocks",
+                vec![it("Meeting notes", t(BLOCK, 0)), it("Email draft", t(BLOCK, 1)), it("Date", t(DATE, 0)), it("Checkbox list", t(CHECKBOX, 0))],
+            ),
             it("Link", t(LINK, 0)).key("k", false, false),
+            sub("Symbols", vec![it("Special characters", t(SPECIAL, 0)), it("Emoji", t(EMOJI, 0))]),
+            Node::Sep,
+            it("Horizontal line", t(HRULE, 0)),
+            sub("Break", vec![it("Page break", t(PAGE_BREAK, 0)).key("\r", false, false)]),
+            sub(
+                "Page elements",
+                vec![it("Page numbers", t(PAGE_NUMS, 0)).on(ed.extra.borrow().page_numbers), it("Headers", t(HEADERS, 0)), it("Footers", t(HEADERS, 1)), it("Table of contents", t(TOC, 0))],
+            ),
+            Node::Sep,
             it("Comment", t(COMMENT, 0)).key("m", false, true),
-            it("Table of contents", t(TOC, 0)),
         ],
         "Format" => {
             let in_table = format::in_table(ed);
@@ -329,7 +376,7 @@ pub fn spec(ed: &Editor, name: &str) -> Vec<Node> {
                         it("Subscript", t(SUB, 0)).key(",", false, false).on(format::is_script(ed, false)),
                         Node::Sep,
                         sub("Size", vec![it("Increase font size", t(SIZE_UP, 0)).key(".", true, false), it("Decrease font size", t(SIZE_DOWN, 0)).key(",", true, false)]),
-                        sub("Capitalization", vec![it("lowercase", t(CASE, 0)), it("UPPERCASE", t(CASE, 1)), it("Title Case", t(CASE, 2))]),
+                        sub("Capitalisation", vec![it("lowercase", t(CASE, 0)), it("UPPERCASE", t(CASE, 1)), it("Title Case", t(CASE, 2))]),
                     ],
                 ),
                 sub("Paragraph styles", style_nodes(ed)),
@@ -340,6 +387,8 @@ pub fn spec(ed: &Editor, name: &str) -> Vec<Node> {
                         v.push(Node::Sep);
                         v.push(it("Increase indent", t(INDENT_MORE, 0)).key("]", false, false));
                         v.push(it("Decrease indent", t(INDENT_LESS, 0)).key("[", false, false));
+                        v.push(Node::Sep);
+                        v.push(it("Indentation options", t(INDENT_OPTS, 0)));
                         v
                     },
                 ),
@@ -347,11 +396,18 @@ pub fn spec(ed: &Editor, name: &str) -> Vec<Node> {
                 sub(
                     "Bullets & numbering",
                     vec![
-                        it("Numbered list", t(LIST, 0)).key("7", true, false).on(format::list_kind_of_caret(ed) == Some(ListKind::Number)),
                         it("Bulleted list", t(LIST, 1)).key("8", true, false).on(format::list_kind_of_caret(ed) == Some(ListKind::Bullet)),
+                        it("Numbered list", t(LIST, 0)).key("7", true, false).on(format::list_kind_of_caret(ed) == Some(ListKind::Number)),
                         it("Checklist", t(LIST, 2)).key("9", true, false).on(format::is_checklist(ed)),
+                        sub("List options", list_style_nodes()),
                     ],
                 ),
+                Node::Sep,
+                it("Headers & footers", t(HEADERS, 0)),
+                it("Page numbers", t(PAGE_NUMS, 0)).on(ed.extra.borrow().page_numbers),
+                it("Page orientation", t(ORIENT, 0)),
+                it(if ed.print_layout() { "Switch to Pageless format" } else { "Switch to Print layout" }, t(PAGELESS, 0)),
+                Node::Sep,
                 sub(
                     "Table",
                     vec![
@@ -365,6 +421,7 @@ pub fn spec(ed: &Editor, name: &str) -> Vec<Node> {
                         it("Delete table", t(TABLE_OP, 6)).when(in_table),
                     ],
                 ),
+                sub("Image", vec![it("Replace image", t(IMG_REPLACE, 0)), it("Reset image size", t(IMG_RESET, 0))]),
                 Node::Sep,
                 it("Clear formatting", t(CLEAR, 0)).key("\\", false, false),
             ]
@@ -373,9 +430,9 @@ pub fn spec(ed: &Editor, name: &str) -> Vec<Node> {
             sub(
                 "Spelling and grammar",
                 vec![
-                    it("Check spelling and grammar", t(SPELL_NOW, 0)).key(";", false, false),
-                    it("Check spelling while typing", t(SPELL_TYPING, 0)).on(ed.text.isContinuousSpellCheckingEnabled()),
-                    it("Check grammar with spelling", t(GRAMMAR, 0)).on(ed.text.isGrammarCheckingEnabled()),
+                    it("Spelling and grammar check", t(SPELL_NOW, 0)).key("x", false, true),
+                    it("Show spelling suggestions", t(SPELL_TYPING, 0)).on(ed.text.isContinuousSpellCheckingEnabled()),
+                    it("Show grammar suggestions", t(GRAMMAR, 0)).on(ed.text.isGrammarCheckingEnabled()),
                 ],
             ),
             it("Word count", t(WORD_COUNT, 0)).key("c", true, false),
@@ -383,7 +440,12 @@ pub fn spec(ed: &Editor, name: &str) -> Vec<Node> {
             Node::Sep,
             it("Preferences", t(PREFS, 0)),
         ],
-        _ => vec![it("Keyboard shortcuts", t(SHORTCUTS, 0)).key("/", false, false)],
+        _ => vec![
+            it("Search the menus", t(SEARCH, 0)).key("/", false, true),
+            Node::Sep,
+            it("Docs Help", t(HELP_DOCS, 0)),
+            it("Keyboard shortcuts", t(SHORTCUTS, 0)).key("/", false, false),
+        ],
     }
 }
 
@@ -842,6 +904,52 @@ pub fn act(ed: &Rc<Editor>, tag: isize) {
         DICTIONARY => look_up(ed),
         PREFS => prefs_sheet(ed),
         SHORTCUTS => shortcuts_sheet(ed),
+        EMAIL => {
+            if let Ok((_dir, docx, _pdf)) = crate::features::docs::share::export_pair(&ed.export_copy(), &confirm_title(ed)) {
+                crate::features::docs::share::compose_email(&docx, &confirm_title(ed));
+            }
+        }
+        LANGUAGE => {
+            if let Some((code, _)) = languages().get(arg as usize) {
+                // SAFETY: NSSpellChecker's language setter.
+                unsafe {
+                    let sc: Retained<AnyObject> = msg_send![objc2::class!(NSSpellChecker), sharedSpellChecker];
+                    let _: bool = msg_send![&*sc, setLanguage: &*NSString::from_str(code)];
+                }
+            }
+        }
+        PREVIEW => ed.print(),
+        COMMENTS_VIEW => ed.show_comments(!ed.comments_shown()),
+        IMAGE_URL => image_url_sheet(ed),
+        PAGE_BREAK => page_break(ed),
+        BLOCK => format::insert_plain(
+            ed,
+            if arg == 0 {
+                "Meeting notes\nDate:\nAttendees:\nAgenda:\n- \nNotes:\n- \nAction items:\n- [ ] \n"
+            } else {
+                "To:\nSubject:\n\nHello,\n\n\n\nBest regards,\n"
+            },
+        ),
+        EMOJI => {
+            let app = objc2_app_kit::NSApplication::sharedApplication(cx.mtm);
+            // SAFETY: opens the system character viewer (emoji tab).
+            unsafe {
+                let _: () = msg_send![&*app, orderFrontCharacterPalette: nil];
+            }
+            return;
+        }
+        PAGE_NUMS => {
+            let x = ed.extra.borrow().clone();
+            ed.set_header_footer(&x.header, &x.footer, !x.page_numbers);
+        }
+        HEADERS => header_footer_sheet(ed),
+        ORIENT => orientation_sheet(ed),
+        PAGELESS => ed.set_print_layout(!ed.print_layout()),
+        INDENT_OPTS => indent_sheet(ed),
+        IMG_REPLACE => toolbar::image_panel(ed),
+        IMG_RESET => format::reset_image_size(ed),
+        SEARCH => search_sheet(ed),
+        HELP_DOCS => help_sheet(ed),
         ZOOM => {
             zoom::apply(ed, arg as usize);
         }
@@ -855,7 +963,7 @@ pub fn act(ed: &Rc<Editor>, tag: isize) {
         TEXT_COLOUR | HIGHLIGHT => colour_item(ed, code == HIGHLIGHT, arg),
         _ => {}
     }
-    if !matches!(code, NEW | OPEN | PRINT | FIND_REPLACE | WORD_COUNT | SHORTCUTS | PAGE_SETUP | DETAILS | PREFS) {
+    if !matches!(code, NEW | OPEN | PRINT | PREVIEW | EMAIL | IMAGE_URL | HEADERS | ORIENT | INDENT_OPTS | SEARCH | HELP_DOCS | IMG_REPLACE | FIND_REPLACE | WORD_COUNT | SHORTCUTS | PAGE_SETUP | DETAILS | PREFS) {
         ed.focus();
     }
     toolbar::sync(ed);
@@ -1083,21 +1191,172 @@ fn details_sheet(ed: &Rc<Editor>) {
 fn page_setup_sheet(ed: &Rc<Editor>) {
     let mtm = ed.cx.mtm;
     let m = ed.extra.borrow().clone();
-    let paper = popup(mtm, "Paper size", &PAPERS.iter().map(|p| p.0).collect::<Vec<_>>(), PAPERS.iter().position(|p| p.1 == m.paper).unwrap_or(0));
+    let layout = popup(mtm, "Layout", &["Pages", "Pageless"], usize::from(!ed.print_layout()));
     let orient = popup(mtm, "Orientation", &["Portrait", "Landscape"], usize::from(m.landscape));
-    let margin = popup(mtm, "Margins", &MARGINS.iter().map(|p| p.0).collect::<Vec<_>>(), MARGINS.iter().position(|p| p.1 == if m.margin == 0 { 96 } else { m.margin }).unwrap_or(1));
+    let paper = popup(mtm, "Paper size", &PAPERS.iter().map(|p| p.0).collect::<Vec<_>>(), PAPERS.iter().position(|p| p.1 == m.paper).unwrap_or(0));
+    let inches = field(80.0, "Margins in inches", &format!("{:.2}", if m.margin == 0 { 1.0 } else { f64::from(m.margin) / 96.0 }));
     let colour = popup(mtm, "Page colour", &PAGE_COLOURS.iter().map(|p| p.0).collect::<Vec<_>>(), PAGE_COLOURS.iter().position(|p| Some(p.1) == m.page_rgb).unwrap_or(0));
-    let body = column(mtm, &[&caption(mtm, "Paper size"), &paper, &caption(mtm, "Orientation"), &orient, &caption(mtm, "Margins"), &margin, &caption(mtm, "Page colour"), &colour]);
-    let (p, o, mg, c, tab) = (paper.clone(), orient.clone(), margin.clone(), colour.clone(), ed.tab);
+    let body = column(
+        mtm,
+        &[&caption(mtm, "Layout"), &layout, &caption(mtm, "Orientation"), &orient, &caption(mtm, "Paper size"), &paper, &caption(mtm, "Margins (inches)"), &inches, &caption(mtm, "Page colour"), &colour],
+    );
+    let (l, p, o, mg, c, tab) = (layout.clone(), paper.clone(), orient.clone(), inches.clone(), colour.clone(), ed.tab);
     toolbar::sheet_alert(&ed.cx, "Page setup", "", "OK", &body, move |r| {
         if r == NSAlertFirstButtonReturn
-            && let Some(e) = crate::features::docs::editor_of(tab)
+            && let Some(e) = super_editor(tab)
         {
             let rgb = PAGE_COLOURS[c.indexOfSelectedItem().max(0) as usize].1;
-            e.set_page(PAPERS[p.indexOfSelectedItem().max(0) as usize].1, o.indexOfSelectedItem() == 1, MARGINS[mg.indexOfSelectedItem().max(0) as usize].1, (rgb != 0xffffff).then_some(rgb));
+            let margin = (mg.stringValue().to_string().trim().parse::<f64>().unwrap_or(1.0).clamp(0.25, 3.0) * 96.0).round() as u32;
+            e.set_print_layout(l.indexOfSelectedItem() == 0);
+            e.set_page(PAPERS[p.indexOfSelectedItem().max(0) as usize].1, o.indexOfSelectedItem() == 1, margin, (rgb != 0xffffff).then_some(rgb));
             e.focus();
         }
     });
+}
+
+fn super_editor(tab: uuid::Uuid) -> Option<Rc<Editor>> {
+    crate::features::docs::editor_of(tab)
+}
+
+fn orientation_sheet(ed: &Rc<Editor>) {
+    let mtm = ed.cx.mtm;
+    let orient = popup(mtm, "Orientation", &["Portrait", "Landscape"], usize::from(ed.extra.borrow().landscape));
+    let (o, tab) = (orient.clone(), ed.tab);
+    toolbar::sheet_alert(&ed.cx, "Page orientation", "", "OK", &orient, move |r| {
+        if r == NSAlertFirstButtonReturn
+            && let Some(e) = super_editor(tab)
+        {
+            let x = e.extra.borrow().clone();
+            e.set_page(&x.paper, o.indexOfSelectedItem() == 1, x.margin, x.page_rgb);
+        }
+    });
+}
+
+fn header_footer_sheet(ed: &Rc<Editor>) {
+    let mtm = ed.cx.mtm;
+    let x = ed.extra.borrow().clone();
+    let (h, f) = (field(260.0, "Header text", &x.header), field(260.0, "Footer text", &x.footer));
+    let n = {
+        // SAFETY: a checkbox with no target.
+        unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str("Page numbers"), None, None, mtm) }
+    };
+    n.setState(isize::from(x.page_numbers));
+    let body = column(mtm, &[&caption(mtm, "Header"), &h, &caption(mtm, "Footer"), &f, &n]);
+    let tab = ed.tab;
+    toolbar::sheet_alert(&ed.cx, "Headers & footers", "", "Apply", &body, move |r| {
+        if r == NSAlertFirstButtonReturn
+            && let Some(e) = super_editor(tab)
+        {
+            e.set_header_footer(&h.stringValue().to_string(), &f.stringValue().to_string(), n.state() == 1);
+        }
+    });
+}
+
+fn indent_sheet(ed: &Rc<Editor>) {
+    let mtm = ed.cx.mtm;
+    let fields: Vec<Retained<NSTextField>> = ["Left (in)", "Right (in)", "First line (in)", "Hanging (in)"].iter().map(|l| field(80.0, l, "0")).collect();
+    let mut views: Vec<Retained<NSTextField>> = Vec::new();
+    for (f, l) in fields.iter().zip(["Left", "Right", "First line", "Hanging"]) {
+        views.push(caption(mtm, l));
+        views.push(f.clone());
+    }
+    let refs: Vec<&NSView> = views.iter().map(|v| &***v as &NSView).collect();
+    let body = column(mtm, &refs);
+    let tab = ed.tab;
+    toolbar::sheet_alert(&ed.cx, "Indentation options", "Inches.", "Apply", &body, move |r| {
+        if r == NSAlertFirstButtonReturn
+            && let Some(e) = super_editor(tab)
+        {
+            let v: Vec<f64> = fields.iter().map(|f| f.stringValue().to_string().trim().parse::<f64>().unwrap_or(0.0).clamp(-3.0, 6.0) * 96.0).collect();
+            format::edit_paragraphs(&e, &|s| {
+                s.setHeadIndent(v[0].max(0.0));
+                s.setTailIndent(-v[1].abs());
+                s.setFirstLineHeadIndent((v[0] + v[2] - v[3]).max(0.0));
+            });
+            e.focus();
+        }
+    });
+}
+
+fn image_url_sheet(ed: &Rc<Editor>) {
+    let f = field(300.0, "Image address", "");
+    let read = f.clone();
+    let tab = ed.tab;
+    toolbar::sheet_alert(&ed.cx, "Insert image by URL", "", "Insert", &f, move |r| {
+        if r != NSAlertFirstButtonReturn {
+            return;
+        }
+        let Some(e) = super_editor(tab) else { return };
+        let text = read.stringValue().to_string();
+        let ok = objc2_foundation::NSURL::URLWithString(&NSString::from_str(text.trim()))
+            .and_then(|u| objc2_foundation::NSData::dataWithContentsOfURL(&u))
+            .and_then(|d| {
+                let path = std::env::temp_dir().join(format!("onyx-image-{}.img", uuid::Uuid::new_v4()));
+                std::fs::write(&path, d.to_vec()).ok()?;
+                let done = format::insert_image(&e, &path);
+                let _ = std::fs::remove_file(&path);
+                done.then_some(())
+            })
+            .is_some();
+        if !ok && let Some(b) = crate::features::window::find(e.window) {
+            b.toast("Couldn't load that picture.");
+        }
+        e.focus();
+    });
+}
+
+/// Fills the rest of the page with blank lines so the text after the caret starts the next page.
+fn page_break(ed: &Rc<Editor>) {
+    let tv = &ed.text;
+    let g = ed.geom();
+    let lines = format::layout_of_view(tv).zip(format::container_of_view(tv)).map_or(1, |(l, c)| {
+        let at = tv.selectedRange().location.min(l.numberOfGlyphs().saturating_sub(1));
+        // SAFETY: no effective range wanted.
+        let r = unsafe { l.lineFragmentRectForGlyphAtIndex_effectiveRange(at, std::ptr::null_mut()) };
+        let _ = c;
+        let y = r.origin.y % g.per_page();
+        (((g.text_h() - y) / r.size.height.max(10.0)).ceil() as usize).clamp(1, 200)
+    });
+    format::insert_plain(ed, &"\n".repeat(lines));
+}
+
+fn search_sheet(ed: &Rc<Editor>) {
+    let f = field(280.0, "Search the menus", "");
+    let read = f.clone();
+    let tab = ed.tab;
+    toolbar::sheet_alert(&ed.cx, "Search the menus", "Type part of a menu item's name; Return runs the first match.", "Run", &f, move |r| {
+        if r != NSAlertFirstButtonReturn {
+            return;
+        }
+        let Some(e) = super_editor(tab) else { return };
+        let q = read.stringValue().to_string().to_lowercase();
+        if q.trim().is_empty() {
+            return;
+        }
+        if let Some(tag) = MENUS.iter().find_map(|m| search_in(&spec(&e, m), &q)) {
+            act(&e, tag);
+        }
+    });
+}
+
+/// The tag of the first enabled item whose title holds `q`.
+pub fn search_in(nodes: &[Node], q: &str) -> Option<isize> {
+    nodes.iter().find_map(|n| match n {
+        Node::Item(i) if i.enabled && i.title.to_lowercase().contains(q) => Some(i.tag),
+        Node::Sub(_, inner) => search_in(inner, q),
+        _ => None,
+    })
+}
+
+fn help_sheet(ed: &Rc<Editor>) {
+    let mtm = ed.cx.mtm;
+    let scroll = objc2_app_kit::NSScrollView::initWithFrame(objc2_app_kit::NSScrollView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(420.0, 300.0)));
+    scroll.setHasVerticalScroller(true);
+    let tv = objc2_app_kit::NSTextView::initWithFrame(objc2_app_kit::NSTextView::alloc(mtm), NSRect::new(NSPoint::ZERO, NSSize::new(400.0, 300.0)));
+    tv.setEditable(false);
+    tv.setString(&NSString::from_str("Onyx Docs\n\nYour docs are saved on this Mac and open from the Docs home. Type to write; use the toolbar or the menus above the page to format.\n\n- Use # , - or [ ] and a space to start a heading, list or checklist.\n- File > Download saves a Word, PDF, RTF, text, web page or Markdown copy.\n- Insert > Table of contents lists your headings as links.\n- Help > Search the menus finds any command by name.\n- Help > Keyboard shortcuts lists every shortcut."));
+    scroll.setDocumentView(Some(&tv));
+    info_sheet(ed, "Docs Help", &scroll, || {});
 }
 
 fn spacing_sheet(ed: &Rc<Editor>) {
@@ -1161,7 +1420,7 @@ fn look_up(ed: &Rc<Editor>) {
     }
 }
 
-const PREF_KEYS: [(&str, &str); 3] = [("quotes", "OnyxDocsSmartQuotes"), ("links", "OnyxDocsAutoLinks"), ("lists", "OnyxDocsAutoLists")];
+const PREF_KEYS: [(&str, &str); 5] = [("quotes", "OnyxDocsSmartQuotes"), ("links", "OnyxDocsAutoLinks"), ("lists", "OnyxDocsAutoLists"), ("correct", "OnyxDocsAutoCorrect"), ("replace", "OnyxDocsReplacements")];
 
 /// A Preferences switch (all on until turned off).
 pub fn pref(name: &str) -> bool {
@@ -1182,11 +1441,13 @@ pub fn apply_prefs(tv: &objc2_app_kit::NSTextView) {
     tv.setAutomaticQuoteSubstitutionEnabled(pref("quotes"));
     tv.setAutomaticDashSubstitutionEnabled(pref("quotes"));
     tv.setAutomaticLinkDetectionEnabled(pref("links"));
+    tv.setAutomaticSpellingCorrectionEnabled(pref("correct"));
+    tv.setAutomaticTextReplacementEnabled(pref("replace"));
 }
 
 fn prefs_sheet(ed: &Rc<Editor>) {
     let mtm = ed.cx.mtm;
-    let boxes: Vec<(&str, Retained<NSButton>)> = [("quotes", "Use smart quotes and dashes"), ("links", "Automatically detect links"), ("lists", "Automatically detect lists (type - or 1. and a space)")]
+    let boxes: Vec<(&str, Retained<NSButton>)> = [("quotes", "Use smart quotes and dashes"), ("links", "Automatically detect links"), ("lists", "Automatically detect lists (type - or 1. and a space)"), ("correct", "Automatically correct spelling"), ("replace", "Use text replacements")]
         .iter()
         .map(|(k, t)| {
             // SAFETY: a checkbox with no target.

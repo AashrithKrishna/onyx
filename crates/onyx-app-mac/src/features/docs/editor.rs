@@ -65,6 +65,7 @@ pub fn paper_size(paper: &str, landscape: bool) -> (f64, f64) {
     let (w, h) = match paper {
         "a4" => (794.0, 1123.0),
         "legal" => (816.0, 1344.0),
+        "tabloid" => (1056.0, 1632.0),
         _ => (PAGE_WIDTH, PAGE_HEIGHT),
     };
     if landscape { (h, w) } else { (w, h) }
@@ -299,13 +300,37 @@ define_class!(
     }
 );
 
+/// A sheet's colour and its header, footer and page number text.
+#[derive(Default)]
+pub struct SheetIvars {
+    rgb: Cell<u32>,
+    text: RefCell<[String; 3]>,
+}
+
+fn draw_note(text: &str, x: Option<f64>, y: f64, width: f64) {
+    if text.is_empty() {
+        return;
+    }
+    let s = NSString::from_str(text);
+    let attrs: Retained<objc2_foundation::NSDictionary<NSString, AnyObject>> = {
+        let c: Retained<AnyObject> = Retained::into_super(header::hex(0x5f6368)).into();
+        objc2_foundation::NSDictionary::from_retained_objects(&[&*NSString::from_str("NSColor")], &[c])
+    };
+    // SAFETY: plain string drawing; `size` measures it for right alignment.
+    unsafe {
+        let w: NSSize = msg_send![&*s, sizeWithAttributes: &*attrs];
+        let at = x.unwrap_or(width - 96.0 - w.width);
+        let _: () = msg_send![&*s, drawAtPoint: NSPoint::new(at, y), withAttributes: &*attrs];
+    }
+}
+
 define_class!(
     /// One white page: a 1 px #c7c7c7 border and a faint shadow.
     // SAFETY: NSView may be subclassed; no ivars.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
     #[name = "OnyxDocSheet"]
-    #[ivars = Cell<u32>]
+    #[ivars = SheetIvars]
     pub struct Sheet;
 
     impl Sheet {
@@ -314,11 +339,15 @@ define_class!(
             let b = self.bounds();
             header::hex(0xc7c7c7).setFill();
             objc2_app_kit::NSBezierPath::fillRect(b);
-            header::hex(self.ivars().get()).setFill();
+            header::hex(self.ivars().rgb.get()).setFill();
             objc2_app_kit::NSBezierPath::fillRect(NSRect::new(
                 NSPoint::new(1.0, 1.0),
                 NSSize::new(b.size.width - 2.0, b.size.height - 2.0),
             ));
+            let t = self.ivars().text.borrow();
+            draw_note(&t[0], Some(96.0), 40.0, b.size.width);
+            draw_note(&t[1], Some(96.0), b.size.height - 60.0, b.size.width);
+            draw_note(&t[2], None, b.size.height - 60.0, b.size.width);
         }
 
         #[unsafe(method(isFlipped))]
@@ -770,6 +799,18 @@ impl Editor {
         self.relayout();
     }
 
+    /// Header and footer text and page numbers (drawn on every sheet).
+    pub fn set_header_footer(&self, header: &str, footer: &str, numbers: bool) {
+        {
+            let mut x = self.extra.borrow_mut();
+            x.header = header.to_owned();
+            x.footer = footer.to_owned();
+            x.page_numbers = numbers;
+        }
+        store::save_extra(&self.cx, self.doc, &self.extra.borrow());
+        self.relayout();
+    }
+
     pub fn set_print_layout(&self, on: bool) {
         self.print_layout.set(on);
         self.relayout();
@@ -849,7 +890,7 @@ impl Editor {
         {
             let mut sheets = self.sheets.borrow_mut();
             while sheets.len() < pages {
-                let s = Sheet::alloc(self.cx.mtm).set_ivars(Cell::new(0xffffff));
+                let s = Sheet::alloc(self.cx.mtm).set_ivars(SheetIvars::default());
                 // SAFETY: NSView's designated initialiser.
                 let s: Retained<Sheet> = unsafe { msg_send![super(s), initWithFrame: NSRect::ZERO] };
                 s.setWantsLayer(true);
@@ -872,7 +913,11 @@ impl Editor {
             let rgb = self.extra.borrow().page_rgb.unwrap_or(0xffffff);
             for (n, s) in sheets.iter().enumerate() {
                 let h = if n + 1 == pages { sheet_h } else { g.h };
-                s.ivars().set(rgb);
+                s.ivars().rgb.set(rgb);
+                {
+                    let x = self.extra.borrow();
+                    *s.ivars().text.borrow_mut() = [x.header.clone(), x.footer.clone(), if x.page_numbers { (n + 1).to_string() } else { String::new() }];
+                }
                 s.setNeedsDisplay(true);
                 s.setFrame(NSRect::new(NSPoint::new(x, top + n as f64 * (g.h + PAGE_GAP)), NSSize::new(g.w, h)));
             }

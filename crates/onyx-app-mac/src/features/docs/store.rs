@@ -80,6 +80,13 @@ pub struct Extra {
     /// Named versions: (snapshot time in ms, name).
     #[serde(default)]
     pub named: Vec<(i64, String)>,
+    /// Header and footer text, and whether pages are numbered.
+    #[serde(default)]
+    pub header: String,
+    #[serde(default)]
+    pub footer: String,
+    #[serde(default)]
+    pub page_numbers: bool,
 }
 
 pub fn load_extra(cx: &AppContext, id: Uuid) -> Extra {
