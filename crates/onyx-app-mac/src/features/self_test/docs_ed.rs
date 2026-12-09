@@ -129,6 +129,37 @@ fn check_screen(e: &Editor) -> Outcome {
     )
 }
 
+/// The page is centred in what shows, starts one gutter and a ruler from the top, and the
+/// ruler lies exactly above it.
+fn check_zoomed(e: &Editor) -> Result<String, String> {
+    let bounds = e.scroll.contentView().bounds();
+    let (page, ruler) = (e.text.frame(), e.ruler_frame());
+    let visible_mid = bounds.origin.x + bounds.size.width / 2.0;
+    let page_mid = page.origin.x + page.size.width / 2.0;
+    let mut bad = Vec::new();
+    if (page_mid - visible_mid).abs() > 2.0 {
+        bad.push(format!(
+            "page midX {page_mid} vs visible midX {visible_mid}"
+        ));
+    }
+    if (ruler.origin.x - page.origin.x).abs() > 2.0
+        || (ruler.size.width - page.size.width).abs() > 2.0
+    {
+        bad.push(format!("ruler {ruler:?} vs page {page:?}"));
+    }
+    if (ruler.origin.y + ruler.size.height - page.origin.y).abs() > 2.0 || ruler.origin.y > 20.0 {
+        bad.push(format!("ruler y {ruler:?} vs page {page:?}"));
+    }
+    if bad.is_empty() {
+        Ok(format!(
+            "magnification {:.2}: page midX {page_mid} = visible {visible_mid}",
+            e.scroll.magnification()
+        ))
+    } else {
+        Err(bad.join("; "))
+    }
+}
+
 pub fn steps() -> Vec<Step> {
     vec![
         step(
@@ -265,27 +296,109 @@ pub fn steps() -> Vec<Step> {
                 )
             },
         ),
-        step("docs editor", "imported Markdown and Word headings appear in the outline", 200, || {
-            let Some(e) = ed() else { return fail("no editor") };
-            let md = "# Big\n\ntext\n\n## Medium\n\nmore\n\n### Small\n\nend\n";
-            e.replace_all(&import::from_markdown(md));
-            let from_md: Vec<(u8, String)> = e.outline.headings.borrow().iter().map(|h| (h.level, h.title.clone())).collect();
-            let bytes = match crate::features::docs::export::to_docx(&import::from_markdown(md)) {
-                Ok(b) => b,
-                Err(err) => return fail(err),
+        step(
+            "docs editor",
+            "imported Markdown and Word headings appear in the outline",
+            200,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                let md = "# Big\n\ntext\n\n## Medium\n\nmore\n\n### Small\n\nend\n";
+                e.replace_all(&import::from_markdown(md));
+                let from_md: Vec<(u8, String)> = e
+                    .outline
+                    .headings
+                    .borrow()
+                    .iter()
+                    .map(|h| (h.level, h.title.clone()))
+                    .collect();
+                let bytes = match crate::features::docs::export::to_docx(&import::from_markdown(md))
+                {
+                    Ok(b) => b,
+                    Err(err) => return fail(err),
+                };
+                let path = std::env::temp_dir().join("onyx-docs-ed-outline.docx");
+                if std::fs::write(&path, bytes).is_err() {
+                    return fail("couldn't write the temp .docx");
+                }
+                let docx = import::from_docx(&path);
+                let _ = std::fs::remove_file(&path);
+                let Ok(docx) = docx else {
+                    return fail("the .docx would not import");
+                };
+                e.replace_all(&docx.attr);
+                let from_docx: Vec<(u8, String)> = e
+                    .outline
+                    .headings
+                    .borrow()
+                    .iter()
+                    .map(|h| (h.level, h.title.clone()))
+                    .collect();
+                let want = vec![
+                    (1, "Big".to_owned()),
+                    (2, "Medium".to_owned()),
+                    (3, "Small".to_owned()),
+                ];
+                expect(
+                    from_md == want && from_docx == want,
+                    "both imports list 3 headings",
+                    format!("markdown {from_md:?}, word {from_docx:?}"),
+                )
+            },
+        ),
+        step("docs editor", "zoom 50 percent", 500, || {
+            let Some(e) = ed() else {
+                return fail("no editor");
             };
-            let path = std::env::temp_dir().join("onyx-docs-ed-outline.docx");
-            if std::fs::write(&path, bytes).is_err() {
-                return fail("couldn't write the temp .docx");
-            }
-            let docx = import::from_docx(&path);
-            let _ = std::fs::remove_file(&path);
-            let Ok(docx) = docx else { return fail("the .docx would not import") };
-            e.replace_all(&docx.attr);
-            let from_docx: Vec<(u8, String)> = e.outline.headings.borrow().iter().map(|h| (h.level, h.title.clone())).collect();
-            let want = vec![(1, "Big".to_owned()), (2, "Medium".to_owned()), (3, "Small".to_owned())];
-            expect(from_md == want && from_docx == want, "both imports list 3 headings", format!("markdown {from_md:?}, word {from_docx:?}"))
+            crate::features::docs::toolbar::zoom::apply(&e, 0);
+            pass("zoomed to 50%")
         }),
+        step(
+            "docs editor",
+            "at 50 percent the page is centred, top-aligned and the ruler sits on it",
+            100,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                shot("docs-ed-zoom50");
+                let r = check_zoomed(&e);
+                // Typing keeps it centred.
+                e.replace_all(&import::from_markdown(
+                    "# Zoomed\n\nmore text after the zoom",
+                ));
+                let again = check_zoomed(&e);
+                match (r, again) {
+                    (Ok(m), Ok(_)) => pass(m),
+                    (Err(m), _) | (_, Err(m)) => fail(m),
+                }
+            },
+        ),
+        step("docs editor", "zoom 150 percent", 500, || {
+            let Some(e) = ed() else {
+                return fail("no editor");
+            };
+            crate::features::docs::toolbar::zoom::apply(&e, 5);
+            pass("zoomed to 150%")
+        }),
+        step(
+            "docs editor",
+            "at 150 percent the page is centred, top-aligned and the ruler sits on it",
+            100,
+            || {
+                let Some(e) = ed() else {
+                    return fail("no editor");
+                };
+                shot("docs-ed-zoom150");
+                let r = check_zoomed(&e);
+                crate::features::docs::toolbar::zoom::apply(&e, 3);
+                match r {
+                    Ok(m) => pass(m),
+                    Err(m) => fail(m),
+                }
+            },
+        ),
         step(
             "docs editor",
             "the ruler can be hidden from View",

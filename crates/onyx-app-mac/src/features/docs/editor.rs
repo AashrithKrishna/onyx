@@ -637,6 +637,11 @@ impl Editor {
         self.save_now();
     }
 
+    /// The ruler's frame (for the self-test).
+    pub fn ruler_frame(&self) -> NSRect {
+        self.ruler.frame()
+    }
+
     /// The word count label (for the self-test).
     pub fn status_view(&self) -> Retained<NSTextField> {
         self.status.clone()
