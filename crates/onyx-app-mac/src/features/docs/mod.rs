@@ -259,7 +259,7 @@ pub fn new_doc(b: &Browser) {
     let id = Uuid::new_v4();
     let space = cx.controller.borrow().current_space().to_string();
     let now = store::now_ms();
-    store::save_meta(cx, id, &store::Meta { title: "Untitled doc".into(), space, created: now, edited: now, comments: Vec::new() });
+    store::save_meta(cx, id, &store::Meta { title: "Untitled doc".into(), space, created: now, edited: now, comments: Vec::new(), starred: false });
     open_doc_tab(cx, id, "Untitled doc");
 }
 

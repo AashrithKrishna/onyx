@@ -18,7 +18,7 @@ use objc2_app_kit::{
     NSTextAlignment, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
-use onyx_core::fonts::{Text, Weight};
+use onyx_core::fonts::Weight;
 
 use super::editor::{Editor, Target};
 use super::format::{self, ListKind, Style};
@@ -197,7 +197,7 @@ define_class!(
 );
 
 impl TbButton {
-    fn new(mtm: MainThreadMarker) -> Retained<TbButton> {
+    pub(super) fn new(mtm: MainThreadMarker) -> Retained<TbButton> {
         let this = Self::alloc(mtm).set_ivars(ButtonIvars::default());
         // SAFETY: NSButton's `init`.
         let this: Retained<TbButton> = unsafe { msg_send![super(this), init] };
@@ -228,13 +228,13 @@ fn symbol(name: &str, label: &str) -> Option<Retained<NSImage>> {
     let i = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(name), Some(&NSString::from_str(label)))?;
     // SAFETY: an immutable extern static.
     let weight = unsafe { objc2_app_kit::NSFontWeightRegular };
-    i.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPointSize_weight(15.0, weight))
+    i.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPointSize_weight(20.0, weight))
 }
 
 fn styled(cx: &AppContext, text: &str) -> Retained<objc2_foundation::NSMutableAttributedString> {
     let attr = objc2_foundation::NSMutableAttributedString::initWithString(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str(text));
-    let font = cx.typography.font(Text::Label, Weight::Regular);
-    let col = hex(0x202124);
+    let font = super::header::docs_font(cx, 14.0, Weight::Regular);
+    let col = hex(0x1f1f1f);
     let range = objc2_foundation::NSRange::new(0, text.encode_utf16().count());
     // SAFETY: font and colour attributes over the whole string.
     unsafe {
@@ -519,7 +519,7 @@ impl Toolbar {
             if !first {
                 let s = separator(mtm);
                 g.addArrangedSubview(&s);
-                g.setCustomSpacing_afterView(5.0, &s);
+                g.setCustomSpacing_afterView(4.0, &s);
             }
             g
         };
@@ -570,8 +570,8 @@ impl Toolbar {
         // 4: size.
         let g = new_group(false);
         icon(&g, &mut buttons, 4, "minus", "Smaller text", SIZE_DOWN);
-        let size = NSTextField::textFieldWithString(&NSString::from_str("14"), mtm);
-        size.setFont(Some(&cx.typography.font(Text::Label, Weight::Regular)));
+        let size = NSTextField::textFieldWithString(&NSString::from_str("11"), mtm);
+        size.setFont(Some(&super::header::docs_font(cx, 14.0, Weight::Regular)));
         size.setTextColor(Some(&hex(0x202124)));
         size.setAlignment(NSTextAlignment::Center);
         size.setBordered(false);
@@ -600,7 +600,7 @@ impl Toolbar {
         size.trailingAnchor().constraintEqualToAnchor(&holder.trailingAnchor()).setActive(true);
         boxed.setContentView(Some(&holder));
         boxed.setTranslatesAutoresizingMaskIntoConstraints(false);
-        boxed.widthAnchor().constraintEqualToConstant(32.0).setActive(true);
+        boxed.widthAnchor().constraintEqualToConstant(30.0).setActive(true);
         boxed.heightAnchor().constraintEqualToConstant(22.0).setActive(true);
         g.addArrangedSubview(&boxed);
         icon(&g, &mut buttons, 4, "plus", "Larger text", SIZE_UP);
@@ -857,7 +857,7 @@ pub fn sync(ed: &Editor) {
             cache[2] = zoom;
         }
     }
-    let size = font.pointSize();
+    let size = format::font_size(ed);
     t.size.setStringValue(&NSString::from_str(&if (size - size.round()).abs() < 0.05 { format!("{}", size.round() as i64) } else { format!("{size:.1}") }));
     let ls = format::line_spacing(ed);
     t.spacing_value.set(ls);

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::NSAccessibility as _;
 use objc2_app_kit::{
     NSBezelStyle, NSBezierPath, NSButton, NSColor, NSControlStateValueOn, NSFontTraitMask, NSImage,
@@ -16,14 +16,15 @@ use objc2_app_kit::{
     NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
-use onyx_core::fonts::{Text, Weight};
+use onyx_core::fonts::{Role, Weight};
 
 use super::editor::{Editor, Target};
 use super::format::{self, ListKind, Style};
+use super::toolbar::TbButton;
 use super::{comments, store, toolbar, versions};
 use crate::context::AppContext;
 
-pub const HEIGHT: f64 = 80.0;
+pub const HEIGHT: f64 = 64.0;
 pub const RULER_HEIGHT: f64 = 18.0;
 
 pub fn hex(rgb: u32) -> Retained<NSColor> {
@@ -143,10 +144,68 @@ impl Ruler {
     }
 }
 
+define_class!(
+    /// The title field: a grey outline while the pointer is over it, as in Google Docs.
+    // SAFETY: NSTextField may be subclassed; there are no ivars.
+    #[unsafe(super(NSTextField))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OnyxDocTitleField"]
+    pub struct TitleField;
+
+    impl TitleField {
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _e: &objc2_app_kit::NSEvent) {
+            self.outline(true);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &objc2_app_kit::NSEvent) {
+            self.outline(false);
+        }
+    }
+);
+
+impl TitleField {
+    fn outline(&self, on: bool) {
+        if let Some(layer) = self.layer() {
+            layer.setBorderWidth(if on { 1.0 } else { 0.0 });
+        }
+    }
+
+    fn new(mtm: objc2::MainThreadMarker) -> Retained<TitleField> {
+        let this = Self::alloc(mtm).set_ivars(());
+        // SAFETY: NSTextField's designated initialiser.
+        let f: Retained<TitleField> = unsafe { msg_send![super(this), initWithFrame: NSRect::new(NSPoint::ZERO, NSSize::new(80.0, 28.0))] };
+        f.setWantsLayer(true);
+        if let Some(layer) = f.layer() {
+            layer.setCornerRadius(4.0);
+            layer.setBorderColor(Some(&hex(0x747775).CGColor()));
+        }
+        // SAFETY: the area is owned by the view; its owner is held weakly.
+        let area = unsafe {
+            objc2_app_kit::NSTrackingArea::initWithRect_options_owner_userInfo(
+                objc2_app_kit::NSTrackingArea::alloc(),
+                NSRect::ZERO,
+                objc2_app_kit::NSTrackingAreaOptions::MouseEnteredAndExited
+                    | objc2_app_kit::NSTrackingAreaOptions::ActiveAlways
+                    | objc2_app_kit::NSTrackingAreaOptions::InVisibleRect,
+                Some(&*f as &AnyObject),
+                None,
+            )
+        };
+        f.addTrackingArea(&area);
+        f
+    }
+}
+
 pub struct Header {
     pub view: Retained<NSView>,
     pub title: Retained<NSTextField>,
-    saved: Retained<NSTextField>,
+    last_edit: Retained<TbButton>,
+    cloud: Retained<TbButton>,
+    star: Retained<TbButton>,
+    move_to: Retained<TbButton>,
+    saved_text: std::cell::RefCell<String>,
     pub share: Retained<NSView>,
     pub menu_buttons: Vec<Retained<NSButton>>,
     title_width: Retained<NSLayoutConstraint>,
@@ -154,11 +213,52 @@ pub struct Header {
 
 const MENUS: [&str; 7] = ["File", "Edit", "View", "Insert", "Format", "Tools", "Help"];
 
-fn symbol(name: &str, label: &str) -> Option<Retained<NSImage>> {
-    NSImage::imageWithSystemSymbolName_accessibilityDescription(
+/// The doc area copies Google's pixel sizes, so these are fixed px sizes in the interface family.
+pub(super) fn docs_font(cx: &AppContext, px: f64, weight: Weight) -> Retained<objc2_app_kit::NSFont> {
+    crate::context::resolve_font(cx.typography.settings().choice(Role::Ui), px, weight)
+}
+
+fn symbol(name: &str, label: &str, pt: f64) -> Option<Retained<NSImage>> {
+    let i = NSImage::imageWithSystemSymbolName_accessibilityDescription(
         &NSString::from_str(name),
         Some(&NSString::from_str(label)),
-    )
+    )?;
+    // SAFETY: an immutable extern static.
+    let weight = unsafe { objc2_app_kit::NSFontWeightRegular };
+    i.imageWithSymbolConfiguration(&NSImageSymbolConfiguration::configurationWithPointSize_weight(pt, weight))
+}
+
+/// A tinted, hover-highlighted icon button of `side` px with a `pt` px symbol.
+fn round_button(cx: &AppContext, target: &Target, sym: &str, label: &str, action_tag: isize, side: f64, pt: f64) -> Retained<TbButton> {
+    let b = TbButton::new(cx.mtm);
+    match symbol(sym, label, pt) {
+        Some(i) => b.setImage(Some(&i)),
+        None => b.setTitle(&NSString::from_str(label)),
+    }
+    // SAFETY: `docHeader:` is on `Target`, which the editor keeps alive.
+    unsafe {
+        b.setTarget(Some(target as &AnyObject));
+        b.setAction(Some(sel!(docHeader:)));
+    }
+    b.setTag(action_tag);
+    b.setContentTintColor(Some(&hex(0x444746)));
+    b.setToolTip(Some(&NSString::from_str(label)));
+    b.setAccessibilityLabel(Some(&NSString::from_str(label)));
+    b.widthAnchor().constraintEqualToConstant(side).setActive(true);
+    b.heightAnchor().constraintEqualToConstant(side).setActive(true);
+    b
+}
+
+/// Google's "Last edit was ..." wording for an edit at `then` (ms), seen at `now` (ms).
+pub fn last_edit_text(now: i64, then: i64) -> String {
+    let secs = ((now - then) / 1000).max(0);
+    let (n, unit) = match secs {
+        0..=59 => return "Last edit was seconds ago".into(),
+        60..=3599 => (secs / 60, "minute"),
+        3600..=86_399 => (secs / 3600, "hour"),
+        _ => (secs / 86_400, "day"),
+    };
+    format!("Last edit was {n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
 fn pin_to(v: &NSView, to: &NSView) {
@@ -177,88 +277,25 @@ fn pin_to(v: &NSView, to: &NSView) {
         .setActive(true);
 }
 
-fn round_button(
-    cx: &AppContext,
-    target: &Target,
-    sym: &str,
-    label: &str,
-    action_tag: isize,
-) -> Retained<NSButton> {
-    let image = symbol(sym, label);
-    // SAFETY: `docHeader:` is on `Target`, which the editor keeps alive.
-    let b = unsafe {
-        match &image {
-            Some(i) => NSButton::buttonWithImage_target_action(
-                i,
-                Some(target as &AnyObject),
-                Some(sel!(docHeader:)),
-                cx.mtm,
-            ),
-            None => NSButton::buttonWithTitle_target_action(
-                &NSString::from_str(label),
-                Some(target as &AnyObject),
-                Some(sel!(docHeader:)),
-                cx.mtm,
-            ),
-        }
-    };
-    b.setBordered(false);
-    b.setTag(action_tag);
-    b.setContentTintColor(Some(&hex(0x5f6368)));
-    b.setToolTip(Some(&NSString::from_str(label)));
-    b.setAccessibilityLabel(Some(&NSString::from_str(label)));
-    b.setTranslatesAutoresizingMaskIntoConstraints(false);
-    b.widthAnchor()
-        .constraintEqualToConstant(40.0)
-        .setActive(true);
-    b.heightAnchor()
-        .constraintEqualToConstant(40.0)
-        .setActive(true);
-    b
-}
-
 impl Header {
     pub fn build(cx: &AppContext, target: &Target) -> Header {
         let mtm = cx.mtm;
         let view: Retained<NSView> = Retained::into_super(Fill::new(mtm, 0xffffff, 0.0));
-        let ink = hex(0x202124);
+        let ink = hex(0x1f1f1f);
 
-        // The doc icon.
-        let icon: Retained<NSView> = Retained::into_super(Fill::new(mtm, 0x4f86f7, 4.0));
-        let glyph = objc2_app_kit::NSImageView::imageViewWithImage(
-            &symbol("text.alignleft", "Document").unwrap_or_default(),
-            mtm,
-        );
-        glyph.setContentTintColor(Some(&hex(0xffffff)));
-        glyph.setImageScaling(NSImageScaling::ScaleProportionallyDown);
-        glyph.setAccessibilityElement(false);
-        glyph.setTranslatesAutoresizingMaskIntoConstraints(false);
-        icon.addSubview(&glyph);
-        glyph
-            .centerXAnchor()
-            .constraintEqualToAnchor(&icon.centerXAnchor())
-            .setActive(true);
-        glyph
-            .bottomAnchor()
-            .constraintEqualToAnchor_constant(&icon.bottomAnchor(), -6.0)
-            .setActive(true);
-        glyph
-            .widthAnchor()
-            .constraintEqualToConstant(20.0)
-            .setActive(true);
-        glyph
-            .heightAnchor()
-            .constraintEqualToConstant(20.0)
-            .setActive(true);
+        // The doc icon: Docs' blue page glyph, 40 x 40.
+        let icon = objc2_app_kit::NSImageView::imageViewWithImage(&symbol("doc.text.fill", "Document", 36.0).unwrap_or_default(), mtm);
+        icon.setContentTintColor(Some(&hex(0x4285f4)));
+        icon.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
         icon.setAccessibilityElement(false);
 
-        // The title.
-        let title = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
+        // The title: 18 px, editable, outlined on hover and while editing.
+        let title: Retained<NSTextField> = Retained::into_super(TitleField::new(mtm));
         title.setBordered(false);
         title.setDrawsBackground(false);
         title.setBezeled(false);
         title.setEditable(true);
-        title.setFont(Some(&cx.typography.font(Text::Title, Weight::Regular)));
+        title.setFont(Some(&docs_font(cx, 18.0, Weight::Regular)));
         title.setTextColor(Some(&ink));
         title.setAccessibilityLabel(Some(&NSString::from_str("Document title")));
         title.setToolTip(Some(&NSString::from_str("Rename the doc")));
@@ -270,69 +307,61 @@ impl Header {
             let _: () = msg_send![&*title, setDelegate: target];
         }
 
-        let saved = NSTextField::labelWithString(&NSString::from_str("Saved to this Mac"), mtm);
-        saved.setFont(Some(&cx.typography.font(Text::Caption, Weight::Regular)));
-        saved.setTextColor(Some(&hex(0x5f6368)));
-        saved.setAccessibilityLabel(Some(&NSString::from_str("Save state")));
+        // Star, move and the cloud (its tooltip and pop-up are the save state), 20 px each.
+        let star = round_button(cx, target, "star", "Star", STAR, 28.0, 20.0);
+        let move_to = round_button(cx, target, "folder", "Move", MOVE, 28.0, 20.0);
+        let cloud = round_button(cx, target, "checkmark.icloud", "Saved to this Mac", CLOUD, 28.0, 20.0);
 
-        // The menu row.
+        // The menu row: 14 px menus, 24 tall, #e8eaed on hover.
         let row = NSStackView::new(mtm);
         row.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
-        row.setSpacing(2.0);
+        row.setSpacing(0.0);
         let mut menu_buttons = Vec::new();
         for (i, name) in MENUS.iter().enumerate() {
+            let b = TbButton::new(mtm);
             // SAFETY: `docMenu:` is on `Target`.
-            let b = unsafe {
-                NSButton::buttonWithTitle_target_action(
-                    &NSString::from_str(name),
-                    Some(target as &AnyObject),
-                    Some(sel!(docMenu:)),
-                    mtm,
-                )
-            };
-            b.setBezelStyle(NSBezelStyle::Toolbar);
-            b.setShowsBorderOnlyWhileMouseInside(true);
-            b.setFont(Some(&cx.typography.font(Text::Label, Weight::Regular)));
-            b.setContentTintColor(Some(&ink));
+            unsafe {
+                b.setTarget(Some(target as &AnyObject));
+                b.setAction(Some(sel!(docMenu:)));
+            }
+            b.setAttributedTitle(&face_text(cx, &format!("\u{2002}{name}\u{2002}"), 14.0, 0x1f1f1f, false));
             b.setTag(i as isize);
             b.setAccessibilityLabel(Some(&NSString::from_str(&format!("{name} menu"))));
+            b.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
             row.addArrangedSubview(&b);
-            menu_buttons.push(b);
+            menu_buttons.push(Retained::into_super(b));
         }
 
-        let history = round_button(
-            cx,
-            target,
-            "clock.arrow.circlepath",
-            "Version history",
-            HISTORY,
-        );
-        let notes = round_button(cx, target, "bubble.left", "Comments", COMMENTS);
+        // "Last edit was ..." opens the version history.
+        let last_edit = TbButton::new(mtm);
+        // SAFETY: `docHeader:` is on `Target`.
+        unsafe {
+            last_edit.setTarget(Some(target as &AnyObject));
+            last_edit.setAction(Some(sel!(docHeader:)));
+        }
+        last_edit.setTag(HISTORY);
+        last_edit.setAttributedTitle(&face_text(cx, "Last edit was seconds ago", 14.0, 0x5f6368, true));
+        last_edit.setToolTip(Some(&NSString::from_str("Version history")));
+        last_edit.setAccessibilityLabel(Some(&NSString::from_str("Last edit. Opens version history")));
+        last_edit.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
 
-        // The Share pill: a rounded blue plate with the button on it.
-        let share: Retained<NSView> = Retained::into_super(Fill::new(mtm, 0xc2e7ff, 20.0));
+        let notes = round_button(cx, target, "bubble.left", "Comments", COMMENTS, 40.0, 24.0);
+
+        // The Share pill: 36 tall, radius 18, with the button on it.
+        let share: Retained<NSView> = Retained::into_super(Fill::new(mtm, 0xc2e7ff, 18.0));
         // SAFETY: `docHeader:` is on `Target`.
         let share_button = unsafe {
-            NSButton::buttonWithTitle_target_action(
-                &NSString::from_str(""),
-                Some(target as &AnyObject),
-                Some(sel!(docHeader:)),
-                mtm,
-            )
+            NSButton::buttonWithTitle_target_action(&NSString::from_str(""), Some(target as &AnyObject), Some(sel!(docHeader:)), mtm)
         };
         share_button.setBordered(false);
         share_button.setTag(SHARE);
         share_button.setAccessibilityLabel(Some(&NSString::from_str("Share")));
         share_button.setToolTip(Some(&NSString::from_str("Share this doc")));
-        // The lock and the word sit 8 px apart, centred on the pill, as in the mockup.
-        let lock = objc2_app_kit::NSImageView::imageViewWithImage(
-            &symbol("lock", "Share").unwrap_or_default(),
-            mtm,
-        );
+        let lock = objc2_app_kit::NSImageView::imageViewWithImage(&symbol("lock", "Share", 18.0).unwrap_or_default(), mtm);
         lock.setContentTintColor(Some(&hex(0x001d35)));
         lock.setAccessibilityElement(false);
         let word = NSTextField::labelWithString(&NSString::from_str("Share"), mtm);
-        word.setFont(Some(&cx.typography.font(Text::Body, Weight::Semibold)));
+        word.setFont(Some(&docs_font(cx, 14.0, Weight::Medium)));
         word.setTextColor(Some(&hex(0x001d35)));
         word.setAccessibilityElement(false);
         let face = NSStackView::new(mtm);
@@ -342,135 +371,89 @@ impl Header {
         face.addArrangedSubview(&word);
         face.setTranslatesAutoresizingMaskIntoConstraints(false);
         share.addSubview(&face);
-        face.leadingAnchor()
-            .constraintEqualToAnchor_constant(&share.leadingAnchor(), 22.0)
-            .setActive(true);
-        face.trailingAnchor()
-            .constraintEqualToAnchor_constant(&share.trailingAnchor(), -22.0)
-            .setActive(true);
-        face.centerYAnchor()
-            .constraintEqualToAnchor(&share.centerYAnchor())
-            .setActive(true);
+        face.leadingAnchor().constraintEqualToAnchor_constant(&share.leadingAnchor(), 20.0).setActive(true);
+        face.trailingAnchor().constraintEqualToAnchor_constant(&share.trailingAnchor(), -20.0).setActive(true);
+        face.centerYAnchor().constraintEqualToAnchor(&share.centerYAnchor()).setActive(true);
         share.addSubview(&share_button);
         pin_to(&share_button, &share);
 
-        for v in [
-            &*icon,
-            &*title as &NSView,
-            &*saved,
-            &*row,
-            &*history,
-            &*notes,
-            &*share,
-        ] {
+        for v in [&*icon as &NSView, &*title, &*star, &*move_to, &*cloud, &*row, &*last_edit, &*notes, &*share] {
             v.setTranslatesAutoresizingMaskIntoConstraints(false);
             view.addSubview(v);
         }
         let v = &view;
-        icon.leadingAnchor()
-            .constraintEqualToAnchor_constant(&v.leadingAnchor(), 16.0)
-            .setActive(true);
-        icon.topAnchor()
-            .constraintEqualToAnchor_constant(&v.topAnchor(), 10.0)
-            .setActive(true);
-        icon.widthAnchor()
-            .constraintEqualToConstant(36.0)
-            .setActive(true);
-        icon.heightAnchor()
-            .constraintEqualToConstant(44.0)
-            .setActive(true);
-        title
-            .leadingAnchor()
-            .constraintEqualToAnchor_constant(&icon.trailingAnchor(), 10.0)
-            .setActive(true);
-        title
-            .topAnchor()
-            .constraintEqualToAnchor_constant(&v.topAnchor(), 8.0)
-            .setActive(true);
-        // The title is as wide as its text, so the save state follows right after it.
+        let fixed = |x: &NSView, w: f64, h: f64| {
+            x.widthAnchor().constraintEqualToConstant(w).setActive(true);
+            x.heightAnchor().constraintEqualToConstant(h).setActive(true);
+        };
+        icon.leadingAnchor().constraintEqualToAnchor_constant(&v.leadingAnchor(), 16.0).setActive(true);
+        icon.topAnchor().constraintEqualToAnchor_constant(&v.topAnchor(), 12.0).setActive(true);
+        fixed(&icon, 40.0, 40.0);
+        // Title row 28 tall at the top, 8 px gap, menu row 24 tall: 62 of the 64.
+        title.leadingAnchor().constraintEqualToAnchor_constant(&icon.trailingAnchor(), 4.0).setActive(true);
+        title.topAnchor().constraintEqualToAnchor_constant(&v.topAnchor(), 2.0).setActive(true);
+        // The title is as wide as its text, so the icons follow right after it.
         let title_width = title.widthAnchor().constraintEqualToConstant(80.0);
         title_width.setActive(true);
-        title
-            .heightAnchor()
-            .constraintEqualToConstant(28.0)
-            .setActive(true);
-        saved
-            .leadingAnchor()
-            .constraintEqualToAnchor_constant(&title.trailingAnchor(), 12.0)
-            .setActive(true);
-        saved
-            .firstBaselineAnchor()
-            .constraintEqualToAnchor(&title.firstBaselineAnchor())
-            .setActive(true);
-        row.leadingAnchor()
-            .constraintEqualToAnchor_constant(&icon.trailingAnchor(), 6.0)
-            .setActive(true);
-        row.topAnchor()
-            .constraintEqualToAnchor_constant(&title.bottomAnchor(), 2.0)
-            .setActive(true);
-        row.heightAnchor()
-            .constraintEqualToConstant(24.0)
-            .setActive(true);
-        share
-            .trailingAnchor()
-            .constraintEqualToAnchor_constant(&v.trailingAnchor(), -16.0)
-            .setActive(true);
-        share
-            .topAnchor()
-            .constraintEqualToAnchor_constant(&v.topAnchor(), 10.0)
-            .setActive(true);
-        share
-            .heightAnchor()
-            .constraintEqualToConstant(40.0)
-            .setActive(true);
-        notes
-            .trailingAnchor()
-            .constraintEqualToAnchor_constant(&share.leadingAnchor(), -8.0)
-            .setActive(true);
-        notes
-            .centerYAnchor()
-            .constraintEqualToAnchor(&share.centerYAnchor())
-            .setActive(true);
-        history
-            .trailingAnchor()
-            .constraintEqualToAnchor(&notes.leadingAnchor())
-            .setActive(true);
-        history
-            .centerYAnchor()
-            .constraintEqualToAnchor(&share.centerYAnchor())
-            .setActive(true);
-        // The save state gives way to the buttons in a narrow window.
-        saved
-            .trailingAnchor()
-            .constraintLessThanOrEqualToAnchor_constant(&history.leadingAnchor(), -8.0)
-            .setActive(true);
-        saved.setContentCompressionResistancePriority_forOrientation(
-            250.0,
-            objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
-        );
-        let _ = (
-            NSEdgeInsets {
-                top: 0.0,
-                left: 0.0,
-                bottom: 0.0,
-                right: 0.0,
-            },
-            NSTextAlignment::Left,
-            NSControlStateValueOn,
-            NSImageSymbolConfiguration::new,
-        );
-        Header {
-            title_width,
-            view,
-            title,
-            saved,
-            share,
-            menu_buttons,
+        title.heightAnchor().constraintEqualToConstant(28.0).setActive(true);
+        let mut prev = title.trailingAnchor();
+        for b in [&star, &move_to, &cloud] {
+            b.leadingAnchor().constraintEqualToAnchor_constant(&prev, 4.0).setActive(true);
+            b.centerYAnchor().constraintEqualToAnchor(&title.centerYAnchor()).setActive(true);
+            prev = b.trailingAnchor();
+        }
+        row.leadingAnchor().constraintEqualToAnchor_constant(&icon.trailingAnchor(), 0.0).setActive(true);
+        row.topAnchor().constraintEqualToAnchor_constant(&title.bottomAnchor(), 8.0).setActive(true);
+        row.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
+        share.trailingAnchor().constraintEqualToAnchor_constant(&v.trailingAnchor(), -16.0).setActive(true);
+        share.centerYAnchor().constraintEqualToAnchor(&v.centerYAnchor()).setActive(true);
+        share.heightAnchor().constraintEqualToConstant(36.0).setActive(true);
+        notes.trailingAnchor().constraintEqualToAnchor_constant(&share.leadingAnchor(), -8.0).setActive(true);
+        notes.centerYAnchor().constraintEqualToAnchor(&share.centerYAnchor()).setActive(true);
+        last_edit.trailingAnchor().constraintEqualToAnchor_constant(&notes.leadingAnchor(), -4.0).setActive(true);
+        last_edit.centerYAnchor().constraintEqualToAnchor(&share.centerYAnchor()).setActive(true);
+        // The last-edit text gives way in a narrow window.
+        last_edit.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant(&cloud.trailingAnchor(), 16.0).setActive(true);
+        last_edit.setContentCompressionResistancePriority_forOrientation(250.0, objc2_app_kit::NSLayoutConstraintOrientation::Horizontal);
+        let _ = (NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 }, NSTextAlignment::Left, NSControlStateValueOn, NSBezelStyle::Toolbar);
+        Header { title_width, view, title, last_edit, cloud, star, move_to, saved_text: std::cell::RefCell::new("Saved to this Mac".into()), share, menu_buttons }
+    }
+
+    /// The save state: the cloud icon's tooltip and the text its pop-up shows.
+    pub fn set_saved(&self, text: &str) {
+        let name = match text {
+            "Saved to this Mac" => "checkmark.icloud",
+            "Couldn't save" => "exclamationmark.icloud",
+            _ => "icloud.and.arrow.up",
+        };
+        if let Some(i) = symbol(name, text, 20.0) {
+            self.cloud.setImage(Some(&i));
+        }
+        self.cloud.setToolTip(Some(&NSString::from_str(text)));
+        self.cloud.setAccessibilityLabel(Some(&NSString::from_str(text)));
+        *self.saved_text.borrow_mut() = text.to_owned();
+        if text != "Couldn't save" {
+            self.set_last_edit(store::now_ms());
         }
     }
 
-    pub fn set_saved(&self, text: &str) {
-        self.saved.setStringValue(&NSString::from_str(text));
+    /// "Last edit was ..." for an edit at `ms`.
+    pub fn set_last_edit(&self, ms: i64) {
+        let text = if ms <= 0 { "Last edit was seconds ago".into() } else { last_edit_text(store::now_ms(), ms) };
+        // SAFETY: reading the font the button was made with.
+        let cx_font = self.last_edit.attributedTitle();
+        let attr = objc2_foundation::NSMutableAttributedString::initWithAttributedString(objc2_foundation::NSMutableAttributedString::alloc(), &cx_font);
+        attr.replaceCharactersInRange_withString(objc2_foundation::NSRange::new(0, cx_font.length()), &NSString::from_str(&text));
+        self.last_edit.setAttributedTitle(&attr);
+    }
+
+    pub fn set_starred(&self, on: bool) {
+        let (name, label) = if on { ("star.fill", "Starred") } else { ("star", "Star") };
+        if let Some(i) = symbol(name, label, 20.0) {
+            self.star.setImage(Some(&i));
+        }
+        self.star.setToolTip(Some(&NSString::from_str(label)));
+        self.star.setContentTintColor(Some(&hex(if on { 0xf9ab00 } else { 0x444746 })));
     }
 
     /// Shows `title` unless the user is typing in the field.
@@ -482,7 +465,7 @@ impl Header {
         self.fit_title();
     }
 
-    /// Wide enough for the text (at most 420 px), so the save state sits 12 px after it.
+    /// Wide enough for the text (at most 420 px), so the icons sit just after it.
     pub fn fit_title(&self) {
         let shown = self.title.attributedStringValue();
         // SAFETY: NSAttributedString's `size` (NSStringDrawing) takes no arguments.
@@ -491,10 +474,32 @@ impl Header {
     }
 }
 
+/// An attributed title in the docs font (`px`, #`rgb`), optionally underlined.
+fn face_text(cx: &AppContext, text: &str, px: f64, rgb: u32, underline: bool) -> Retained<objc2_foundation::NSMutableAttributedString> {
+    let attr = objc2_foundation::NSMutableAttributedString::initWithString(objc2_foundation::NSMutableAttributedString::alloc(), &NSString::from_str(text));
+    let font = docs_font(cx, px, Weight::Regular);
+    let col = hex(rgb);
+    let range = objc2_foundation::NSRange::new(0, text.encode_utf16().count());
+    // SAFETY: font, colour and underline attributes over the whole string.
+    unsafe {
+        let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSFont"), value: &*font, range: range];
+        let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSColor"), value: &*col, range: range];
+        if underline {
+            let one: Retained<AnyObject> = msg_send![objc2::class!(NSNumber), numberWithInt: 1i32];
+            let _: () = msg_send![&*attr, addAttribute: &*NSString::from_str("NSUnderline"), value: &*one, range: range];
+        }
+    }
+    attr
+}
+
 // Header button tags (docHeader:).
 const HISTORY: isize = 1;
 const COMMENTS: isize = 2;
 const SHARE: isize = 3;
+const STAR: isize = 4;
+const MOVE: isize = 5;
+const CLOUD: isize = 6;
+const MOVE_TO: isize = 200; // + index into the spaces
 
 /// A header button was used.
 pub fn click(ed: &Rc<Editor>, tag: isize) {
@@ -502,8 +507,43 @@ pub fn click(ed: &Rc<Editor>, tag: isize) {
         HISTORY => versions::show(ed),
         COMMENTS => ed.show_comments(!ed.comments_shown()),
         SHARE => toolbar::share(ed),
+        STAR => {
+            let on = {
+                let mut m = ed.meta.borrow_mut();
+                m.starred = !m.starred;
+                m.starred
+            };
+            store::save_meta(&ed.cx, ed.doc, &ed.meta.borrow());
+            ed.header.set_starred(on);
+        }
+        MOVE => move_menu(ed),
+        CLOUD => {
+            let menu = NSMenu::initWithTitle(NSMenu::alloc(ed.cx.mtm), &NSString::from_str("Save state"));
+            // SAFETY: a plain item with no action.
+            let item = unsafe { menu.addItemWithTitle_action_keyEquivalent(&NSString::from_str(&ed.header.saved_text.borrow()), None, &NSString::from_str("")) };
+            item.setEnabled(false);
+            let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -2.0), Some(&*ed.header.cloud));
+        }
         _ => {}
     }
+}
+
+/// "Move": the doc goes to another space (the space it is listed under).
+fn move_menu(ed: &Rc<Editor>) {
+    let menu = NSMenu::initWithTitle(NSMenu::alloc(ed.cx.mtm), &NSString::from_str("Move to"));
+    menu.setAutoenablesItems(false);
+    let here = ed.meta.borrow().space.clone();
+    let spaces: Vec<(String, String)> =
+        ed.cx.controller.borrow().tree().ordered_spaces().iter().map(|s| (s.id.to_string(), s.name.clone())).collect();
+    for (i, (id, name)) in spaces.iter().enumerate() {
+        // SAFETY: `docMenuItem:` is on `Target`.
+        let item = unsafe { menu.addItemWithTitle_action_keyEquivalent(&NSString::from_str(name), Some(sel!(docMenuItem:)), &NSString::from_str("")) };
+        item.setTag(MOVE_TO + i as isize);
+        // SAFETY: `docMenuItem:` is on `Target`, which the editor keeps alive.
+        unsafe { item.setTarget(Some(&ed.target)) };
+        item.setState(isize::from(*id == here));
+    }
+    let _ = menu.popUpMenuPositioningItem_atLocation_inView(None, NSPoint::new(0.0, -2.0), Some(&*ed.header.move_to));
 }
 
 /// The title field was entered or left: the doc takes that name.
@@ -534,7 +574,7 @@ const INSERT_TABLE: isize = 18;
 const INSERT_LINK: isize = 19;
 const INSERT_CHECKLIST: isize = 20;
 const INSERT_COMMENT: isize = 21;
-const STYLE: isize = 30; // + 0 normal, 1 title, 2..4 headings
+const STYLE: isize = 30; // + index into Style::ALL (7)
 const BOLD: isize = 40;
 const ITALIC: isize = 41;
 const UNDERLINE: isize = 42;
@@ -670,17 +710,8 @@ pub fn open_menu(ed: &Rc<Editor>, index: usize, button: &NSView) {
         "Format" => {
             let style = format::style_of_selection(ed);
             b.sub("Styles", |m| {
-                for (i, (name, s)) in [
-                    ("Normal text", Style::Normal),
-                    ("Title", Style::Title),
-                    ("Heading 1", Style::Heading(1)),
-                    ("Heading 2", Style::Heading(2)),
-                    ("Heading 3", Style::Heading(3)),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    m.item(name, STYLE + i as isize, "", false, style == s);
+                for (i, s) in Style::ALL.into_iter().enumerate() {
+                    m.item(s.name(), STYLE + i as isize, "", false, style == s);
                 }
             });
             b.line();
@@ -805,15 +836,14 @@ pub fn menu_item(ed: &Rc<Editor>, tag: isize) {
         INSERT_LINK => toolbar::link_sheet(ed),
         INSERT_CHECKLIST => format::toggle_checklist(ed),
         INSERT_COMMENT => comments::add_sheet(ed),
-        t if (STYLE..STYLE + 5).contains(&t) => {
-            let s = [
-                Style::Normal,
-                Style::Title,
-                Style::Heading(1),
-                Style::Heading(2),
-                Style::Heading(3),
-            ][(t - STYLE) as usize];
-            format::set_style(ed, s);
+        t if (STYLE..STYLE + Style::ALL.len() as isize).contains(&t) => format::set_style(ed, Style::ALL[(t - STYLE) as usize]),
+        t if (MOVE_TO..MOVE_TO + 50).contains(&t) => {
+            let id = ed.cx.controller.borrow().tree().ordered_spaces().get((t - MOVE_TO) as usize).map(|s| s.id.to_string());
+            if let Some(id) = id {
+                ed.meta.borrow_mut().space = id;
+                store::save_meta(&ed.cx, ed.doc, &ed.meta.borrow());
+                super::sidebar::refresh_all();
+            }
         }
         BOLD => format::toggle_trait(ed, NSFontTraitMask::BoldFontMask),
         ITALIC => format::toggle_trait(ed, NSFontTraitMask::ItalicFontMask),
@@ -902,6 +932,14 @@ fn import_panel(ed: &Editor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn last_edit_reads_like_google() {
+        assert_eq!(last_edit_text(100_000, 99_000), "Last edit was seconds ago");
+        assert_eq!(last_edit_text(1_000_000, 1_000_000 - 61_000), "Last edit was 1 minute ago");
+        assert_eq!(last_edit_text(10_000_000, 10_000_000 - 3 * 3_600_000), "Last edit was 3 hours ago");
+        assert_eq!(last_edit_text(10_000_000_000, 10_000_000_000 - 2 * 86_400_000), "Last edit was 2 days ago");
+    }
 
     #[test]
     fn counts_words_and_characters() {

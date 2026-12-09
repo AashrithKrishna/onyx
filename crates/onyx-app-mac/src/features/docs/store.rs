@@ -38,6 +38,8 @@ pub struct Meta {
     pub edited: i64,
     #[serde(default)]
     pub comments: Vec<Comment>,
+    #[serde(default)]
+    pub starred: bool,
 }
 
 pub fn now_ms() -> i64 {
@@ -215,7 +217,7 @@ pub fn new_doc_from(cx: &AppContext, text: &NSAttributedString, title: &str) -> 
     let space = cx.controller.borrow().current_space().to_string();
     let now = now_ms();
     let title = if title.trim().is_empty() { derive_title(&text.string().to_string()) } else { title.to_owned() };
-    save_meta(cx, id, &Meta { title: title.clone(), space, created: now, edited: now, comments: Vec::new() });
+    save_meta(cx, id, &Meta { title: title.clone(), space, created: now, edited: now, comments: Vec::new(), starred: false });
     super::open_doc_tab(cx, id, &title);
     id
 }
@@ -259,7 +261,7 @@ mod tests {
 
     #[test]
     fn meta_round_trips_and_tolerates_missing_comments() {
-        let m = Meta { title: "T".into(), space: "s".into(), created: 1, edited: 2, comments: vec![] };
+        let m = Meta { title: "T".into(), space: "s".into(), created: 1, edited: 2, comments: vec![], starred: false };
         let s = serde_json::to_string(&m).unwrap();
         assert_eq!(serde_json::from_str::<Meta>(&s).unwrap(), m);
         let old: Meta = serde_json::from_str(r#"{"title":"a","space":"","created":0,"edited":0}"#).unwrap();

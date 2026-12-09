@@ -65,6 +65,8 @@ pub fn steps() -> Vec<Step> {
             expect(e.toolbar.view.bounds().size.height == crate::features::docs::toolbar::HEIGHT, "40 pt tall pill", format!("{:?}", e.toolbar.view.bounds()))
         }),
     ];
+    v.push(scenario(1440.0, 900.0, false, "docs-toolbar-1440-light"));
+    v.push(scenario(1440.0, 900.0, true, "docs-toolbar-1440-dark"));
     v.push(scenario(1280.0, 800.0, false, "docs-toolbar-1280-light"));
     v.push(scenario(1280.0, 800.0, true, "docs-toolbar-1280-dark"));
     v.push(scenario(1000.0, 700.0, false, "docs-toolbar-1000-light"));

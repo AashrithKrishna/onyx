@@ -273,7 +273,7 @@ pub struct Editor {
 }
 
 fn page_font() -> Retained<NSFont> {
-    NSFont::systemFontOfSize(format::BODY_SIZE)
+    format::body_font(format::BODY_SIZE)
 }
 
 impl Editor {
@@ -414,6 +414,8 @@ impl Editor {
         ol.view.setHidden(false);
 
         let meta = store::load_meta(cx, doc);
+        hd.set_last_edit(meta.edited);
+        hd.set_starred(meta.starred);
         let ed = Rc::new(Editor {
             tab,
             doc,
