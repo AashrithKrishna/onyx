@@ -24,7 +24,7 @@ use crate::features::boosts::fn_target::FnTarget;
 
 const PAD: f64 = 32.0;
 const MAX_COL: f64 = 1040.0;
-const BAND: f64 = 72.0;
+const BAND: f64 = 76.0;
 const TEMPLATE: (f64, f64) = (112.0, 96.0);
 const CARD: (f64, f64) = (176.0, 200.0);
 const GAP: f64 = 16.0;
@@ -73,6 +73,10 @@ struct State {
     cx: Rc<AppContext>,
     canvas: Retained<Canvas>,
     band: Retained<NSBox>,
+    rule: Retained<NSBox>,
+    logo: Retained<NSBox>,
+    name: Retained<NSTextField>,
+    pill: Retained<NSBox>,
     search: Retained<NSSearchField>,
     heading_new: Retained<NSTextField>,
     import: Retained<NSButton>,
@@ -162,8 +166,34 @@ impl Home {
 
         let band = white_box(mtm, 0.0, false);
         canvas.addSubview(&band);
+        let rule = NSBox::new(mtm);
+        rule.setBoxType(NSBoxType::Custom);
+        rule.setTitlePosition(NSTitlePosition::NoTitle);
+        rule.setBorderWidth(0.0);
+        rule.setFillColor(&rgb(0xe3e3e3));
+        canvas.addSubview(&rule);
+        // The blue doc icon and the title, as in the mockup's header.
+        let logo = white_box(mtm, 4.0, false);
+        logo.setFillColor(&rgb(0x4f86f7));
+        if let Some(img) = symbol("text.alignleft", "Onyx Docs") {
+            let iv = NSImageView::imageViewWithImage(&img, mtm);
+            iv.setContentTintColor(Some(&rgb(0xffffff)));
+            iv.setFrame(frame(7.0, 6.0, 18.0, 18.0));
+            iv.setAccessibilityElement(false);
+            logo.contentView().expect("box content view").addSubview(&iv);
+        }
+        canvas.addSubview(&logo);
+        let name = label(cx, "Onyx Docs", Text::Heading, Weight::Regular, 0x202124);
+        canvas.addSubview(&name);
+        let pill = white_box(mtm, 23.0, false);
+        pill.setFillColor(&rgb(0xf1f3f4));
+        canvas.addSubview(&pill);
         let search_field = NSSearchField::initWithFrame(NSSearchField::alloc(mtm), frame(0.0, 0.0, 400.0, 36.0));
-        search_field.setPlaceholderString(Some(&NSString::from_str("Search docs")));
+        search_field.setBordered(false);
+        search_field.setBezeled(false);
+        search_field.setDrawsBackground(false);
+        search_field.setFocusRingType(objc2_app_kit::NSFocusRingType::None);
+        search_field.setPlaceholderString(Some(&NSString::from_str("Search your docs")));
         search_field.setSendsSearchStringImmediately(true);
         search_field.setAccessibilityLabel(Some(&NSString::from_str("Search docs")));
         cx.typography.set_role_font(&search_field, Role::Ui, Text::Body, Weight::Regular);
@@ -171,9 +201,11 @@ impl Home {
 
         let heading_new = label(cx, "Start a new doc", Text::Title, Weight::Medium, 0x202124);
         canvas.addSubview(&heading_new);
-        let import = button("Import from Word…", mtm);
+        let import = button("", mtm);
+        import.setBordered(false);
+        let font = cx.typography.font_for(Role::Ui, Text::Body, Weight::Regular);
+        import.setAttributedTitle(&crate::features::window::colored("Import from Word…", &font, &rgb(0x444746)));
         import.setAccessibilityLabel(Some(&NSString::from_str("Import from Word")));
-        cx.typography.set_role_font(&import, Role::Ui, Text::Body, Weight::Regular);
         canvas.addSubview(&import);
 
         let target = FnTarget::new(mtm);
@@ -214,6 +246,10 @@ impl Home {
             cx: cx.clone(),
             canvas: canvas.clone(),
             band,
+            rule,
+            logo,
+            name,
+            pill,
             search: search_field,
             heading_new,
             import,
@@ -360,15 +396,22 @@ fn arrange(s: &State) {
     let col = (w - 2.0 * PAD).clamp(200.0, MAX_COL);
     let x0 = ((w - col) / 2.0).max(PAD.min(w / 4.0));
     s.band.setFrame(frame(0.0, 0.0, w, BAND));
-    let sw = col.min(560.0);
-    s.search.setFrame(frame((w - sw) / 2.0, (BAND - 36.0) / 2.0, sw, 36.0));
+    s.rule.setFrame(frame(0.0, BAND - 1.0, w, 1.0));
+    s.logo.setFrame(frame(x0, (BAND - 40.0) / 2.0, 32.0, 40.0));
+    s.name.sizeToFit();
+    let nw = s.name.frame().size.width;
+    s.name.setFrame(frame(x0 + 48.0, (BAND - 26.0) / 2.0, nw, 26.0));
+    let px = x0 + 48.0 + nw + 40.0;
+    let pw = (x0 + col - px).clamp(120.0, 640.0);
+    s.pill.setFrame(frame(px, (BAND - 46.0) / 2.0, pw, 46.0));
+    s.search.setFrame(frame(px + 14.0, (BAND - 20.0) / 2.0, pw - 28.0, 20.0));
 
     let mut y = BAND + 28.0;
     s.heading_new.sizeToFit();
     s.heading_new.setFrame(frame(x0, y, s.heading_new.frame().size.width, 24.0));
     s.import.sizeToFit();
-    let iw = s.import.frame().size.width;
-    s.import.setFrame(frame(x0 + col - iw, y - 3.0, iw, 28.0));
+    let iw = s.import.frame().size.width + 24.0;
+    s.import.setFrame(frame(x0 + col - iw, y - 6.0, iw, 32.0));
     y += 36.0;
     // The template row wraps when the window is narrow.
     let per = (((col + GAP) / (TEMPLATE.0 + GAP)).floor() as usize).max(1);

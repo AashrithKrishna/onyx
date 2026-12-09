@@ -51,6 +51,10 @@ pub fn steps() -> Vec<Step> {
             }
             expect(sidebar::press(id, "All docs"), "pressed All docs", "no All docs row")
         }),
+        step("docs home", "the section's rows line up with the tab rows (icon at x 4)", 100, || {
+            let x = sidebar::row_icon_x(b().id);
+            expect(x == Some(4.0), "icon at x 4", format!("icon at {x:?}"))
+        }),
         step("docs home", "the home fills the page area, shows its parts inside the window and the address says Onyx Docs", 300, || {
             let Some(h) = shown_home() else { return fail("the shown tab is not the Docs home") };
             let canvas_w = h.root.frame().size.width;
@@ -95,6 +99,14 @@ pub fn steps() -> Vec<Step> {
             let some = h.shown_titles();
             h.search_for("");
             expect(all.iter().any(|t| t == "Meeting notes") && none.is_empty() && some.len() == 1, "grid and search right", format!("all {all:?}, none {none:?}, meeting {some:?}"))
+        }),
+        step("docs home", "the sidebar section is absent in a private window", 300, || {
+            let Some(w) = crate::features::window::open_window(crate::features::window::SyncKind::Private, None) else {
+                return fail("no private window");
+            };
+            let state = sidebar::state(w.id);
+            w.window.close();
+            expect(matches!(&state, Some((true, rows)) if rows.is_empty()), "hidden, no rows", format!("{state:?}"))
         }),
     ]
 }

@@ -406,11 +406,11 @@ impl Feature for Docs {
         menu_target_item(cx.mtm, menu, "New doc", space);
     }
 
-    fn sidebar_sections(&self, _cx: &AppContext) -> Vec<Retained<NSView>> {
+    fn sidebar_sections(&self, cx: &AppContext) -> Vec<Retained<NSView>> {
         if !ENABLED {
             return Vec::new();
         }
-        crate::context::context().and_then(|c| sidebar::section(&c)).into_iter().collect()
+        sidebar::section(cx).into_iter().collect()
     }
 
     fn install(&self, _cx: &AppContext) {
