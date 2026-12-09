@@ -591,10 +591,17 @@ impl Toolbar {
         boxed.setFillColor(&NSColor::clearColor());
         boxed.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
         boxed.setContentViewMargins(NSSize::ZERO);
-        boxed.setContentView(Some(&size));
+        // The field sits centred in a plain holder: a text field fills its frame from the top.
+        let holder = NSView::new(mtm);
+        size.setTranslatesAutoresizingMaskIntoConstraints(false);
+        holder.addSubview(&size);
+        size.centerYAnchor().constraintEqualToAnchor(&holder.centerYAnchor()).setActive(true);
+        size.leadingAnchor().constraintEqualToAnchor(&holder.leadingAnchor()).setActive(true);
+        size.trailingAnchor().constraintEqualToAnchor(&holder.trailingAnchor()).setActive(true);
+        boxed.setContentView(Some(&holder));
         boxed.setTranslatesAutoresizingMaskIntoConstraints(false);
         boxed.widthAnchor().constraintEqualToConstant(32.0).setActive(true);
-        boxed.heightAnchor().constraintEqualToConstant(24.0).setActive(true);
+        boxed.heightAnchor().constraintEqualToConstant(22.0).setActive(true);
         g.addArrangedSubview(&boxed);
         icon(&g, &mut buttons, 4, "plus", "Larger text", SIZE_UP);
         entries.push(vec![item("Smaller text", SIZE_DOWN), item("Larger text", SIZE_UP)]);
