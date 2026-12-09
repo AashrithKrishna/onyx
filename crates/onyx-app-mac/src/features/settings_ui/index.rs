@@ -37,10 +37,10 @@ const ITEMS: &[Item] = &[
     item(
         "Import passwords",
         "Bring passwords in from a CSV file or another browser's export.",
-        &["passwords", "csv", "chrome", "safari", "1password", "import"],
+        &["passwords", "csv", "chrome", "safari", "arc", "firefox", "brave", "edge", "1password", "import", "browser"],
         Tab::Privacy,
         "",
-        Some("passwords.show"),
+        Some("passwords.import"),
     ),
     item(
         "Passwords",
