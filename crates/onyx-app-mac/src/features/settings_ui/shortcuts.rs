@@ -132,6 +132,8 @@ pub fn label(a: Action) -> &'static str {
         SpaceSettings => "Space settings",
         GlobalShowOnyx => "Bring Onyx to the front, from any app",
         GlobalNewTab => "New tab from any app",
+        FillPassword => "Fill password",
+        ShowPasswords => "Show passwords",
     }
 }
 

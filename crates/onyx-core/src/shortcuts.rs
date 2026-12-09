@@ -114,6 +114,10 @@ pub enum Action {
     GlobalShowOnyx,
     /// System-wide: brings Onyx forward and opens the command bar for a new tab.
     GlobalNewTab,
+    /// Cmd-Opt-L: fills the focused login form from the password manager.
+    FillPassword,
+    /// No default key: opens the Passwords page.
+    ShowPasswords,
 }
 
 /// The actions Cmd+1 to Cmd+8 run, in order.
@@ -323,6 +327,9 @@ impl Registry {
                 ),
                 (NewPrivateWindow, Binding::cmd_shift('n')),
                 (ToggleLibrary, Binding::cmd_shift('l')),
+                // Cmd-\ is 1Password's and Cmd-Shift-L is the Library, so fill is Cmd-Opt-L.
+                (FillPassword, Binding::cmd_opt('l')),
+                (ShowPasswords, NO_KEY),
                 (ShowDownloads, Binding::cmd_shift('j')),
                 (ShowHistory, Binding::cmd('y')),
                 (SplitGrid, Binding::cmd_opt('g')),
