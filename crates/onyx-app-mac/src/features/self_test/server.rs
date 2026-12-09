@@ -55,6 +55,11 @@ fn read_request(s: &mut TcpStream) -> (String, Vec<u8>) {
             Ok(0) | Err(_) => break data.len(),
             Ok(n) => data.extend_from_slice(&chunk[..n]),
         }
+        // Not HTTP (an HTTPS attempt sends a binary TLS hello): answer at once, as before, so
+        // the browser fails fast instead of waiting for a request end that never comes.
+        if data.first().is_some_and(|b| !b.is_ascii_uppercase()) {
+            break data.len();
+        }
         if data.len() > CAP {
             break data.len();
         }
