@@ -46,7 +46,7 @@ pub struct Spec {
 
 /// Chromium browsers take their settings page as a URL. Arc has no page we can name from
 /// outside, so it opens the app and the steps give the menu path.
-pub const SPECS: [Spec; 11] = [
+pub const SPECS: [Spec; 15] = [
     Spec {
         name: "Chrome",
         bundle: "com.google.Chrome",
@@ -76,6 +76,30 @@ pub const SPECS: [Spec; 11] = [
         bundle: "org.mozilla.firefox",
         url: Some("about:logins"),
         steps: "1. Onyx opens your Firefox logins.\n2. Click the more button, then Export logins.\n3. Save the file, then add it below.",
+    },
+    Spec {
+        name: "Zen",
+        bundle: "app.zen-browser.zen",
+        url: Some("about:logins"),
+        steps: "1. Onyx opens your Zen logins.\n2. Click the more button, then Export logins.\n3. Save the file, then add it below.",
+    },
+    Spec {
+        name: "Floorp",
+        bundle: "one.ablaze.floorp",
+        url: Some("about:logins"),
+        steps: "1. Onyx opens your Floorp logins.\n2. Click the more button, then Export logins.\n3. Save the file, then add it below.",
+    },
+    Spec {
+        name: "LibreWolf",
+        bundle: "io.gitlab.librewolf-community.librewolf",
+        url: Some("about:logins"),
+        steps: "1. Onyx opens your LibreWolf logins.\n2. Click the more button, then Export logins.\n3. Save the file, then add it below.",
+    },
+    Spec {
+        name: "Waterfox",
+        bundle: "net.waterfox.waterfox",
+        url: Some("about:logins"),
+        steps: "1. Onyx opens your Waterfox logins.\n2. Click the more button, then Export logins.\n3. Save the file, then add it below.",
     },
     Spec {
         name: "Apple Passwords",
