@@ -311,7 +311,7 @@ impl Header {
         // SAFETY: `docHeader:` is on `Target`.
         let share_button = unsafe {
             NSButton::buttonWithTitle_target_action(
-                &NSString::from_str("Share"),
+                &NSString::from_str(""),
                 Some(target as &AnyObject),
                 Some(sel!(docHeader:)),
                 mtm,
@@ -319,18 +319,37 @@ impl Header {
         };
         share_button.setBordered(false);
         share_button.setTag(SHARE);
-        share_button.setImage(symbol("lock", "Share").as_deref());
-        share_button.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
-        share_button.setFont(Some(&cx.typography.font(Text::Body, Weight::Semibold)));
-        share_button.setContentTintColor(Some(&hex(0x001d35)));
         share_button.setAccessibilityLabel(Some(&NSString::from_str("Share")));
         share_button.setToolTip(Some(&NSString::from_str("Share this doc")));
+        // The lock and the word sit 8 px apart, centred on the pill, as in the mockup.
+        let lock = objc2_app_kit::NSImageView::imageViewWithImage(
+            &symbol("lock", "Share").unwrap_or_default(),
+            mtm,
+        );
+        lock.setContentTintColor(Some(&hex(0x001d35)));
+        lock.setAccessibilityElement(false);
+        let word = NSTextField::labelWithString(&NSString::from_str("Share"), mtm);
+        word.setFont(Some(&cx.typography.font(Text::Body, Weight::Semibold)));
+        word.setTextColor(Some(&hex(0x001d35)));
+        word.setAccessibilityElement(false);
+        let face = NSStackView::new(mtm);
+        face.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+        face.setSpacing(8.0);
+        face.addArrangedSubview(&lock);
+        face.addArrangedSubview(&word);
+        face.setTranslatesAutoresizingMaskIntoConstraints(false);
+        share.addSubview(&face);
+        face.leadingAnchor()
+            .constraintEqualToAnchor_constant(&share.leadingAnchor(), 22.0)
+            .setActive(true);
+        face.trailingAnchor()
+            .constraintEqualToAnchor_constant(&share.trailingAnchor(), -22.0)
+            .setActive(true);
+        face.centerYAnchor()
+            .constraintEqualToAnchor(&share.centerYAnchor())
+            .setActive(true);
         share.addSubview(&share_button);
         pin_to(&share_button, &share);
-        share_button
-            .widthAnchor()
-            .constraintGreaterThanOrEqualToConstant(96.0)
-            .setActive(true);
 
         for v in [
             &*icon,
