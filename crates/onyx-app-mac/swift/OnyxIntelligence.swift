@@ -99,44 +99,44 @@ private final class Running: @unchecked Sendable {
 }
 
 #if canImport(FoundationModels)
-/// The plan's shape, given to the model so its reply always parses: built at runtime (the
-/// `@Generable` macro needs Xcode; this builds with the Command Line Tools too).
+/// The plan's shape, given to the model so its reply always parses: every tab, in order, with
+/// the folder it goes in (a small model labels tabs far better than it lists tab numbers). Built
+/// at runtime: the `@Generable` macro needs Xcode; this builds with the Command Line Tools too.
 @available(macOS 26.0, *)
 private func planSchema() throws -> GenerationSchema {
-    let numbers = DynamicGenerationSchema(arrayOf: DynamicGenerationSchema(type: Int.self))
-    let folder = DynamicGenerationSchema(
-        name: "Folder",
-        description: "Tabs that belong together",
+    let tab = DynamicGenerationSchema(
+        name: "Tab",
+        description: "One tab from the list and its folder",
         properties: [
             .init(
-                name: "name",
-                description: "A short, plain folder name, one to three words",
+                name: "title",
+                description: "The tab's title, copied from the list",
                 schema: DynamicGenerationSchema(type: String.self)
             ),
             .init(
-                name: "tabs",
-                description: "The numbers of the tabs that go in this folder, from the list",
-                schema: numbers
+                name: "about",
+                description: "What the tab is about, in two or three words",
+                schema: DynamicGenerationSchema(type: String.self)
+            ),
+            .init(
+                name: "folder",
+                description: "The folder it goes in, one to three words, or None",
+                schema: DynamicGenerationSchema(type: String.self)
             ),
         ]
     )
     let plan = DynamicGenerationSchema(
         name: "Plan",
-        description: "Folders for the tabs",
+        description: "Every tab in the list, in order, with its folder",
         properties: [
             .init(
-                name: "folders",
-                description: "Folders for the tabs that belong together; leave out tabs that fit none",
-                schema: DynamicGenerationSchema(arrayOf: DynamicGenerationSchema(referenceTo: "Folder"))
-            ),
-            .init(
-                name: "close",
-                description: "Numbers of tabs to close: only exact duplicates or ones the person asked to close",
-                schema: numbers
+                name: "tabs",
+                description: "Every tab in the list, in the same order",
+                schema: DynamicGenerationSchema(arrayOf: DynamicGenerationSchema(referenceTo: "Tab"))
             ),
         ]
     )
-    return try GenerationSchema(root: plan, dependencies: [folder])
+    return try GenerationSchema(root: plan, dependencies: [tab])
 }
 
 /// An error as a short code for Rust to word.
@@ -179,7 +179,7 @@ public func onyxIntelligenceRespond(
                 do {
                     let session = LanguageModelSession(instructions: instructions)
                     var last = ""
-                    for try await snapshot in session.streamResponse(to: prompt) {
+                    for try await snapshot in session.streamResponse(to: prompt, options: GenerationOptions(sampling: .greedy)) {
                         try Task.checkCancellation()
                         last = snapshot.content
                         context.text(last)

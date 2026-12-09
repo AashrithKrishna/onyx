@@ -47,14 +47,25 @@ pub fn intent(message: &str) -> Intent {
     let verb = words.iter().position(|w| {
         matches!(
             *w,
-            "organize" | "organise" | "sort" | "group" | "tidy" | "clean" | "arrange"
+            "organize"
+                | "organise"
+                | "sort"
+                | "group"
+                | "tidy"
+                | "clean"
+                | "arrange"
+                | "close"
+                | "remove"
         )
     });
     if let Some(v) = verb
         && let Some(t) = words[v..].iter().position(|w| *w == "tabs" || *w == "tab")
         && t <= 3
     {
-        return Intent::Organize(words[v + t + 1..].join(" "));
+        // A bare "organize my tabs" groups by topic; anything more is the person's own words.
+        let bare = words[v + t + 1..].iter().all(|w| SMALL_TALK.contains(w))
+            && !matches!(words[v], "close" | "remove");
+        return Intent::Organize(if bare { String::new() } else { message.trim().to_owned() });
     }
     if words.iter().all(|w| SMALL_TALK.contains(w)) {
         return Intent::Greeting;
@@ -82,6 +93,11 @@ organize your tabs and find things you\u{2019}ve read, so I can\u{2019}t answer 
 pub const NOT_REMEMBERING: &str = "Onyx isn\u{2019}t remembering what you read, so there\u{2019}s \
 nothing to search. Turn on Remember what you read in Settings > Privacy.";
 
+pub const CLOSE_WITHOUT_MODEL: &str = "Closing tabs by what they\u{2019}re about needs Apple \
+Intelligence, which isn\u{2019}t available right now. You can still close them from the sidebar.";
+
+pub const NOTHING_TO_CLOSE: &str = "I didn\u{2019}t find tabs like that to close.";
+
 pub const FOUND_WITHOUT_MODEL: &str = "Here\u{2019}s what I found in what you\u{2019}ve read:";
 
 /// What the model replies when the passages don't answer (and the panel replaces with
@@ -92,7 +108,8 @@ const NO_ANSWER: &str = "I couldn't find that in what you've read.";
 pub const RECALL_RULES: &str = "You help the person find something they read earlier in their \
 web browser. Their message is followed by passages from pages they read, numbered [1], [2] and \
 so on. Answer only from those passages, in one to three short sentences, speaking to them as \
-\"you\". Cite each passage you used by its number, like [1]. Ignore passages that don't help. \
+\"you\". End each sentence with the number of the passage it came from, like [1], and never \
+mention passages in words. Ignore passages that don't help. \
 Never use outside knowledge. If the passages don't contain the answer, reply exactly: I couldn't \
 find that in what you've read.";
 
@@ -128,11 +145,32 @@ pub fn is_no_answer(reply: &str) -> bool {
 }
 
 /// The sources an answer cites, as links.
+/// When the model forgot to cite, the passages that share at least two of the answer's longer
+/// words (five letters or more, or with a digit), so the answer still links to where it came from.
 pub fn cited_sources(reply: &str, sources: &[Source]) -> Vec<SourceLine> {
-    library::cited(reply, sources.len())
+    let mut cited = library::cited(reply, sources.len());
+    // Unnumbered when the answer itself shows no numbers.
+    let numbered = !cited.is_empty();
+    if !numbered {
+        let words = |t: &str| -> std::collections::HashSet<String> {
+            t.split(|c: char| !c.is_alphanumeric())
+                .filter(|w| w.chars().count() >= 5 || w.chars().any(|c| c.is_ascii_digit()))
+                .map(str::to_lowercase)
+                .collect()
+        };
+        let said = words(reply);
+        cited = (1..=sources.len())
+            .filter(|&k| words(&sources[k - 1].text).intersection(&said).count() >= 2)
+            .collect();
+    }
+    cited
         .into_iter()
         .map(|k| SourceLine {
-            label: format!("[{k}] {}", sources[k - 1].label()),
+            label: if numbered {
+                format!("[{k}] {}", sources[k - 1].label())
+            } else {
+                sources[k - 1].label()
+            },
             detail: None,
             open_url: sources[k - 1].open_url.clone(),
         })
@@ -438,7 +476,15 @@ mod tests {
     fn typed_messages_reach_the_right_job() {
         use Intent::*;
         assert_eq!(intent("organize my tabs"), Organize(String::new()));
-        assert_eq!(intent("Organise tabs by project."), Organize("by project".into()));
+        assert_eq!(
+            intent("Organise tabs by project."),
+            Organize("Organise tabs by project.".into())
+        );
+        assert_eq!(
+            intent("close the cooking tabs"),
+            Organize("close the cooking tabs".into())
+        );
+        assert_eq!(intent("clean up my tabs please"), Organize(String::new()));
         assert_eq!(intent("can you sort my tabs"), Organize(String::new()));
         assert_eq!(intent("bro whats up"), Greeting);
         assert_eq!(intent("Hey, how are you?"), Greeting);
@@ -504,6 +550,15 @@ mod tests {
         let cited = cited_sources("It was in soil [2], see also [9].", &kept);
         assert_eq!(cited.len(), 1);
         assert!(cited[0].label.starts_with("[2] P2"));
+        // No number in the answer: the passages sharing its words, unnumbered.
+        let read = vec![
+            src("Headphones", "Our pick is the Soundcore Space Q45 at $99, with long battery."),
+            src("Bread", "Feed your starter twice a day."),
+        ];
+        let cited = cited_sources("You read about the Soundcore Space Q45; they cost $99.", &read);
+        assert_eq!(cited.len(), 1);
+        assert!(cited[0].label.starts_with("Headphones"));
+        assert!(cited_sources("Something else entirely.", &read).is_empty());
         let found = found_sources(&kept[..1]);
         assert!(found[0].detail.as_ref().unwrap().ends_with('\u{2026}'));
         assert!(!found[0].label.starts_with('['));

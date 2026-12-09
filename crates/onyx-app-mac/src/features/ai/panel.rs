@@ -35,7 +35,7 @@ use objc2_foundation::{
     NSSize, NSString, NSURL, ns_string,
 };
 use onyx_ai::library::Source;
-use onyx_ai::organize::{self, Plan, TabLine};
+use onyx_ai::organize::{self, Plan, PlanFolder, TabLine};
 use onyx_ai::{Client, ProviderConfig, ProviderKind, UreqTransport};
 use onyx_core::fonts::{Text, Weight};
 use onyx_core::model::SidebarSection;
@@ -1096,18 +1096,40 @@ fn organize_tabs(typed: Option<(String, String)>) {
     }
     let Some(generation) = begin(&asked) else { return };
     let status = apple::status();
+    let closing = organize::asks_to_close(&request);
     if status != Status::Available {
-        return on_main(generation, move |p| by_site(p, status, &lines, ids));
+        return on_main(generation, move |p| {
+            if closing {
+                finish(p, model::CLOSE_WITHOUT_MODEL, vec![]);
+            } else {
+                by_site(p, status, &lines, ids);
+            }
+        });
     }
     let n = lines.len().min(model::ORGANIZE_TABS);
     let (lines, ids) = (lines[..n].to_vec(), ids[..n].to_vec());
-    let messages = organize::messages(&lines, &request, &super::about_user(&b.cx));
+    let messages = organize::label_messages(&lines, &request, &super::about_user(&b.cx));
     let job = apple::organize(
         &messages[0].content,
         &messages[1].content,
         Box::new(move |result| {
             on_main(generation, move |p| match result {
-                Ok(json) => match organize::parse_plan(&json, lines.len()) {
+                Ok(json) if closing => match organize::close_groups(&json, &lines) {
+                    Ok(groups) => choose_close(p, generation, Closing {
+                        todo: vec![],
+                        kept: vec![],
+                        groups,
+                        lines,
+                        ids,
+                        request,
+                    }),
+                    Err(e) => {
+                        p.job = None;
+                        p.chat.fail(&e);
+                        render(p);
+                    }
+                },
+                Ok(json) => match organize::parse_labels(&json, &lines, &request) {
                     Ok(plan) => propose(p, plan, &lines, ids, None),
                     Err(e) => {
                         p.job = None;
@@ -1115,6 +1137,9 @@ fn organize_tabs(typed: Option<(String, String)>) {
                         render(p);
                     }
                 },
+                Err(Failure::Unavailable | Failure::NotReady) if closing => {
+                    finish(p, model::CLOSE_WITHOUT_MODEL, vec![]);
+                }
                 Err(Failure::Unavailable | Failure::NotReady) => {
                     by_site(p, Status::NotReady, &lines, ids);
                 }
@@ -1148,6 +1173,71 @@ fn by_site(p: &mut Panel, status: Status, lines: &[TabLine], ids: Vec<Uuid>) {
         return finish(p, text.trim(), vec![]);
     }
     propose(p, plan, lines, ids, Some(model::by_site_note(status)));
+}
+
+/// "Close …" after the tabs are grouped by topic: which groups the request means
+/// (`choose_close`), then a yes or no for each (`confirm_close`), since the small on-device model
+/// judges one group far better than a whole list. The plan waits for Apply like any other.
+struct Closing {
+    groups: Vec<PlanFolder>,
+    lines: Vec<TabLine>,
+    ids: Vec<Uuid>,
+    request: String,
+    /// Groups named but not yet checked, and groups confirmed.
+    todo: Vec<usize>,
+    kept: Vec<usize>,
+}
+
+fn close_failed(p: &mut Panel, e: &Failure) {
+    p.job = None;
+    p.chat.fail(&model::failure_text(e));
+    render(p);
+}
+
+fn choose_close(p: &mut Panel, generation: u64, c: Closing) {
+    let m = organize::close_messages(&c.groups, &c.lines, &c.request);
+    p.job = apple::respond(
+        &m[0].content,
+        &m[1].content,
+        Box::new(|_| {}),
+        Box::new(move |result| {
+            on_main(generation, move |p| match result {
+                Ok(reply) => {
+                    let todo = organize::chosen_groups(&reply, &c.groups);
+                    confirm_close(p, generation, Closing { todo, ..c });
+                }
+                Err(e) => close_failed(p, &e),
+            });
+        }),
+    );
+}
+
+fn confirm_close(p: &mut Panel, generation: u64, mut c: Closing) {
+    if c.todo.is_empty() {
+        let plan = organize::close_plan(&c.kept, &c.groups);
+        if plan.is_empty() {
+            return finish(p, model::NOTHING_TO_CLOSE, vec![]);
+        }
+        return propose(p, plan, &c.lines, c.ids, None);
+    }
+    let k = c.todo.remove(0);
+    let m = organize::confirm_messages(&c.groups[k], &c.lines, &c.request);
+    p.job = apple::respond(
+        &m[0].content,
+        &m[1].content,
+        Box::new(|_| {}),
+        Box::new(move |result| {
+            on_main(generation, move |p| match result {
+                Ok(reply) => {
+                    if organize::is_yes(&reply) {
+                        c.kept.push(k);
+                    }
+                    confirm_close(p, generation, c);
+                }
+                Err(e) => close_failed(p, &e),
+            });
+        }),
+    );
 }
 
 /// Shows the plan and waits for Apply.

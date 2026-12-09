@@ -258,6 +258,232 @@ pub fn parse_plan(reply: &str, count: usize) -> Result<Plan, String> {
     Ok(plan)
 }
 
+/// Rules for a small on-device model, which labels tabs one by one far better than it writes
+/// lists of tab numbers: for each tab, in order, its title and the folder it goes in.
+const LABEL_RULES: &str = "You sort browser tabs into folders. For every tab in the list, in \
+order, copy its title, say in two or three words what it is about, then name the folder it \
+belongs in. Tabs about the same subject, project or \
+trip share one folder name: short and plain, one to three words, broad like Coding, Travel, \
+Shopping or Recipes rather than a site's name. Reuse a folder name you already gave when a tab \
+fits it. Code, GitHub and programming docs all go in Coding. Write None as the folder when a \
+tab fits no folder.";
+
+/// Whether the request asks to close tabs ("close the youtube ones", "get rid of old tabs").
+pub fn asks_to_close(request: &str) -> bool {
+    let r = request.to_lowercase();
+    ["close", "get rid", "remove", "delete"]
+        .iter()
+        .any(|w| r.contains(w))
+}
+
+/// The request for `parse_labels`: the rules, what the user wants, and the numbered tabs. A
+/// request to close tabs is sent as plain grouping: closing is `close_messages`'s second step.
+pub fn label_messages(tabs: &[TabLine], request: &str, about_user: &str) -> Vec<Message> {
+    let request = if asks_to_close(request) { "" } else { request };
+    let mut m = messages(tabs, request, about_user);
+    let mut rules = LABEL_RULES.to_owned();
+    let about = about_user.trim();
+    if !about.is_empty() {
+        rules.push_str(&format!("\n\nAbout the user: {about}"));
+    }
+    m[0] = Message::system(rules);
+    m
+}
+
+#[derive(Deserialize)]
+struct RawLabel {
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    folder: String,
+}
+
+#[derive(Deserialize)]
+struct RawLabels {
+    #[serde(default)]
+    tabs: Vec<RawLabel>,
+}
+
+/// A title reduced to its letters and digits, for matching the model's copy to the tab.
+fn title_key(t: &str) -> String {
+    t.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Every labelled topic in the reply (`{"tabs":[{"title":…,"folder":…}]}`, in list order), with
+/// its tabs, in the order the names first appear; tabs labelled "None" are left out. A label goes
+/// to the tab at its place in the list when the title matches (or was left out), else to the
+/// unused tab with that title, else to the tab at its place. Names match in any case. `Err` when
+/// the reply holds no JSON.
+fn topics(reply: &str, tabs: &[TabLine]) -> Result<Vec<PlanFolder>, String> {
+    let json = json_object(reply).ok_or("The reply had no plan in it.")?;
+    let raw: RawLabels =
+        serde_json::from_str(json).map_err(|e| format!("The plan couldn't be read: {e}"))?;
+    let count = tabs.len().min(MAX_TABS);
+    let keys: Vec<String> = tabs[..count].iter().map(|t| title_key(&t.title)).collect();
+    let mut used = vec![false; count];
+    let mut groups: Vec<PlanFolder> = vec![];
+    for (k, label) in raw.tabs.iter().enumerate() {
+        let key = title_key(&label.title);
+        let at_place = k < count && !used[k];
+        let i = if at_place && (key.is_empty() || keys[k] == key) {
+            Some(k)
+        } else {
+            (0..count)
+                .find(|&i| !used[i] && !key.is_empty() && keys[i] == key)
+                .or(at_place.then_some(k))
+        };
+        let Some(i) = i else { continue };
+        used[i] = true;
+        let name: String = label
+            .folder
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(NAME_CHARS)
+            .collect();
+        let name = name.trim().trim_matches(|c: char| c == '"' || c == '.');
+        let lower = name.to_lowercase();
+        if matches!(
+            lower.as_str(),
+            "" | "none" | "no folder" | "n/a" | "-" | "close"
+        ) {
+            continue;
+        }
+        match groups.iter_mut().find(|g| g.name.to_lowercase() == lower) {
+            Some(g) => g.tabs.push(i),
+            None => groups.push(PlanFolder {
+                name: name.to_owned(),
+                tabs: vec![i],
+            }),
+        }
+    }
+    Ok(groups)
+}
+
+/// The labelled reply as a checked plan of folders (nothing is closed here: see
+/// `close_messages`). With no request (group by topic) a folder needs two tabs; a request may
+/// name a folder for one. At most `MAX_FOLDERS`. `Err` when the reply holds no JSON.
+pub fn parse_labels(reply: &str, tabs: &[TabLine], request: &str) -> Result<Plan, String> {
+    let keep_single = !request.trim().is_empty();
+    let folders = topics(reply, tabs)?
+        .into_iter()
+        .filter(|g| keep_single || g.tabs.len() > 1)
+        .take(MAX_FOLDERS)
+        .collect();
+    Ok(Plan {
+        folders,
+        close: vec![],
+    })
+}
+
+/// Tabs gathered for "close …": each topic the model gave (one tab or more), then each tab it
+/// left without one, under its own title.
+pub fn close_groups(reply: &str, tabs: &[TabLine]) -> Result<Vec<PlanFolder>, String> {
+    let mut groups = topics(reply, tabs)?;
+    let mut used = vec![false; tabs.len()];
+    for g in &groups {
+        for &i in &g.tabs {
+            used[i] = true;
+        }
+    }
+    for (i, t) in tabs.iter().enumerate().take(MAX_TABS) {
+        if !used[i] {
+            let name = if t.title.trim().is_empty() {
+                &t.host
+            } else {
+                &t.title
+            };
+            groups.push(PlanFolder {
+                name: name.trim().chars().take(NAME_CHARS).collect(),
+                tabs: vec![i],
+            });
+        }
+    }
+    Ok(groups)
+}
+
+const CHOOSE_RULES: &str = "You help close browser tabs. You get what the person asked and a \
+list of groups of their tabs. Reply with only the groups that match what they asked to close: \
+each group's name, copied exactly, one per line. Leave out every group that doesn't match; \
+usually only one group matches. Reply None when no group matches.";
+
+/// The second step of "close …": which groups the request means.
+pub fn close_messages(groups: &[PlanFolder], tabs: &[TabLine], request: &str) -> Vec<Message> {
+    let mut list = String::new();
+    for g in groups {
+        let titles: Vec<&str> = g.tabs.iter().map(|&i| tabs[i].title.trim()).collect();
+        list.push_str(&format!("- {}: {}\n", g.name, titles.join("; ")));
+    }
+    vec![
+        Message::system(CHOOSE_RULES.to_owned()),
+        Message::user(format!("{}\n\nGroups:\n{list}", request.trim())),
+    ]
+}
+
+const CONFIRM_RULES: &str = "You check one group of browser tabs against what the person asked \
+to close. Reply Yes if they meant to close this group, otherwise No. Reply with one word.";
+
+/// The check for one group the choice named: does the request really mean it?
+pub fn confirm_messages(group: &PlanFolder, tabs: &[TabLine], request: &str) -> Vec<Message> {
+    let titles: Vec<String> = group
+        .tabs
+        .iter()
+        .map(|&i| format!("{} ({})", tabs[i].title.trim(), tabs[i].host))
+        .collect();
+    vec![
+        Message::system(CONFIRM_RULES.to_owned()),
+        Message::user(format!(
+            "They asked: {}\n\nGroup: {}\nTabs: {}",
+            request.trim(),
+            group.name,
+            titles.join("; ")
+        )),
+    ]
+}
+
+/// Whether a check's reply is yes.
+pub fn is_yes(reply: &str) -> bool {
+    reply.trim_start().to_lowercase().starts_with("yes")
+}
+
+/// The groups the choice named, in order, each once.
+pub fn chosen_groups(reply: &str, groups: &[PlanFolder]) -> Vec<usize> {
+    let mut chosen = vec![];
+    for line in reply.lines() {
+        let line = line.trim_start_matches(['-', '*', ' ']);
+        let key = title_key(line.split(':').next().unwrap_or(""));
+        if let Some(g) = groups
+            .iter()
+            .position(|g| !key.is_empty() && title_key(&g.name) == key)
+            && !chosen.contains(&g)
+        {
+            chosen.push(g);
+        }
+    }
+    chosen
+}
+
+/// A plan that closes the tabs of `groups[k]` for each `k` in `chosen`.
+pub fn close_plan(chosen: &[usize], groups: &[PlanFolder]) -> Plan {
+    let mut close = vec![];
+    for &k in chosen {
+        for &i in &groups[k].tabs {
+            if !close.contains(&i) {
+                close.push(i);
+            }
+        }
+    }
+    Plan {
+        folders: vec![],
+        close,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,5 +629,86 @@ mod tests {
         assert!(s.contains("Work (2 tabs)\n   \u{2022} Tab 2\n   \u{2022} Tab 1\n"));
         assert!(s.contains("Close 1 tabs:\n   \u{2022} Tab 3\n"));
         assert!(s.ends_with("or Cancel."));
+    }
+
+    #[test]
+    fn labels_become_folders_matched_by_title() {
+        let t = |title: &str| TabLine {
+            title: title.into(),
+            host: "x.test".into(),
+        };
+        let tabs = vec![
+            t("Rust book"),
+            t("Flights"),
+            t("Cargo guide"),
+            t("Hotels"),
+            t("Lofi"),
+        ];
+        // The model skipped "Flights": the rest still land on the right tabs by title.
+        let reply = r#"Sure: {"tabs":[{"title":"Rust book","folder":"Coding"},
+            {"title":"Cargo guide","folder":"coding"},{"title":"Hotels","folder":"Trip"},
+            {"title":"Lofi","folder":"None"},{"title":"Flights","folder":"Trip."}]}"#;
+        let plan = parse_labels(reply, &tabs, "").unwrap();
+        assert_eq!(plan.folders.len(), 2);
+        assert_eq!(plan.folders[0].name, "Coding");
+        assert_eq!(plan.folders[0].tabs, [0, 2]);
+        assert_eq!(plan.folders[1].name, "Trip");
+        assert_eq!(plan.folders[1].tabs, [3, 1]);
+        assert!(plan.close.is_empty());
+    }
+
+    #[test]
+    fn labels_never_close_and_keep_single_folders_only_when_asked() {
+        let tabs = tabs(3);
+        let reply = r#"{"tabs":[{"title":"Tab 1","folder":"Music"},{"title":"","folder":"Close"},
+            {"title":"Tab 3","folder":"None"},{"title":"Tab 9","folder":"Extra"}]}"#;
+        // By topic: a one-tab folder is dropped, and labels never close anything.
+        assert!(parse_labels(reply, &tabs, "").unwrap().is_empty());
+        let plan = parse_labels(reply, &tabs, "put music in its own folder").unwrap();
+        assert_eq!(plan.folders[0].tabs, [0]);
+        assert!(plan.close.is_empty());
+        assert!(parse_labels("no json", &tabs, "").is_err());
+        let m = label_messages(&tabs, "", "I code");
+        assert_eq!(m[0].content.matches("I code").count(), 1);
+        // A close request is grouped by topic first.
+        let m = label_messages(&tabs, "Get rid of tab 2", "");
+        assert!(m[1].content.starts_with("Group these tabs by topic."));
+    }
+
+    #[test]
+    fn closing_picks_whole_groups_by_name() {
+        let t = |title: &str| TabLine {
+            title: title.into(),
+            host: "x.test".into(),
+        };
+        let tabs = vec![
+            t("Tikka masala"),
+            t("Flights"),
+            t("Naan"),
+            t("Lofi"),
+            t("Hotels"),
+        ];
+        let reply = r#"{"tabs":[{"title":"Tikka masala","folder":"Recipes"},
+            {"title":"Flights","folder":"Travel"},{"title":"Naan","folder":"recipes"},
+            {"title":"Lofi","folder":"None"},{"title":"Hotels","folder":"Travel"}]}"#;
+        let groups = close_groups(reply, &tabs).unwrap();
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Recipes", "Travel", "Lofi"]);
+        let m = close_messages(&groups, &tabs, "close the cooking tabs");
+        assert!(m[1].content.contains("- Recipes: Tikka masala; Naan"));
+        assert_eq!(chosen_groups("Recipes", &groups), [0]);
+        assert_eq!(
+            chosen_groups("- recipes: Naan\n* Lofi\nrecipes", &groups),
+            [0, 2]
+        );
+        assert!(chosen_groups("None", &groups).is_empty());
+        assert_eq!(close_plan(&[0, 2], &groups).close, [0, 2, 3]);
+        let m = confirm_messages(&groups[1], &tabs, "close the cooking tabs");
+        assert!(
+            m[1].content
+                .contains("Group: Travel\nTabs: Flights (x.test); Hotels (x.test)")
+        );
+        assert!(is_yes(" Yes.") && !is_yes("No"));
+        assert!(asks_to_close("Get rid of the old ones") && !asks_to_close("tidy up"));
     }
 }

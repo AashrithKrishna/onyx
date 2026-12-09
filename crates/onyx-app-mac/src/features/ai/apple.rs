@@ -200,7 +200,8 @@ pub fn respond(instructions: &str, prompt: &str, text: OnText, done: OnDone) -> 
     }
 }
 
-/// Proposes folders for the numbered tabs in `prompt`, as the JSON `organize::parse_plan` reads.
+/// Labels each numbered tab in `prompt` with its folder, as the JSON `organize::parse_labels`
+/// reads.
 /// `done` is always called once.
 pub fn organize(instructions: &str, prompt: &str, done: OnDone) -> Option<Job> {
     #[cfg(onyx_intelligence)]
@@ -263,7 +264,110 @@ mod tests {
             Box::new(move |r| tx2.send(r).unwrap()),
         );
         let json = rx.recv().unwrap().expect("a plan");
-        let plan = onyx_ai::organize::parse_plan(&json, 4).expect("valid plan");
+        let tabs: Vec<_> = ["Rust book", "Cargo guide", "Pasta recipe", "Pizza dough"]
+            .iter()
+            .map(|t| onyx_ai::organize::TabLine { title: (*t).into(), host: String::new() })
+            .collect();
+        let plan = onyx_ai::organize::parse_labels(&json, &tabs, "").expect("valid plan");
         assert!(!plan.folders.is_empty());
+    }
+
+    /// The assistant's real instructions on real-looking reading and tabs. Prints each reply.
+    /// `cargo test -p onyx-app-mac live_assistant -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "needs Apple Intelligence turned on"]
+    fn live_assistant_recall_and_organize() {
+        use super::super::model;
+        use onyx_ai::library::Source;
+        use onyx_ai::organize::{self, TabLine};
+        use std::sync::mpsc;
+        assert_eq!(status(), Status::Available, "Apple Intelligence is off");
+        let ask = |instructions: &str, prompt: &str| {
+            let (tx, rx) = mpsc::channel();
+            respond(instructions, prompt, Box::new(|_| {}), Box::new(move |r| tx.send(r).unwrap()));
+            rx.recv().unwrap().expect("a reply")
+        };
+        let src = |title: &str, url: &str, text: &str| Source {
+            title: title.into(),
+            url: url.into(),
+            open_url: url.into(),
+            text: text.into(),
+        };
+        let read = vec![
+            src("PFAS-eating enzyme found", "https://www.nature.com/articles/pfas",
+                "Researchers at the University of Washington found that an enzyme from soil bacteria, \
+                 called LadeA, can break the carbon-fluorine bonds in PFAS chemicals. The team said \
+                 the enzyme destroyed 60 percent of the PFAS in a sample within 48 hours."),
+            src("Best budget headphones 2026", "https://www.theverge.com/headphones",
+                "Our pick for budget noise-cancelling headphones is the Soundcore Space Q45 at $99, \
+                 with 50 hours of battery life."),
+            src("Sourdough starter guide", "https://www.kingarthurbaking.com/starter",
+                "Feed your starter twice a day with equal weights of flour and water, and keep it \
+                 at about 24 degrees Celsius."),
+        ];
+        for q in [
+            "what was that enzyme that eats pfas",
+            "which headphones did I read about and how much were they",
+            "how often do I feed the sourdough starter",
+            "what's the capital of Australia",
+        ] {
+            let (prompt, kept) = model::recall_prompt(q, read.clone());
+            let reply = ask(model::RECALL_RULES, &prompt);
+            let cited: Vec<_> = model::cited_sources(&reply, &kept).into_iter().map(|s| s.label).collect();
+            println!("\nQ: {q}\nA: {reply}\n   no answer: {}  cited: {cited:?}", model::is_no_answer(&reply));
+        }
+        let tabs: Vec<TabLine> = [
+            ("Pull request #412: fix swipe", "github.com"),
+            ("onyx/crates at main", "github.com"),
+            ("objc2 docs: NSStackView", "docs.rs"),
+            ("Cheap flights to Tokyo", "google.com"),
+            ("Shinjuku hotels", "booking.com"),
+            ("Tokyo 5 day itinerary", "lonelyplanet.com"),
+            ("Inbox (3)", "mail.google.com"),
+            ("Lofi beats to study to", "youtube.com"),
+            ("Chicken tikka masala recipe", "bbcgoodfood.com"),
+            ("Naan bread recipe", "seriouseats.com"),
+            ("Rust async book", "rust-lang.github.io"),
+            ("Calendar - Week of Dec 7", "calendar.google.com"),
+        ]
+        .iter()
+        .map(|(t, h)| TabLine { title: (*t).into(), host: (*h).into() })
+        .collect();
+        for request in [
+            "",
+            "split work and personal",
+            "close the cooking tabs",
+            "close my tokyo trip tabs",
+        ] {
+            let m = organize::label_messages(&tabs, request, "");
+            let (tx, rx) = mpsc::channel();
+            super::organize(&m[0].content, &m[1].content, Box::new(move |r| tx.send(r).unwrap()));
+            let json = rx.recv().unwrap().expect("a plan");
+            let plan = if organize::asks_to_close(request) {
+                let groups = organize::close_groups(&json, &tabs).expect("groups");
+                let m = organize::close_messages(&groups, &tabs, request);
+                let reply = ask(&m[0].content, &m[1].content);
+                let chosen: Vec<usize> = organize::chosen_groups(&reply, &groups)
+                    .into_iter()
+                    .filter(|&k| {
+                        let m = organize::confirm_messages(&groups[k], &tabs, request);
+                        let yes = organize::is_yes(&ask(&m[0].content, &m[1].content));
+                        println!("  check {}: {yes}", groups[k].name);
+                        yes
+                    })
+                    .collect();
+                organize::close_plan(&chosen, &groups)
+            } else {
+                organize::parse_labels(&json, &tabs, request).expect("valid plan")
+            };
+            println!("\nOrganize ({request:?}):");
+            for f in &plan.folders {
+                let names: Vec<_> = f.tabs.iter().map(|&i| tabs[i].title.as_str()).collect();
+                println!("  {}: {names:?}", f.name);
+            }
+            let closed: Vec<_> = plan.close.iter().map(|&i| tabs[i].title.as_str()).collect();
+            println!("  close: {closed:?}");
+            assert!(!plan.is_empty());
+        }
     }
 }
