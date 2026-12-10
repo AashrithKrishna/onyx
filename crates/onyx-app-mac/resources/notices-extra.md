@@ -34,3 +34,23 @@ Licence: GPL-3.0. Project: Nook. Source: https://github.com/nook-browser/Nook
 Firefox and Zen gradient maths
 ------------------------------
 Licence: MPL-2.0. The theme gradient calculations follow Firefox and Zen Browser. Source: https://github.com/zen-browser/desktop and https://searchfox.org/mozilla-central
+
+Store theme colours
+-------------------
+The colour palettes behind the themes in the theme store come from these open-source colour schemes. Only background shades are used; each project keeps its own licence.
+- Catppuccin: MIT. https://github.com/catppuccin/catppuccin
+- Rosé Pine: MIT. https://github.com/rose-pine/palette
+- Tokyo Night (folke/tokyonight.nvim): Apache-2.0. https://github.com/folke/tokyonight.nvim
+- Kanagawa: MIT. https://github.com/rebelot/kanagawa.nvim
+- Ayu: MIT. https://github.com/ayu-theme/ayu-colors
+- Dracula and Alucard: MIT. https://github.com/dracula/dracula-theme
+- Nord: MIT. https://github.com/nordtheme/nord
+- Gruvbox: MIT/X11 (as stated in its README). https://github.com/morhetz/gruvbox
+- Everforest, Edge, Sonokai (sainnhe): MIT. https://github.com/sainnhe/everforest, https://github.com/sainnhe/edge, https://github.com/sainnhe/sonokai
+- Solarized: MIT. https://github.com/altercation/solarized
+- One Dark and One Light (Atom): MIT. https://github.com/atom/one-dark-ui, https://github.com/atom/one-light-ui
+- Night Owl and Light Owl: MIT. https://github.com/sdras/night-owl-vscode-theme
+- Tomorrow and Tomorrow Night: MIT. https://github.com/chriskempson/tomorrow-theme
+- Iceberg: MIT. https://github.com/cocopon/iceberg.vim
+- PaperColor: MIT. https://github.com/NLKNguyen/papercolor-theme
+- Oceanic Next: MIT (as stated in its README). https://github.com/voronianski/oceanic-next-color-scheme
