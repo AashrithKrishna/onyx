@@ -296,5 +296,38 @@ pub fn steps() -> Vec<Step> {
         }),
     ];
     v.extend(library_steps());
+    v.extend(memory_steps());
     v
+}
+
+/// The pager holds no pictures while the app is in the background, and makes them again.
+fn memory_steps() -> Vec<Step> {
+    use objc2_foundation::NSNotificationCenter;
+    let post = |name: &objc2_foundation::NSNotificationName| {
+        // SAFETY: a notification with no object or user info.
+        unsafe { NSNotificationCenter::defaultCenter().postNotificationName_object(name, None) };
+    };
+    vec![
+        step("swipe memory", "going to the background drops the pager's pictures", 700, move || {
+            if let Err(e) = home() {
+                return fail(e);
+            }
+            crate::features::memory::purge();
+            let n = crate::features::pager::held_pictures();
+            expect(n == 0, "no pictures held", format!("{n} pictures still held"))
+        }),
+        step("swipe memory", "coming back makes them again", 700, move || {
+            if ctl().borrow().tree().ordered_spaces().len() < 2 {
+                return pass("one space: no neighbours");
+            }
+            // SAFETY: an immutable extern static.
+            post(unsafe { objc2_app_kit::NSApplicationDidBecomeActiveNotification });
+            expect(
+                crate::features::pager::held_pictures() > 0,
+                "pictures are back",
+                "no pictures after the app came back",
+            )
+        })
+        .retry(8),
+    ]
 }

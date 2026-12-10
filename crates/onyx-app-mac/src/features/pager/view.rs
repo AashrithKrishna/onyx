@@ -619,6 +619,23 @@ impl SpacePager {
         self.center.set(self.gesture.borrow().selected());
     }
 
+    /// Drops every picture held (the app is in the background). Not while the strip moves.
+    pub(super) fn purge(&self) {
+        if self.moving.get() {
+            return;
+        }
+        self.images.borrow_mut().clear();
+        self.placeholders.borrow_mut().clear();
+        for v in self.pages.iter().chain([&self.top.1, &self.bottom.1]) {
+            v.set_picture(None);
+        }
+    }
+
+    /// How many sidebar pictures are held (the self-test's check).
+    pub(super) fn held(&self) -> usize {
+        self.images.borrow().len() + self.placeholders.borrow().len()
+    }
+
     /// Makes the sidebar stand-ins the ring needs (spaces with no picture of their own), one
     /// at a time in turns of their own, and the page stand-ins beside them.
     pub(super) fn ensure_stand_ins(&self) {
@@ -634,9 +651,9 @@ impl SpacePager {
             crate::later(90, crate::features::library::prewarm);
         }
         let order = self.order.borrow().clone();
-        // Two spaces either way, so a quick second swipe finds its neighbours ready.
+        // Only the spaces next to this one (and this one): each stand-in is a full picture.
         let center = self.center.get();
-        let ids: Vec<Uuid> = (center.saturating_sub(2)..=(center + 2).min(order.len().saturating_sub(1)))
+        let ids: Vec<Uuid> = (center.saturating_sub(1)..=(center + 1).min(order.len().saturating_sub(1)))
             .filter_map(|i| order.get(i).copied())
             .collect();
         self.placeholders.borrow_mut().retain(|id, _| ids.contains(id));
@@ -695,7 +712,7 @@ fn set_image(view: &PictureView, image: Option<&NSImage>) {
 
 /// Brings the neighbours' page pictures up to date once the pager is quiet (looks again every
 /// 150 ms, `tries` times, while it is not).
-fn refresh_pictures_when_quiet(ms: u64, tries: u32) {
+pub(super) fn refresh_pictures_when_quiet(ms: u64, tries: u32) {
     crate::later(ms, move || {
         if super::is_quiet() {
             if let Some(cx) = crate::context::context() {

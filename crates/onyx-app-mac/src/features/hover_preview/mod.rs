@@ -184,6 +184,8 @@ impl Preview {
         self.bump();
         if self.popover.isShown() {
             self.popover.close();
+            // The decoded preview is only needed while the card is up.
+            self.image.setImage(None);
         }
     }
 

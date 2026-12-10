@@ -113,6 +113,19 @@ pub enum WindowKind {
 pub use onyx_browser::windows::WindowKind as SyncKind;
 
 /// Whether a window's tabs, snapshots, favicons and history may touch the disk.
+/// Turns off AppKit's saved picture of `window` (about 14 MB of memory for a full-size one).
+/// Onyx brings its own tabs back at launch, so the picture is never wanted.
+pub(crate) fn skip_snapshot(window: &objc2_app_kit::NSWindow) {
+    let sel = sel!(disableSnapshotRestoration);
+    // SAFETY: respondsToSelector: and a void method without arguments, on the main thread.
+    unsafe {
+        let ok: bool = msg_send![window, respondsToSelector: sel];
+        if ok {
+            let _: () = msg_send![window, disableSnapshotRestoration];
+        }
+    }
+}
+
 pub fn persists(kind: WindowKind) -> bool {
     kind == WindowKind::Normal
 }
@@ -675,6 +688,7 @@ impl Browser {
         };
         // SAFETY: the browser keeps the window alive; AppKit must not release it on close.
         unsafe { window.setReleasedWhenClosed(false) };
+        skip_snapshot(&window);
         window.setTitle(if persists(kind) {
             ns_string!("Onyx")
         } else {

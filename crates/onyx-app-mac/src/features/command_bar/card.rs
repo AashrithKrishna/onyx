@@ -226,5 +226,9 @@ impl Card {
             parent.removeChildWindow(&self.panel);
         }
         self.panel.orderOut(None);
+        // The tiles hold decoded tab pictures: give them back until the card shows again.
+        for f in self.frames.borrow_mut().drain(..) {
+            f.removeFromSuperview();
+        }
     }
 }

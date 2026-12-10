@@ -691,6 +691,11 @@ fn finish() {
         eprintln!("onyx: couldn't write the frame log: {e}");
         std::process::exit(1);
     }
+    // For measuring memory with `footprint <pid>`: stay up (idle) this many seconds first.
+    if let Some(secs) = std::env::var("ONYX_FRAME_HOLD_SECS").ok().and_then(|v| v.parse::<u64>().ok()) {
+        after(secs * 1000, || std::process::exit(0));
+        return;
+    }
     std::process::exit(0);
 }
 

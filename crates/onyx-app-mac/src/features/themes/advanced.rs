@@ -1053,6 +1053,7 @@ pub fn show(cx: &AppContext, space: Uuid) {
     };
     // SAFETY: the window is owned here and the editor closes it before it is dropped.
     unsafe { window.setReleasedWhenClosed(false) };
+    crate::features::window::skip_snapshot(&window);
     window.setTitle(&NSString::from_str(&format!("Theme editor: {}", record.name)));
     window.setContentView(Some(&backdrop));
     window.setMinSize(NSSize::new(900.0, 560.0));

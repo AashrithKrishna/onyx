@@ -248,6 +248,7 @@ fn show_window(mtm: MainThreadMarker, title: &str, text: &str) {
     };
     // SAFETY: the window is ours and stays in WINDOWS after it closes.
     unsafe { window.setReleasedWhenClosed(false) };
+    crate::features::window::skip_snapshot(&window);
     window.setTitle(&NSString::from_str(title));
     let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), frame);
     scroll.setHasVerticalScroller(true);

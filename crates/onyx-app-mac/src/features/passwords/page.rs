@@ -741,6 +741,7 @@ fn open_window(cx: &AppContext) {
             false,
         )
     };
+    crate::features::window::skip_snapshot(&window);
     window.setTitle(&NSString::from_str("Passwords"));
     window.setAccessibilityLabel(Some(&NSString::from_str("Passwords")));
     window.setMinSize(NSSize::new(960.0, 480.0));

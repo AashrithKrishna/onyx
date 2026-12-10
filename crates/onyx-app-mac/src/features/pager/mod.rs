@@ -143,6 +143,61 @@ pub fn over_sidebar(point: objc2_foundation::NSPoint) -> bool {
     pager().is_some_and(|p| p.contains(point))
 }
 
+thread_local! {
+    /// The pictures were dropped (the app went to the background) and not yet made again.
+    static PURGED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The app went to the background or the window was minimised: drops every picture the pager
+/// holds (tens of MB), unless a swipe is moving.
+pub fn purge() {
+    if let Some(p) = pager().filter(|p| !p.is_moving()) {
+        p.purge();
+        fades::purge();
+        PURGED.with(|c| c.set(true));
+    }
+}
+
+/// Makes the pictures again, one idle turn after the app comes back (or a swipe begins first).
+pub fn wake() {
+    if PURGED.with(|c| c.replace(false))
+        && let Some(p) = pager()
+    {
+        p.schedule_idle();
+        p.ensure_stand_ins();
+        view::refresh_pictures_when_quiet(100, 20);
+    }
+}
+
+/// How many pictures the pager holds now (decoded pages, stand-ins, sidebar pictures).
+pub fn held_pictures() -> usize {
+    fades::held() + pager().map_or(0, |p| p.held())
+}
+
+/// Watches the app going to the background and coming back, and the window being minimised.
+fn watch_activity() {
+    use objc2_foundation::{NSNotification, NSNotificationCenter};
+    thread_local! { static WATCHING: Cell<bool> = const { Cell::new(false) }; }
+    if WATCHING.with(|w| w.replace(true)) {
+        return;
+    }
+    let centre = NSNotificationCenter::defaultCenter();
+    // SAFETY: immutable extern statics.
+    let names = unsafe { [
+        (objc2_app_kit::NSApplicationDidBecomeActiveNotification, false),
+        (objc2_app_kit::NSWindowDidMiniaturizeNotification, true),
+        (objc2_app_kit::NSWindowDidDeminiaturizeNotification, false),
+    ] };
+    for (name, drop) in names {
+        let block = block2::RcBlock::new(move |_n: std::ptr::NonNull<NSNotification>| {
+            if drop { purge() } else { wake() }
+        });
+        // SAFETY: the names are immutable extern statics; the observers live as long as the app.
+        let o = unsafe { centre.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block) };
+        std::mem::forget(o);
+    }
+}
+
 /// Whether fingers are on the pager now.
 pub fn is_dragging() -> bool {
     pager().is_some_and(|p| p.gesture.borrow().is_dragging())
@@ -235,6 +290,7 @@ impl Feature for Pager {
         p.schedule_idle();
         PAGER.with(|slot| *slot.borrow_mut() = Some(p));
         OWNER.with(|o| o.set(std::ptr::from_ref(cx) as usize));
+        watch_activity();
         frame_test::start(cx);
     }
 
@@ -314,6 +370,11 @@ impl Feature for Pager {
         ours
     }
 
+    /// Resign-active (see `memory.rs`) or system memory pressure: the pictures go.
+    fn on_memory_pressure(&self, _cx: &AppContext) {
+        purge();
+    }
+
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {
         pager_controller_event(cx, event);
     }
@@ -339,6 +400,11 @@ pub(super) fn run_gesture(cx: &AppContext, p: &Rc<SpacePager>, input: ScrollInpu
             && p.gesture.borrow().can_start();
         if (fresh || sideways) && !dragging {
             p.refresh_pages(cx);
+            if PURGED.with(|c| c.replace(false)) {
+                // A swipe on a window the app never came back to: the pictures before the first frame.
+                fades::refresh_pictures(cx);
+                p.schedule_idle();
+            }
             crate::features::spaces::scroll::apply_tuning(cx);
             p.gesture
                 .borrow_mut()

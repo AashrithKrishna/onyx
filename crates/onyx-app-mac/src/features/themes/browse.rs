@@ -724,6 +724,7 @@ pub(crate) fn open(cx: &AppContext) {
     };
     // SAFETY: the window is owned by the thread-local until it closes.
     unsafe { window.setReleasedWhenClosed(false) };
+    crate::features::window::skip_snapshot(&window);
     window.setTitle(&NSString::from_str("Themes"));
     window.setAccessibilityLabel(Some(&NSString::from_str("Browse themes")));
     let root = NSView::new(mtm);

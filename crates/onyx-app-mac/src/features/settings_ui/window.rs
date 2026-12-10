@@ -512,6 +512,7 @@ fn build(cx: &AppContext) -> std::rc::Rc<Ui> {
     };
     // SAFETY: `UI` keeps the window; AppKit must not release it on close.
     unsafe { window.setReleasedWhenClosed(false) };
+    crate::features::window::skip_snapshot(&window);
     window.setTitle(&NSString::from_str("Settings"));
     window.setTitlebarAppearsTransparent(true);
     window.setBackgroundColor(Some(&hex(present::GRADIENT[0], 1.0)));

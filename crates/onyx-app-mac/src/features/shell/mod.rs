@@ -112,6 +112,7 @@ define_class!(
             for b in windows() {
                 b.on_background();
             }
+            crate::features::memory::purge();
         }
 
         #[unsafe(method(applicationShouldTerminate:))]

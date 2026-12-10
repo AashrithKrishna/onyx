@@ -11,14 +11,13 @@ use std::collections::HashMap;
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::AnyThread;
 use objc2_app_kit::{
     NSAccessibilityAnnouncementKey, NSAccessibilityAnnouncementRequestedNotification,
     NSAccessibilityPostNotificationWithUserInfo, NSAnimatablePropertyContainer,
-    NSAnimationContext, NSAutoresizingMaskOptions, NSBitmapImageRep, NSBox, NSColor, NSImage,
-    NSView, NSWindowOrderingMode,
+    NSAnimationContext, NSAutoresizingMaskOptions, NSBox, NSColor, NSImage, NSView,
+    NSWindowOrderingMode,
 };
-use objc2_foundation::{NSData, NSDictionary, NSSize, NSString};
+use objc2_foundation::{NSDictionary, NSSize, NSString};
 use objc2_quartz_core::{CALayer, CAMediaTiming, CATransition, kCATransitionFade};
 use uuid::Uuid;
 
@@ -57,6 +56,20 @@ thread_local! {
 
 fn fades() -> Option<std::rc::Rc<Fades>> {
     FADES.with(|f| f.borrow().clone())
+}
+
+/// Drops every decoded picture (the app went to the background); they are made again by
+/// `refresh_pictures` and the stand-in builders when it comes back.
+pub(super) fn purge() {
+    let Some(f) = fades() else { return };
+    f.picture.set_picture(None);
+    f.pictures.borrow_mut().clear();
+    f.placeholders.borrow_mut().clear();
+}
+
+/// How many decoded page pictures are held (the self-test's check).
+pub(super) fn held() -> usize {
+    fades().map_or(0, |f| f.pictures.borrow().len() + f.placeholders.borrow().len())
 }
 
 /// The window the fades belonged to is going: nothing of them is left to find.
@@ -141,7 +154,7 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
         }
     }
     f.pictures.borrow_mut().retain(|id, _| keep.contains(id));
-    let near: Vec<Uuid> = (center.saturating_sub(2)..=center + 2).filter_map(|i| p.space_at(i)).collect();
+    let near: Vec<Uuid> = (center.saturating_sub(1)..=center + 1).filter_map(|i| p.space_at(i)).collect();
     f.placeholders.borrow_mut().retain(|id, _| near.contains(id));
 }
 
@@ -202,8 +215,8 @@ pub(super) fn ensure_placeholders() {
         return;
     };
     let center = p.center();
-    // Two spaces either way, so a quick second swipe finds its neighbours ready.
-    let spaces = [center.checked_sub(1), Some(center + 1), center.checked_sub(2), Some(center + 2)];
+    // Only the spaces next to this one: each stand-in is a window-sized picture.
+    let spaces = [center.checked_sub(1), Some(center + 1)];
     for (n, index) in spaces.into_iter().enumerate() {
         if let Some(space) = index.and_then(|i| p.space_at(i)) {
             build_placeholder(space, 20 + 30 * n as u64, 40);
@@ -282,13 +295,10 @@ fn refresh_picture(cx: &AppContext, f: &Fades, space: Uuid) {
         return;
     }
     super::frame_test::on_decode();
-    let image = NSBitmapImageRep::imageRepWithData(&NSData::with_bytes(&jpeg)).map(|rep| {
-        // Touching the pixels decodes the JPEG now, not on the first frame that draws it.
-        let _ = rep.bitmapData();
-        let image = NSImage::initWithSize(NSImage::alloc(), rep.size());
-        image.addRepresentation(&rep);
-        image
-    });
+    // One pixel to a point (the picture is only ever seen moving, and the live page replaces it
+    // at the end): a quarter of the memory of the page's own Retina size.
+    let size = cx.content.bounds().size;
+    let image = crate::features::spaces::icons::thumbnail(&jpeg, size.width.max(size.height), 1.0);
     if let Some(image) = image {
         f.pictures.borrow_mut().insert(space, (key, image));
     }

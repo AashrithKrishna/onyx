@@ -24,6 +24,7 @@ use crate::context::AppContext;
 
 pub mod favicons;
 pub mod hover_preview;
+pub mod memory;
 pub mod page_area;
 pub mod shell;
 pub mod sidebar;
