@@ -9,6 +9,9 @@ name = "onyx"
 path = "src/main.rs"
 
 [dependencies]
+# Rust-side heap: returns freed pages at once instead of holding fragmented system-malloc pages.
+mimalloc = { version = "0.1", features = ["v2"] }
+libmimalloc-sys = { version = "0.1", features = ["v2", "extended"] }
 onyx-ai = { path = "../onyx-ai" }
 onyx-live = { path = "../onyx-live", features = ["http"] }
 onyx-browser = { path = "../onyx-browser" }

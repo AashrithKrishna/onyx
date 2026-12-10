@@ -21,6 +21,8 @@ pub fn purge() {
         }
     }
     std::thread::spawn(|| {
+        // SAFETY: mimalloc's collect (the Rust heap), safe from any thread.
+        unsafe { libmimalloc_sys::mi_collect(true) };
         // SAFETY: a null zone means all zones; goal 0 frees everything that is free.
         unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
         RELIEFS.fetch_add(1, Ordering::SeqCst);

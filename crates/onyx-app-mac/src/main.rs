@@ -98,7 +98,13 @@ pub fn report_first_frame() {
     }
 }
 
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() {
+    // SAFETY: a plain option setter, called before any other thread exists.
+    // mi_option_purge_delay is option 15 in mimalloc 2.x: freed pages go back to the system at once.
+    unsafe { libmimalloc_sys::mi_option_set(15, 0) };
     // First, before any lock, window or feature touches the data folder.
     let args: Vec<String> = std::env::args().collect();
     if let Some(why) =
