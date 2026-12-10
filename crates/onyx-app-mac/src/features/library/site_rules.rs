@@ -77,6 +77,16 @@ fn spaces(cx: &AppContext) -> Vec<(Uuid, String)> {
     c.tree().ordered_spaces().iter().map(|s| (s.id, s.name.clone())).collect()
 }
 
+/// Drops the body of a Library that is being thrown away, so its views are freed.
+pub fn forget(window: &objc2_app_kit::NSWindow) {
+    BODY.with(|b| {
+        let mine = b.borrow().as_ref().is_some_and(|body| body.list.window().is_some_and(|w| std::ptr::eq(&*w, window)));
+        if mine {
+            *b.borrow_mut() = None;
+        }
+    });
+}
+
 pub fn body(cx: &AppContext) -> Retained<NSView> {
     let mtm = cx.mtm;
     let controls = FnTarget::new(mtm);

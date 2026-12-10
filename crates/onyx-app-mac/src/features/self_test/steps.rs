@@ -224,6 +224,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::tab_strip::steps());
     v.extend(super::memory::steps());
     v.extend(super::usage_trace::steps());
+    v.extend(super::trim::steps());
     // Last, so it covers every check before it.
     v.push(super::stream_c::focus_check());
     v

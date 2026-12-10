@@ -254,12 +254,40 @@ fn downscaled_png(bytes: &[u8]) -> Option<Vec<u8>> {
 /// `scale` is the backing scale of the screen it will show on (1 or 2), so its point size is its
 /// real size there and the picture stays sharp.
 pub(crate) fn thumbnail(bytes: &[u8], max_px: f64, scale: f64) -> Option<Retained<NSImage>> {
-    let rep = downscaled_rep(bytes, max_px)?;
+    use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFString, CFType};
+    use objc2_image_io::{
+        CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways,
+        kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCache,
+        kCGImageSourceThumbnailMaxPixelSize,
+    };
+    // ImageIO scales while it decodes (a JPEG at 1/2, 1/4 or 1/8 straight from the file), so the
+    // full-size bitmap (20 MB for a Retina page) is never built, then freed to fragment the heap.
+    let data = CFData::from_bytes(bytes);
+    // SAFETY: no options: the data is any image format ImageIO reads.
+    let source = unsafe { CGImageSource::with_data(&data, None) }?;
+    let max = CFNumber::new_i64(max_px.max(1.0) as i64);
+    let (yes, no) = (CFBoolean::new(true), CFBoolean::new(false));
+    // SAFETY: the keys are the CFString constants ImageIO documents; the values are the
+    // CFNumber and CFBoolean types it expects for them.
+    let options: objc2_core_foundation::CFRetained<CFDictionary<CFString, CFType>> = unsafe {
+        CFDictionary::from_slices(
+            &[
+                kCGImageSourceCreateThumbnailFromImageAlways,
+                kCGImageSourceCreateThumbnailWithTransform,
+                kCGImageSourceThumbnailMaxPixelSize,
+                kCGImageSourceShouldCache,
+            ],
+            &[yes.as_ref(), yes.as_ref(), max.as_ref(), no.as_ref()],
+        )
+    };
+    // SAFETY: index 0 of a one-image source; the options dictionary is of the documented shape.
+    let cg = unsafe { source.thumbnail_at_index(0, Some(options.as_opaque())) }?;
     let scale = if scale >= 1.0 { scale } else { 2.0 };
-    let size = NSSize::new(rep.pixelsWide() as f64 / scale, rep.pixelsHigh() as f64 / scale);
-    let image = NSImage::initWithSize(NSImage::alloc(), size);
-    image.addRepresentation(&rep);
-    Some(image)
+    let size = NSSize::new(
+        objc2_core_graphics::CGImage::width(Some(&cg)) as f64 / scale,
+        objc2_core_graphics::CGImage::height(Some(&cg)) as f64 / scale,
+    );
+    Some(NSImage::initWithCGImage_size(NSImage::alloc(), &cg, size))
 }
 
 fn downscaled_rep(bytes: &[u8], max_px: f64) -> Option<Retained<NSBitmapImageRep>> {
@@ -380,6 +408,13 @@ mod tests {
         );
     }
 
+    /// The pixel size of the bitmap behind `image`.
+    fn pixels(image: &NSImage) -> (usize, usize) {
+        // SAFETY: a null rect, context and hints are all valid for this call.
+        let cg = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }.unwrap();
+        (objc2_core_graphics::CGImage::width(Some(&cg)), objc2_core_graphics::CGImage::height(Some(&cg)))
+    }
+
     #[test]
     fn thumbnail_keeps_only_the_small_size() {
         // SAFETY: as in `downscaled_png`.
@@ -397,9 +432,27 @@ mod tests {
             .unwrap();
         let small = thumbnail(&png.to_vec(), 480.0, 1.0).unwrap();
         assert_eq!(small.size().width, 480.0, "1x: one point per pixel");
-        let px = small.representations().firstObject().unwrap();
-        assert_eq!((px.pixelsWide(), px.pixelsHigh()), (480, 320));
+        assert_eq!(pixels(&small), (480, 320));
         assert_eq!(small.representations().count(), 1, "only the small bitmap is held");
+    }
+
+    #[test]
+    fn thumbnail_never_enlarges() {
+        // SAFETY: as in `downscaled_png`.
+        let rep: Retained<NSBitmapImageRep> = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), 100, 50, 8, 4, true, false,
+                NSDeviceRGBColorSpace, 0, 0,
+            )
+        }
+        .unwrap();
+        let none: &[&NSBitmapImageRepPropertyKey] = &[];
+        let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
+        // SAFETY: as above.
+        let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
+            .unwrap();
+        let small = thumbnail(&png.to_vec(), 480.0, 2.0).unwrap();
+        assert_eq!(pixels(&small), (100, 50), "a small picture stays its size");
     }
 
     #[test]

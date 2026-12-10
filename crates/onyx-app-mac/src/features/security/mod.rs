@@ -355,7 +355,7 @@ impl Feature for Security {
                 data_dir: cx.data_dir.clone(),
                 started: Instant::now(),
             }),
-            interstitial: Interstitial::new(cx.mtm, &cx.typography),
+            interstitial: Interstitial::new(cx.mtm),
             cert_errors: RefCell::default(),
         });
         WINDOWS.with(|w| w.borrow_mut().insert(b.id, state));

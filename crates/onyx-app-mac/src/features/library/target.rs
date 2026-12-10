@@ -3,14 +3,15 @@
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSButton, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSGradient, NSMenu, NSMenuDelegate, NSMenuItem,
+    NSButton, NSControlTextEditingDelegate, NSDragOperation, NSDraggingInfo, NSMenu, NSMenuDelegate, NSMenuItem,
     NSPasteboard, NSPasteboardItem, NSPasteboardTypeString, NSPasteboardWriting, NSPopUpButton,
     NSTableColumn, NSTableView, NSTableViewDataSource, NSTableViewDelegate,
-    NSTableViewDropOperation, NSView, NSWorkspace,
+    NSTableViewDropOperation, NSView, NSViewLayerContentsRedrawPolicy, NSWorkspace,
 };
-use objc2_foundation::{NSArray, NSInteger, NSRect, NSString, NSURL};
+use objc2_foundation::{NSArray, NSInteger, NSPoint, NSRect, NSSize, NSString, NSURL};
+use objc2_quartz_core::{CAGradientLayer, CALayer};
 use uuid::Uuid;
 
 use super::spaces::DRAG_TYPE;
@@ -20,7 +21,9 @@ use super::{Kind, kind_of, panel};
 use crate::context::context;
 
 define_class!(
-    /// The Library's backdrop: the mockup's teal gradient, corner to corner.
+    /// The Library's backdrop: the mockup's teal gradient, corner to corner. A gradient layer,
+    /// not a `drawRect:`: a window-sized view that draws gets a CPU backing store (half-float in
+    /// a wide-colour window: about 40 MB) for as long as it is shown.
     // SAFETY: NSView may be subclassed; this class has no ivars and no Drop.
     #[unsafe(super(NSView))]
     #[thread_kind = MainThreadOnly]
@@ -28,12 +31,36 @@ define_class!(
     pub struct Backdrop;
 
     impl Backdrop {
-        #[unsafe(method(drawRect:))]
-        fn draw_rect(&self, _dirty: NSRect) {
-            let colors = NSArray::from_retained_slice(&GRADIENT.map(|c| hex(c, 1.0)));
-            if let Some(g) = NSGradient::initWithColors(NSGradient::alloc(), &colors) {
-                // CSS 145deg runs top-left to bottom-right; AppKit angles count up from the x axis.
-                g.drawInRect_angle(self.bounds(), -55.0);
+        #[unsafe(method(wantsUpdateLayer))]
+        fn wants_update_layer(&self) -> bool {
+            true
+        }
+
+        #[unsafe(method_id(makeBackingLayer))]
+        fn make_backing_layer(&self) -> Retained<CALayer> {
+            let layer = CAGradientLayer::new();
+            let colors: Vec<Retained<AnyObject>> = GRADIENT
+                .iter()
+                .map(|c| {
+                    let cg = hex(*c, 1.0).CGColor();
+                    // SAFETY: a CGColor is a CoreFoundation object, toll-free bridged to an
+                    // Objective-C object that CAGradientLayer takes in its colours array.
+                    unsafe { Retained::retain(Retained::as_ptr(&cg) as *mut AnyObject).expect("a colour") }
+                })
+                .collect();
+            let refs: Vec<&AnyObject> = colors.iter().map(|c| &**c).collect();
+            // SAFETY: the array holds CGColors, as `colors` requires.
+            unsafe { layer.setColors(Some(&NSArray::from_slice(&refs))) };
+            Retained::into_super(layer)
+        }
+
+        /// Runs on every resize: the gradient's two ends follow the corners (see `set_axis`).
+        #[unsafe(method(updateLayer))]
+        fn update_layer(&self) {
+            if let Some(layer) = self.layer() {
+                // SAFETY: `makeBackingLayer` above made this layer a CAGradientLayer.
+                let layer: &CAGradientLayer = unsafe { &*(Retained::as_ptr(&layer) as *const CAGradientLayer) };
+                set_axis(layer, self.bounds().size);
             }
         }
 
@@ -43,10 +70,32 @@ define_class!(
     }
 );
 
+/// CSS 145deg, as the old `NSGradient` drew it at -55 degrees: the lines of equal colour run
+/// square to a fixed direction whatever the window's shape, and the first and last colours sit on
+/// the top-left and bottom-right corners. A gradient layer measures in the unit square, so the
+/// axis is stretched by the window's width and height to keep those lines square.
+fn set_axis(layer: &CAGradientLayer, size: NSSize) {
+    let angle = (-55.0f64).to_radians();
+    // The gradient's direction in points, and the same stretched into the unit square.
+    let a = (size.width * angle.cos(), size.height * angle.sin());
+    let len2 = a.0 * a.0 + a.1 * a.1;
+    if len2 <= 0.0 {
+        return;
+    }
+    // Where the two corners fall along that axis (the unit square's centre is its middle).
+    let along = |corner: (f64, f64)| ((corner.0 - 0.5) * a.0 + (corner.1 - 0.5) * a.1) / len2;
+    let (t0, t1) = (along((0.0, 1.0)), along((1.0, 0.0)));
+    layer.setStartPoint(NSPoint::new(0.5 + a.0 * t0, 0.5 + a.1 * t0));
+    layer.setEndPoint(NSPoint::new(0.5 + a.0 * t1, 0.5 + a.1 * t1));
+}
+
 impl Backdrop {
     pub fn new(mtm: MainThreadMarker) -> Retained<Self> {
         // SAFETY: NSView's designated initialiser.
-        unsafe { msg_send![Self::alloc(mtm), initWithFrame: NSRect::ZERO] }
+        let this: Retained<Self> = unsafe { msg_send![Self::alloc(mtm), initWithFrame: NSRect::ZERO] };
+        this.setWantsLayer(true);
+        this.setLayerContentsRedrawPolicy(NSViewLayerContentsRedrawPolicy::DuringViewResize);
+        this
     }
 }
 
@@ -358,4 +407,22 @@ fn represented(sender: Option<&AnyObject>) -> Option<String> {
     let item = sender?.downcast_ref::<NSMenuItem>()?;
     let obj = item.representedObject()?;
     Some(obj.downcast_ref::<NSString>()?.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_gradient_runs_from_the_top_left_corner_to_the_bottom_right_whatever_the_shape() {
+        for (w, h) in [(1000.0, 1000.0), (1440.0, 800.0), (600.0, 900.0)] {
+            let layer = CAGradientLayer::new();
+            set_axis(&layer, NSSize::new(w, h));
+            let (s, e) = (layer.startPoint(), layer.endPoint());
+            assert!(s.x < 0.5 && s.y > 0.5, "{w}x{h}: starts top-left, at {s:?}");
+            assert!(e.x > 0.5 && e.y < 0.5, "{w}x{h}: ends bottom-right, at {e:?}");
+            // The two ends are mirror images through the middle.
+            assert!((s.x + e.x - 1.0).abs() < 1e-9 && (s.y + e.y - 1.0).abs() < 1e-9);
+        }
+    }
 }

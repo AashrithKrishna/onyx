@@ -57,6 +57,16 @@ thread_local! {
     static BODY: RefCell<Option<Body>> = const { RefCell::new(None) };
 }
 
+/// Drops the body of a Library that is being thrown away, so its views are freed.
+pub fn forget(window: &objc2_app_kit::NSWindow) {
+    BODY.with(|b| {
+        let mine = b.borrow().as_ref().is_some_and(|body| body.list.window().is_some_and(|w| std::ptr::eq(&*w, window)));
+        if mine {
+            *b.borrow_mut() = None;
+        }
+    });
+}
+
 pub fn body(cx: &AppContext) -> Retained<NSView> {
     let mtm = cx.mtm;
     let target = FnTarget::new(mtm);

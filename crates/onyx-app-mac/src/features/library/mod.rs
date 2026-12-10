@@ -72,6 +72,17 @@ thread_local! {
 }
 
 thread_local! {
+    /// Where each window's Library goes in its content view (an empty hidden view, so the Library
+    /// keeps its place in the stacking order when it is only built later), by window number.
+    static SLOTS: RefCell<std::collections::HashMap<isize, Retained<NSView>>> = RefCell::new(std::collections::HashMap::new());
+    /// The section the Library was showing when it was last thrown away.
+    static LAST_TAB: Cell<LibraryTab> = const { Cell::new(LibraryTab::Spaces) };
+    /// The Library has been pulled out by a swipe: that user keeps it built, so the next pull
+    /// never waits for it.
+    static PULLED: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
     /// How many held scroll events the self-test's vertical swipe handed back to the list.
     static REPLAYED: Cell<usize> = const { Cell::new(0) };
 }
@@ -81,16 +92,56 @@ pub fn replayed() -> usize {
     REPLAYED.with(Cell::get)
 }
 
-/// The front window's Library (any window's, if none is in front).
+/// The front window's Library if it has been built (any window's, if none is in front). The
+/// Library is built the first time it is wanted: see [`ensure_panel`].
 fn panel() -> Option<Rc<Panel>> {
     let front = crate::features::window::browser().map(|b| b.window.windowNumber());
     PANELS.with(|p| {
         let p = p.borrow();
-        front
-            .and_then(|n| p.get(&n))
-            .or_else(|| p.values().next())
-            .cloned()
+        match front {
+            Some(n) => p.get(&n).cloned(),
+            None => p.values().next().cloned(),
+        }
     })
+}
+
+/// The front window's Library, built now if this is the first time it is wanted.
+fn ensure_panel() -> Option<Rc<Panel>> {
+    if let Some(p) = panel() {
+        return Some(p);
+    }
+    let b = crate::features::window::browser()?;
+    let number = b.window.windowNumber();
+    let slot = SLOTS.with(|s| s.borrow_mut().remove(&number))?;
+    let p = Panel::new(&b.cx, &slot);
+    slot.removeFromSuperview();
+    PANELS.with(|m| m.borrow_mut().insert(number, p.clone()));
+    Some(p)
+}
+
+/// Throws a shut Library away (unless it was pulled out by a swipe: see `PULLED`): its views,
+/// tables and row data held tens of MB while hidden. It is built again the next time it is wanted (see [`ensure_panel`]), on the section it last
+/// showed, and its place in the window's stacking order is kept.
+fn drop_panel(p: &Panel) {
+    if PULLED.with(Cell::get) {
+        return;
+    }
+    let Some(host) = p.host() else { return };
+    let Some(window) = p.root.window() else { return };
+    let number = window.windowNumber();
+    LAST_TAB.with(|t| t.set(p.tab.get()));
+    let slot = NSView::new(MainThreadMarker::from(&*p.root));
+    slot.setHidden(true);
+    host.addSubview_positioned_relativeTo(&slot, objc2_app_kit::NSWindowOrderingMode::Above, Some(&p.root));
+    // Before the views leave the window: these find their lists by their window.
+    downloads::forget(&window);
+    media::forget(&window);
+    bookmarks::forget(&window);
+    boosts::forget(&window);
+    site_rules::forget(&window);
+    p.root.removeFromSuperview();
+    SLOTS.with(|m| m.borrow_mut().insert(number, slot));
+    PANELS.with(|m| m.borrow_mut().remove(&number));
 }
 
 // MARK: - What other features call (5b's pager, menus)
@@ -101,7 +152,7 @@ pub fn is_open() -> bool {
 
 /// Opens on `tab`, or on the section shown last.
 pub fn open(tab: Option<LibraryTab>) {
-    if let Some(p) = panel() {
+    if let Some(p) = ensure_panel() {
         if let Some(tab) = tab {
             p.show_tab(tab);
         }
@@ -123,7 +174,7 @@ pub fn go_to_space(cx: &AppContext, space: Uuid) {
 /// Self-test hook: a click on the empty part of space column `index` (the table's own action
 /// with no row under the pointer). Answers the column's space.
 pub fn test_click_empty(index: usize) -> Option<Uuid> {
-    let p = panel()?;
+    let p = ensure_panel()?;
     // Copied out first: the click switches spaces, which may rebuild the columns.
     let (table, space) = {
         let cols = p.spaces.columns.borrow();
@@ -147,7 +198,7 @@ pub fn close() {
 /// Self-test hook: types `query` into the Library-wide search and answers with what it found
 /// (section, title), and whether the results (not the section) are what shows.
 pub fn test_search(query: &str) -> Option<(Vec<(LibraryTab, String)>, bool)> {
-    let p = panel()?;
+    let p = ensure_panel()?;
     p.search.field.setStringValue(&NSString::from_str(query));
     p.search.refresh();
     let hits = search::last_hits().into_iter().map(|h| (h.tab, h.title)).collect();
@@ -197,7 +248,7 @@ pub fn toggle() {
 }
 
 pub fn select(tab: LibraryTab) {
-    if let Some(p) = panel() {
+    if let Some(p) = ensure_panel() {
         p.show_tab(tab);
         p.reload();
         p.focus();
@@ -218,7 +269,8 @@ pub fn prewarm() {
 /// A swipe in progress: `distance` is how far out the Library is (0 shut, the window's width
 /// open), measured from shut. The Library follows the fingers, rubber-banding past open.
 pub fn drag(distance: f64) {
-    if let Some(p) = panel() {
+    PULLED.with(|c| c.set(true));
+    if let Some(p) = ensure_panel() {
         // Open already, its content is built: a swipe shut must not rebuild the lists.
         if !p.dragging.replace(true) && !p.warm.replace(false) && !p.open.get() {
             p.reload();
@@ -242,8 +294,11 @@ pub fn release(distance: f64, velocity: f64) {
 
 impl Feature for Library {
     fn install(&self, cx: &AppContext) {
-        let p = Panel::new(cx);
-        PANELS.with(|m| m.borrow_mut().insert(cx.window.windowNumber(), p));
+        // Only the Library's place in the window now; its views are built when first wanted.
+        let slot = NSView::new(cx.mtm);
+        slot.setHidden(true);
+        cx.window.contentView().expect("the window has a content view").addSubview(&slot);
+        SLOTS.with(|m| m.borrow_mut().insert(cx.window.windowNumber(), slot));
         // Debug builds only: `ONYX_OPEN_LIBRARY=spaces` (or `history`, …) opens it at launch,
         // so the look can be checked without driving the keyboard.
         #[cfg(debug_assertions)]
@@ -264,6 +319,7 @@ impl Feature for Library {
             });
             if !stays {
                 PANELS.with(|m| m.borrow_mut().remove(&cx.window.windowNumber()));
+                SLOTS.with(|m| m.borrow_mut().remove(&cx.window.windowNumber()));
                 downloads::forget(&cx.window);
                 media::forget(&cx.window);
                 bookmarks::forget(&cx.window);
@@ -413,7 +469,8 @@ struct Panel {
 }
 
 impl Panel {
-    fn new(cx: &AppContext) -> Rc<Panel> {
+    /// Builds the Library and puts it into the window just above `slot`.
+    fn new(cx: &AppContext, slot: &NSView) -> Rc<Panel> {
         let mtm = cx.mtm;
         let target = Target::new(mtm);
         let root = Backdrop::new(mtm);
@@ -574,7 +631,7 @@ impl Panel {
                 | NSAutoresizingMaskOptions::ViewHeightSizable,
         );
         root.setHidden(true);
-        host.addSubview(&root);
+        host.addSubview_positioned_relativeTo(&root, objc2_app_kit::NSWindowOrderingMode::Above, Some(slot));
 
         let p = Rc::new(Panel {
             root,
@@ -594,7 +651,7 @@ impl Panel {
             closing: RefCell::new(CloseGesture::new()),
             held: RefCell::new(Vec::new()),
         });
-        p.show_tab(LibraryTab::Spaces);
+        p.show_tab(LAST_TAB.with(Cell::get));
         p
     }
 
@@ -671,6 +728,7 @@ impl Panel {
             if p.generation.get() == generation && !p.open.get() {
                 p.root.setHidden(true);
                 p.root.setAlphaValue(1.0);
+                drop_panel(&p);
             }
         });
         if crate::features::self_test::instant() {
@@ -969,4 +1027,14 @@ fn rail_symbol(tab: LibraryTab) -> &'static str {
         LibraryTab::SiteRules => "arrow.triangle.branch",
         LibraryTab::Bookmarks => "bookmark",
     }
+}
+
+/// Self-test hook: whether the front window's Library is built now.
+pub fn test_is_built() -> bool {
+    panel().is_some()
+}
+
+/// Self-test hook: forgets that a swipe ever pulled the Library out, so a shut one is freed.
+pub fn test_reset_pulled() {
+    PULLED.with(|c| c.set(false));
 }

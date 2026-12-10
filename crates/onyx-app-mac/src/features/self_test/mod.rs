@@ -48,6 +48,7 @@ mod stream_e;
 mod settings_search;
 mod stream_b;
 mod memory;
+mod trim;
 mod swipe;
 mod tab_strip;
 mod usage_trace;
