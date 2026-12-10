@@ -189,6 +189,8 @@ struct Tab {
     evicted: bool,
     /// Smallest footprint sampled since the page last loaded (infinite until sampled).
     base_mb: f64,
+    /// When a bloat restart last ran (negative infinity if never).
+    bloat_at: f64,
     /// The tab's space is shown in no window: it goes first.
     hidden_space: bool,
 }
@@ -197,8 +199,10 @@ struct Tab {
 const HIDDEN_SPACE_FACTOR: f64 = 0.5;
 /// A hidden tab over this many times its footprint just after load, and over `BLOAT_MIN_MB`,
 /// is restarted (slept, then woken lazily).
-const BLOAT_FACTOR: f64 = 3.0;
-const BLOAT_MIN_MB: f64 = 400.0;
+const BLOAT_FACTOR: f64 = 2.0;
+const BLOAT_MIN_MB: f64 = 600.0;
+/// A tab is bloat-restarted at most this often (seconds).
+const BLOAT_COOLDOWN: f64 = 1800.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Pending {
@@ -349,6 +353,7 @@ impl Coordinator {
             l_at_use: l,
             evicted: false,
             base_mb: f64::INFINITY,
+            bloat_at: f64::NEG_INFINITY,
             hidden_space: false,
         });
         t.footprint_mb = footprint_mb.max(1.0);
@@ -472,8 +477,10 @@ impl Coordinator {
         }
     }
 
-    fn bloated(t: &Tab) -> bool {
-        t.footprint_mb > BLOAT_MIN_MB && t.footprint_mb > BLOAT_FACTOR * t.base_mb
+    fn bloated(t: &Tab, now: f64) -> bool {
+        t.footprint_mb > BLOAT_MIN_MB
+            && t.footprint_mb > BLOAT_FACTOR * t.base_mb
+            && now - t.bloat_at >= BLOAT_COOLDOWN
     }
 
     /// Website memory held now: every tab not asleep, summed in id order.
@@ -577,13 +584,14 @@ impl Coordinator {
                 continue;
             }
             let idle = now - t.since;
-            let target = if idle >= p.sleep_after || (idle >= p.freeze_after && Self::bloated(t)) {
-                Rung::Asleep
-            } else if idle >= p.freeze_after {
-                Rung::Frozen
-            } else {
-                continue;
-            };
+            let target =
+                if idle >= p.sleep_after || (idle >= p.freeze_after && Self::bloated(t, now)) {
+                    Rung::Asleep
+                } else if idle >= p.freeze_after {
+                    Rung::Frozen
+                } else {
+                    continue;
+                };
             if rank(target) > rank(t.rung) {
                 proj.insert(*id, target);
                 if target == Rung::Asleep {
@@ -691,6 +699,7 @@ impl Coordinator {
         }
         let evict = to == Rung::Asleep && pend.is_some_and(|p| p.to == to && p.evict);
         let score = self.score_of(t, now);
+        let bloat = to == Rung::Asleep && !evict && Self::bloated(t, now);
         if evict {
             self.l = self.l.max(score);
         }
@@ -700,6 +709,9 @@ impl Coordinator {
         }
         if to == Rung::Asleep {
             t.base_mb = f64::INFINITY;
+        }
+        if bloat {
+            t.bloat_at = now;
         }
         t.rung = to;
         t.evicted = evict;
@@ -1190,7 +1202,7 @@ mod tests {
         }
         pin(&mut c, 2);
         for n in [1, 2, FRONT] {
-            c.set_footprint(id(n), 450.0, 40.0); // over 3x and over 400 MB
+            c.set_footprint(id(n), 650.0, 40.0); // over 2x and over 600 MB
         }
         let a = c.plan(40.0);
         assert!(
@@ -1208,7 +1220,7 @@ mod tests {
         assert_eq!(c.faults, 0);
         // The new load starts a new baseline.
         c.hidden(id(1), 60.0);
-        c.set_footprint(id(1), 450.0, 70.0);
+        c.set_footprint(id(1), 100.0, 70.0);
         assert!(
             c.plan(100.0)
                 .iter()
@@ -1217,12 +1229,30 @@ mod tests {
     }
 
     #[test]
-    fn slow_growth_is_not_bloat_until_it_passes_3x() {
+    fn bloat_restart_runs_at_most_once_per_30_minutes() {
         let mut c = setup(SaveLevel::Balanced, 1, 100.0);
-        c.set_footprint(id(1), 200.0, 1.0);
-        c.set_footprint(id(1), 500.0, 40.0); // 2.5x the minimum of 200
+        c.set_footprint(id(1), 500.0, 1.0);
+        c.set_footprint(id(1), 1300.0, 40.0);
+        assert!(c.plan(40.0).iter().any(|x| x.to == Rung::Asleep));
+        assert!(c.confirm(id(1), Rung::Asleep, 40.0));
+        // It wakes, reloads, and balloons again within the cooldown: left alone.
+        c.set_rung(id(1), Rung::Live, 100.0);
+        c.hidden(id(1), 100.0);
+        c.set_footprint(id(1), 500.0, 101.0);
+        c.set_footprint(id(1), 1300.0, 140.0);
+        assert!(c.plan(140.0).iter().all(|x| x.to != Rung::Asleep));
+        // After the cooldown it is eligible again.
+        c.set_footprint(id(1), 1300.0, 2000.0);
+        assert!(c.plan(2000.0).iter().any(|x| x.to == Rung::Asleep));
+    }
+
+    #[test]
+    fn slow_growth_is_not_bloat_until_it_passes_2x() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_footprint(id(1), 500.0, 1.0);
+        c.set_footprint(id(1), 900.0, 40.0); // 1.8x the minimum of 500
         assert!(step(&mut c, 40.0).iter().all(|x| x.to != Rung::Asleep));
-        c.set_footprint(id(1), 700.0, 41.0); // 3.5x
+        c.set_footprint(id(1), 1100.0, 41.0); // 2.2x
         assert!(c.plan(41.0).iter().any(|x| x.to == Rung::Asleep));
     }
 
