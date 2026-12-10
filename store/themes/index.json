@@ -186,6 +186,622 @@
         "minimal"
       ],
       "created": "2026-12-09"
+    },
+    {
+      "id": "catppuccin-latte",
+      "name": "Catppuccin Latte",
+      "author": "Catppuccin",
+      "description": "Soft cool greys with a warm, creamy feel. Gentle on bright days. Colours from Catppuccin (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "feb4f959cffd44973c3bf26bb6b789be14cbada6da219e07bfd52261fb28643e",
+      "preview": "catppuccin-latte.png",
+      "tags": [
+        "light",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "catppuccin-frappe",
+      "name": "Catppuccin Frappé",
+      "author": "Catppuccin",
+      "description": "Muted blue-grey with a calm, low-contrast feel. Colours from Catppuccin (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "4670fc46b32fac251eab603c3911ca3129b83c3b9599d651333f13bf0a27ba7b",
+      "preview": "catppuccin-frappe.png",
+      "tags": [
+        "dark",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "catppuccin-macchiato",
+      "name": "Catppuccin Macchiato",
+      "author": "Catppuccin",
+      "description": "Deep slate blue. Cosy and easy on the eyes. Colours from Catppuccin (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "f4d019122192727518ff3a7e13c9e3b3bae4dedf9e4c159f6fa2f1b9a13590b2",
+      "preview": "catppuccin-macchiato.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "catppuccin-mocha",
+      "name": "Catppuccin Mocha",
+      "author": "Catppuccin",
+      "description": "The darkest Catppuccin: rich indigo-black for late evenings. Colours from Catppuccin (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "3c252b520c465aa7671a435a30d5b28fd8e9e4747591953a48ec06992c4c9f49",
+      "preview": "catppuccin-mocha.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "rose-pine",
+      "name": "Rosé Pine",
+      "author": "Rosé Pine",
+      "description": "Dusky purple-black, quiet and classy. Colours from Rosé Pine (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "e021d8b08c00c287bb1303c648e1dcca1c0b93a00dcc530a29f4c41e27c5284a",
+      "preview": "rose-pine.png",
+      "tags": [
+        "dark",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "rose-pine-moon",
+      "name": "Rosé Pine Moon",
+      "author": "Rosé Pine",
+      "description": "A lighter, moonlit violet-grey take on Rosé Pine. Colours from Rosé Pine (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "37a48d933c12c2c4f5311a388c3844e363bdbf20f70b6c753364ee9dfd95a762",
+      "preview": "rose-pine-moon.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "rose-pine-dawn",
+      "name": "Rosé Pine Dawn",
+      "author": "Rosé Pine",
+      "description": "Warm cream and soft sand for slow mornings. Colours from Rosé Pine (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "c6aa4d9be67ff46325777b2e4bf8c03e56dac84da74d71ee694127e252b21563",
+      "preview": "rose-pine-dawn.png",
+      "tags": [
+        "light",
+        "warm",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "tokyo-night",
+      "name": "Tokyo Night",
+      "author": "Tokyo Night",
+      "description": "Deep night blue with a cool, city-lights calm. Colours from Tokyo Night (Apache-2.0 licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "2ea8ac4a00432cdb5291f558956a5e02a30b7117b38529156d3d90177235baf3",
+      "preview": "tokyo-night.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "tokyo-night-storm",
+      "name": "Tokyo Night Storm",
+      "author": "Tokyo Night",
+      "description": "A slightly lighter, stormy blue-grey Tokyo Night. Colours from Tokyo Night (Apache-2.0 licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "614938ef9ff7457761b4484b631e9a0004ddb38feb1acad99274a2219b6bda0e",
+      "preview": "tokyo-night-storm.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "tokyo-night-day",
+      "name": "Tokyo Night Day",
+      "author": "Tokyo Night",
+      "description": "Pale blue-grey daylight. Clean and cool. Colours from Tokyo Night (Apache-2.0 licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "f4453256076726cb235b3ebc65a0d1fa22cc0d5a148ed8b024a6e8a497e55831",
+      "preview": "tokyo-night-day.png",
+      "tags": [
+        "light",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "kanagawa-wave",
+      "name": "Kanagawa Wave",
+      "author": "Kanagawa",
+      "description": "Ink-dark with a hint of wave blue, inspired by Japanese woodblock prints. Colours from Kanagawa (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "a8c8b249a6eddbcdd6f35d746b438e1f1b28220f6bb63e332e5b8acbc0356dd3",
+      "preview": "kanagawa-wave.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "kanagawa-dragon",
+      "name": "Kanagawa Dragon",
+      "author": "Kanagawa",
+      "description": "Warm charcoal and soot. Dark and grounded. Colours from Kanagawa (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "8819dc7504426278c0a208455f6bddbf84f4fcdd369500c3086b6ea2c260a8f4",
+      "preview": "kanagawa-dragon.png",
+      "tags": [
+        "dark",
+        "warm",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "kanagawa-lotus",
+      "name": "Kanagawa Lotus",
+      "author": "Kanagawa",
+      "description": "Pale parchment yellow for soft, paper-like reading. Colours from Kanagawa (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "389f8023344356210783006af195b4a508e4bb2d73b7d7a013001aea47deb7a1",
+      "preview": "kanagawa-lotus.png",
+      "tags": [
+        "light",
+        "warm"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "ayu-dark",
+      "name": "Ayu Dark",
+      "author": "Ayu",
+      "description": "Near-black with a faint blue tint. Crisp and focused. Colours from Ayu (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "9b7337c034532e5abb624340527c9ddff309297f4523f2e49ade78e334aa1151",
+      "preview": "ayu-dark.png",
+      "tags": [
+        "dark",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "ayu-mirage",
+      "name": "Ayu Mirage",
+      "author": "Ayu",
+      "description": "Soft dusk blue-grey, easier than pure dark. Colours from Ayu (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "9883bbfe57202daf33e79510bed2d9f014a96e71db9447ca2263517d15201a8f",
+      "preview": "ayu-mirage.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "ayu-light",
+      "name": "Ayu Light",
+      "author": "Ayu",
+      "description": "Bright, neutral white with cool grey shadows. Colours from Ayu (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "f62c06000600feff95f3313b594850b0fa119b53893a3065f27eefc34c25f25a",
+      "preview": "ayu-light.png",
+      "tags": [
+        "light",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "dracula",
+      "name": "Dracula",
+      "author": "Dracula",
+      "description": "Classic dark blue-grey with a slight violet cast. Colours from Dracula (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "4b10db911b4c1c6134805d54e68f4db48dcb7c957b1d448170e88f78e39a628a",
+      "preview": "dracula.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "alucard",
+      "name": "Alucard",
+      "author": "Dracula",
+      "description": "Dracula's light sibling: warm cream with soft grey shadows. Colours from Dracula (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "afc9b5026e5f58c2f280e9d814d79a88405255c85545326a0e1b44dcffd8cb53",
+      "preview": "alucard.png",
+      "tags": [
+        "light",
+        "warm",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "nord",
+      "name": "Nord",
+      "author": "Nord",
+      "description": "Polar Night: arctic blue-grey, calm and understated. Colours from Nord (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "6b203f760941513ed9b86af51e1be42e6e19547db5aabaf67e5be1af20b464b7",
+      "preview": "nord.png",
+      "tags": [
+        "dark",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "nord-light",
+      "name": "Nord Snow Storm",
+      "author": "Nord",
+      "description": "Snow Storm: crisp, cool whites with a hint of ice. Colours from Nord (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "a463cdb7e0eedcc4fe1dafb9b8b795a9d38e055d01c3679f0017eef54a862ae4",
+      "preview": "nord-light.png",
+      "tags": [
+        "light",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "gruvbox-dark",
+      "name": "Gruvbox Dark",
+      "author": "Gruvbox",
+      "description": "Warm, earthy charcoal with a retro feel. Colours from Gruvbox (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "1095b69131c7ca0323c6af9ffcc8bfc9d0a93b1ff620ad175dd67e2b33c90792",
+      "preview": "gruvbox-dark.png",
+      "tags": [
+        "dark",
+        "warm"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "gruvbox-light",
+      "name": "Gruvbox Light",
+      "author": "Gruvbox",
+      "description": "Warm parchment with soft tan shadows. Colours from Gruvbox (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "fecfc741d58dc747443ac531997187bb7daf8cf69ca8ecaae993bfe9bfddfabe",
+      "preview": "gruvbox-light.png",
+      "tags": [
+        "light",
+        "warm"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "everforest-dark",
+      "name": "Everforest Dark",
+      "author": "Everforest",
+      "description": "Soft forest greys with a green-blue tint. Colours from Everforest (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "0cb34c343f34e00596d8a5e989639c3284e40b03a16f85ba3184ed8f650914c2",
+      "preview": "everforest-dark.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "everforest-light",
+      "name": "Everforest Light",
+      "author": "Everforest",
+      "description": "Warm paper cream with gentle sage shadows. Colours from Everforest (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "9e379197780f346c118af79b66001bf09b21606203a7cfee2e8fbd8c46e32c00",
+      "preview": "everforest-light.png",
+      "tags": [
+        "light",
+        "warm",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "solarized-dark",
+      "name": "Solarized Dark",
+      "author": "Solarized",
+      "description": "Deep teal-black, the precision-tuned classic. Colours from Solarized (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "170fc619a12b7ff0eb3b4c9157ecd8bbc6272361891ea85a9e47593e339f7b77",
+      "preview": "solarized-dark.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "solarized-light",
+      "name": "Solarized Light",
+      "author": "Solarized",
+      "description": "Warm cream and sand, tuned for low glare. Colours from Solarized (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "e79a82e0a52018fcce0d7d735482a67636446a9d134394e1dcf97741251a2abb",
+      "preview": "solarized-light.png",
+      "tags": [
+        "light",
+        "warm",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "one-dark",
+      "name": "One Dark",
+      "author": "Atom One",
+      "description": "Atom's familiar blue-grey dark theme. Colours from Atom One (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "16286b217ab19de0813398cd7a0853bf4c06a5e08e301408a925d0f6f7b29d27",
+      "preview": "one-dark.png",
+      "tags": [
+        "dark",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "one-light",
+      "name": "One Light",
+      "author": "Atom One",
+      "description": "Atom's clean, near-white light theme. Colours from Atom One (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "baba8b14d694912ed1d16031123035f93d889bb22558ab5a347ca93da79dfb4c",
+      "preview": "one-light.png",
+      "tags": [
+        "light",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "night-owl",
+      "name": "Night Owl",
+      "author": "Night Owl",
+      "description": "Deep midnight blue, made for late-night work. Colours from Night Owl (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "fd923facf22ca80d3fa3bd4188d824b247313621839a058bfa6c490f9f755862",
+      "preview": "night-owl.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "light-owl",
+      "name": "Light Owl",
+      "author": "Night Owl",
+      "description": "The daytime Night Owl: soft whites and pale blue-grey. Colours from Night Owl (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "2a4a783d0557346a1097b3fa8e4dbb26b9cbeaf51becd0c86e20f086c4064b96",
+      "preview": "light-owl.png",
+      "tags": [
+        "light",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "tomorrow-night",
+      "name": "Tomorrow Night",
+      "author": "Tomorrow",
+      "description": "Neutral charcoal greys. Simple and readable. Colours from Tomorrow (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "7bc5c8439457355ea0029a202d44fd2928ecbf43375c326fd2aa288556e6954a",
+      "preview": "tomorrow-night.png",
+      "tags": [
+        "dark",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "tomorrow",
+      "name": "Tomorrow",
+      "author": "Tomorrow",
+      "description": "Plain white with light grey shadows. Colours from Tomorrow (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "4f457de871dc1accd221786ad272dd829bd4f004d717e79ca600e4b5757fcaf2",
+      "preview": "tomorrow.png",
+      "tags": [
+        "light",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "iceberg-dark",
+      "name": "Iceberg Dark",
+      "author": "Iceberg",
+      "description": "Cool, bluish dark with an icy calm. Colours from Iceberg (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "ba2704e8aec06e4b941ec108015df6b5d72d22e860274edf8dfac73fa79d7ab5",
+      "preview": "iceberg-dark.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "iceberg-light",
+      "name": "Iceberg Light",
+      "author": "Iceberg",
+      "description": "Cool blue-grey light theme, crisp and soft. Colours from Iceberg (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "7b9990e343cc7016869ece78ad1ff4f660dee7bbb488cdd1f5c3be845a48c785",
+      "preview": "iceberg-light.png",
+      "tags": [
+        "light",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "papercolor-dark",
+      "name": "PaperColor Dark",
+      "author": "PaperColor",
+      "description": "Neutral dark greys with no tint. Colours from PaperColor (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "7ed466d403a863b85a8b5046ffde9b70b89f6c4e3de3af8f60c703347903b0a0",
+      "preview": "papercolor-dark.png",
+      "tags": [
+        "dark",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "papercolor-light",
+      "name": "PaperColor Light",
+      "author": "PaperColor",
+      "description": "Paper-like light greys, clean and quiet. Colours from PaperColor (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "ec206bf008ceebf6c6d62be1b8fba87b8c8c8c9468d5739d66a2a85e2e6a63c3",
+      "preview": "papercolor-light.png",
+      "tags": [
+        "light",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "edge-dark",
+      "name": "Edge Dark",
+      "author": "Edge",
+      "description": "Slate grey with a subtle blue lift. Colours from Edge (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "1610d4ae62f6d17fadd44920306e51af1cfd71950e586c6e9ed13b7d089b3651",
+      "preview": "edge-dark.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "edge-light",
+      "name": "Edge Light",
+      "author": "Edge",
+      "description": "Bright white with a faint blue tint. Colours from Edge (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "6fc0b7e0f4a3fc0931d376ae5a464a98fe77f2eb618b6f0f7805c3e0b552c56a",
+      "preview": "edge-light.png",
+      "tags": [
+        "light",
+        "cool",
+        "minimal"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "oceanic-next",
+      "name": "Oceanic Next",
+      "author": "Oceanic Next",
+      "description": "Deep sea blue-grey, calm and low-contrast. Colours from Oceanic Next (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "93ef866534ea04003f7d6a21976209cd3cf1f2d44f63ba8c632f5933c66cbd46",
+      "preview": "oceanic-next.png",
+      "tags": [
+        "dark",
+        "cool"
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "id": "sonokai",
+      "name": "Sonokai",
+      "author": "Sonokai",
+      "description": "Neutral dark grey, balanced and easy on the eyes. Colours from Sonokai (MIT licence).",
+      "version": "1.0.0",
+      "min_onyx_version": "1.3.0",
+      "sha256": "aa7f64130c68a96a06b9ebcd4e3569951e208b78bf12616297d6fa187304dc08",
+      "preview": "sonokai.png",
+      "tags": [
+        "dark",
+        "minimal"
+      ],
+      "created": "2026-12-10"
     }
   ]
 }

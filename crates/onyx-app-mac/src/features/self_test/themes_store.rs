@@ -39,8 +39,64 @@ fn preset(i: usize) -> SpaceTheme {
     PRESETS[i].theme()
 }
 
+type Starter = (&'static str, &'static str, &'static str, String, &'static [&'static str], SpaceTheme);
+
+/// Themes based on open-source colour schemes: id, name, project, licence, description, tags, dots, scheme.
+/// Dots are the scheme's own background shades (no pink); see the project credits in `notices-extra.md`.
+#[allow(clippy::type_complexity)]
+const PORTS: &[(&str, &str, &str, &str, &str, &[&str], [(&str, f64, f64); 3], Scheme)] = &[
+    ("catppuccin-latte", "Catppuccin Latte", "Catppuccin", "MIT", "Soft cool greys with a warm, creamy feel. Gentle on bright days.", &["light", "cool", "minimal"], [("#eff1f5", 0.5, 0.5), ("#e6e9ef", 0.4, 0.6), ("#dce0e8", 0.3, 0.7)], Scheme::Light),
+    ("catppuccin-frappe", "Catppuccin Frappé", "Catppuccin", "MIT", "Muted blue-grey with a calm, low-contrast feel.", &["dark", "cool", "minimal"], [("#414559", 0.5, 0.5), ("#303446", 0.4, 0.6), ("#232634", 0.3, 0.7)], Scheme::Dark),
+    ("catppuccin-macchiato", "Catppuccin Macchiato", "Catppuccin", "MIT", "Deep slate blue. Cosy and easy on the eyes.", &["dark", "cool"], [("#363a4f", 0.5, 0.5), ("#24273a", 0.4, 0.6), ("#181926", 0.3, 0.7)], Scheme::Dark),
+    ("catppuccin-mocha", "Catppuccin Mocha", "Catppuccin", "MIT", "The darkest Catppuccin: rich indigo-black for late evenings.", &["dark", "cool"], [("#313244", 0.5, 0.5), ("#1e1e2e", 0.4, 0.6), ("#11111b", 0.3, 0.7)], Scheme::Dark),
+    ("rose-pine", "Rosé Pine", "Rosé Pine", "MIT", "Dusky purple-black, quiet and classy.", &["dark", "cool", "minimal"], [("#26233a", 0.5, 0.5), ("#1f1d2e", 0.4, 0.6), ("#191724", 0.3, 0.7)], Scheme::Dark),
+    ("rose-pine-moon", "Rosé Pine Moon", "Rosé Pine", "MIT", "A lighter, moonlit violet-grey take on Rosé Pine.", &["dark", "cool"], [("#393552", 0.5, 0.5), ("#2a273f", 0.4, 0.6), ("#232136", 0.3, 0.7)], Scheme::Dark),
+    ("rose-pine-dawn", "Rosé Pine Dawn", "Rosé Pine", "MIT", "Warm cream and soft sand for slow mornings.", &["light", "warm", "minimal"], [("#fffaf3", 0.5, 0.5), ("#faf4ed", 0.4, 0.6), ("#f2e9e1", 0.3, 0.7)], Scheme::Light),
+    ("tokyo-night", "Tokyo Night", "Tokyo Night", "Apache-2.0", "Deep night blue with a cool, city-lights calm.", &["dark", "cool"], [("#292e42", 0.5, 0.5), ("#1a1b26", 0.4, 0.6), ("#16161e", 0.3, 0.7)], Scheme::Dark),
+    ("tokyo-night-storm", "Tokyo Night Storm", "Tokyo Night", "Apache-2.0", "A slightly lighter, stormy blue-grey Tokyo Night.", &["dark", "cool"], [("#292e42", 0.5, 0.5), ("#24283b", 0.4, 0.6), ("#1f2335", 0.3, 0.7)], Scheme::Dark),
+    ("tokyo-night-day", "Tokyo Night Day", "Tokyo Night", "Apache-2.0", "Pale blue-grey daylight. Clean and cool.", &["light", "cool", "minimal"], [("#e1e2e7", 0.5, 0.5), ("#d0d5e3", 0.4, 0.6), ("#c1c9df", 0.3, 0.7)], Scheme::Light),
+    ("kanagawa-wave", "Kanagawa Wave", "Kanagawa", "MIT", "Ink-dark with a hint of wave blue, inspired by Japanese woodblock prints.", &["dark", "cool"], [("#223249", 0.5, 0.5), ("#1f1f28", 0.4, 0.6), ("#16161d", 0.3, 0.7)], Scheme::Dark),
+    ("kanagawa-dragon", "Kanagawa Dragon", "Kanagawa", "MIT", "Warm charcoal and soot. Dark and grounded.", &["dark", "warm", "minimal"], [("#282727", 0.5, 0.5), ("#181616", 0.4, 0.6), ("#0d0c0c", 0.3, 0.7)], Scheme::Dark),
+    ("kanagawa-lotus", "Kanagawa Lotus", "Kanagawa", "MIT", "Pale parchment yellow for soft, paper-like reading.", &["light", "warm"], [("#f2ecbc", 0.5, 0.5), ("#e5ddb0", 0.4, 0.6), ("#dcd5ac", 0.3, 0.7)], Scheme::Light),
+    ("ayu-dark", "Ayu Dark", "Ayu", "MIT", "Near-black with a faint blue tint. Crisp and focused.", &["dark", "cool", "minimal"], [("#161a24", 0.5, 0.5), ("#10141c", 0.4, 0.6), ("#0d1017", 0.3, 0.7)], Scheme::Dark),
+    ("ayu-mirage", "Ayu Mirage", "Ayu", "MIT", "Soft dusk blue-grey, easier than pure dark.", &["dark", "cool"], [("#242936", 0.5, 0.5), ("#1f2430", 0.4, 0.6), ("#181c26", 0.3, 0.7)], Scheme::Dark),
+    ("ayu-light", "Ayu Light", "Ayu", "MIT", "Bright, neutral white with cool grey shadows.", &["light", "minimal"], [("#fcfcfc", 0.5, 0.5), ("#f8f9fa", 0.4, 0.6), ("#ebeef0", 0.3, 0.7)], Scheme::Light),
+    ("dracula", "Dracula", "Dracula", "MIT", "Classic dark blue-grey with a slight violet cast.", &["dark", "cool"], [("#343746", 0.5, 0.5), ("#282a36", 0.4, 0.6), ("#21222c", 0.3, 0.7)], Scheme::Dark),
+    ("alucard", "Alucard", "Dracula", "MIT", "Dracula's light sibling: warm cream with soft grey shadows.", &["light", "warm", "minimal"], [("#fffbeb", 0.5, 0.5), ("#ece9df", 0.4, 0.6), ("#dedccf", 0.3, 0.7)], Scheme::Light),
+    ("nord", "Nord", "Nord", "MIT", "Polar Night: arctic blue-grey, calm and understated.", &["dark", "cool", "minimal"], [("#434c5e", 0.5, 0.5), ("#3b4252", 0.4, 0.6), ("#2e3440", 0.3, 0.7)], Scheme::Dark),
+    ("nord-light", "Nord Snow Storm", "Nord", "MIT", "Snow Storm: crisp, cool whites with a hint of ice.", &["light", "cool", "minimal"], [("#eceff4", 0.5, 0.5), ("#e5e9f0", 0.4, 0.6), ("#d8dee9", 0.3, 0.7)], Scheme::Light),
+    ("gruvbox-dark", "Gruvbox Dark", "Gruvbox", "MIT", "Warm, earthy charcoal with a retro feel.", &["dark", "warm"], [("#3c3836", 0.5, 0.5), ("#282828", 0.4, 0.6), ("#1d2021", 0.3, 0.7)], Scheme::Dark),
+    ("gruvbox-light", "Gruvbox Light", "Gruvbox", "MIT", "Warm parchment with soft tan shadows.", &["light", "warm"], [("#fbf1c7", 0.5, 0.5), ("#f2e5bc", 0.4, 0.6), ("#ebdbb2", 0.3, 0.7)], Scheme::Light),
+    ("everforest-dark", "Everforest Dark", "Everforest", "MIT", "Soft forest greys with a green-blue tint.", &["dark", "cool"], [("#384b55", 0.5, 0.5), ("#2d353b", 0.4, 0.6), ("#232a2e", 0.3, 0.7)], Scheme::Dark),
+    ("everforest-light", "Everforest Light", "Everforest", "MIT", "Warm paper cream with gentle sage shadows.", &["light", "warm", "minimal"], [("#fdf6e3", 0.5, 0.5), ("#f4f0d9", 0.4, 0.6), ("#efebd4", 0.3, 0.7)], Scheme::Light),
+    ("solarized-dark", "Solarized Dark", "Solarized", "MIT", "Deep teal-black, the precision-tuned classic.", &["dark", "cool"], [("#073642", 0.5, 0.5), ("#002b36", 0.4, 0.6), ("#002b36", 0.3, 0.7)], Scheme::Dark),
+    ("solarized-light", "Solarized Light", "Solarized", "MIT", "Warm cream and sand, tuned for low glare.", &["light", "warm", "minimal"], [("#fdf6e3", 0.5, 0.5), ("#eee8d5", 0.4, 0.6), ("#eee8d5", 0.3, 0.7)], Scheme::Light),
+    ("one-dark", "One Dark", "Atom One", "MIT", "Atom's familiar blue-grey dark theme.", &["dark", "cool", "minimal"], [("#353b45", 0.5, 0.5), ("#282c34", 0.4, 0.6), ("#21252b", 0.3, 0.7)], Scheme::Dark),
+    ("one-light", "One Light", "Atom One", "MIT", "Atom's clean, near-white light theme.", &["light", "minimal"], [("#fafafa", 0.5, 0.5), ("#eaebeb", 0.4, 0.6), ("#dbdbdc", 0.3, 0.7)], Scheme::Light),
+    ("night-owl", "Night Owl", "Night Owl", "MIT", "Deep midnight blue, made for late-night work.", &["dark", "cool"], [("#0b2942", 0.5, 0.5), ("#011627", 0.4, 0.6), ("#01111d", 0.3, 0.7)], Scheme::Dark),
+    ("light-owl", "Light Owl", "Night Owl", "MIT", "The daytime Night Owl: soft whites and pale blue-grey.", &["light", "cool", "minimal"], [("#fbfbfb", 0.5, 0.5), ("#f0f0f0", 0.4, 0.6), ("#e0e7ea", 0.3, 0.7)], Scheme::Light),
+    ("tomorrow-night", "Tomorrow Night", "Tomorrow", "MIT", "Neutral charcoal greys. Simple and readable.", &["dark", "minimal"], [("#373b41", 0.5, 0.5), ("#282a2e", 0.4, 0.6), ("#1d1f21", 0.3, 0.7)], Scheme::Dark),
+    ("tomorrow", "Tomorrow", "Tomorrow", "MIT", "Plain white with light grey shadows.", &["light", "minimal"], [("#ffffff", 0.5, 0.5), ("#efefef", 0.4, 0.6), ("#d6d6d6", 0.3, 0.7)], Scheme::Light),
+    ("iceberg-dark", "Iceberg Dark", "Iceberg", "MIT", "Cool, bluish dark with an icy calm.", &["dark", "cool"], [("#272c42", 0.5, 0.5), ("#1e2132", 0.4, 0.6), ("#161821", 0.3, 0.7)], Scheme::Dark),
+    ("iceberg-light", "Iceberg Light", "Iceberg", "MIT", "Cool blue-grey light theme, crisp and soft.", &["light", "cool", "minimal"], [("#e8e9ec", 0.5, 0.5), ("#dcdfe7", 0.4, 0.6), ("#cad0de", 0.3, 0.7)], Scheme::Light),
+    ("papercolor-dark", "PaperColor Dark", "PaperColor", "MIT", "Neutral dark greys with no tint.", &["dark", "minimal"], [("#3a3a3a", 0.5, 0.5), ("#303030", 0.4, 0.6), ("#1c1c1c", 0.3, 0.7)], Scheme::Dark),
+    ("papercolor-light", "PaperColor Light", "PaperColor", "MIT", "Paper-like light greys, clean and quiet.", &["light", "minimal"], [("#eeeeee", 0.5, 0.5), ("#e4e4e4", 0.4, 0.6), ("#d0d0d0", 0.3, 0.7)], Scheme::Light),
+    ("edge-dark", "Edge Dark", "Edge", "MIT", "Slate grey with a subtle blue lift.", &["dark", "cool"], [("#354157", 0.5, 0.5), ("#2c2e34", 0.4, 0.6), ("#24262a", 0.3, 0.7)], Scheme::Dark),
+    ("edge-light", "Edge Light", "Edge", "MIT", "Bright white with a faint blue tint.", &["light", "cool", "minimal"], [("#fafafa", 0.5, 0.5), ("#eef1f4", 0.4, 0.6), ("#e3eaf6", 0.3, 0.7)], Scheme::Light),
+    ("oceanic-next", "Oceanic Next", "Oceanic Next", "MIT", "Deep sea blue-grey, calm and low-contrast.", &["dark", "cool"], [("#343d46", 0.5, 0.5), ("#1b2b34", 0.4, 0.6), ("#1b2b34", 0.3, 0.7)], Scheme::Dark),
+    ("sonokai", "Sonokai", "Sonokai", "MIT", "Neutral dark grey, balanced and easy on the eyes.", &["dark", "minimal"], [("#33353f", 0.5, 0.5), ("#2c2e34", 0.4, 0.6), ("#222327", 0.3, 0.7)], Scheme::Dark),
+];
+
+/// id, name, author, description, tags, theme.
+fn starters() -> Vec<Starter> {
+    let ports = PORTS.iter().map(|(id, name, project, licence, desc, tags, dots, scheme)| {
+        (*id, *name, *project, format!("{desc} Colours from {project} ({licence} licence)."), *tags, custom(*dots, *scheme))
+    });
+    onyx_starters().into_iter().map(|(id, name, desc, tags, theme)| (id, name, "Onyx", desc.to_owned(), tags, theme)).chain(ports).collect()
+}
+
 /// id, name, description, tags, theme.
-fn starters() -> Vec<(&'static str, &'static str, &'static str, &'static [&'static str], SpaceTheme)> {
+fn onyx_starters() -> Vec<(&'static str, &'static str, &'static str, &'static [&'static str], SpaceTheme)> {
     let n = SpaceTheme::default;
     let _ = n;
     vec![
@@ -88,8 +144,9 @@ fn generate(out: &std::path::Path) -> Result<String, String> {
     let cx = cx();
     std::fs::create_dir_all(out).map_err(|e| e.to_string())?;
     let mut entries = Vec::new();
-    for (id, name, description, tags, theme) in starters() {
-        if let Some(d) = theme.dots.iter().find(|d| presets::is_excluded_hue(d.rgb) && !d.custom) {
+    for (id, name, author, description, tags, theme) in starters() {
+        // The pink rule applies to every dot, hand-picked ones included.
+        if let Some(d) = theme.dots.iter().find(|d| presets::is_excluded_hue(d.rgb)) {
             return Err(format!("{id}: pink-ish dot {:?}", d.rgb));
         }
         let zip = package::write_zip(&Package { name: name.into(), theme: theme.clone(), image: None, preview: None })
@@ -102,14 +159,14 @@ fn generate(out: &std::path::Path) -> Result<String, String> {
         entries.push(Entry {
             id: id.into(),
             name: name.into(),
-            author: "Onyx".into(),
-            description: description.into(),
+            author: author.into(),
+            description,
             version: "1.0.0".into(),
             min_onyx_version: "1.3.0".into(),
             sha256: sha256_hex(&zip),
             preview: format!("{id}.png"),
             tags: tags.iter().map(|t| (*t).to_owned()).collect(),
-            created: "2026-12-09".into(),
+            created: if author == "Onyx" { "2026-12-09" } else { "2026-12-10" }.into(),
         });
     }
     let n = entries.len();
@@ -202,14 +259,14 @@ pub fn steps() -> Vec<Step> {
         .retry(30),
         step(f, "search and tag filter narrow the cards", 200, || {
             run(|| {
-                browse::search_for("forest");
+                browse::search_for("meadow");
                 let one = cards();
                 browse::search_for("");
                 let all = cards().len();
-                if one.len() != 1 || !one[0].starts_with("Forest") || all != starters().len() {
+                if one.len() != 1 || !one[0].starts_with("Meadow") || all != starters().len() {
                     return Err(format!("search gave {one:?}, then {all}"));
                 }
-                Ok("one match for forest, all back after clearing".into())
+                Ok("one match for meadow, all back after clearing".into())
             })
         }),
         step(f, "the detail page opens", 200, || {
