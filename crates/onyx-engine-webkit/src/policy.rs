@@ -162,6 +162,11 @@ impl Job {
             lists.apply(&controller, exempt);
         }
         private::set_autoplay_policy(&self.prefs, self.host.autoplay(&self.url));
+        // SAFETY: a public property setter (macOS 13+) on this navigation's preferences, main thread.
+        unsafe {
+            self.prefs
+                .setLockdownModeEnabled(self.host.lighter(&self.url));
+        };
         crate::caps::auth::apply_fingerprint(&self.delegate, &self.prefs);
         if exempt || !matches!(self.url.scheme(), "http" | "https") {
             replace_config_script(&controller, None);

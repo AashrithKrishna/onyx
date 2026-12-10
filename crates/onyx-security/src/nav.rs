@@ -11,6 +11,8 @@ pub struct NavSettings {
     pub skip_redirects: bool,
     pub blocking: bool,
     pub allowlist: Vec<String>,
+    /// Sites that open in the lighter mode (WebKit Lockdown: no JIT, so much less memory).
+    pub lighter: Vec<String>,
 }
 
 pub struct NavPolicy {
@@ -26,6 +28,14 @@ impl NavPolicy {
     /// site is allowlisted, or the URL is part of a sign-in flow.
     pub fn exempt(&self, url: &Url) -> bool {
         !self.settings.blocking || self.untouchable(url)
+    }
+
+    /// True when `url`'s site is set to the lighter mode (never a sign-in flow).
+    pub fn lighter(&self, url: &Url) -> bool {
+        !is_oauth_flow(url)
+            && url
+                .host_str()
+                .is_some_and(|h| allowlist_covering(h, &self.settings.lighter).is_some())
     }
 
     /// Sign-in and allowlisted pages are never rewritten, even with blocking off.
@@ -68,12 +78,27 @@ impl NavPolicy {
 mod tests {
     use super::*;
 
+    #[test]
+    fn lighter_mode_covers_a_site_and_its_subdomains_but_not_sign_in() {
+        let p = NavPolicy::new(NavSettings {
+            lighter: vec!["docs.example".into()],
+            ..on()
+        });
+        let u = |s: &str| Url::parse(s).unwrap();
+        assert!(p.lighter(&u("https://docs.example/a")));
+        assert!(p.lighter(&u("https://www.docs.example/a")));
+        assert!(!p.lighter(&u("https://mail.example/")));
+        assert!(!p.lighter(&u("https://other.test/docs.example")));
+        assert!(!NavPolicy::new(on()).lighter(&u("https://docs.example/")));
+    }
+
     fn on() -> NavSettings {
         NavSettings {
             strip_params: true,
             skip_redirects: true,
             blocking: true,
             allowlist: vec![],
+            lighter: vec![],
         }
     }
 
@@ -147,6 +172,7 @@ mod tests {
     fn allowlisted_host_untouched_and_exempt() {
         let p = NavPolicy::new(NavSettings {
             allowlist: vec!["shop.example".into()],
+            lighter: vec![],
             ..on()
         });
         assert!(p.exempt(&Url::parse(TRACKED).unwrap()));

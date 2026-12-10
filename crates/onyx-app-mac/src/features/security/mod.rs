@@ -80,7 +80,7 @@ fn state_for(cx: &AppContext) -> Option<Rc<WindowState>> {
 fn is_nav_key(key: &str) -> bool {
     matches!(
         key,
-        "adblock.enabled" | "adblock.allowlist" | "privacy.strip_tracking_params" | "privacy.skip_redirects"
+        "adblock.enabled" | "adblock.allowlist" | "page.lighter_sites" | "privacy.strip_tracking_params" | "privacy.skip_redirects"
     )
 }
 
@@ -107,6 +107,7 @@ fn nav_settings(s: &Settings) -> NavSettings {
         skip_redirects: s.get(&k.skip_redirects),
         blocking: s.get(&k.adblock_enabled),
         allowlist: s.get(&k.adblock_allowlist),
+        lighter: s.get(&k.lighter_sites),
     }
 }
 
@@ -269,6 +270,7 @@ fn open_site_settings(cx: &AppContext) {
             microphone: perms.policy(&host, SitePermission::Microphone),
             autoplay: perms.autoplay(&host),
             ad_blocking: !allowlist.contains(&host),
+            lighter: nav_settings(&cx.settings.borrow()).lighter.contains(&host),
             popups: crate::features::privacy::tools::site_allows_popups(&b.cx, &host),
             dark: crate::features::privacy::web_prefs::site_dark(&b.cx, &host),
         }
@@ -307,9 +309,18 @@ fn open_site_settings(cx: &AppContext) {
                 }
                 settings.set(&k.adblock_allowlist, list);
             }
+            {
+                let mut settings = cx.settings.borrow_mut();
+                let mut list: Vec<String> = settings.get(&k.lighter_sites);
+                list.retain(|h| *h != host);
+                if s.lighter {
+                    list.push(host.clone());
+                }
+                settings.set(&k.lighter_sites, list);
+            }
             // A private window's choice lasts for the session only.
             if persist {
-                crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
+                crate::features::settings_ui::commit(cx, &["adblock.allowlist", "page.lighter_sites"], &[]);
             }
             crate::features::privacy::tools::set_site_popups(cx, &host, s.popups);
             crate::features::privacy::web_prefs::set_site_dark(cx, &host, s.dark);

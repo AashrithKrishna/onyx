@@ -365,6 +365,10 @@ impl PageHost for TabHost {
         self.shield.nav.borrow().exempt(url)
     }
 
+    fn lighter(&self, url: &Url) -> bool {
+        self.shield.nav.borrow().lighter(url)
+    }
+
     fn cosmetic_script(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>) {
         self.env.cosmetic(url, reply);
     }
@@ -587,6 +591,7 @@ mod tests {
             skip_redirects: true,
             blocking: true,
             allowlist: Vec::new(),
+            lighter: Vec::new(),
         }
     }
 
@@ -988,6 +993,7 @@ mod tests {
         assert!(!h.exempt_from_blocking(&u));
         r.shield.set_nav(NavSettings {
             allowlist: vec!["news.test".into()],
+            lighter: Vec::new(),
             ..nav()
         });
         assert!(h.exempt_from_blocking(&u));

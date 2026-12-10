@@ -79,6 +79,10 @@ impl PageHost for HttpsHost {
         self.inner.as_ref().is_some_and(|h| h.exempt_from_blocking(url))
     }
 
+    fn lighter(&self, url: &Url) -> bool {
+        self.inner.as_ref().is_some_and(|h| h.lighter(url))
+    }
+
     fn cosmetic_script(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>) {
         match &self.inner {
             Some(h) => h.cosmetic_script(url, reply),

@@ -22,6 +22,7 @@ pub struct SiteState {
     pub ad_blocking: bool,
     pub popups: bool,
     pub dark: bool,
+    pub lighter: bool,
 }
 
 impl Default for SiteState {
@@ -33,6 +34,7 @@ impl Default for SiteState {
             ad_blocking: true,
             popups: false,
             dark: false,
+            lighter: false,
         }
     }
 }
@@ -115,6 +117,15 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, reset_dark: bo
     dark.setAccessibilityLabel(Some(&dark_title));
     dark.setState(if current.dark { NSControlStateValueOn } else { NSControlStateValueOff });
 
+    let lighter_title = NSString::from_str("Lighter mode for this site (scripts run slower)");
+    // SAFETY: a plain checkbox with no target; its state is read when the sheet closes.
+    let lighter = unsafe { NSButton::checkboxWithTitle_target_action(&lighter_title, None, None, mtm) };
+    lighter.setAccessibilityLabel(Some(&lighter_title));
+    lighter.setToolTip(Some(&NSString::from_str(
+        "Uses much less memory by turning off WebKit's script compiler, WebAssembly, WebGL and some fonts. Best for articles and docs; leave it off for web apps. Applies when the page reloads.",
+    )));
+    lighter.setState(if current.lighter { NSControlStateValueOn } else { NSControlStateValueOff });
+
     let stack = NSStackView::new(mtm);
     stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
     stack.setAlignment(NSLayoutAttribute::Leading);
@@ -125,6 +136,7 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, reset_dark: bo
     stack.addArrangedSubview(&blocker);
     stack.addArrangedSubview(&popups);
     stack.addArrangedSubview(&dark);
+    stack.addArrangedSubview(&lighter);
     stack.setFrame(NSRect::new(NSPoint::ZERO, NSSize::new(330.0, 180.0)));
 
     let alert = NSAlert::new(mtm);
@@ -141,6 +153,7 @@ pub fn present(window: &NSWindow, host: &str, current: SiteState, reset_dark: bo
                 ad_blocking: blocker.state() == NSControlStateValueOn,
                 popups: popups.state() == NSControlStateValueOn,
                 dark: dark.state() == NSControlStateValueOn,
+                lighter: lighter.state() == NSControlStateValueOn,
             });
         } else if response == NSAlertSecondButtonReturn {
             apply(SiteState { dark: reset_dark, ..SiteState::default() });

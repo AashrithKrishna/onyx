@@ -153,6 +153,63 @@ pub fn pages() -> Vec<Step> {
             )
         }),
         step(
+            "reading mode",
+            "a site set to lighter mode opens with WebAssembly off (Lockdown)",
+            100,
+            || {
+                let ok = crate::features::settings_ui::set(
+                    &cx(),
+                    "page.lighter_sites",
+                    serde_json::json!(["localhost"]),
+                );
+                let port = with(|r| r.port);
+                let _ = ctl().borrow_mut().new_tab(
+                    url::Url::parse(&format!("http://localhost:{port}/ads")).unwrap(),
+                    "Light1",
+                    SidebarSection::Tabs,
+                );
+                expect(ok, "lighter site saved; tab opened", "page.lighter_sites refused the entry")
+            },
+        ),
+        step("reading mode", "ask the lighter tab", 4000, || {
+            eval("light on", "(()=>{const t=performance.now();const f=n=>n<2?n:f(n-1)+f(n-2);f(30);return typeof WebAssembly+'/'+typeof WebGL2RenderingContext+'/'+Math.round(performance.now()-t)})()");
+            pass("asked")
+        }),
+        step("reading mode", "lighter tab has no WebAssembly", 1500, || {
+            let v = got("light on");
+            expect(v.starts_with("undefined"), format!("lighter tab: {v}"), format!("lighter-mode site still has WebAssembly: {v:?}"))
+        }),
+        step("reading mode", "a site not in the list opens normally", 100, || {
+            crate::features::settings_ui::set(&cx(), "page.lighter_sites", serde_json::json!([]));
+            let port = with(|r| r.port);
+            let _ = ctl().borrow_mut().new_tab(
+                url::Url::parse(&format!("http://localhost:{port}/ads?plain")).unwrap(),
+                "Light2",
+                SidebarSection::Tabs,
+            );
+            pass("opened")
+        }),
+        step("reading mode", "ask the normal tab", 4000, || {
+            eval("light off", "(()=>{const t=performance.now();const f=n=>n<2?n:f(n-1)+f(n-2);f(30);return typeof WebAssembly+'/'+typeof WebGL2RenderingContext+'/'+Math.round(performance.now()-t)})()");
+            pass("asked")
+        }),
+        step("reading mode", "normal tab keeps WebAssembly", 1500, || {
+            let v = got("light off");
+            expect(v.starts_with("object"), format!("normal tab: {v}"), format!("a site outside the list lost WebAssembly: {v:?}"))
+        }),
+        step("ad blocker", "unsplash keeps its ad tag; other sites stay blocked", 100, || {
+            let lists = onyx_adblock::compile_rule_lists(
+                &[onyx_adblock::FilterList { name: "t".into(), text: "||doubleclick.net^\n".into(), trusted: false }],
+                &[],
+            );
+            let rules = &lists.chunks[0];
+            expect(
+                rules.contains("*unsplash.com") && rules.contains("doubleclick"),
+                "the compiled lists exempt unsplash.com's ad tag",
+                "the compat rule is missing from the compiled lists",
+            )
+        }),
+        step(
             "ad blocker",
             "turning the blocker off in Settings loads ads on a new tab",
             100,

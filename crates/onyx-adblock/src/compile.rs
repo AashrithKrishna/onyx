@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 pub const CHUNK_SIZE: usize = 30_000;
 
 /// Part of every cache key. Bump it when the converter's output changes for the same input.
-pub(crate) const CONVERTER_VERSION: &str = "onyx-adblock-cb-v2";
+pub(crate) const CONVERTER_VERSION: &str = "onyx-adblock-cb-v3";
 
 /// The compiled rule lists for a set of filter lists and an allowlist.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -80,7 +80,12 @@ pub fn write_rule_chunks(
         .iter()
         .partition(|r| matches!(r.action.typ, CbType::IgnorePreviousRules));
     let exempt = allowlist_rules(allowlist);
-    let tail: Vec<&CbRule> = exceptions.into_iter().chain(exempt.iter()).collect();
+    let compat = compat_rules();
+    let tail: Vec<&CbRule> = exceptions
+        .into_iter()
+        .chain(compat.iter())
+        .chain(exempt.iter())
+        .collect();
     // Keep each chunk within CHUNK_SIZE; a huge exception set still leaves half for rules.
     let per_chunk = CHUNK_SIZE.saturating_sub(tail.len()).max(CHUNK_SIZE / 2);
     let mut chunk_count = 0;
@@ -147,6 +152,28 @@ fn allowlist_rules(allowlist: &[String]) -> Vec<CbRule> {
         .map(|host| CbRule {
             trigger: CbTrigger {
                 url_filter: ".*".into(),
+                if_domain: Some(vec![format!("*{host}")]),
+                ..CbTrigger::default()
+            },
+            action: adblock::content_blocking::CbAction {
+                typ: CbType::IgnorePreviousRules,
+                selector: None,
+            },
+        })
+        .collect()
+}
+
+/// Sites that stop rendering when the Google ad tag is blocked (unsplash.com shows 45 characters
+/// of text instead of its page): the ad hosts load there, everything else stays blocked.
+const NEEDS_AD_TAG: [&str; 1] = ["unsplash.com"];
+
+fn compat_rules() -> Vec<CbRule> {
+    NEEDS_AD_TAG
+        .iter()
+        .map(|host| CbRule {
+            trigger: CbTrigger {
+                url_filter: "(doubleclick\\.net|googletagservices\\.com|googlesyndication\\.com)"
+                    .into(),
                 if_domain: Some(vec![format!("*{host}")]),
                 ..CbTrigger::default()
             },
@@ -530,7 +557,22 @@ mod tests {
             .iter()
             .map(|c| serde_json::from_str::<Vec<Value>>(c).unwrap().len())
             .collect();
-        assert_eq!(sizes, [30_000, 30_000, 5_000]);
+        assert_eq!(sizes, [30_000, 30_000, 5_003]); // each chunk also holds the site-compat rule
+    }
+
+    #[test]
+    fn ad_tag_stays_loadable_on_unsplash_only() {
+        let out = compile_rule_lists(&[list("||doubleclick.net^\n")], &[]);
+        let rules: Vec<Value> = serde_json::from_str(&out.chunks[0]).unwrap();
+        let last = rules.last().unwrap();
+        assert_eq!(last["action"]["type"], "ignore-previous-rules");
+        assert_eq!(last["trigger"]["if-domain"][0], "*unsplash.com");
+        assert!(
+            last["trigger"]["url-filter"]
+                .as_str()
+                .unwrap()
+                .contains("doubleclick")
+        );
     }
 
     #[test]
@@ -549,8 +591,12 @@ mod tests {
             assert_eq!(last["action"]["type"], "ignore-previous-rules");
             assert_eq!(last["trigger"]["if-domain"][0], "*example.com");
             assert_eq!(last["trigger"]["url-filter"], ".*");
+            assert_eq!(
+                rules[rules.len() - 2]["trigger"]["if-domain"][0],
+                "*unsplash.com"
+            );
             assert_ne!(
-                rules[rules.len() - 2]["action"]["type"],
+                rules[rules.len() - 3]["action"]["type"],
                 "ignore-previous-rules"
             );
         }
@@ -597,10 +643,11 @@ mod tests {
                 .iter()
                 .position(|r| r["action"]["type"] == "ignore-previous-rules")
                 .expect("every chunk carries the exception");
-            assert_eq!(
-                ignore,
-                rules.len() - 1,
-                "exception must come after every block"
+            assert!(
+                rules[ignore..]
+                    .iter()
+                    .all(|r| r["action"]["type"] == "ignore-previous-rules"),
+                "exceptions must come after every block"
             );
             saw_block |= rules[..ignore]
                 .iter()

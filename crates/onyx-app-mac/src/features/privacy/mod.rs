@@ -783,7 +783,7 @@ mod tests {
         assert!(r.get(&k.https_first) && !r.get(&k.warn_http) && r.get(&k.fingerprint));
         assert!(!r.get(&k.remember_basic_auth));
         assert_eq!(r.get(&k.zoom_default), 1.0);
-        assert_eq!(r.entries().len(), 4 + 6 + 5);
+        assert_eq!(r.entries().len(), 5 + 6 + 5);
         for key in ["privacy.https_first", "privacy.warn_http", "privacy.remember_basic_auth", "zoom.default"] {
             assert_eq!(r.info(key).tab, Tab::Privacy, "{key}");
         }

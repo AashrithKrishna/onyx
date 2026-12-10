@@ -181,6 +181,10 @@ pub trait PageHost {
     fn exempt_from_blocking(&self, _url: &Url) -> bool {
         false
     }
+    /// Whether this page opens in the lighter mode (no JIT, less memory, slower scripts).
+    fn lighter(&self, _url: &Url) -> bool {
+        false
+    }
     fn cosmetic_script(&self, _url: &Url, reply: Box<dyn FnOnce(Option<String>)>) {
         reply(None)
     }

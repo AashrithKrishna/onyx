@@ -270,6 +270,7 @@ pub fn help_for(key: &str, registered: &'static str) -> &'static str {
         "compact.enabled" => "Hides the sidebar and toolbar until you need them.",
         "adblock.enabled" => "Blocks ads and trackers on every site except those you allow.",
         "adblock.allowlist" => "Comma-separated sites, such as example.com.",
+        "page.lighter_sites" => "Set from Site settings. These sites use much less memory; their scripts run slower.",
         "privacy.strip_tracking_params" => "Removes utm_source and similar tags from addresses.",
         "privacy.skip_redirects" => "Goes straight to the destination of tracking redirects.",
         "zoom.default" => "The zoom a page starts at.",

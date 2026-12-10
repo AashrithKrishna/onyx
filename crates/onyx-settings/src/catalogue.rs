@@ -175,6 +175,7 @@ pub static REQUIRED: &[Required] = &[
     // Privacy and ad blocker (step 7)
     r("Ad blocker", "adblock.enabled", SECURITY, "7", true),
     r("Ad blocker allowlist", "adblock.allowlist", SECURITY, "7", true),
+    r("Lighter mode sites", "page.lighter_sites", SECURITY, "7", true),
     r("Remove tracking parameters", "privacy.strip_tracking_params", SECURITY, "7", true),
     r("Skip tracking redirects", "privacy.skip_redirects", SECURITY, "7", true),
     r("Clear history when Onyx quits", "privacy.clear_history_on_quit", PRIVACY, "1.2.7", true),
