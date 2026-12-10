@@ -167,7 +167,7 @@ pub fn register(r: &mut Registry) -> TweakKeys {
         ),
         no_autoplay_next: r.register(
             "tweaks.youtube.no_autoplay_next",
-            true,
+            false,
             "YouTube: don't autoplay the next video",
             &["autoplay", "up next", "lighter"],
         ),
@@ -194,7 +194,7 @@ pub fn register(r: &mut Registry) -> TweakKeys {
         ),
         gmail_hide_chat_meet: r.register(
             "tweaks.gmail.hide_chat_meet",
-            true,
+            false,
             "Gmail: don't load Chat, Spaces and Meet",
             &["gmail", "chat", "meet", "spaces", "lighter", "memory"],
         ),
