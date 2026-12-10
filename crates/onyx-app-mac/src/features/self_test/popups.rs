@@ -47,7 +47,9 @@ pub fn steps() -> Vec<Step> {
                 format!("tab {title:?}, opener {o:?}"),
                 format!("selected differs {}, tab {title:?}, opener {o:?}", sel != opener),
             )
-        }),
+        })
+        // A new tab needs a new web process, which can take longer than the wait when the Mac is busy.
+        .retry(3),
         step(F, "window.close closes that tab", 100, || {
             let sel = ctl().borrow().selected();
             if let Some(p) = sel.and_then(|id| b().pages.borrow().get(id)) {

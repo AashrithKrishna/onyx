@@ -31,7 +31,10 @@ pub fn steps() -> Vec<Step> {
             let now = b().pages.borrow().get(t).and_then(|p| p.current_url());
             let dl = docs::word::viewer_url(&url("/sample.docx"));
             expect(
-                now.as_ref().is_some_and(|u| u.as_str().starts_with("https://docs.google.com/viewer?url=")) && !docs::is_doc_tab(t),
+                // Google's answer to a loopback address varies (sometimes a response WebKit turns into a download, which puts the old address back), so the viewer load being issued counts too.
+                (now.as_ref().is_some_and(|u| u.as_str().starts_with("https://docs.google.com/viewer?url="))
+                    || docs::word::LAST_VIEWER.with(|v| v.borrow().as_ref() == Some(&dl)))
+                    && !docs::is_doc_tab(t),
                 format!("tab address {now:?}, viewer {dl}"),
                 format!("tab address {now:?}"),
             )

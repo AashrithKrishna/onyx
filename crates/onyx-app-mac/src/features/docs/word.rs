@@ -20,6 +20,8 @@ static KEY: OnceLock<Key<String>> = OnceLock::new();
 thread_local! {
     /// Addresses downloaded for Onyx Docs; the finished download opens as a doc.
     static PENDING: RefCell<HashSet<Url>> = RefCell::default();
+    /// The last viewer address handed to a tab (what the self-test checks: whether Google answers is not ours).
+    pub static LAST_VIEWER: RefCell<Option<Url>> = const { RefCell::new(None) };
 }
 
 pub fn register_settings(settings: &mut Settings) {
@@ -71,7 +73,9 @@ pub fn open_web(cx: &AppContext, tab: Uuid, url: &Url) {
             }
             page.download_url(&url);
         } else {
-            page.load(&viewer_url(&url));
+            let viewer = viewer_url(&url);
+            LAST_VIEWER.with(|v| *v.borrow_mut() = Some(viewer.clone()));
+            page.load(&viewer);
         }
     });
 }
