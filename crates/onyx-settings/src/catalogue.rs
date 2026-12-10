@@ -185,6 +185,7 @@ pub static REQUIRED: &[Required] = &[
     r("Clear cookies and site data when Onyx quits", "privacy.clear_cookies_on_quit", PRIVACY, "1.2.7", true),
     r("Clear cache when Onyx quits", "privacy.clear_cache_on_quit", PRIVACY, "1.2.7", true),
     r("Do Not Track", "privacy.do_not_track", PRIVACY, "1.2.7", true),
+    r("Learn from how I switch tabs", "privacy.usage_trace", "app-mac/usage_trace", "1.3.3", true),
     r("Global Privacy Control", "privacy.global_privacy_control", PRIVACY, "1.2.7", true),
     r("Search engine in private windows", "bar.private_search_engine", PRIVACY, "1.2.7", true),
     r("Dark mode for websites", "page.dark_mode", PRIVACY, "1.2.7", true),

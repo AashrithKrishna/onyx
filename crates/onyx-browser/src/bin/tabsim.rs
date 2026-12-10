@@ -1,0 +1,144 @@
+//! `cargo xtask tabsim <trace.jsonl>` replays a usage trace; `cargo xtask tabsim --synthetic
+//! [--out file.md]` runs the built-in synthetic profiles and writes the results as markdown.
+
+use onyx_browser::tabsim::{
+    BUDGETS_MB, PROFILES, PolicyKind, Trace, average, faults_at, predictor_hit_rate, run,
+};
+use onyx_browser::usage_trace::parse;
+
+fn cell(o: &onyx_browser::tabsim::Outcome) -> String {
+    format!(
+        "{:.1} · {:.0}/{:.0}",
+        o.faults_per_hour, o.avg_mb, o.peak_mb
+    )
+}
+
+fn header(out: &mut String) {
+    out.push_str("| Policy |");
+    for b in BUDGETS_MB {
+        out.push_str(&format!(" {} GB |", b / 1024.0));
+    }
+    out.push_str("\n|---|");
+    for _ in BUDGETS_MB {
+        out.push_str("---|");
+    }
+    out.push('\n');
+}
+
+fn synthetic() -> String {
+    let seeds: Vec<u64> = (1..=8).collect();
+    let mut out = String::new();
+    for p in PROFILES {
+        let hit = seeds
+            .iter()
+            .map(|s| {
+                predictor_hit_rate(&Trace::from_records(
+                    &onyx_browser::tabsim::synthetic_records(p, *s),
+                ))
+            })
+            .fold((0.0, 0.0), |a, h| {
+                (
+                    a.0 + h.0 / seeds.len() as f64,
+                    a.1 + h.1 / seeds.len() as f64,
+                )
+            });
+        out.push_str(&format!(
+            "### {}\n\nMarkov next-tab predictor, per space: top-1 hit rate {:.0}%, top-2 {:.0}%.\n\nEach cell: tab faults per hour · average/peak modelled website MB (mean of {} seeds, peak is the maximum).\n\n",
+            p.name, hit.0 * 100.0, hit.1 * 100.0, seeds.len()
+        ));
+        header(&mut out);
+        for kind in PolicyKind::ALL {
+            out.push_str(&format!("| {} |", kind.name()));
+            for b in BUDGETS_MB {
+                // Today's rules ignore the budget: show the same figure in every column.
+                out.push_str(&format!(" {} |", cell(&average(p, kind, b, &seeds))));
+            }
+            out.push('\n');
+        }
+        out.push_str("\nTab faults per hour at the same average memory (interpolated along each policy's budget curve; Today is one point, shown at its own average):\n\n| Policy | 0.75 GB | 1 GB | 1.25 GB | 1.5 GB | 2 GB |\n|---|---|---|---|---|---|\n");
+        for kind in PolicyKind::ALL {
+            out.push_str(&format!("| {} |", kind.name()));
+            let pts: Vec<(f64, f64)> = BUDGETS_MB
+                .iter()
+                .map(|b| {
+                    let o = average(p, kind, *b, &seeds);
+                    (o.avg_mb, o.faults_per_hour)
+                })
+                .collect();
+            for at in [768.0, 1024.0, 1280.0, 1536.0, 2048.0] {
+                if kind == PolicyKind::Today {
+                    let (mb, f) = pts[0];
+                    out.push_str(&format!(
+                        " {} |",
+                        if (mb - at).abs() < 128.0 {
+                            format!("{f:.1} (avg {mb:.0})")
+                        } else {
+                            "-".into()
+                        }
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        " {} |",
+                        faults_at(&pts, at).map_or("-".into(), |f| format!("{f:.1}"))
+                    ));
+                }
+            }
+            out.push('\n');
+        }
+        out.push_str("\nFaults a top-1 prewarm would catch, and wait seconds per hour, at 1 GB:\n\n| Policy | faults/h | wait s/h | caught by prewarm |\n|---|---|---|---|\n");
+        for kind in PolicyKind::ALL {
+            let o = average(p, kind, 1024.0, &seeds);
+            out.push_str(&format!(
+                "| {} | {:.1} | {:.0} | {:.0}% |\n",
+                kind.name(),
+                o.faults_per_hour,
+                o.wait_secs_per_hour,
+                o.caught * 100.0
+            ));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--synthetic") {
+        let text = synthetic();
+        match args
+            .iter()
+            .position(|a| a == "--out")
+            .and_then(|i| args.get(i + 1))
+        {
+            Some(path) => std::fs::write(path, text).expect("write the results"),
+            None => print!("{text}"),
+        }
+        return;
+    }
+    let Some(path) = args.first() else {
+        eprintln!("usage: tabsim <trace.jsonl> | --synthetic [--out file.md]");
+        std::process::exit(2);
+    };
+    let text = std::fs::read_to_string(path).expect("read the trace");
+    let tr = Trace::from_records(&parse(&text));
+    let (h1, h2) = predictor_hit_rate(&tr);
+    println!(
+        "{} selections over {:.1} h, {} tabs; Markov top-1 {:.0}%, top-2 {:.0}%",
+        tr.accesses.len(),
+        tr.hours(),
+        tr.mb.len(),
+        h1 * 100.0,
+        h2 * 100.0
+    );
+    println!("cell: faults/h · avg/peak MB");
+    let mut out = String::new();
+    header(&mut out);
+    for kind in PolicyKind::ALL {
+        out.push_str(&format!("| {} |", kind.name()));
+        for b in BUDGETS_MB {
+            out.push_str(&format!(" {} |", cell(&run(&tr, kind, b))));
+        }
+        out.push('\n');
+    }
+    print!("{out}");
+}

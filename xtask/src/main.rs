@@ -2,7 +2,7 @@
 //! `cargo xtask frames [--app <path.app>] [--hitches] [--allow-60hz]`,
 //! `cargo xtask bench --app <path.app> [--urls f] [--visible n] [--idle-secs s] [--runs n] [--cold]`,
 //! `cargo xtask release [--publish]`, `sign`, `verify-dr`, `signing-identity`, `sparkle`, `keys`,
-//! `secrets`, `gate`, `notices`.
+//! `secrets`, `gate`, `notices`, `tabsim <trace.jsonl>|--synthetic`.
 
 mod appcast;
 mod bench;
@@ -71,8 +71,24 @@ fn main() -> Result<()> {
         Some("release") => release::cli(&args[1..])?,
         Some("gate") => gate::run(&args[1..])?,
         Some("notices") => notices::run()?,
+        Some("tabsim") => {
+            let status = Command::new("cargo")
+                .args([
+                    "run",
+                    "--release",
+                    "-q",
+                    "-p",
+                    "onyx-browser",
+                    "--bin",
+                    "tabsim",
+                    "--",
+                ])
+                .args(&args[1..])
+                .status()?;
+            std::process::exit(status.code().unwrap_or(1));
+        }
         _ => bail!(
-            "usage: cargo xtask <bundle|run|bench|frames|selftest|release|sign|verify-dr|signing-identity|sparkle|keys|secrets|gate|notices> [--release] [-- app args]"
+            "usage: cargo xtask <bundle|run|bench|frames|selftest|release|sign|verify-dr|signing-identity|sparkle|keys|secrets|gate|notices|tabsim> [--release] [-- app args]"
         ),
     }
     Ok(())

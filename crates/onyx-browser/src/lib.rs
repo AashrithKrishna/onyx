@@ -15,7 +15,9 @@ pub mod runtime;
 pub mod sleeper;
 pub mod split;
 pub mod switcher;
+pub mod tabsim;
 pub mod tint;
+pub mod usage_trace;
 pub mod windows;
 
 pub use controller::sections::CloseOutcome;

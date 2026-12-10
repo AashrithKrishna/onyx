@@ -50,6 +50,7 @@ mod stream_b;
 mod memory;
 mod swipe;
 mod tab_strip;
+mod usage_trace;
 mod typography;
 mod theme_editor;
 mod themes_store;

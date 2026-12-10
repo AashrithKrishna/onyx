@@ -283,6 +283,7 @@ features! {
     tab_strip,
     customize,
     passwords,
+    usage_trace,
     self_test,
 }
 
@@ -330,6 +331,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 36);
+        assert_eq!(FEATURES.len(), 37);
     }
 }
