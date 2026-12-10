@@ -375,6 +375,7 @@ impl TabTree {
             profile_name: None,
             profile_icon: None,
             theme: None,
+            keep_awake: false,
         };
         self.record_space(&mut change, space);
         Ok(change)
@@ -421,6 +422,24 @@ impl TabTree {
             return Ok(Change::default());
         }
         target.theme = theme;
+        target.modified_at = now;
+        let mut change = Change::default();
+        self.record_space(&mut change, target);
+        Ok(change)
+    }
+
+    /// Turns "Keep this space awake" on or off.
+    pub fn set_space_keep_awake(
+        &mut self,
+        id: Uuid,
+        keep: bool,
+        now: Date,
+    ) -> Result<Change, TreeError> {
+        let mut target = self.space(id).cloned().ok_or(TreeError::MissingSpace)?;
+        if target.keep_awake == keep {
+            return Ok(Change::default());
+        }
+        target.keep_awake = keep;
         target.modified_at = now;
         let mut change = Change::default();
         self.record_space(&mut change, target);
@@ -1422,6 +1441,30 @@ mod tests {
             Err(Cycle)
         );
         check_invariants(&f.tree);
+    }
+
+    #[test]
+    fn keep_awake_toggles_undoes_and_round_trips() {
+        let mut f = Fixture::new();
+        let before = f.tree.clone();
+        assert!(!f.tree.space(f.space_a).unwrap().keep_awake);
+        let change = f
+            .tree
+            .set_space_keep_awake(f.space_a, true, FIXED_NOW)
+            .unwrap();
+        assert!(f.tree.space(f.space_a).unwrap().keep_awake);
+        assert!(
+            f.tree
+                .set_space_keep_awake(f.space_a, true, FIXED_NOW)
+                .unwrap()
+                .is_empty()
+        );
+        let json = serde_json::to_string(f.tree.space(f.space_a).unwrap()).unwrap();
+        assert!(json.contains("keepAwake"));
+        f.tree.apply(change);
+        assert!(f.tree == before);
+        let json = serde_json::to_string(f.tree.space(f.space_a).unwrap()).unwrap();
+        assert!(!json.contains("keepAwake"));
     }
 
     #[test]

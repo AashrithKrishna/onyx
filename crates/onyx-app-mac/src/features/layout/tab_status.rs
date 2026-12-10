@@ -72,6 +72,14 @@ pub(crate) fn page_event(tab: Uuid, event: &PageEvent) {
         PageEvent::LoadFinished | PageEvent::LoadFailed { .. } => false,
         _ => return,
     };
+    // A page waking behind its picture shows no loading sign: only loads the user started do.
+    if loading
+        && crate::features::window::windows()
+            .iter()
+            .any(|b| b.covering.get() == Some(tab))
+    {
+        return;
+    }
     if update(tab, |s| s.loading = loading) {
         crate::features::sidebar::reload_soon();
     }

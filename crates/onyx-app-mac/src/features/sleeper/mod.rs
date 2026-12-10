@@ -204,11 +204,18 @@ fn sync_all() {
     let mut live: HashSet<Uuid> = HashSet::new();
     let mut shown_spaces: HashSet<Uuid> = HashSet::new();
     let mut flags: Vec<(Uuid, onyx_browser::sleeper::Flags)> = Vec::new();
+    let mut space_keep: HashMap<Uuid, bool> = HashMap::new();
+    let mut front: HashSet<Uuid> = HashSet::new();
+    let mut urls: Vec<(Uuid, url::Url, Uuid)> = Vec::new(); // tab, address, profile store
     for b in windows() {
         let (Ok(c), Ok(p)) = (b.controller.try_borrow(), b.pages.try_borrow()) else {
             return; // a modal or menu holds a window's state: try again next tick
         };
         shown_spaces.insert(c.current_space());
+        for sp in c.tree().spaces.iter().filter(|s| s.deleted_at.is_none()) {
+            space_keep.insert(sp.id, sp.keep_awake);
+            front.extend(c.selected_in(sp.id));
+        }
         for item in c
             .tree()
             .items
@@ -217,6 +224,9 @@ fn sync_all() {
         {
             if let Some(space) = c.tree().space_id_of(item.id) {
                 seen.insert(item.id, space);
+                if let (Some(u), Some(st)) = (c.tab_url(item.id), c.tree().store_of(space)) {
+                    urls.push((item.id, u, st));
+                }
             }
         }
         live.extend(p.ids());
@@ -229,6 +239,28 @@ fn sync_all() {
     });
     let mut changed: Vec<Uuid> = Vec::new();
     coord(|c| {
+        for (sp, keep) in &space_keep {
+            c.set_space_shown(*sp, shown_spaces.contains(sp), now);
+            c.set_space_keep_awake(*sp, *keep);
+        }
+        let entries: Vec<(onyx_browser::dupes::Entry, url::Url)> = urls
+            .into_iter()
+            .map(|(id, u, store)| {
+                let visible = on_screen.contains(&id);
+                let e = onyx_browser::dupes::Entry {
+                    id,
+                    store,
+                    last_used: c.last_used(id).unwrap_or(0.0),
+                    awake: live.contains(&id) || visible,
+                    visible,
+                };
+                (e, u)
+            })
+            .collect();
+        let dup: HashSet<Uuid> =
+            onyx_browser::dupes::sleep_first(&onyx_browser::dupes::groups(&entries))
+                .into_iter()
+                .collect();
         for (id, space) in &seen {
             let is_live = live.contains(id);
             let before = c.rung(*id);
@@ -249,6 +281,8 @@ fn sync_all() {
                 changed.push(*id);
             }
             c.set_hidden_space(*id, !shown_spaces.contains(space));
+            c.set_tab_space(*id, *space, front.contains(id));
+            c.set_duplicate(*id, dup.contains(id));
         }
         for id in c.ids() {
             if !seen.contains_key(&id) {

@@ -661,6 +661,9 @@ fn space_menu(mtm: MainThreadMarker, c: &Controller, space: Uuid) -> Retained<NS
     item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
     item(mtm, &sub, "Manage profiles…", "profiles");
     item(mtm, &m, "Put this space's tabs to sleep", &format!("unload-space:{space}"));
+    let keep = c.tree().space(space).is_some_and(|s| s.keep_awake);
+    let i = item(mtm, &m, "Keep this space awake", &format!("keep-awake:{space}"));
+    i.setState(if keep { 1 } else { 0 });
     let order: Vec<Uuid> = c.tree().ordered_spaces().iter().map(|s| s.id).collect();
     for (title, verb, left) in [("Move left", "space-left", true), ("Move right", "space-right", false)] {
         let i = item(mtm, &m, title, &format!("{verb}:{space}"));
@@ -1058,6 +1061,10 @@ pub fn run(cmd: &str) {
             }));
         }
         ("new-profile", None) => new_profile(&b),
+        ("keep-awake", Some(id)) => {
+            let keep = !ctl.borrow().tree().space(id).is_some_and(|s| s.keep_awake);
+            report("keep the space awake", ctl.borrow_mut().set_space_keep_awake(id, keep));
+        }
         ("unload-space", Some(id)) => {
             let ids = {
                 let c = ctl.borrow();

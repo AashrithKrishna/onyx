@@ -6,6 +6,7 @@ pub mod commands;
 pub mod compact;
 pub mod controller;
 pub mod coordinator;
+pub mod dupes;
 pub mod favicons;
 pub mod import_nook;
 pub mod little;

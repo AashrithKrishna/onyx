@@ -50,6 +50,9 @@ pub struct SpaceRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub theme: Option<crate::theme::SpaceTheme>,
+    /// "Keep this space awake": the memory coordinator never sleeps or freezes its tabs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_awake: bool,
 }
 
 /// Where an item sits. Sections (favourites, pinned, tabs) are parent values with no record.

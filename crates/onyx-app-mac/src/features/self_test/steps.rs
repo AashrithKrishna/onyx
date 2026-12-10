@@ -228,6 +228,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::trim::steps());
     v.extend(super::tab_state::steps());
     v.extend(super::coordinator::steps());
+    v.extend(super::space_memory::steps());
     v.extend(super::picture_first::steps());
     v.extend(super::lighter::steps());
     // Last, so it covers every check before it.

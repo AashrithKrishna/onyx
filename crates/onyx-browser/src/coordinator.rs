@@ -193,7 +193,39 @@ struct Tab {
     bloat_at: f64,
     /// The tab's space is shown in no window: it goes first.
     hidden_space: bool,
+    /// The space the tab is in, and whether it is that space's selected (front) tab.
+    space: Option<Uuid>,
+    front: bool,
+    /// A hidden copy of a page that is awake elsewhere: the lowest keep score.
+    dup: bool,
 }
+
+/// How warm a space the user is not on is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Temp {
+    /// Shown in a window, or "Keep this space awake": normal rules.
+    Current,
+    /// Left or returned to recently: only the front tab may stay Frozen.
+    Hot,
+    /// Not visited lately: every tab is Asleep.
+    Cold,
+}
+
+#[derive(Clone, Debug, Default)]
+struct SpaceState {
+    shown: bool,
+    keep: bool,
+    /// Times the space was left or returned to.
+    visits: Vec<f64>,
+}
+
+/// A space stays hot this long (10 minutes) after the user leaves or returns to it.
+pub const HOT_SECS: f64 = 600.0;
+/// A space visited at least twice within `BUSY_WINDOW` stays hot up to `BUSY_HOT_SECS`.
+const BUSY_WINDOW: f64 = 600.0;
+const BUSY_HOT_SECS: f64 = 600.0;
+/// Keep-score multiplier for hidden duplicates.
+const DUP_FACTOR: f64 = 0.001;
 
 /// Keep-score multiplier for tabs in spaces no window shows.
 const HIDDEN_SPACE_FACTOR: f64 = 0.5;
@@ -226,6 +258,8 @@ pub struct Coordinator {
     faults: u32,
     last_adapt: Option<f64>,
     next_slot: f64,
+    spaces: HashMap<Uuid, SpaceState>,
+    hot_secs: f64,
     /// Memory pressure holds the budget at the level's minimum until this time.
     pressure_until: f64,
 }
@@ -255,7 +289,99 @@ impl Coordinator {
             last_adapt: None,
             next_slot: f64::NEG_INFINITY,
             pressure_until: f64::NEG_INFINITY,
+            spaces: HashMap::new(),
+            hot_secs: HOT_SECS,
         }
+    }
+
+    /// The self-test hook: shorten the hot window (the busy window scales with it).
+    pub fn set_hot_secs(&mut self, secs: f64) {
+        if secs.is_finite() && secs >= 0.0 {
+            self.hot_secs = secs;
+        }
+    }
+
+    /// A space is shown in a window or not. Leaving and returning are both visits.
+    pub fn set_space_shown(&mut self, space: Uuid, shown: bool, now: f64) {
+        if !now.is_finite() {
+            return;
+        }
+        // A space first seen while hidden was left since the last look: it starts hot.
+        let first = !self.spaces.contains_key(&space);
+        let st = self.spaces.entry(space).or_default();
+        if st.shown != shown || first {
+            st.shown = shown;
+            st.visits.push(now);
+            st.visits.retain(|v| now - v <= BUSY_WINDOW);
+        }
+    }
+
+    /// "Keep this space awake": the coordinator never moves its tabs.
+    pub fn set_space_keep_awake(&mut self, space: Uuid, keep: bool) {
+        self.spaces.entry(space).or_default().keep = keep;
+    }
+
+    /// The tab's space and whether it is the space's selected tab.
+    pub fn set_tab_space(&mut self, id: Uuid, space: Uuid, front: bool) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.space = Some(space);
+            t.front = front;
+        }
+    }
+
+    /// The tab is a hidden copy of a page awake elsewhere in its profile.
+    pub fn set_duplicate(&mut self, id: Uuid, dup: bool) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.dup = dup;
+        }
+    }
+
+    pub fn temperature(&self, space: Uuid, now: f64) -> Temp {
+        let Some(st) = self.spaces.get(&space) else {
+            return Temp::Cold;
+        };
+        if st.shown || st.keep {
+            return Temp::Current;
+        }
+        let Some(&last) = st.visits.last() else {
+            return Temp::Cold;
+        };
+        let age = now - last;
+        let recent = st
+            .visits
+            .iter()
+            .filter(|v| now - **v <= BUSY_WINDOW)
+            .count();
+        let window = if recent >= 2 {
+            self.hot_secs.max(BUSY_HOT_SECS * self.hot_secs / HOT_SECS)
+        } else {
+            self.hot_secs
+        };
+        if age <= window { Temp::Hot } else { Temp::Cold }
+    }
+
+    /// Whether the tab's space temperature requires it asleep now.
+    fn space_forces_sleep(&self, t: &Tab, now: f64) -> bool {
+        match t.space.map(|s| self.temperature(s, now)) {
+            Some(Temp::Cold) => true,
+            Some(Temp::Hot) => !t.front,
+            _ => false,
+        }
+    }
+
+    /// The front tab of a hot space: it may freeze but is never slept (not by the budget, not by
+    /// the idle timer) unless the system reports memory pressure.
+    fn hot_front(&self, t: &Tab, now: f64) -> bool {
+        t.front
+            && now >= self.pressure_until
+            && t.space.map(|s| self.temperature(s, now)) == Some(Temp::Hot)
+    }
+
+    /// Whether the tab's space is "kept awake" (its tabs are never moved).
+    fn space_kept(&self, t: &Tab) -> bool {
+        t.space
+            .and_then(|s| self.spaces.get(&s))
+            .is_some_and(|s| s.keep)
     }
 
     pub fn config(&self) -> Config {
@@ -330,6 +456,11 @@ impl Coordinator {
         }
     }
 
+    /// When the tab was last shown, hidden, woken or unprotected (seconds).
+    pub fn last_used(&self, id: Uuid) -> Option<f64> {
+        self.tabs.get(&id).map(|t| t.since)
+    }
+
     pub fn rung(&self, id: Uuid) -> Option<Rung> {
         self.tabs.get(&id).map(|t| t.rung)
     }
@@ -355,6 +486,9 @@ impl Coordinator {
             base_mb: f64::INFINITY,
             bloat_at: f64::NEG_INFINITY,
             hidden_space: false,
+            space: None,
+            front: false,
+            dup: false,
         });
         t.footprint_mb = footprint_mb.max(1.0);
         Self::report_rung(t, rung, now);
@@ -470,11 +604,12 @@ impl Coordinator {
     fn score_of(&self, t: &Tab, now: f64) -> f64 {
         let f = decayed(t.freq, now - t.freq_at, self.cfg.half_life);
         let score = t.l_at_use + f * t.restore_cost / t.footprint_mb.max(1.0);
-        if t.hidden_space {
+        let score = if t.hidden_space {
             score * HIDDEN_SPACE_FACTOR
         } else {
             score
-        }
+        };
+        if t.dup { score * DUP_FACTOR } else { score }
     }
 
     fn bloated(t: &Tab, now: f64) -> bool {
@@ -538,10 +673,9 @@ impl Coordinator {
         // Wake the predicted tab, one wake at a time.
         if let Some(pid) = predicted {
             let busy = self.pending.values().any(|x| x.to == Rung::Live);
-            let asleep = self
-                .tabs
-                .get(&pid)
-                .is_some_and(|t| !t.visible && t.rung != Rung::Live);
+            let asleep = self.tabs.get(&pid).is_some_and(|t| {
+                !t.visible && t.rung != Rung::Live && !self.space_forces_sleep(t, now)
+            });
             if asleep && !self.pending.contains_key(&pid) && !busy {
                 self.pending.insert(
                     pid,
@@ -569,10 +703,12 @@ impl Coordinator {
                 )
             })
             .collect();
+        let forced = |t: &Tab| self.space_forces_sleep(t, now);
         let evictable = |id: &Uuid, t: &Tab| {
             !t.visible
                 && !t.flags.pinned()
-                && Some(*id) != predicted
+                && !self.space_kept(t)
+                && (Some(*id) != predicted || forced(t))
                 && !self.pending.contains_key(id)
         };
 
@@ -584,14 +720,22 @@ impl Coordinator {
                 continue;
             }
             let idle = now - t.since;
-            let target =
-                if idle >= p.sleep_after || (idle >= p.freeze_after && Self::bloated(t, now)) {
-                    Rung::Asleep
-                } else if idle >= p.freeze_after {
+            let target = if self.hot_front(t, now) {
+                if idle >= p.freeze_after {
                     Rung::Frozen
                 } else {
                     continue;
-                };
+                }
+            } else if forced(t)
+                || idle >= p.sleep_after
+                || (idle >= p.freeze_after && Self::bloated(t, now))
+            {
+                Rung::Asleep
+            } else if idle >= p.freeze_after {
+                Rung::Frozen
+            } else {
+                continue;
+            };
             if rank(target) > rank(t.rung) {
                 proj.insert(*id, target);
                 if target == Rung::Asleep {
@@ -618,7 +762,11 @@ impl Coordinator {
         if resident > limit && floor <= limit {
             let mut cands: Vec<(Uuid, f64, f64)> = ids
                 .iter()
-                .filter(|id| proj[*id] != Rung::Asleep && evictable(id, &self.tabs[*id]))
+                .filter(|id| {
+                    proj[*id] != Rung::Asleep
+                        && evictable(id, &self.tabs[*id])
+                        && !self.hot_front(&self.tabs[*id], now)
+                })
                 .map(|id| {
                     (
                         *id,
@@ -692,7 +840,8 @@ impl Coordinator {
         if to != Rung::Live
             && (t.visible
                 || t.flags.pinned()
-                || self.predicted == Some(id)
+                || self.space_kept(t)
+                || (self.predicted == Some(id) && !self.space_forces_sleep(t, now))
                 || rank(to) <= rank(t.rung))
         {
             return false;
@@ -1192,6 +1341,169 @@ mod tests {
         assert!(before > 0.0);
         c.set_hidden_space(id(1), true);
         assert_eq!(c.score(id(1), 2.0).unwrap(), before * 0.5);
+    }
+
+    const SP_A: u128 = 900;
+    const SP_B: u128 = 901;
+
+    /// Space A holds tabs 1 (front), 2, 3; space B (shown) holds the visible tab 100.
+    fn spaces_setup() -> Coordinator {
+        let mut c = setup(SaveLevel::Balanced, 3, 50.0);
+        c.set_space_shown(id(SP_A), true, -1000.0);
+        c.set_space_shown(id(SP_B), false, 0.0);
+        c.set_tab_space(id(FRONT), id(SP_B), true);
+        for n in 1..=3 {
+            c.set_tab_space(id(n), id(SP_A), n == 1);
+        }
+        // the user moves from A to B at t=10
+        c.set_space_shown(id(SP_A), false, 10.0);
+        c.set_space_shown(id(SP_B), true, 10.0);
+        c
+    }
+
+    fn sleeps(a: &[Action]) -> Vec<Uuid> {
+        let mut v: Vec<Uuid> = a
+            .iter()
+            .filter(|x| x.to == Rung::Asleep)
+            .map(|x| x.id)
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn temperature_transitions() {
+        let mut c = spaces_setup();
+        assert_eq!(c.temperature(id(SP_B), 11.0), Temp::Current);
+        assert_eq!(c.temperature(id(SP_A), 11.0), Temp::Hot);
+        assert_eq!(c.temperature(id(SP_A), 10.0 + HOT_SECS), Temp::Hot);
+        assert_eq!(c.temperature(id(SP_A), 10.1 + HOT_SECS), Temp::Cold);
+        // returning and leaving again twice in 10 minutes keeps it hot up to 10 minutes
+        c.set_space_shown(id(SP_A), true, 50.0);
+        c.set_space_shown(id(SP_A), false, 60.0);
+        assert_eq!(c.temperature(id(SP_A), 60.0 + 500.0), Temp::Hot);
+        assert_eq!(c.temperature(id(SP_A), 60.0 + 600.1), Temp::Cold);
+        c.set_space_shown(id(SP_A), true, 100.0);
+        assert_eq!(c.temperature(id(SP_A), 5000.0), Temp::Current);
+        assert_eq!(c.temperature(id(999), 1.0), Temp::Cold); // never reported
+        c.set_space_shown(id(998), false, 1.0); // first seen hidden: starts hot
+        assert_eq!(c.temperature(id(998), 2.0), Temp::Hot);
+    }
+
+    #[test]
+    fn hot_space_sleeps_all_but_the_front_tab() {
+        let mut c = spaces_setup();
+        let a = c.plan(11.0);
+        assert_eq!(sleeps(&a), vec![id(2), id(3)]);
+        // staggered
+        assert!(a[1].at > a[0].at || a[0].at > 11.0 || a.len() == 2);
+        run(&mut c, &a, 20.0);
+        assert_eq!(c.rung(id(1)), Some(Rung::Live));
+        // the front tab follows the normal freeze timer while hot
+        assert!(step(&mut c, 12.0).iter().all(|x| x.id != id(1)));
+    }
+
+    #[test]
+    fn cold_space_sleeps_everything_even_the_front_tab() {
+        let mut c = spaces_setup();
+        let a = c.plan(10.0 + HOT_SECS + 1.0);
+        assert_eq!(sleeps(&a), vec![id(1), id(2), id(3)]);
+        run(&mut c, &a, 200.0);
+        assert_eq!(c.resident_mb(), 100.0); // only the shown tab
+    }
+
+    #[test]
+    fn hot_front_tab_is_never_budget_evicted_or_idle_slept_without_pressure() {
+        let mut c = spaces_setup();
+        c.force_budget(120.0);
+        let a = c.plan(11.0);
+        assert!(!sleeps(&a).contains(&id(1))); // the front tab is exempt
+        run(&mut c, &a, 12.0);
+        // long idle while hot: frozen at most
+        let a = c.plan(500.0);
+        assert!(a.iter().all(|x| x.id != id(1) || x.to == Rung::Frozen));
+        run(&mut c, &a, 500.0);
+        // system pressure lifts the exemption
+        c.pressure(501.0);
+        assert!(sleeps(&c.plan(502.0)).contains(&id(1)));
+    }
+
+    #[test]
+    fn hot_window_can_be_shortened() {
+        let mut c = spaces_setup();
+        c.set_hot_secs(5.0);
+        assert_eq!(c.temperature(id(SP_A), 14.0), Temp::Hot);
+        assert_eq!(c.temperature(id(SP_A), 16.0), Temp::Cold);
+    }
+
+    #[test]
+    fn protected_tabs_win_over_space_temperature() {
+        let mut c = spaces_setup();
+        pin(&mut c, 2); // audio
+        c.set_flags(
+            id(3),
+            Flags {
+                dirty_form: true,
+                ..Default::default()
+            },
+            0.0,
+        );
+        let a = c.plan(10.0 + HOT_SECS + 1.0);
+        assert_eq!(sleeps(&a), vec![id(1)]);
+        assert!(!c.confirm(id(2), Rung::Asleep, 300.0));
+        assert!(!c.confirm(id(3), Rung::Asleep, 300.0));
+    }
+
+    #[test]
+    fn keep_space_awake_keeps_all_tabs() {
+        let mut c = spaces_setup();
+        c.set_space_keep_awake(id(SP_A), true);
+        assert_eq!(c.temperature(id(SP_A), 5000.0), Temp::Current);
+        assert!(
+            c.plan(10.0 + HOT_SECS + 1.0)
+                .iter()
+                .all(|x| x.to != Rung::Asleep)
+        );
+        assert!(!c.confirm(id(2), Rung::Asleep, 300.0));
+        c.set_space_keep_awake(id(SP_A), false);
+        assert!(!sleeps(&c.plan(300.0)).is_empty());
+    }
+
+    #[test]
+    fn predicted_tab_in_a_forced_space_is_not_woken_or_kept() {
+        let mut c = spaces_setup();
+        run(
+            &mut c,
+            &[Action {
+                id: id(2),
+                to: Rung::Asleep,
+                at: 0.0,
+            }],
+            11.0,
+        );
+        c.set_predicted_next(Some(id(2)));
+        let a = c.plan(11.0);
+        assert!(a.iter().all(|x| x.to != Rung::Live));
+        assert!(sleeps(&a).contains(&id(3)));
+        let mut c = spaces_setup();
+        c.set_predicted_next(Some(id(3)));
+        assert!(sleeps(&c.plan(12.0)).contains(&id(3)));
+    }
+
+    #[test]
+    fn hidden_duplicate_sleeps_first_under_budget() {
+        let mut c = setup(SaveLevel::Maximum, 2, 300.0); // 700 MB held, budget 500
+        for n in [1, 2] {
+            c.set_visible(id(n), true, 1.0);
+            c.hidden(id(n), 2.0);
+        }
+        c.set_visible(id(1), true, 3.0); // tab 1 used more: higher score
+        c.hidden(id(1), 4.0);
+        c.set_duplicate(id(1), true);
+        let a = c.plan(10.0);
+        assert_eq!(sleeps(&a), vec![id(1)]);
+        c.set_duplicate(id(1), false);
+        assert!(c.score(id(1), 10.0).unwrap() > c.score(id(2), 10.0).unwrap());
     }
 
     #[test]

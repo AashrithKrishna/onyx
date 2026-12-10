@@ -618,8 +618,8 @@ impl Browser {
         true
     }
 
-    /// The cover of a waking tab: it takes clicks and keys (dropped, not queued), shows the busy
-    /// cursor after a second, and comes off by itself after 4 s even if the page never settles.
+    /// The cover of a waking tab: it takes clicks and keys (dropped, not queued), shows no
+    /// loading sign at all, and comes off by itself after 4 s even if the page never settles.
     fn cover_with_snapshot(&self, id: Uuid) {
         if !self.show_cover_picture(id) {
             return;
@@ -629,21 +629,14 @@ impl Browser {
             .with(|t| *t.borrow_mut() = vec![("cover shown".into(), std::time::Instant::now())]);
         self.window.makeFirstResponder(Some(&self.cover));
         let (me, generation) = (self.id, self.cover_gen.get());
-        for (ms, give_up) in [(1000, false), (COVER_MAX_MS, true)] {
-            crate::later(ms, move || {
-                let Some(b) = crate::features::window::find(me) else {
-                    return;
-                };
-                if b.cover_gen.get() != generation || b.covering.get() != Some(id) {
-                    return;
-                }
-                if give_up {
-                    b.cover_off_fade(Some(id));
-                } else {
-                    b.cover.set_blocking(true, true);
-                }
-            });
-        }
+        crate::later(COVER_MAX_MS, move || {
+            let Some(b) = crate::features::window::find(me) else {
+                return;
+            };
+            if b.cover_gen.get() == generation && b.covering.get() == Some(id) {
+                b.cover_off_fade(Some(id));
+            }
+        });
     }
 
     /// Removes the snapshot cover at once, if it covers `id` (or anything, for `None`), and

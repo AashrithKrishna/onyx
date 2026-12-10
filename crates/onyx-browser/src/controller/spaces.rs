@@ -156,6 +156,11 @@ impl Controller {
         )
     }
 
+    /// "Keep this space awake" on or off.
+    pub fn set_space_keep_awake(&mut self, space: Uuid, keep: bool) -> Result<(), TreeError> {
+        self.edit(|tree, now| tree.set_space_keep_awake(space, keep, now))
+    }
+
     pub fn update_profile(
         &mut self,
         store: Uuid,

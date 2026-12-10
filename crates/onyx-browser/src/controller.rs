@@ -236,6 +236,22 @@ impl Controller {
             .copied()
     }
 
+    /// The selected (front) tab of `space`.
+    pub fn selected_in(&self, space: Uuid) -> Option<Uuid> {
+        self.window().selected_item_by_space.get(&space).copied()
+    }
+
+    /// The address a tab shows now (the live page's, else its saved one).
+    pub fn tab_url(&self, item: Uuid) -> Option<Url> {
+        if let Some(p) = self.device.open_pages.get(&item) {
+            return Some(p.url.clone());
+        }
+        match &self.tree.item(item)?.kind {
+            ItemKind::Tab { url, .. } => Some(url.clone()),
+            ItemKind::Folder {} => None,
+        }
+    }
+
     pub fn subscribe(&mut self, f: Listener) {
         self.listeners.push(f);
     }
