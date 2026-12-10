@@ -1,0 +1,1147 @@
+//! The memory coordinator core: decides each hidden tab's rung (Live, Frozen, Asleep) from a
+//! GDSF keep score and a website-memory budget that a tab-fault feedback loop adjusts. Pure
+//! policy, driven with an explicit `now` in f64 seconds like `sleeper`; no objc2.
+//!
+//! `plan` only proposes actions. The controller runs each one at its `at` time and calls
+//! `confirm` right before doing it; `confirm` re-checks the tab and commits the new rung.
+
+use std::collections::HashMap;
+
+use uuid::Uuid;
+
+use crate::sleeper::Flags;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rung {
+    Live,
+    Frozen,
+    Asleep,
+}
+
+fn rank(r: Rung) -> u8 {
+    match r {
+        Rung::Live => 0,
+        Rung::Frozen => 1,
+        Rung::Asleep => 2,
+    }
+}
+
+/// The "Memory saving" levels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveLevel {
+    Balanced,
+    Aggressive,
+    Maximum,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preset {
+    /// Starting website-memory budget (MB); the fault loop moves it within `min_mb..=max_mb`.
+    pub budget_mb: f64,
+    pub min_mb: f64,
+    pub max_mb: f64,
+    /// Seconds hidden before a tab freezes / falls asleep.
+    pub freeze_after: f64,
+    pub sleep_after: f64,
+    /// Aggressive and Maximum: only the front tab plus one predicted next tab are kept awake
+    /// (the budget and short timers do the work; informational for the settings UI).
+    pub front_only: bool,
+}
+
+const GIB: u64 = 1 << 30;
+
+impl SaveLevel {
+    /// Presets for a Mac with 16 GB or more.
+    pub fn preset(self) -> Preset {
+        self.preset_for(16 * GIB)
+    }
+
+    /// Budgets come from the tab simulator: Balanced 1500 MB (1000 on 8 GB or less),
+    /// Aggressive 750, Maximum 500.
+    pub fn preset_for(self, ram_bytes: u64) -> Preset {
+        match self {
+            SaveLevel::Balanced if ram_bytes <= 8 * GIB => Preset {
+                budget_mb: 1000.0,
+                min_mb: 600.0,
+                max_mb: 2000.0,
+                freeze_after: 25.0,
+                sleep_after: 1800.0,
+                front_only: false,
+            },
+            SaveLevel::Balanced => Preset {
+                budget_mb: 1500.0,
+                min_mb: 750.0,
+                max_mb: 3000.0,
+                freeze_after: 25.0,
+                sleep_after: 1800.0,
+                front_only: false,
+            },
+            SaveLevel::Aggressive => Preset {
+                budget_mb: 750.0,
+                min_mb: 400.0,
+                max_mb: 1500.0,
+                freeze_after: 10.0,
+                sleep_after: 300.0,
+                front_only: true,
+            },
+            SaveLevel::Maximum => Preset {
+                budget_mb: 500.0,
+                min_mb: 250.0,
+                max_mb: 1000.0,
+                freeze_after: 5.0,
+                sleep_after: 60.0,
+                front_only: true,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Config {
+    pub preset: Preset,
+    pub ram_bytes: u64,
+    /// At most one sleep action per this many seconds.
+    pub stagger: f64,
+    /// Target tab faults per hour; above it the budget grows, below it it shrinks.
+    pub fault_target_per_hour: f64,
+    /// The budget may move at most once per this many seconds.
+    pub adapt_every: f64,
+    /// Budget change per adaptation, as a fraction.
+    pub grow: f64,
+    pub shrink: f64,
+    /// Use-frequency half-life (s).
+    pub half_life: f64,
+}
+
+impl Config {
+    pub fn new(level: SaveLevel) -> Config {
+        Config::for_ram(level, 16 * GIB)
+    }
+
+    pub fn for_ram(level: SaveLevel, ram_bytes: u64) -> Config {
+        Config {
+            preset: level.preset_for(ram_bytes),
+            ram_bytes,
+            stagger: 3.0,
+            fault_target_per_hour: 6.0,
+            adapt_every: 60.0,
+            grow: 0.10,
+            shrink: 0.05,
+            half_life: 86_400.0,
+        }
+    }
+
+    /// Replace invalid values (non-finite, non-positive windows, min > max) with safe ones.
+    fn sanitized(mut self) -> Config {
+        let d = Config::for_ram(SaveLevel::Balanced, self.ram_bytes);
+        let pos = |v: f64, dv: f64| if v.is_finite() && v > 0.0 { v } else { dv };
+        let nonneg = |v: f64, dv: f64| if v.is_finite() && v >= 0.0 { v } else { dv };
+        let p = &mut self.preset;
+        p.min_mb = pos(p.min_mb, d.preset.min_mb);
+        p.max_mb = pos(p.max_mb, d.preset.max_mb);
+        if p.min_mb > p.max_mb {
+            std::mem::swap(&mut p.min_mb, &mut p.max_mb);
+        }
+        p.budget_mb = if p.budget_mb.is_finite() {
+            p.budget_mb
+        } else {
+            p.min_mb
+        }
+        .clamp(p.min_mb, p.max_mb);
+        p.freeze_after = nonneg(p.freeze_after, d.preset.freeze_after);
+        p.sleep_after = nonneg(p.sleep_after, d.preset.sleep_after).max(p.freeze_after);
+        self.stagger = nonneg(self.stagger, d.stagger);
+        self.fault_target_per_hour = nonneg(self.fault_target_per_hour, d.fault_target_per_hour);
+        self.adapt_every = pos(self.adapt_every, d.adapt_every);
+        self.grow = nonneg(self.grow, d.grow);
+        self.shrink = nonneg(self.shrink, d.shrink).min(0.9);
+        self.half_life = pos(self.half_life, d.half_life);
+        self
+    }
+}
+
+/// A move for the controller: run it at `at` (seconds), calling `confirm` first.
+/// `to` Live is a wake of the predicted next tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Action {
+    pub id: Uuid,
+    pub to: Rung,
+    pub at: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Tab {
+    rung: Rung,
+    visible: bool,
+    /// When the tab was last shown, hidden, woken or unprotected.
+    since: f64,
+    freq: f64,
+    freq_at: f64,
+    footprint_mb: f64,
+    /// Estimated cost to bring it back (seconds of load time, or any consistent weight).
+    restore_cost: f64,
+    flags: Flags,
+    /// GDSF inflation value when the tab was last used.
+    l_at_use: f64,
+    /// Asleep because the budget evicted it (only those faults tune the budget).
+    evicted: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pending {
+    to: Rung,
+    at: f64,
+    evict: bool,
+}
+
+/// A proposal the controller never confirmed expires this long after its time.
+const PENDING_GRACE: f64 = 60.0;
+
+pub struct Coordinator {
+    cfg: Config,
+    budget_mb: f64,
+    /// GDSF inflation: raised to the score of each confirmed eviction.
+    l: f64,
+    tabs: HashMap<Uuid, Tab>,
+    pending: HashMap<Uuid, Pending>,
+    predicted: Option<Uuid>,
+    /// Faults on budget-evicted tabs since the last adaptation.
+    faults: u32,
+    last_adapt: Option<f64>,
+    next_slot: f64,
+}
+
+impl Coordinator {
+    pub fn new(level: SaveLevel) -> Coordinator {
+        Coordinator::with_config(Config::new(level))
+    }
+
+    pub fn for_ram(level: SaveLevel, ram_bytes: u64) -> Coordinator {
+        Coordinator::with_config(Config::for_ram(level, ram_bytes))
+    }
+
+    pub fn with_config(cfg: Config) -> Coordinator {
+        let cfg = cfg.sanitized();
+        Coordinator {
+            budget_mb: cfg.preset.budget_mb,
+            cfg,
+            l: 0.0,
+            tabs: HashMap::new(),
+            pending: HashMap::new(),
+            predicted: None,
+            faults: 0,
+            last_adapt: None,
+            next_slot: f64::NEG_INFINITY,
+        }
+    }
+
+    pub fn config(&self) -> Config {
+        self.cfg
+    }
+
+    /// Switch level: takes that level's preset (for this Mac's RAM) and resets the budget.
+    pub fn set_level(&mut self, level: SaveLevel) {
+        self.cfg.preset = level.preset_for(self.cfg.ram_bytes);
+        self.budget_mb = self.cfg.preset.budget_mb;
+    }
+
+    pub fn set_stagger(&mut self, secs: f64) {
+        if secs.is_finite() {
+            self.cfg.stagger = secs.max(0.0);
+        }
+    }
+
+    /// The tab the user is most likely to open next; it stays awake. `None` clears it.
+    pub fn set_predicted_next(&mut self, id: Option<Uuid>) {
+        self.predicted = id;
+    }
+
+    pub fn predicted(&self) -> Option<Uuid> {
+        self.predicted
+    }
+
+    pub fn budget_mb(&self) -> f64 {
+        self.budget_mb
+    }
+
+    pub fn inflation(&self) -> f64 {
+        self.l
+    }
+
+    pub fn rung(&self, id: Uuid) -> Option<Rung> {
+        self.tabs.get(&id).map(|t| t.rung)
+    }
+
+    /// Register a tab (or refresh a known one) with its real footprint and rung.
+    pub fn track(&mut self, id: Uuid, footprint_mb: f64, rung: Rung, now: f64) {
+        if !footprint_mb.is_finite() || !now.is_finite() {
+            return;
+        }
+        self.last_adapt.get_or_insert(now);
+        let l = self.l;
+        let t = self.tabs.entry(id).or_insert(Tab {
+            rung,
+            visible: false,
+            since: now,
+            freq: 0.0,
+            freq_at: now,
+            footprint_mb: 1.0,
+            restore_cost: 1.0,
+            flags: Flags::default(),
+            l_at_use: l,
+            evicted: false,
+        });
+        t.footprint_mb = footprint_mb.max(1.0);
+        Self::report_rung(t, rung, now);
+        self.pending.remove(&id);
+    }
+
+    /// The controller reports a tab's real state (restored unloaded tabs are Asleep,
+    /// background wakes are Live).
+    pub fn set_rung(&mut self, id: Uuid, rung: Rung, now: f64) {
+        if !now.is_finite() {
+            return;
+        }
+        if let Some(t) = self.tabs.get_mut(&id) {
+            Self::report_rung(t, rung, now);
+            self.pending.remove(&id);
+        }
+    }
+
+    fn report_rung(t: &mut Tab, rung: Rung, now: f64) {
+        if rung == Rung::Live && t.rung != Rung::Live {
+            t.since = now;
+        }
+        t.rung = rung;
+        t.evicted = false;
+    }
+
+    pub fn set_footprint(&mut self, id: Uuid, mb: f64, _now: f64) {
+        if let (Some(t), true) = (self.tabs.get_mut(&id), mb.is_finite()) {
+            t.footprint_mb = mb.max(1.0);
+        }
+    }
+
+    pub fn set_restore_cost(&mut self, id: Uuid, cost: f64, _now: f64) {
+        if let (Some(t), true) = (self.tabs.get_mut(&id), cost.is_finite()) {
+            t.restore_cost = cost.max(0.01);
+        }
+    }
+
+    pub fn set_flags(&mut self, id: Uuid, flags: Flags, now: f64) {
+        if !now.is_finite() {
+            return;
+        }
+        if let Some(t) = self.tabs.get_mut(&id) {
+            if t.flags.pinned() && !flags.pinned() {
+                t.since = now; // grace period after protection ends
+            }
+            t.flags = flags;
+        }
+    }
+
+    pub fn forget(&mut self, id: Uuid) {
+        self.tabs.remove(&id);
+        self.pending.remove(&id);
+        if self.predicted == Some(id) {
+            self.predicted = None;
+        }
+    }
+
+    /// A tab became visible or hidden (several can be visible: windows, split view, Glance).
+    /// Returns true when it became visible while asleep (a tab fault). Only a fault on a tab
+    /// the budget evicted tunes the budget.
+    pub fn set_visible(&mut self, id: Uuid, visible: bool, now: f64) -> bool {
+        if !now.is_finite() {
+            return false;
+        }
+        let (l, half) = (self.l, self.cfg.half_life);
+        let Some(t) = self.tabs.get_mut(&id) else {
+            return false;
+        };
+        self.pending.remove(&id);
+        if t.visible == visible {
+            return false;
+        }
+        t.visible = visible;
+        t.since = now;
+        if !visible {
+            return false;
+        }
+        let fault = t.rung == Rung::Asleep;
+        if fault && t.evicted {
+            self.faults += 1;
+        }
+        t.freq = decayed(t.freq, now - t.freq_at, half) + 1.0;
+        t.freq_at = now;
+        t.rung = Rung::Live;
+        t.evicted = false;
+        t.l_at_use = l;
+        fault
+    }
+
+    pub fn hidden(&mut self, id: Uuid, now: f64) {
+        self.set_visible(id, false, now);
+    }
+
+    /// GDSF keep score: inflation at last use + decayed frequency × restore cost ÷ footprint.
+    pub fn score(&self, id: Uuid, now: f64) -> Option<f64> {
+        self.tabs.get(&id).map(|t| self.score_of(t, now))
+    }
+
+    fn score_of(&self, t: &Tab, now: f64) -> f64 {
+        let f = decayed(t.freq, now - t.freq_at, self.cfg.half_life);
+        t.l_at_use + f * t.restore_cost / t.footprint_mb.max(1.0)
+    }
+
+    /// Website memory held now: every tab not asleep, summed in id order.
+    pub fn resident_mb(&self) -> f64 {
+        self.sum_in_order(|_, t| t.rung != Rung::Asleep)
+    }
+
+    fn sum_in_order(&self, keep: impl Fn(&Uuid, &Tab) -> bool) -> f64 {
+        let mut ids: Vec<&Uuid> = self.tabs.keys().collect();
+        ids.sort();
+        ids.into_iter()
+            .filter(|id| keep(id, &self.tabs[id]))
+            .map(|id| self.tabs[id].footprint_mb)
+            .sum()
+    }
+
+    /// Fault-rate feedback over the faults since the last adaptation (which it consumes):
+    /// above target grow the budget; below it shrink, but only when memory is actually near
+    /// the budget (over 90%). Within min/max, at most once per `adapt_every`.
+    pub fn adapt(&mut self, now: f64) {
+        let Some(last) = self.last_adapt else { return };
+        if !now.is_finite() || now - last < self.cfg.adapt_every {
+            return;
+        }
+        let rate = f64::from(self.faults) * 3600.0 / (now - last);
+        self.faults = 0;
+        self.last_adapt = Some(now);
+        let p = self.cfg.preset;
+        if rate > self.cfg.fault_target_per_hour {
+            self.budget_mb *= 1.0 + self.cfg.grow;
+        } else if rate < self.cfg.fault_target_per_hour && self.resident_mb() > 0.9 * self.budget_mb
+        {
+            self.budget_mb *= 1.0 - self.cfg.shrink;
+        }
+        self.budget_mb = self.budget_mb.clamp(p.min_mb, p.max_mb);
+    }
+
+    /// Propose what to wake, freeze or sleep now. Nothing is committed: call `confirm` as each
+    /// action runs. Sleeps carry staggered times (one per `stagger` seconds, continuing after
+    /// earlier queues). One action per tab; repeating `plan` returns nothing already proposed.
+    /// Visible, protected and predicted-next tabs are never frozen or slept.
+    #[must_use]
+    pub fn plan(&mut self, now: f64) -> Vec<Action> {
+        if !now.is_finite() {
+            return Vec::new();
+        }
+        self.adapt(now);
+        self.pending.retain(|_, p| now <= p.at + PENDING_GRACE);
+        let p = self.cfg.preset;
+        let predicted = self.predicted;
+        let mut ids: Vec<Uuid> = self.tabs.keys().copied().collect();
+        ids.sort();
+        let mut out = Vec::new();
+
+        // Wake the predicted tab, one wake at a time.
+        if let Some(pid) = predicted {
+            let busy = self.pending.values().any(|x| x.to == Rung::Live);
+            let asleep = self
+                .tabs
+                .get(&pid)
+                .is_some_and(|t| !t.visible && t.rung != Rung::Live);
+            if asleep && !self.pending.contains_key(&pid) && !busy {
+                self.pending.insert(
+                    pid,
+                    Pending {
+                        to: Rung::Live,
+                        at: now,
+                        evict: false,
+                    },
+                );
+                out.push(Action {
+                    id: pid,
+                    to: Rung::Live,
+                    at: now,
+                });
+            }
+        }
+
+        // The rung each tab will have once pending and proposed actions run.
+        let mut proj: HashMap<Uuid, Rung> = ids
+            .iter()
+            .map(|id| {
+                (
+                    *id,
+                    self.pending.get(id).map_or(self.tabs[id].rung, |x| x.to),
+                )
+            })
+            .collect();
+        let evictable = |id: &Uuid, t: &Tab| {
+            !t.visible
+                && !t.flags.pinned()
+                && Some(*id) != predicted
+                && !self.pending.contains_key(id)
+        };
+
+        let mut freezes: Vec<Uuid> = Vec::new();
+        let mut timed: Vec<(Uuid, f64)> = Vec::new();
+        for id in &ids {
+            let t = &self.tabs[id];
+            if !evictable(id, t) {
+                continue;
+            }
+            let idle = now - t.since;
+            let target = if idle >= p.sleep_after {
+                Rung::Asleep
+            } else if idle >= p.freeze_after {
+                Rung::Frozen
+            } else {
+                continue;
+            };
+            if rank(target) > rank(t.rung) {
+                proj.insert(*id, target);
+                if target == Rung::Asleep {
+                    timed.push((*id, idle));
+                } else {
+                    freezes.push(*id);
+                }
+            }
+        }
+        timed.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut sleeps: Vec<(Uuid, bool)> = timed.into_iter().map(|(id, _)| (id, false)).collect();
+
+        // Budget: evict lowest score first (heaviest on ties), unless protected, visible and
+        // predicted tabs alone already exceed it.
+        let held = |keep: &dyn Fn(&Uuid, &Tab) -> bool| -> f64 {
+            ids.iter()
+                .filter(|id| proj[*id] != Rung::Asleep && keep(id, &self.tabs[*id]))
+                .map(|id| self.tabs[id].footprint_mb)
+                .sum()
+        };
+        let mut resident = held(&|_, _| true);
+        let floor = held(&|id, t| !evictable(id, t));
+        if resident > self.budget_mb && floor <= self.budget_mb {
+            let mut cands: Vec<(Uuid, f64, f64)> = ids
+                .iter()
+                .filter(|id| proj[*id] != Rung::Asleep && evictable(id, &self.tabs[*id]))
+                .map(|id| {
+                    (
+                        *id,
+                        self.score_of(&self.tabs[id], now),
+                        self.tabs[id].footprint_mb,
+                    )
+                })
+                .collect();
+            cands.sort_by(|a, b| {
+                a.1.total_cmp(&b.1)
+                    .then(b.2.total_cmp(&a.2))
+                    .then(a.0.cmp(&b.0))
+            });
+            for (id, _, mb) in cands {
+                if resident <= self.budget_mb {
+                    break;
+                }
+                resident -= mb;
+                proj.insert(id, Rung::Asleep);
+                freezes.retain(|f| *f != id);
+                sleeps.push((id, true));
+            }
+        }
+
+        for id in freezes {
+            self.pending.insert(
+                id,
+                Pending {
+                    to: Rung::Frozen,
+                    at: now,
+                    evict: false,
+                },
+            );
+            out.push(Action {
+                id,
+                to: Rung::Frozen,
+                at: now,
+            });
+        }
+        self.next_slot = self.next_slot.max(now);
+        for (id, evict) in sleeps {
+            let at = self.next_slot;
+            self.next_slot += self.cfg.stagger;
+            self.pending.insert(
+                id,
+                Pending {
+                    to: Rung::Asleep,
+                    at,
+                    evict,
+                },
+            );
+            out.push(Action {
+                id,
+                to: Rung::Asleep,
+                at,
+            });
+        }
+        out
+    }
+
+    /// Called by the controller as it runs an action. Re-checks the tab (visible, protected or
+    /// predicted tabs are refused) and commits the rung. False means skip the action.
+    pub fn confirm(&mut self, id: Uuid, to: Rung, now: f64) -> bool {
+        if !now.is_finite() {
+            return false;
+        }
+        let pend = self.pending.remove(&id);
+        let Some(t) = self.tabs.get(&id) else {
+            return false;
+        };
+        if to != Rung::Live
+            && (t.visible
+                || t.flags.pinned()
+                || self.predicted == Some(id)
+                || rank(to) <= rank(t.rung))
+        {
+            return false;
+        }
+        let evict = to == Rung::Asleep && pend.is_some_and(|p| p.to == to && p.evict);
+        let score = self.score_of(t, now);
+        if evict {
+            self.l = self.l.max(score);
+        }
+        let t = self.tabs.get_mut(&id).expect("checked above");
+        if to == Rung::Live && t.rung != Rung::Live {
+            t.since = now;
+        }
+        t.rung = to;
+        t.evicted = evict;
+        true
+    }
+}
+
+fn decayed(freq: f64, dt: f64, half_life: f64) -> f64 {
+    freq * 0.5f64.powf(dt.max(0.0) / half_life)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    const FRONT: u128 = 100;
+
+    /// Tabs 1..=n hidden and live since t=0 with footprint `mb`; tab 100 visible (100 MB).
+    fn setup(level: SaveLevel, n: u128, mb: f64) -> Coordinator {
+        let mut c = Coordinator::new(level);
+        c.track(id(FRONT), 100.0, Rung::Live, 0.0);
+        c.set_visible(id(FRONT), true, 0.0);
+        for i in 1..=n {
+            c.track(id(i), mb, Rung::Live, 0.0);
+        }
+        c
+    }
+
+    fn run(c: &mut Coordinator, acts: &[Action], now: f64) {
+        for a in acts {
+            assert!(c.confirm(a.id, a.to, now), "{a:?}");
+        }
+    }
+
+    /// Plan then confirm everything.
+    fn step(c: &mut Coordinator, now: f64) -> Vec<Action> {
+        let a = c.plan(now);
+        run(c, &a, now);
+        a
+    }
+
+    fn pin(c: &mut Coordinator, n: u128) {
+        c.set_flags(
+            id(n),
+            Flags {
+                audio: true,
+                ..Default::default()
+            },
+            0.0,
+        );
+    }
+
+    #[test]
+    fn plan_only_proposes_and_confirm_commits() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        assert!(c.plan(24.0).is_empty());
+        let a = c.plan(25.0);
+        assert_eq!(
+            a,
+            vec![Action {
+                id: id(1),
+                to: Rung::Frozen,
+                at: 25.0
+            }]
+        );
+        assert_eq!(c.rung(id(1)), Some(Rung::Live));
+        assert!(c.plan(26.0).is_empty()); // already proposed
+        assert!(c.confirm(id(1), Rung::Frozen, 26.0));
+        assert_eq!(c.rung(id(1)), Some(Rung::Frozen));
+        assert!(c.plan(1799.0).is_empty());
+        let a = c.plan(1800.0);
+        assert_eq!(
+            a,
+            vec![Action {
+                id: id(1),
+                to: Rung::Asleep,
+                at: 1800.0
+            }]
+        );
+    }
+
+    #[test]
+    fn long_idle_live_tab_gets_one_final_action() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        let a = c.plan(5000.0);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].to, Rung::Asleep);
+        assert!(c.plan(5000.0).is_empty());
+    }
+
+    #[test]
+    fn confirm_refuses_visible_protected_and_predicted() {
+        let mut c = setup(SaveLevel::Balanced, 3, 100.0);
+        let a = c.plan(30.0);
+        assert_eq!(a.len(), 3);
+        c.set_visible(id(1), true, 31.0);
+        pin(&mut c, 2);
+        c.set_predicted_next(Some(id(3)));
+        for n in 1..=3 {
+            assert!(!c.confirm(id(n), Rung::Frozen, 32.0));
+            assert_eq!(c.rung(id(n)), Some(Rung::Live));
+        }
+        assert!(!c.confirm(id(99), Rung::Frozen, 32.0));
+    }
+
+    #[test]
+    fn protected_and_visible_tabs_never_move_even_over_budget() {
+        let mut c = setup(SaveLevel::Maximum, 4, 400.0);
+        pin(&mut c, 1);
+        c.set_flags(
+            id(2),
+            Flags {
+                dirty_form: true,
+                ..Default::default()
+            },
+            0.0,
+        );
+        c.set_flags(
+            id(3),
+            Flags {
+                user_kept: true,
+                ..Default::default()
+            },
+            0.0,
+        );
+        c.set_visible(id(4), true, 0.0); // a second visible tab (split view)
+        for t in [10.0, 100.0, 10_000.0] {
+            step(&mut c, t);
+        }
+        for n in [1, 2, 3, 4, FRONT] {
+            assert_eq!(c.rung(id(n)), Some(Rung::Live));
+        }
+    }
+
+    #[test]
+    fn eviction_takes_lowest_score_and_inflation_equals_it() {
+        let mut c = setup(SaveLevel::Balanced, 3, 600.0); // 100 + 1800 > 1500
+        for n in 1..=3 {
+            c.set_visible(id(n), true, 1.0);
+            c.set_visible(id(n), false, 1.5);
+        }
+        c.set_visible(id(2), true, 2.0);
+        c.set_visible(id(2), false, 2.5);
+        c.set_restore_cost(id(3), 0.5, 3.0);
+        let victim = c.score(id(3), 10.0).unwrap();
+        assert!(victim > 0.0);
+        let a = c.plan(10.0);
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].id, a[0].to), (id(3), Rung::Asleep));
+        assert_eq!(c.inflation(), 0.0); // not until confirmed
+        run(&mut c, &a, 10.0);
+        assert!((c.inflation() - victim).abs() < 1e-12);
+        assert_eq!(c.rung(id(2)), Some(Rung::Live));
+    }
+
+    #[test]
+    fn heavier_goes_first_on_equal_score() {
+        let mut c = setup(SaveLevel::Balanced, 2, 1000.0);
+        c.set_footprint(id(2), 1100.0, 0.0);
+        let a = c.plan(0.0);
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].id, id(2));
+    }
+
+    #[test]
+    fn eviction_stops_when_protected_and_visible_exceed_budget() {
+        let mut c = setup(SaveLevel::Balanced, 2, 100.0);
+        c.set_footprint(id(1), 2000.0, 0.0);
+        pin(&mut c, 1);
+        assert!(c.plan(0.0).is_empty()); // sleeping tab 2 cannot help
+    }
+
+    #[test]
+    fn resident_is_within_budget_after_eviction() {
+        let mut c = setup(SaveLevel::Balanced, 6, 500.0);
+        step(&mut c, 1.0);
+        assert!(c.resident_mb() <= c.budget_mb());
+    }
+
+    #[test]
+    fn gdsf_aging_lets_new_tabs_beat_stale_frequent_ones() {
+        let mut c = Coordinator::new(SaveLevel::Balanced);
+        c.l = 5.0;
+        c.track(id(1), 100.0, Rung::Live, 0.0);
+        c.set_visible(id(1), true, 0.0);
+        let mut d = Coordinator::new(SaveLevel::Balanced);
+        d.track(id(1), 100.0, Rung::Live, 0.0);
+        d.set_visible(id(1), true, 0.0);
+        assert!(c.score(id(1), 0.0).unwrap() > d.score(id(1), 0.0).unwrap() + 4.9);
+    }
+
+    #[test]
+    fn score_formula_and_decay() {
+        let mut c = Coordinator::new(SaveLevel::Balanced);
+        c.track(id(1), 200.0, Rung::Live, 0.0);
+        c.set_restore_cost(id(1), 4.0, 0.0);
+        for _ in 0..2 {
+            c.set_visible(id(1), true, 0.0);
+            c.set_visible(id(1), false, 0.0);
+        }
+        assert!((c.score(id(1), 0.0).unwrap() - 2.0 * 4.0 / 200.0).abs() < 1e-9);
+        let half = c.config().half_life;
+        assert!((c.score(id(1), half).unwrap() - 0.02).abs() < 1e-9);
+    }
+
+    #[test]
+    fn unknown_ids_are_ignored_and_forgotten_tabs_stay_gone() {
+        let mut c = Coordinator::new(SaveLevel::Balanced);
+        c.set_footprint(id(1), 50.0, 0.0);
+        c.set_restore_cost(id(1), 2.0, 0.0);
+        c.set_flags(id(1), Flags::default(), 0.0);
+        c.hidden(id(1), 0.0);
+        c.set_rung(id(1), Rung::Asleep, 0.0);
+        assert!(!c.set_visible(id(1), true, 0.0));
+        assert_eq!(c.rung(id(1)), None);
+        c.track(id(1), 50.0, Rung::Live, 0.0);
+        c.forget(id(1));
+        c.set_footprint(id(1), 50.0, 1.0);
+        c.hidden(id(1), 1.0);
+        assert_eq!(c.rung(id(1)), None);
+        assert!(c.plan(100.0).is_empty());
+    }
+
+    #[test]
+    fn non_finite_input_is_ignored() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_footprint(id(1), f64::NAN, 0.0);
+        c.set_restore_cost(id(1), f64::INFINITY, 0.0);
+        c.set_stagger(f64::NAN);
+        c.track(id(2), f64::NAN, Rung::Live, 0.0);
+        assert_eq!(c.rung(id(2)), None);
+        assert!(c.plan(f64::NAN).is_empty());
+        assert!(c.score(id(1), 0.0).unwrap().is_finite());
+        assert_eq!(c.config().stagger, 3.0);
+    }
+
+    #[test]
+    fn set_rung_reports_real_state() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_rung(id(1), Rung::Asleep, 5.0);
+        assert_eq!(c.rung(id(1)), Some(Rung::Asleep));
+        c.set_rung(id(1), Rung::Live, 50.0); // background wake restarts the idle clock
+        assert!(c.plan(60.0).is_empty());
+        assert_eq!(c.plan(75.0).len(), 1);
+    }
+
+    /// Make tab `n` asleep by budget eviction, then select it: a counted fault.
+    fn evicted_fault(c: &mut Coordinator, n: u128, now: f64) {
+        c.track(id(n), 50.0, Rung::Live, now);
+        c.tabs.get_mut(&id(n)).unwrap().rung = Rung::Asleep;
+        c.tabs.get_mut(&id(n)).unwrap().evicted = true;
+        assert!(c.set_visible(id(n), true, now));
+        c.set_visible(id(n), false, now);
+    }
+
+    #[test]
+    fn fault_is_becoming_visible_while_asleep() {
+        let mut c = setup(SaveLevel::Maximum, 1, 50.0);
+        step(&mut c, 10.0);
+        step(&mut c, 100.0);
+        assert_eq!(c.rung(id(1)), Some(Rung::Asleep));
+        assert!(c.set_visible(id(1), true, 300.0));
+        assert!(!c.set_visible(id(1), true, 301.0));
+        assert_eq!(c.rung(id(1)), Some(Rung::Live));
+    }
+
+    #[test]
+    fn only_faults_on_budget_evicted_tabs_tune_the_budget() {
+        let mut c = setup(SaveLevel::Maximum, 1, 50.0);
+        step(&mut c, 10.0);
+        step(&mut c, 100.0); // time-based sleep
+        assert!(c.set_visible(id(1), true, 150.0));
+        assert_eq!(c.faults, 0);
+        let mut c = setup(SaveLevel::Balanced, 4, 600.0);
+        let a = step(&mut c, 1.0);
+        let n = a.iter().find(|a| a.to == Rung::Asleep).unwrap().id;
+        assert!(c.set_visible(n, true, 2.0));
+        assert_eq!(c.faults, 1);
+    }
+
+    #[test]
+    fn unconfirmed_sleep_is_not_a_fault() {
+        let mut c = setup(SaveLevel::Balanced, 4, 600.0);
+        let a = c.plan(1.0);
+        let n = a.iter().find(|a| a.to == Rung::Asleep).unwrap().id;
+        assert!(!c.set_visible(n, true, 2.0));
+        assert_eq!(c.faults, 0);
+    }
+
+    #[test]
+    fn budget_grows_above_target_and_faults_are_consumed() {
+        let mut c = setup(SaveLevel::Balanced, 0, 1.0);
+        for n in 1..=20 {
+            evicted_fault(&mut c, n, 10.0);
+        }
+        let b = c.budget_mb();
+        c.adapt(65.0);
+        assert!(c.budget_mb() > b);
+        assert_eq!(c.faults, 0);
+        let b = c.budget_mb();
+        c.adapt(130.0); // no new faults, resident small: nothing happens
+        assert_eq!(c.budget_mb(), b);
+    }
+
+    #[test]
+    fn shrink_only_when_resident_near_budget() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        let b = c.budget_mb();
+        c.adapt(61.0);
+        assert_eq!(c.budget_mb(), b);
+        c.set_footprint(id(1), 1500.0, 61.0);
+        c.adapt(122.0);
+        assert!(c.budget_mb() < b);
+    }
+
+    #[test]
+    fn budget_reaches_and_holds_min_and_max() {
+        let p = SaveLevel::Balanced.preset();
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_footprint(id(1), 6000.0, 0.0);
+        let mut t = 0.0;
+        for _ in 0..100 {
+            t += 61.0;
+            c.adapt(t);
+        }
+        assert_eq!(c.budget_mb(), p.min_mb);
+        let mut c = setup(SaveLevel::Balanced, 0, 1.0);
+        let mut t = 0.0;
+        for k in 0..100 {
+            t += 61.0;
+            for j in 0..20 {
+                evicted_fault(&mut c, 1000 + k * 20 + j, t);
+            }
+            c.adapt(t);
+        }
+        assert_eq!(c.budget_mb(), p.max_mb);
+    }
+
+    #[test]
+    fn adapt_moves_at_most_once_per_interval() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_footprint(id(1), 1500.0, 0.0);
+        c.adapt(61.0);
+        let b = c.budget_mb();
+        c.adapt(70.0);
+        assert_eq!(c.budget_mb(), b);
+    }
+
+    #[test]
+    fn sleeps_are_staggered_and_slots_carry_across_plans() {
+        // The spec case: a plan at 201 right after one at 200 slots at 212.
+        let mut c = setup(SaveLevel::Maximum, 5, 100.0);
+        c.set_visible(id(5), true, 0.0);
+        let a = c.plan(200.0);
+        assert_eq!(
+            a.iter().map(|a| a.at).collect::<Vec<_>>(),
+            vec![200.0, 203.0, 206.0, 209.0]
+        );
+        c.set_visible(id(5), false, 200.5);
+        c.set_rung(id(5), Rung::Frozen, 0.0);
+        c.tabs.get_mut(&id(5)).unwrap().since = 0.0;
+        let b = c.plan(201.0);
+        assert_eq!(b.len(), 1);
+        assert_eq!((b[0].id, b[0].to, b[0].at), (id(5), Rung::Asleep, 212.0));
+    }
+
+    #[test]
+    fn predicted_tab_stays_awake_and_is_woken_one_at_a_time() {
+        let mut c = setup(SaveLevel::Maximum, 3, 10.0);
+        c.set_predicted_next(Some(id(2)));
+        step(&mut c, 10.0);
+        assert_eq!(c.rung(id(2)), Some(Rung::Live));
+        assert_eq!(c.rung(id(1)), Some(Rung::Frozen));
+        step(&mut c, 10_000.0);
+        assert_eq!(c.rung(id(2)), Some(Rung::Live));
+        assert_eq!(c.rung(id(1)), Some(Rung::Asleep));
+        // Switch the prediction to a sleeping tab: it is woken.
+        c.set_predicted_next(Some(id(1)));
+        let a = c.plan(10_001.0);
+        assert_eq!(
+            a[0],
+            Action {
+                id: id(1),
+                to: Rung::Live,
+                at: 10_001.0
+            }
+        );
+        assert_eq!(a.iter().filter(|a| a.to == Rung::Live).count(), 1);
+        c.set_predicted_next(Some(id(3)));
+        assert!(c.plan(10_002.0).iter().all(|a| a.to != Rung::Live)); // one wake at a time
+        run(&mut c, &a, 10_002.0);
+        assert_eq!(c.predicted(), Some(id(3)));
+        let b = c.plan(10_003.0);
+        assert!(b.iter().any(|a| a.id == id(3) && a.to == Rung::Live));
+    }
+
+    #[test]
+    fn aggressive_and_maximum_freeze_after_their_delay() {
+        for (level, secs) in [(SaveLevel::Aggressive, 10.0), (SaveLevel::Maximum, 5.0)] {
+            let mut c = setup(level, 1, 10.0);
+            assert!(c.plan(secs - 0.1).is_empty());
+            assert_eq!(c.plan(secs).len(), 1);
+        }
+    }
+
+    #[test]
+    fn protection_ending_starts_a_grace_period() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        pin(&mut c, 1);
+        assert!(c.plan(1000.0).is_empty());
+        c.set_flags(id(1), Flags::default(), 1000.0);
+        assert!(c.plan(1010.0).is_empty());
+        assert_eq!(c.plan(1025.0).len(), 1);
+    }
+
+    #[test]
+    fn config_is_validated_and_ram_picks_the_balanced_budget() {
+        let mut cfg = Config::new(SaveLevel::Balanced);
+        cfg.preset.min_mb = 900.0;
+        cfg.preset.max_mb = 100.0;
+        cfg.half_life = 0.0;
+        cfg.stagger = -1.0;
+        cfg.adapt_every = f64::NAN;
+        let c = Coordinator::with_config(cfg).config();
+        assert!(c.preset.min_mb <= c.preset.max_mb);
+        assert!(c.half_life > 0.0 && c.stagger >= 0.0 && c.adapt_every > 0.0);
+        assert_eq!(
+            Coordinator::for_ram(SaveLevel::Balanced, 8 * GIB).budget_mb(),
+            1000.0
+        );
+        assert_eq!(
+            Coordinator::for_ram(SaveLevel::Balanced, 16 * GIB).budget_mb(),
+            1500.0
+        );
+        assert_eq!(Coordinator::new(SaveLevel::Aggressive).budget_mb(), 750.0);
+        assert_eq!(Coordinator::new(SaveLevel::Maximum).budget_mb(), 500.0);
+    }
+
+    #[test]
+    fn set_level_swaps_preset_and_keeps_ram() {
+        let mut c = Coordinator::for_ram(SaveLevel::Balanced, 8 * GIB);
+        c.set_level(SaveLevel::Balanced);
+        assert_eq!(c.budget_mb(), 1000.0);
+        c.set_level(SaveLevel::Maximum);
+        assert_eq!(c.budget_mb(), 500.0);
+        assert!(c.config().preset.front_only);
+    }
+
+    #[test]
+    fn forget_clears_predicted() {
+        let mut c = setup(SaveLevel::Maximum, 1, 10.0);
+        c.set_predicted_next(Some(id(1)));
+        c.forget(id(1));
+        assert_eq!(c.predicted(), None);
+        assert_eq!(c.rung(id(1)), None);
+    }
+
+    proptest! {
+        #[test]
+        fn invariants_hold_for_random_histories(
+            ops in proptest::collection::vec((0u8..11, 1u128..8, 1.0f64..900.0, 0.0f64..400.0), 1..150),
+            level in 0u8..3,
+        ) {
+            let level = [SaveLevel::Balanced, SaveLevel::Aggressive, SaveLevel::Maximum][level as usize];
+            let mut c = Coordinator::new(level);
+            let mut now = 0.0;
+            let mut last_l = 0.0;
+            for (op, n, mb, dt) in ops {
+                now += dt;
+                let t = id(n);
+                match op {
+                    0 => { c.track(t, mb, Rung::Live, now); }
+                    1 => { c.set_visible(t, true, now); }
+                    2 => c.hidden(t, now),
+                    3 => c.set_footprint(t, mb, now),
+                    4 => c.set_flags(t, Flags { audio: mb > 600.0, ..Default::default() }, now),
+                    5 => c.set_predicted_next(Some(t)),
+                    6 => c.forget(t),
+                    7 => c.set_restore_cost(t, mb / 50.0, now),
+                    8 => c.set_level([SaveLevel::Balanced, SaveLevel::Aggressive, SaveLevel::Maximum][(mb as usize) % 3]),
+                    9 => c.set_rung(t, if mb > 500.0 { Rung::Asleep } else { Rung::Frozen }, now),
+                    _ => c.track(t, mb, Rung::Asleep, now),
+                }
+                // Faults feed the loop: sometimes select an evicted asleep tab.
+                if op == 1 {
+                    c.adapt(now);
+                }
+                let predicted = c.predicted();
+                let held: HashMap<Uuid, Rung> = c.tabs.iter()
+                    .filter(|(k, v)| (v.visible || v.flags.pinned()) && Some(**k) != predicted)
+                    .map(|(k, v)| (*k, v.rung)).collect();
+                let acts = c.plan(now);
+                let mut seen = std::collections::HashSet::new();
+                for a in &acts {
+                    prop_assert!(seen.insert(a.id), "two actions for one tab");
+                    prop_assert!(a.at >= now);
+                    if a.to != Rung::Live {
+                        prop_assert!(!held.contains_key(&a.id), "protected or visible tab proposed");
+                    }
+                }
+                let sleeps: Vec<f64> = acts.iter().filter(|a| a.to == Rung::Asleep).map(|a| a.at).collect();
+                for w in sleeps.windows(2) {
+                    prop_assert!(w[1] - w[0] >= c.config().stagger - 1e-9);
+                }
+                run(&mut c, &acts, now);
+                for (k, r) in &held {
+                    prop_assert_eq!(c.rung(*k), Some(*r));
+                }
+                let p = c.config().preset;
+                prop_assert!(c.budget_mb() >= p.min_mb && c.budget_mb() <= p.max_mb);
+                prop_assert!(c.inflation() >= last_l);
+                last_l = c.inflation();
+                for k in c.tabs.keys() {
+                    prop_assert!(c.score(*k, now).unwrap().is_finite());
+                }
+                let floor: f64 = c.tabs.iter()
+                    .filter(|(k, v)| v.rung != Rung::Asleep && (v.visible || v.flags.pinned() || c.predicted() == Some(**k)))
+                    .map(|(_, v)| v.footprint_mb).sum();
+                if floor <= c.budget_mb() {
+                    prop_assert!(c.resident_mb() <= c.budget_mb() + 1e-6);
+                }
+                prop_assert!(c.plan(now).is_empty());
+            }
+        }
+    }
+}
