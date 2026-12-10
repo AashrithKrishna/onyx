@@ -215,8 +215,9 @@
     for (const c of pending) if (!c.done && !errorShown()) send(c);
     pending.clear();
   };
+  // pagehide only: it fires when the new page commits. beforeunload fires before the
+  // navigation is decided (a failed load or a cancelled leave keeps this page).
   addEventListener("pagehide", leaving);
-  addEventListener("beforeunload", leaving);
   // A page that handled the submit itself (XHR/SPA): save only when the form goes away and no
   // error shows. Gives up after 10 s.
   const watch = (c, scope) => {

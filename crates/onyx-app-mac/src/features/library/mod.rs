@@ -258,7 +258,7 @@ pub fn select(tab: LibraryTab) {
 /// Builds the Library's content now, while the fingers are up, so the first pull past the
 /// first space (which shows it) does not stall the swipe. A no-op while it is open or moving.
 pub fn prewarm() {
-    if let Some(p) = panel().filter(|p| {
+    if let Some(p) = ensure_panel().filter(|p| {
         !p.open.get() && !p.dragging.get() && !p.warm.get() && crate::features::pager::is_quiet()
     }) {
         p.reload();
@@ -712,6 +712,8 @@ impl Panel {
             }
         }
         let root = self.root.retain();
+        // The window this panel belongs to: the front window can change during the animation.
+        let number = self.root.window().map(|w| w.windowNumber());
         let changes = RcBlock::new(move |ctx: std::ptr::NonNull<NSAnimationContext>| {
             // SAFETY: AppKit passes a live context for the duration of the block.
             let ctx = unsafe { ctx.as_ref() };
@@ -724,7 +726,9 @@ impl Panel {
             }
         });
         let done = RcBlock::new(move || {
-            let Some(p) = panel() else { return };
+            let Some(p) = number.and_then(|n| PANELS.with(|m| m.borrow().get(&n).cloned())) else {
+                return;
+            };
             if p.generation.get() == generation && !p.open.get() {
                 p.root.setHidden(true);
                 p.root.setAlphaValue(1.0);
