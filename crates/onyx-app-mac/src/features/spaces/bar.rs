@@ -723,6 +723,7 @@ pub fn blank_menu(mtm: MainThreadMarker) -> Retained<NSMenu> {
         let sub = submenu(mtm, &m, "Set profile");
         profile_items(mtm, &sub, &c, space);
         sub.addItem(&NSMenuItem::separatorItem(mtm));
+        item(mtm, &sub, "New profile with separate logins…", &format!("new-profile:{space}"));
         item(mtm, &sub, "Manage profiles…", "profiles");
     }
     m.addItem(&NSMenuItem::separatorItem(mtm));
@@ -763,8 +764,14 @@ pub fn space_menu_for_test(mtm: MainThreadMarker, space: Uuid) -> Retained<NSMen
     space_menu(mtm, &c, space)
 }
 
+pub fn profile_menu_for_test(mtm: MainThreadMarker) -> Retained<NSMenu> {
+    profile_menu(mtm, Uuid::nil())
+}
+
 fn profile_menu(mtm: MainThreadMarker, store: Uuid) -> Retained<NSMenu> {
     let m = menu(mtm);
+    item(mtm, &m, "New profile…", "new-profile");
+    m.addItem(&NSMenuItem::separatorItem(mtm));
     item(mtm, &m, "Rename profile…", &format!("rename-profile:{store}"));
     item(mtm, &m, "Change profile icon…", &format!("profile-icon:{store}"));
     item(mtm, &m, "Manage profiles…", "profiles");
@@ -970,6 +977,8 @@ pub fn run(cmd: &str) {
             let c = b.controller.borrow();
             profile_items(b.window.mtm(), &m, &c, c.current_space());
         }
+        m.addItem(&NSMenuItem::separatorItem(b.window.mtm()));
+        item(b.window.mtm(), &m, "New profile…", "new-profile");
         // The menu runs its own loop: nothing may hold the controller while it's open.
         pop_up(&m, &b.sidebar.header_view());
         return;
@@ -1048,6 +1057,7 @@ pub fn run(cmd: &str) {
                 report("make a profile", c.borrow_mut().set_profile(space, None, Some(&n)));
             }));
         }
+        ("new-profile", None) => new_profile(&b),
         ("unload-space", Some(id)) => {
             let ids = {
                 let c = ctl.borrow();
@@ -1440,6 +1450,56 @@ fn ask_text(b: &Browser, message: &str, initial: &str, ok: &str, on_ok: Box<dyn 
         }
     });
     alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+}
+
+thread_local! {
+    /// Self-test only: the name and "new space" answer `new_profile` uses instead of asking.
+    static TEST_PROFILE_ANSWER: RefCell<Option<(String, bool)>> = const { RefCell::new(None) };
+}
+
+/// Answers the next `new_profile` without asking (self-test).
+pub fn answer_new_profile(name: &str, new_space: bool) {
+    TEST_PROFILE_ANSWER.with(|a| *a.borrow_mut() = Some((name.to_string(), new_space)));
+}
+
+/// Makes a profile named `name`: on a new space (the default) or on the current space.
+fn make_profile(c: &Rc<RefCell<Controller>>, name: &str, new_space: bool) {
+    let mut c = c.borrow_mut();
+    if !new_space {
+        let space = c.current_space();
+        return report("make a profile", c.set_profile(space, None, Some(name)));
+    }
+    let made = c.new_space(name, "circle", "#7C7C7C", true).and_then(|id| match c.tree().store_of(id) {
+        Some(store) => c.update_profile(store, Some(name), None),
+        None => Ok(()),
+    });
+    report("make a profile", made);
+}
+
+/// "New profile…": asks for a name, then whether the current space takes it or a new space does.
+pub fn new_profile(b: &Browser) {
+    if let Some((name, new_space)) = TEST_PROFILE_ANSWER.with(|a| a.borrow_mut().take()) {
+        return make_profile(&b.controller, &name, new_space);
+    }
+    ask_text(b, "New profile", "", "Next", Box::new(|name| {
+        // After this alert has closed, so the second one can open.
+        crate::later(0, move || {
+            let Some(b) = browser() else { return };
+            let alert = NSAlert::new(b.window.mtm());
+            alert.setMessageText(ns_string!("Where should the new profile go?"));
+            alert.setInformativeText(ns_string!("A profile keeps its own logins and cookies."));
+            for t in ["New space with this profile", "Use for this space", "Cancel"] {
+                alert.addButtonWithTitle(&NSString::from_str(t));
+            }
+            let c = b.controller.clone();
+            let handler = RcBlock::new(move |r: isize| {
+                if r == NSAlertFirstButtonReturn || r == objc2_app_kit::NSAlertSecondButtonReturn {
+                    make_profile(&c, &name, r == NSAlertFirstButtonReturn);
+                }
+            });
+            alert.beginSheetModalForWindow_completionHandler(&b.window, Some(&handler));
+        });
+    }));
 }
 
 /// The icon chosen so far, and the button that shows it.

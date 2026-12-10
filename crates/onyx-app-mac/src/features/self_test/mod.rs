@@ -29,6 +29,7 @@ mod steps2;
 mod stream_a;
 mod stream_c;
 mod modal;
+mod profile_ux;
 mod popups;
 mod pw_keys;
 mod pw_page;

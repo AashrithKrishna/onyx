@@ -237,6 +237,7 @@ impl Feature for Spaces {
             "spaces.new" => "new-space",
             // Step 10's Settings window opens the profiles sheet with this action.
             "spaces.profiles" => "profiles",
+            "spaces.new-profile" => "new-profile",
             "spaces.next" => "next",
             "spaces.previous" => "prev",
             "spaces.move_left" | "spaces.move_right" => {

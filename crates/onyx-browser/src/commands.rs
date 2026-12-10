@@ -340,6 +340,13 @@ const COMMANDS: &[Command] = &[
         Some(Action::SwitchProfile),
         Nothing,
     ),
+    cmd(
+        "new-profile",
+        "New profile…",
+        &["profile", "logins", "separate", "account"],
+        None,
+        Nothing,
+    ),
     cmd("close-tab", "Close Tab", &[], Some(Action::CloseTab), Tab),
     cmd(
         "reopen-closed-tab",

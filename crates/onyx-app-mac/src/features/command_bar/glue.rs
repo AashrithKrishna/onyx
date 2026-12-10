@@ -63,7 +63,8 @@ pub enum UiCommand {
     Key(Action),
 }
 
-const UI_COMMANDS: [(&str, UiCommand); 52] = [
+const UI_COMMANDS: [(&str, UiCommand); 53] = [
+    ("new-profile", UiCommand::Action("spaces.new-profile")),
     ("customize", UiCommand::Action("customize.open")),
     ("new-doc", UiCommand::Action("docs.new")),
     ("passwords", UiCommand::Action("passwords.show")),

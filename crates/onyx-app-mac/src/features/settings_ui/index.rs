@@ -125,7 +125,7 @@ const ITEMS: &[Item] = &[
     item(
         "Profiles",
         "Spaces that keep logins and cookies apart.",
-        &["profile", "spaces", "accounts", "work", "personal", "separate"],
+        &["profile", "spaces", "accounts", "work", "personal", "separate", "new profile", "add profile", "create profile"],
         Tab::Spaces,
         "",
         Some("spaces.profiles"),

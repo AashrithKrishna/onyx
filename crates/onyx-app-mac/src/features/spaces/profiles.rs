@@ -100,6 +100,7 @@ pub fn show(b: &Browser) {
     rows.setAccessibilityElement(true);
     rows.setAccessibilityRole(Some(ns_string!("AXList")));
     rows.setAccessibilityLabel(Some(ns_string!("Profiles")));
+    let add = button(mtm, "New profile…", "new:", "", "New profile");
     let done = button(mtm, "Done", "done:", "", "Done");
     done.setKeyEquivalent(ns_string!("\r"));
 
@@ -112,7 +113,12 @@ pub fn show(b: &Browser) {
         stack.addArrangedSubview(v);
         v.widthAnchor().constraintEqualToConstant(WIDTH - 40.0).setActive(true);
     }
-    stack.addArrangedSubview(&done);
+    let buttons = NSStackView::new(mtm);
+    buttons.setOrientation(NSUserInterfaceLayoutOrientation::Horizontal);
+    buttons.setSpacing(8.0);
+    buttons.addArrangedSubview(&add);
+    buttons.addArrangedSubview(&done);
+    stack.addArrangedSubview(&buttons);
     stack.setCustomSpacing_afterView(16.0, &note);
     window.setContentView(Some(&stack));
 
@@ -127,6 +133,7 @@ fn button(mtm: MainThreadMarker, title: &str, action: &str, id: &str, label: &st
     let sel = match action {
         "icon:" => sel!(icon:),
         "delete:" => sel!(delete:),
+        "new:" => sel!(new:),
         _ => sel!(done:),
     };
     // SAFETY: `ProfilesTarget` implements every selector above and lives for the whole app.
@@ -189,6 +196,15 @@ fn end() {
         parent.endSheet(&sheet.window);
     }
     sheet.window.orderOut(None);
+}
+
+/// The open sheet's content view, for the self-test.
+pub fn sheet_view_for_test() -> Option<Retained<NSView>> {
+    sheet_window().and_then(|w| w.contentView())
+}
+
+pub fn end_for_test() {
+    end();
 }
 
 fn sheet_window() -> Option<Retained<NSWindow>> {
@@ -396,6 +412,17 @@ define_class!(
             if let Some(store) = uuid_of(sender) {
                 delete(store);
             }
+        }
+
+        #[unsafe(method(new:))]
+        fn new_profile(&self, _sender: Option<&AnyObject>) {
+            // The sheet closes first: the questions are sheets on the window.
+            end();
+            later(|| {
+                if let Some(b) = browser() {
+                    super::bar::new_profile(&b);
+                }
+            });
         }
 
         #[unsafe(method(done:))]
