@@ -4,9 +4,6 @@
 
 use std::rc::Rc;
 
-use objc2::AnyThread;
-use objc2_app_kit::NSImage;
-use objc2_foundation::NSData;
 use onyx_engine::PageView;
 use onyx_engine_webkit::WebKitPage;
 use url::Url;
@@ -35,14 +32,7 @@ impl Browser {
 
     /// Covers the page area with `tab`'s last snapshot, if it has one.
     pub(crate) fn show_snapshot(&self, tab: Uuid) {
-        let jpeg = self.pages.borrow().cache().snapshot(tab);
-        let image =
-            jpeg.and_then(|j| NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&j)));
-        if let Some(image) = image {
-            self.cover.set_picture(Some(&image));
-            self.cover.setHidden(false);
-            self.covering.set(Some(tab));
-        }
+        self.show_cover_picture(tab);
     }
 
     /// Takes `tab`'s live page out of this window for another to adopt. A shown page is

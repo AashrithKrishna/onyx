@@ -254,17 +254,29 @@ fn downscaled_png(bytes: &[u8]) -> Option<Vec<u8>> {
 /// `scale` is the backing scale of the screen it will show on (1 or 2), so its point size is its
 /// real size there and the picture stays sharp.
 pub(crate) fn thumbnail(bytes: &[u8], max_px: f64, scale: f64) -> Option<Retained<NSImage>> {
-    use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFNumber, CFString, CFType};
+    let data = objc2_core_foundation::CFData::from_bytes(bytes);
+    // SAFETY: no options: the data is any image format ImageIO reads.
+    let source = unsafe { objc2_image_io::CGImageSource::with_data(&data, None) }?;
+    thumbnail_of(&source, max_px, scale)
+}
+
+/// [`thumbnail`] of the image file at `path`, read by ImageIO straight from the file: the
+/// compressed bytes never become a `Vec` in the heap.
+pub(crate) fn thumbnail_path(path: &std::path::Path, max_px: f64, scale: f64) -> Option<Retained<NSImage>> {
+    let url = objc2_core_foundation::CFURL::from_file_path(path)?;
+    // SAFETY: no options: the file is any image format ImageIO reads.
+    let source = unsafe { objc2_image_io::CGImageSource::with_url(&url, None) }?;
+    thumbnail_of(&source, max_px, scale)
+}
+
+fn thumbnail_of(source: &objc2_image_io::CGImageSource, max_px: f64, scale: f64) -> Option<Retained<NSImage>> {
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFString, CFType};
     use objc2_image_io::{
-        CGImageSource, kCGImageSourceCreateThumbnailFromImageAlways,
-        kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCache,
-        kCGImageSourceThumbnailMaxPixelSize,
+        kCGImageSourceCreateThumbnailFromImageAlways, kCGImageSourceCreateThumbnailWithTransform,
+        kCGImageSourceShouldCache, kCGImageSourceThumbnailMaxPixelSize,
     };
     // ImageIO scales while it decodes (a JPEG at 1/2, 1/4 or 1/8 straight from the file), so the
     // full-size bitmap (20 MB for a Retina page) is never built, then freed to fragment the heap.
-    let data = CFData::from_bytes(bytes);
-    // SAFETY: no options: the data is any image format ImageIO reads.
-    let source = unsafe { CGImageSource::with_data(&data, None) }?;
     let max = CFNumber::new_i64(max_px.max(1.0) as i64);
     let (yes, no) = (CFBoolean::new(true), CFBoolean::new(false));
     // SAFETY: the keys are the CFString constants ImageIO documents; the values are the
@@ -480,5 +492,74 @@ mod tests {
         let img = NSImage::initWithData(NSImage::alloc(), &objc2_foundation::NSData::with_bytes(&stored)).unwrap();
         let r = img.representations().firstObject().unwrap();
         assert_eq!((r.pixelsWide(), r.pixelsHigh()), (128, 64));
+    }
+
+    /// `phys_footprint` of this process in MB.
+    fn footprint_mb() -> f64 {
+        let mut buffer = [0u64; 64];
+        // SAFETY: the buffer is larger than a `rusage_info_v2`; the call fills it or fails.
+        let status = unsafe { libc::proc_pid_rusage(std::process::id() as i32, 2, buffer.as_mut_ptr().cast()) };
+        assert_eq!(status, 0);
+        buffer[2 + 7] as f64 / 1_048_576.0
+    }
+
+    /// Cover decode: the old way (whole JPEG read into a Vec, `NSImage` from the data, full
+    /// bitmap) against ImageIO from the path at the page area's size. Run by hand:
+    /// `cargo test -p onyx-app-mac decode_from_path -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, run by hand"]
+    fn decode_from_path_holds_less_than_decoding_from_a_vec() {
+        // A noisy 2880x1800 JPEG (a Retina page area's worth of 2x snapshot, the old size).
+        let (w, h) = (2880isize, 1800isize);
+        // SAFETY: as in `downscaled_png`.
+        let rep: Retained<NSBitmapImageRep> = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(), std::ptr::null_mut(), w, h, 8, 4, true, false,
+                NSDeviceRGBColorSpace, 0, 0,
+            )
+        }
+        .unwrap();
+        // SAFETY: the rep owns w*h*4 bytes of pixel data.
+        let px = unsafe { std::slice::from_raw_parts_mut(rep.bitmapData(), (w * h * 4) as usize) };
+        let mut x = 12345u32;
+        for b in px.iter_mut() {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = (x >> 24) as u8 & 0xE0;
+        }
+        let none: &[&NSBitmapImageRepPropertyKey] = &[];
+        let props = NSDictionary::<NSBitmapImageRepPropertyKey, AnyObject>::from_slices(none, &[]);
+        // SAFETY: as above.
+        let jpeg = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::JPEG, &props) }.unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jpg");
+        std::fs::write(&path, jpeg.to_vec()).unwrap();
+        drop(rep);
+        let max_px = 2880.0;
+        let measure = |f: &dyn Fn() -> Retained<NSImage>| {
+            let before = footprint_mb();
+            let mut peak = before;
+            let held: Vec<_> = (0..4)
+                .map(|_| {
+                    let i = f();
+                    peak = peak.max(footprint_mb());
+                    i
+                })
+                .collect();
+            let held_mb = footprint_mb() - before;
+            drop(held);
+            (peak - before, held_mb)
+        };
+        let old = measure(&|| {
+            let bytes = std::fs::read(&path).unwrap();
+            let image = NSImage::initWithData(NSImage::alloc(), &objc2_foundation::NSData::with_bytes(&bytes)).unwrap();
+            // The cover took its CGImage (the full decode) from it.
+            // SAFETY: as in `pixels`.
+            let _ = unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) };
+            image
+        });
+        let new = measure(&|| thumbnail_path(&path, max_px, 1.0).unwrap());
+        eprintln!("old: peak +{:.1} MB, held +{:.1} MB for 4 images; ImageIO from path: peak +{:.1} MB, held +{:.1} MB", old.0, old.1, new.0, new.1);
+        // Neither path holds the compressed bytes; the new one must not hold more.
+        assert!(new.1 <= old.1 + 1.0);
     }
 }

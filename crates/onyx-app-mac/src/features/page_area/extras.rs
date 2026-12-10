@@ -152,7 +152,18 @@ impl Browser {
         }
         let page = self.pages.borrow().get(id);
         match page {
-            Some(page) => self.capture_extras(id, page, false, done),
+            Some(page) => {
+                // A tab that never got its picture (it was never hidden while on screen) gets
+                // one now, while its view is still in the window.
+                let view = page.ns_view();
+                if !self.pages.borrow().cache().has_snapshot(id)
+                    && view.window().is_some()
+                    && !view.isHidden()
+                {
+                    self.save_snapshot(id, &page, Box::new(|| {}));
+                }
+                self.capture_extras(id, page, false, done)
+            }
             None => done(false),
         }
         true

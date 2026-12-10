@@ -13,6 +13,11 @@ pub(crate) const SOURCE: &str = r#"(() => {
     new PerformanceObserver((list) => { if (list.getEntries().length) paint(); })
       .observe({ type: "paint", buffered: true });
   } catch (_) {}
+  // Scrolling, wheel, keys and clicks counted, so the app can tell whether a hidden tab's last
+  // picture is still current (read with `__onyxTouches`).
+  let touches = 0;
+  for (const ev of ["scroll", "wheel", "keydown", "pointerdown", "input", "play", "playing"]) addEventListener(ev, () => { touches++; }, { capture: true, passive: true });
+  try { Object.defineProperty(window, "__onyxTouches", { get: () => touches, enumerable: false }); } catch (_) {}
   let dirty = false;
   const setDirty = (v) => { if (v !== dirty) { dirty = v; post({ t: "dirty", v }); } };
   post({ t: "dirty", v: false });

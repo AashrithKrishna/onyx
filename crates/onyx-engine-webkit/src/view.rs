@@ -325,10 +325,66 @@ impl WebKitPage {
         let block = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
             // SAFETY: WebKit passes a valid NSImage or null.
             // A sleeping tab's picture must look like the page: high quality when full size.
-            let quality = if full { 0.85 } else { 0.5 };
+            let quality = if full || pixels > 600.0 { 0.85 } else { 0.5 };
             let jpeg = unsafe { img.as_ref() }.and_then(|i| image::jpeg(i, quality));
             if let Some(done) = done.take() {
                 done(jpeg);
+            }
+        });
+        // SAFETY: the block is retained by WebKit until it runs on the main thread.
+        unsafe {
+            self.view
+                .takeSnapshotWithConfiguration_completionHandler(Some(&config), &block)
+        };
+    }
+
+    /// [`WebKitPage::snapshot_jpeg`] with the encoding off the main thread: `taken` runs on the
+    /// main thread as soon as the bitmap is in hand (`false`: no picture), and `encoded` gets
+    /// the JPEG on a thread of its own.
+    pub fn snapshot_jpeg_off_main(
+        &self,
+        pixels: f64,
+        taken: Box<dyn FnOnce(bool)>,
+        encoded: Box<dyn FnOnce(Vec<u8>) + Send>,
+    ) {
+        struct Bitmap(Retained<objc2_core_graphics::CGImage>);
+        // SAFETY: a CGImage is immutable and thread-safe to read.
+        unsafe impl Send for Bitmap {}
+        let scale = self
+            .view
+            .window()
+            .map(|w| w.backingScaleFactor())
+            .filter(|s| *s > 0.0)
+            .unwrap_or(2.0);
+        // SAFETY: WebKit initialiser and setters on the main thread.
+        let config = unsafe {
+            let c = WKSnapshotConfiguration::new(MainThreadMarker::from(&*self.view));
+            c.setSnapshotWidth(Some(&NSNumber::new_f64(pixels / scale)));
+            c.setAfterScreenUpdates(false);
+            c
+        };
+        let state = Cell::new(Some((taken, encoded)));
+        let quality = if pixels > 600.0 { 0.85 } else { 0.5 };
+        let block = RcBlock::new(move |img: *mut NSImage, _err: *mut NSError| {
+            let Some((taken, encoded)) = state.take() else {
+                return;
+            };
+            // SAFETY: WebKit passes a valid NSImage or null.
+            let cg = unsafe { img.as_ref() }.and_then(|i| unsafe {
+                i.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
+            });
+            match cg {
+                Some(cg) => {
+                    taken(true);
+                    let bitmap = Bitmap(cg);
+                    std::thread::spawn(move || {
+                        let bitmap = bitmap;
+                        if let Some(jpeg) = image::jpeg_of(&bitmap.0, quality) {
+                            encoded(jpeg);
+                        }
+                    });
+                }
+                None => taken(false),
             }
         });
         // SAFETY: the block is retained by WebKit until it runs on the main thread.

@@ -90,6 +90,14 @@ impl PageCache {
         self.get(id, Kind::Snapshot)
     }
 
+    /// Whether tab `id` has a snapshot.
+    pub fn has_snapshot(&self, id: Uuid) -> bool {
+        match &self.inner {
+            Inner::Disk(dir) => Self::path(dir, id, Kind::Snapshot).exists(),
+            Inner::Ram(map) => lock(map).contains_key(&(id, Kind::Snapshot)),
+        }
+    }
+
     /// The snapshot's file, for decoders that read a path; `None` in RAM mode or if missing.
     pub fn snapshot_path(&self, id: Uuid) -> Option<PathBuf> {
         match &self.inner {
@@ -308,5 +316,15 @@ mod tests {
             assert!(cache.snapshot(closed).is_none() && cache.state(closed).is_none());
             assert!(dir.path().join("notes.txt").exists());
         }
+    }
+
+    #[test]
+    fn a_private_snapshot_has_no_file() {
+        let cache = PageCache::in_memory();
+        let id = Uuid::new_v4();
+        assert!(!cache.has_snapshot(id));
+        cache.put_snapshot(id, b"jpeg").unwrap();
+        assert!(cache.has_snapshot(id));
+        assert_eq!(cache.snapshot_path(id), None);
     }
 }

@@ -365,10 +365,17 @@ pub struct Browser {
     /// The tab's last snapshot, shown until its live page first paints.
     pub(crate) cover: Retained<crate::features::pager::picture::PictureView>,
     pub(crate) covering: Cell<Option<Uuid>>,
+    /// Bumped whenever the cover changes, so a late timer or fade of an older one does nothing.
+    pub(crate) cover_gen: Cell<u64>,
     /// Empty pages made ahead of time for the neighbour spaces' profiles (see `page_area`).
     pub(crate) spares: RefCell<Vec<crate::features::page_area::Spare>>,
     /// The newest hide of each tab, so a late detach from an older hide is ignored.
     pub(crate) hides: RefCell<HashMap<Uuid, u64>>,
+    /// Per tab, how many loads and address changes it has had, and the count (with the page's
+    /// scroll, wheel, key and click count) its saved picture was taken at: equal means the
+    /// picture is still current and a hide doesn't take another.
+    pub(crate) snap_events: RefCell<HashMap<Uuid, u64>>,
+    pub(crate) snap_marks: RefCell<HashMap<Uuid, crate::features::page_area::SnapMark>>,
     pub(crate) actions: Retained<Actions>,
     pub(crate) field: Retained<AddressField>,
     pub(crate) back: Retained<NSButton>,
@@ -726,7 +733,10 @@ impl Browser {
             content,
             cover,
             covering: Cell::new(None),
+            cover_gen: Cell::new(0),
             hides: RefCell::default(),
+            snap_events: RefCell::default(),
+            snap_marks: RefCell::default(),
             actions,
             field,
             back,

@@ -300,6 +300,12 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
             let body: String = (0..1500).map(|i| format!("<p>{i} {para}{para}</p>")).collect();
             (html, String::new(), page("Long text", &body))
         }
+        // Tall enough to scroll (picture-first wake test).
+        "/tall" => (
+            html,
+            String::new(),
+            page("Tall", "<div style=\"height:12000px;background:linear-gradient(#fc6,#36c)\">tall</div>"),
+        ),
         "/imgs" => (
             html,
             String::new(),

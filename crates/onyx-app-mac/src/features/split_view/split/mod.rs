@@ -519,12 +519,8 @@ pub(crate) fn on_page_event(cx: &AppContext, tab: Uuid, event: &onyx_engine::Pag
 /// What a sleeping tab's pane shows: its last snapshot, else its space's theme with the tab's
 /// icon and name (drawn by the pager's page stand-in, which paints the theme itself).
 fn stand_in(b: &crate::features::window::Browser, tab: Uuid, w: f64, h: f64) -> Option<Retained<objc2_app_kit::NSImage>> {
-    use objc2::AnyThread;
-    use objc2_app_kit::NSImage;
-    use objc2_foundation::{NSData, NSSize};
-    if let Some(jpeg) = b.pages.borrow().cache().snapshot(tab)
-        && let Some(image) = NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(&jpeg))
-    {
+    use objc2_foundation::NSSize;
+    if let Some(image) = b.snapshot_picture(tab) {
         return Some(image);
     }
     crate::features::pager::tab_stand_in(&b.cx, tab, NSSize::new(w.max(1.0), h.max(1.0)))

@@ -21,6 +21,11 @@ pub(crate) struct PictureIvars {
     cg: RefCell<Option<Retained<CGImage>>>,
     /// The `CGImage` the layer holds now (its address, 0 for none).
     applied: Cell<usize>,
+    /// Set while the picture stands in for a waking page: clicks and keys stop here instead of
+    /// reaching a page that isn't ready.
+    blocking: Cell<bool>,
+    /// Set after a second of waiting: the pointer shows the system busy cursor over the picture.
+    waiting: Cell<bool>,
 }
 
 define_class!(
@@ -36,6 +41,25 @@ define_class!(
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool {
             true
+        }
+
+        #[unsafe(method(acceptsFirstResponder))]
+        fn accepts_first_responder(&self) -> bool {
+            self.ivars().blocking.get() && !self.isHidden()
+        }
+
+        // Typing and clicking on the stand-in are dropped, never buffered into the page.
+        #[unsafe(method(keyDown:))]
+        fn key_down(&self, _event: &objc2_app_kit::NSEvent) {}
+
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _event: &objc2_app_kit::NSEvent) {}
+
+        #[unsafe(method(resetCursorRects))]
+        fn reset_cursor_rects(&self) {
+            if self.ivars().waiting.get() {
+                self.addCursorRect_cursor(self.bounds(), &busy_cursor());
+            }
         }
 
         #[unsafe(method(updateLayer))]
@@ -64,6 +88,8 @@ impl PictureView {
             image: RefCell::new(None),
             cg: RefCell::new(None),
             applied: Cell::new(0),
+            blocking: Cell::new(false),
+            waiting: Cell::new(false),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -104,5 +130,36 @@ impl PictureView {
     /// The picture shown now.
     pub(crate) fn picture(&self) -> Option<Retained<NSImage>> {
         self.ivars().image.borrow().clone()
+    }
+}
+
+/// The system busy cursor (the arrow with a spinner), else the arrow where macOS lacks it.
+fn busy_cursor() -> Retained<objc2_app_kit::NSCursor> {
+    use objc2::{ClassType, sel};
+    use objc2_app_kit::NSCursor;
+    // SAFETY: guarded by respondsToSelector; the class method takes no arguments and returns
+    // an NSCursor.
+    let busy: Option<Retained<NSCursor>> = unsafe {
+        NSCursor::class()
+            .metaclass()
+            .responds_to(sel!(busyButClickableCursor))
+            .then(|| msg_send![NSCursor::class(), busyButClickableCursor])
+    };
+    busy.unwrap_or_else(NSCursor::arrowCursor)
+}
+
+impl PictureView {
+    /// Makes the picture swallow clicks and keys (a waking tab's cover), or stop doing so.
+    /// `waiting` shows the busy cursor over it.
+    pub(crate) fn set_blocking(&self, blocking: bool, waiting: bool) {
+        self.ivars().blocking.set(blocking);
+        self.ivars().waiting.set(blocking && waiting);
+        if let Some(w) = self.window() {
+            w.invalidateCursorRectsForView(self);
+        }
+    }
+
+    pub(crate) fn is_blocking(&self) -> bool {
+        self.ivars().blocking.get()
     }
 }

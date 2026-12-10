@@ -15,7 +15,13 @@ pub fn jpeg(image: &NSImage, quality: f64) -> Option<Vec<u8>> {
     // SAFETY: a null proposed rect asks for the image's own size; no context or hints.
     let cg =
         unsafe { image.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
-    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &cg);
+    jpeg_of(&cg, quality)
+}
+
+/// The same from the bitmap itself: it is immutable, so a thread of its own may encode it
+/// while the main thread goes on.
+pub fn jpeg_of(cg: &objc2_core_graphics::CGImage, quality: f64) -> Option<Vec<u8>> {
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), cg);
     let q = NSNumber::new_f64(quality);
     // SAFETY: NSImageCompressionFactor is an immutable extern static.
     let key = unsafe { NSImageCompressionFactor };
