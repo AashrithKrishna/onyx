@@ -18,3 +18,6 @@ Bundled in `crates/onyx-app-mac/resources/fonts/<family>/`, each with its `OFL.t
 
 ## Store theme colours
 The themes in `store/themes/` (the 40 non-Onyx ones) use background shades from open-source colour schemes: Catppuccin, Rosé Pine, Tokyo Night (Apache-2.0), Kanagawa, Ayu, Dracula, Nord, Gruvbox, Everforest, Solarized, Atom One, Night Owl, Tomorrow, Iceberg, PaperColor, Edge, Oceanic Next and Sonokai (all MIT otherwise). The full list with URLs is in `crates/onyx-app-mac/resources/notices-extra.md`.
+
+## mimalloc (MIT License)
+Onyx uses Microsoft's mimalloc memory allocator (Copyright (c) 2018-2025 Microsoft Corporation, Daan Leijen), built from source through the `mimalloc` and `libmimalloc-sys` crates. https://github.com/microsoft/mimalloc
