@@ -651,9 +651,9 @@ impl SpacePager {
             crate::later(90, crate::features::library::prewarm);
         }
         let order = self.order.borrow().clone();
-        // Only the spaces next to this one (and this one): each stand-in is a full picture.
+        // Two spaces either way, so a quick second swipe finds its neighbours ready.
         let center = self.center.get();
-        let ids: Vec<Uuid> = (center.saturating_sub(1)..=(center + 1).min(order.len().saturating_sub(1)))
+        let ids: Vec<Uuid> = (center.saturating_sub(2)..=(center + 2).min(order.len().saturating_sub(1)))
             .filter_map(|i| order.get(i).copied())
             .collect();
         self.placeholders.borrow_mut().retain(|id, _| ids.contains(id));

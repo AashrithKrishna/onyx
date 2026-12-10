@@ -154,7 +154,7 @@ pub(super) fn prepare(cx: &AppContext, keep: &[Uuid]) {
         }
     }
     f.pictures.borrow_mut().retain(|id, _| keep.contains(id));
-    let near: Vec<Uuid> = (center.saturating_sub(1)..=center + 1).filter_map(|i| p.space_at(i)).collect();
+    let near: Vec<Uuid> = (center.saturating_sub(2)..=center + 2).filter_map(|i| p.space_at(i)).collect();
     f.placeholders.borrow_mut().retain(|id, _| near.contains(id));
 }
 
@@ -215,8 +215,8 @@ pub(super) fn ensure_placeholders() {
         return;
     };
     let center = p.center();
-    // Only the spaces next to this one: each stand-in is a window-sized picture.
-    let spaces = [center.checked_sub(1), Some(center + 1)];
+    // Two spaces either way, so a quick second swipe finds its neighbours ready.
+    let spaces = [center.checked_sub(1), Some(center + 1), center.checked_sub(2), Some(center + 2)];
     for (n, index) in spaces.into_iter().enumerate() {
         if let Some(space) = index.and_then(|i| p.space_at(i)) {
             build_placeholder(space, 20 + 30 * n as u64, 40);
