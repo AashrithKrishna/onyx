@@ -120,7 +120,27 @@ define_class!(
             // SIGTERM (logout, `kill`, the bench) never waits for an answer.
             let ask = !NO_PROMPT_QUIT.with(std::cell::Cell::get) && !system_quit();
             let ok = !ask || context().is_none_or(|cx| FEATURES.iter().all(|f| f.should_quit(&cx)));
-            if ok {
+            if ok && ask && !QUIT_WAITING.with(std::cell::Cell::get) {
+                // Typed text and media positions are read from the pages first (at most 1.5 s).
+                let n: usize = windows().iter().map(|b| b.quit_capture_count()).sum();
+                if n > 0 {
+                    QUIT_WAITING.with(|q| q.set(true));
+                    crate::features::page_area::when_all(
+                        n,
+                        std::time::Duration::from_millis(1500),
+                        |tick| windows().iter().for_each(|b| b.capture_all_for_quit(&tick)),
+                        move || {
+                            let mtm = MainThreadMarker::new().expect("main thread");
+                            NSApplication::sharedApplication(mtm)
+                                .replyToApplicationShouldTerminate(true);
+                        },
+                    );
+                    return NSApplicationTerminateReply::TerminateLater;
+                }
+            }
+            if QUIT_WAITING.with(std::cell::Cell::get) {
+                NSApplicationTerminateReply::TerminateLater
+            } else if ok {
                 NSApplicationTerminateReply::TerminateNow
             } else {
                 NSApplicationTerminateReply::TerminateCancel
@@ -140,6 +160,11 @@ define_class!(
         }
     }
 );
+
+thread_local! {
+    /// A quit is waiting for the pages' typed text (see `applicationShouldTerminate:`).
+    static QUIT_WAITING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 impl AppDelegate {
     fn new(mtm: MainThreadMarker, mode: Mode) -> Retained<Self> {

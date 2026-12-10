@@ -14,9 +14,9 @@ use objc2_foundation::{
     NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
 };
 use objc2_web_kit::{
-    WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences, WKSnapshotConfiguration,
-    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore,
+    WKContentWorld, WKInactiveSchedulingPolicy, WKMediaCaptureState, WKPreferences,
+    WKSnapshotConfiguration, WKUserContentController, WKUserScript, WKUserScriptInjectionTime,
+    WKWebView, WKWebViewConfiguration, WKWebsiteDataStore,
 };
 use onyx_engine::link::LinkRouter;
 use onyx_engine::{PageEvent, PageHost, PageView, WebFonts};
@@ -25,7 +25,7 @@ use crate::blocking::RuleLists;
 use crate::menu::OnyxWebView;
 
 use crate::delegate::{NavigationDelegate, OBSERVED_KEYS, to_url};
-use crate::{image, private, script};
+use crate::{Capture, extras, image, private, script};
 
 /// What a hidden page may do while it isn't shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +226,64 @@ impl WebKitPage {
         // SAFETY: as above; WebKit returns NSData on macOS.
         let state = unsafe { self.view.interactionState() }?;
         Some(state.downcast::<NSData>().ok()?.to_vec())
+    }
+
+    /// The record of what `interaction_state` misses: typed text, media positions and the page
+    /// zoom, as JSON for `restore_extras`. Not for private windows (the caller checks). The page
+    /// may be hidden or detached, but it must stay alive until `done` runs.
+    pub fn capture_extras(&self, done: Box<dyn FnOnce(Capture)>) {
+        let zoom = onyx_engine::caps::PageZoom::zoom(self);
+        let url = onyx_engine::PageView::current_url(self);
+        let done = Cell::new(Some(done));
+        let block = RcBlock::new(move |result: *mut AnyObject, err: *mut NSError| {
+            // SAFETY: WebKit passes the script's result (a string or null) or nil.
+            let answer = unsafe { result.as_ref() }
+                .and_then(|o| o.downcast_ref::<NSString>())
+                .map(|s| s.to_string());
+            if let Some(done) = done.take() {
+                done(if !err.is_null() {
+                    Capture::Failed
+                } else {
+                    extras::merge_record(answer.as_deref(), zoom, url.as_ref())
+                });
+            }
+        });
+        self.eval_in_client_world(extras::CAPTURE, &block);
+    }
+
+    /// Puts a `capture_extras` record back once the page has loaded: fills empty fields (never
+    /// submitting), seeks media (never playing) and sets the zoom. Returns false for a record
+    /// that is not valid or is for another address than the page now has.
+    pub fn restore_extras(&self, record: &str) -> bool {
+        let current = onyx_engine::PageView::current_url(self);
+        let Some((zoom, js)) = extras::restore_plan(record, current.as_ref()) else {
+            return false;
+        };
+        if let Some(z) = zoom {
+            onyx_engine::caps::PageZoom::set_zoom(self, z);
+        }
+        let none = RcBlock::new(|_: *mut AnyObject, _: *mut NSError| {});
+        self.eval_in_client_world(&js, &none);
+        true
+    }
+
+    /// Runs `js` in this app's own content world (the page's scripts cannot see or touch it).
+    fn eval_in_client_world(
+        &self,
+        js: &str,
+        block: &RcBlock<dyn Fn(*mut AnyObject, *mut NSError)>,
+    ) {
+        // SAFETY: main thread; WebKit keeps the block until it runs.
+        unsafe {
+            let world = WKContentWorld::defaultClientWorld(MainThreadMarker::from(&*self.view));
+            self.view
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(js),
+                    None,
+                    &world,
+                    Some(block),
+                );
+        }
     }
 
     /// Restores a saved state and reloads its current page, as Back would show it. Returns

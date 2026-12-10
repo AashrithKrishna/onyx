@@ -301,7 +301,7 @@ impl TabRuntime for AppRuntime<'_> {
         if media.audio || media.capture {
             return false;
         }
-        let taken = self.b.pages.borrow_mut().take(item);
+        let taken = self.b.take_for_sleep(item);
         match taken {
             Some(p) => {
                 p.ns_view().removeFromSuperview();

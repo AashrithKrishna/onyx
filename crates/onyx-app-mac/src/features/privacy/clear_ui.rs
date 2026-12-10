@@ -226,6 +226,8 @@ impl Backend for Live {
     }
 
     fn clear_history(&self) -> bool {
+        // What sleeping tabs kept of typed text is browsing data too.
+        onyx_store::pages::PageCache::remove_all_extras(&self.data_dir.join("Pages"));
         let path = self.data_dir.join("History").join("history.db");
         if !path.exists() {
             return true;

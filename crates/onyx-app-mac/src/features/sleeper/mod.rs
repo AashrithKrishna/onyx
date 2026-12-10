@@ -32,7 +32,7 @@ impl Browser {
         }
         let mut slept = false;
         for id in ids {
-            let page = self.pages.borrow_mut().take(id);
+            let page = self.take_for_sleep(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
                 // WebKit would keep this page's process cached for a while.

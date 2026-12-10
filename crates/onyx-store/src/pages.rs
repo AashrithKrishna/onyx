@@ -26,6 +26,7 @@ type RamMap = HashMap<(Uuid, Kind), Vec<u8>>;
 enum Kind {
     Snapshot,
     State,
+    Extras,
 }
 
 impl Kind {
@@ -33,6 +34,7 @@ impl Kind {
         match self {
             Kind::Snapshot => "jpg",
             Kind::State => "state",
+            Kind::Extras => "extras",
         }
     }
 }
@@ -104,10 +106,60 @@ impl PageCache {
         self.get(id, Kind::State)
     }
 
+    /// What typed text, media positions and zoom a tab had when it slept (JSON from
+    /// `WebKitPage::capture_extras`). Never written for private tabs (the caller's rule).
+    pub fn put_extras(&self, id: Uuid, record: &[u8]) -> std::io::Result<()> {
+        self.put(id, Kind::Extras, record)
+    }
+
+    pub fn extras(&self, id: Uuid) -> Option<Vec<u8>> {
+        self.get(id, Kind::Extras)
+    }
+
+    /// Deletes only the extras record (its tab closed; history and picture stay for Reopen).
+    pub fn remove_extras(&self, id: Uuid) {
+        match &self.inner {
+            Inner::Disk(dir) => {
+                let _ = std::fs::remove_file(Self::path(dir, id, Kind::Extras));
+            }
+            Inner::Ram(map) => {
+                lock(map).remove(&(id, Kind::Extras));
+            }
+        }
+    }
+
+    /// Tabs that have an extras record on disk (empty in RAM mode, which never holds any).
+    pub fn extras_ids(&self) -> Vec<Uuid> {
+        let Inner::Disk(dir) = &self.inner else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "extras"))
+            .filter_map(|e| Uuid::parse_str(e.path().file_stem()?.to_str()?).ok())
+            .collect()
+    }
+
+    /// Deletes every extras record (and half-written ones): clearing browsing data.
+    pub fn remove_all_extras(dir: &std::path::Path) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for e in entries.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".extras") || name.ends_with(".extras.tmp") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
     pub fn remove(&self, id: Uuid) {
         match &self.inner {
             Inner::Disk(dir) => {
-                for kind in [Kind::Snapshot, Kind::State] {
+                for kind in [Kind::Snapshot, Kind::State, Kind::Extras] {
                     let _ = std::fs::remove_file(Self::path(dir, id, kind));
                 }
             }
@@ -125,11 +177,15 @@ impl PageCache {
                 };
                 for entry in entries.flatten() {
                     let path = entry.path();
-                    let ext = path.extension().and_then(|e| e.to_str());
-                    if !matches!(ext, Some("jpg" | "state")) {
+                    // A half-written file (`<UUID>.extras.tmp`) belongs to its tab too.
+                    let named = path.to_string_lossy().into_owned();
+                    let base = std::path::Path::new(named.strip_suffix(".tmp").unwrap_or(&named))
+                        .to_path_buf();
+                    let ext = base.extension().and_then(|e| e.to_str());
+                    if !matches!(ext, Some("jpg" | "state" | "extras")) {
                         continue;
                     }
-                    let id = path
+                    let id = base
                         .file_stem()
                         .and_then(|s| s.to_str())
                         .and_then(|s| Uuid::parse_str(s).ok());
@@ -184,6 +240,40 @@ mod tests {
         assert_eq!(cache.state(id), Some(vec![1, 2, 3]));
         cache.remove(id);
         assert!(cache.state(id).is_none());
+    }
+
+    #[test]
+    fn extras_round_trip_and_close() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PageCache::on_disk(dir.path().to_path_buf());
+        let id = Uuid::new_v4();
+        cache.put_state(id, b"s").unwrap();
+        cache.put_extras(id, b"{}").unwrap();
+        assert_eq!(cache.extras(id), Some(b"{}".to_vec()));
+        cache.remove_extras(id);
+        assert!(cache.extras(id).is_none() && cache.state(id).is_some());
+        cache.put_extras(id, b"{}").unwrap();
+        std::fs::write(
+            dir.path()
+                .join(format!("{}.extras.tmp", id.to_string().to_uppercase())),
+            "x",
+        )
+        .unwrap();
+        assert_eq!(cache.extras_ids(), vec![id]);
+        cache.prune(&HashSet::new());
+        assert!(cache.extras(id).is_none());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn clearing_removes_every_extras_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = PageCache::on_disk(dir.path().to_path_buf());
+        let id = Uuid::new_v4();
+        cache.put_extras(id, b"{}").unwrap();
+        cache.put_state(id, b"s").unwrap();
+        PageCache::remove_all_extras(dir.path());
+        assert!(cache.extras(id).is_none() && cache.state(id).is_some());
     }
 
     #[test]

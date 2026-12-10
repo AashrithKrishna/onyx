@@ -19,6 +19,12 @@ pub(crate) const SOURCE: &str = r#"(() => {
   const typed = (el) => el && (el.isContentEditable ||
     (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !/^(search|button|submit|reset|hidden)$/i.test(el.type || "")));
   addEventListener("input", (e) => { if (typed(e.target)) setDirty(true); }, true);
+  // A field whose type changes away from password (a show-password button) stays marked, so
+  // the sleeping-tab record never keeps its text.
+  try {
+    new MutationObserver((rs) => { for (const r of rs) if (r.oldValue && r.oldValue.toLowerCase() === "password") r.target.setAttribute("data-onyx-pw", ""); })
+      .observe(document, { attributes: true, attributeFilter: ["type"], attributeOldValue: true, subtree: true });
+  } catch (_) {}
   // The link under the pointer, for the link status bar.
   let hovered = null;
   const hover = (h) => { if (h !== hovered) { hovered = h; post({ t: "hover", v: h }); } };

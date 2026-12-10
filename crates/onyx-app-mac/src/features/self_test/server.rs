@@ -357,6 +357,18 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
                  <button>Sign in</button></form>",
             ),
         ),
+        "/state" => (
+            html,
+            String::new(),
+            page(
+                "State",
+                "<input id=t type=text><textarea id=ta></textarea><div id=ce contenteditable style=\"min-height:30px;border:1px solid\"></div>\
+                 <input id=pw type=password><input id=cc autocomplete=cc-number>\
+                 <input id=sp type=password><input id=cvv type=tel><input id=off autocomplete=off>\
+                 <input id=pre type=email value=\"a@b.test\">\
+                 <audio id=a src=/tone.wav preload=auto controls></audio>",
+            ),
+        ),
         "/zoom" => (
             html,
             String::new(),

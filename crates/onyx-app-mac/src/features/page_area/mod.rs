@@ -2,6 +2,8 @@
 //! panel and page events.
 
 pub(crate) mod external;
+mod extras;
+pub(crate) use extras::{captures_in_flight, when_all};
 pub mod pages;
 pub mod sheets;
 
@@ -386,6 +388,9 @@ impl Browser {
         self.pages
             .borrow_mut()
             .insert(id, page.clone(), url.clone());
+        if crate::features::window::persists(self.kind) {
+            self.pages.borrow_mut().expect_extras(id);
+        }
         let restored = state.is_some_and(|s| page.restore_state(&s));
         if !restored {
             page.load(&url);
@@ -551,6 +556,7 @@ impl Browser {
         };
         for id in gone {
             let page = self.pages.borrow_mut().drop_closed(id);
+            self.pages.borrow_mut().drop_extras(id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
                 private::clear_web_process_cache(page.web_view());
@@ -559,6 +565,7 @@ impl Browser {
                 f.on_tab_closed(&self.cx, id);
             }
         }
+        self.drop_sleeping_extras();
     }
 
     /// Records the page a tab committed.
@@ -619,6 +626,7 @@ impl Browser {
             }
             PageEvent::LoadFinished => {
                 self.cover_off(Some(id));
+                self.restore_extras(id);
                 if !self.warmed.replace(true)
                     && let Some(page) = self.pages.borrow().get(id)
                 {

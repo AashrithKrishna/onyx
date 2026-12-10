@@ -2,9 +2,13 @@
 //! and the cache their history state and snapshots go to.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
+use std::time::Duration;
 use std::time::Instant;
 
 use onyx_browser::sleeper::{Flags, Level, Rules, Sleeper};
@@ -32,6 +36,35 @@ pub fn set_never_sleep(list: Vec<String>) {
     NEVER_SLEEP.with(|n| *n.borrow_mut() = list);
 }
 
+/// Work for the thread that writes extras records: one thread, so a delete never lands before
+/// the write it follows.
+enum Job {
+    Write(PageCache, Uuid, String),
+    Remove(PageCache, Uuid),
+    Barrier(Sender<()>),
+}
+
+fn spawn_extras_writer(inflight: Arc<AtomicUsize>) -> Sender<Job> {
+    let (tx, rx) = std::sync::mpsc::channel::<Job>();
+    std::thread::spawn(move || {
+        for job in rx {
+            match job {
+                Job::Write(cache, id, record) => {
+                    if let Err(e) = cache.put_extras(id, record.as_bytes()) {
+                        eprintln!("onyx: couldn't save a tab's typed text: {e}");
+                    }
+                }
+                Job::Remove(cache, id) => cache.remove_extras(id),
+                Job::Barrier(done) => {
+                    let _ = done.send(());
+                }
+            }
+            inflight.fetch_sub(1, Ordering::Relaxed);
+        }
+    });
+    tx
+}
+
 pub struct Pages {
     live: HashMap<Uuid, Live>,
     /// (opener, tab it opened with `window.open`): the opener stays awake while that tab is live,
@@ -47,6 +80,13 @@ pub struct Pages {
     hand_slept: HashMap<Uuid, f64>,
     /// History writes still running, joined on quit so a just-released tab isn't lost.
     writes: RefCell<Vec<JoinHandle<()>>>,
+    /// Tabs with an extras record (typed text, media position, zoom) written this session.
+    extras_known: HashSet<Uuid>,
+    extras_scanned: bool,
+    extras_tx: RefCell<Option<Sender<Job>>>,
+    extras_inflight: Arc<AtomicUsize>,
+    /// Extras records read at wake, put back when the page finishes loading.
+    pending_extras: HashMap<Uuid, String>,
 }
 
 impl Pages {
@@ -61,6 +101,11 @@ impl Pages {
             clock: Instant::now(),
             hand_slept: HashMap::new(),
             writes: RefCell::default(),
+            extras_known: HashSet::new(),
+            extras_scanned: false,
+            extras_tx: RefCell::new(None),
+            extras_inflight: Arc::new(AtomicUsize::new(0)),
+            pending_extras: HashMap::new(),
         }
     }
 
@@ -222,6 +267,89 @@ impl Pages {
         for w in writes {
             let _ = w.join();
         }
+        self.wait_extras(Duration::from_secs(2));
+    }
+
+    /// Saves a live tab's history state in the background now (the memory coordinator's
+    /// pre-save while the user is idle), so releasing it later costs nothing.
+    pub fn presave_state(&self, id: Uuid) -> bool {
+        let Some(l) = self.live.get(&id) else {
+            return false;
+        };
+        self.save_state(id, &l.page, true);
+        true
+    }
+
+    /// Queues `id`'s extras record for the writer thread (atomic write, in order with deletes).
+    pub fn write_extras(&mut self, id: Uuid, record: String) {
+        self.extras_known.insert(id);
+        self.extras_job(Job::Write(self.cache.clone(), id, record));
+    }
+
+    /// Deletes `id`'s extras record (nothing left to keep, or the tab closed).
+    pub fn drop_extras(&mut self, id: Uuid) {
+        self.pending_extras.remove(&id);
+        self.extras_known.remove(&id);
+        self.extras_job(Job::Remove(self.cache.clone(), id));
+    }
+
+    /// Tabs with a record (this session's or an earlier one's, read from disk once) that
+    /// `is_open` no longer knows: closed while asleep.
+    pub fn closed_with_extras(&mut self, is_open: impl Fn(Uuid) -> bool) -> Vec<Uuid> {
+        if !std::mem::replace(&mut self.extras_scanned, true) {
+            let found = self.cache.extras_ids();
+            self.extras_known.extend(found);
+        }
+        self.extras_known
+            .iter()
+            .copied()
+            .filter(|id| !is_open(*id))
+            .collect()
+    }
+
+    /// Reads `id`'s record for the page being made to restore once loaded, and deletes the file:
+    /// a record is used once.
+    pub fn expect_extras(&mut self, id: Uuid) {
+        // A write queued a moment ago (sleep, then straight back) must have landed.
+        if self.extras_inflight.load(Ordering::Relaxed) > 0 {
+            self.wait_extras(Duration::from_millis(200));
+        }
+        if let Some(r) = self
+            .cache
+            .extras(id)
+            .and_then(|b| String::from_utf8(b).ok())
+        {
+            self.pending_extras.insert(id, r);
+            self.cache.remove_extras(id);
+            self.extras_known.remove(&id);
+        }
+    }
+
+    /// Hands a record to a live page that woke while its capture was on the way.
+    pub fn set_pending_extras(&mut self, id: Uuid, record: String) {
+        self.pending_extras.insert(id, record);
+    }
+
+    fn extras_job(&self, job: Job) {
+        let mut tx = self.extras_tx.borrow_mut();
+        let tx = tx.get_or_insert_with(|| spawn_extras_writer(self.extras_inflight.clone()));
+        self.extras_inflight.fetch_add(1, Ordering::Relaxed);
+        if tx.send(job).is_err() {
+            self.extras_inflight.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Waits (at most `limit`) for the writer to finish what is queued.
+    pub fn wait_extras(&self, limit: Duration) {
+        let (done, wait) = std::sync::mpsc::channel();
+        if self.extras_tx.borrow().is_some() {
+            self.extras_job(Job::Barrier(done));
+            let _ = wait.recv_timeout(limit);
+        }
+    }
+
+    pub fn take_pending_extras(&mut self, id: Uuid) -> Option<String> {
+        self.pending_extras.remove(&id)
     }
 
     fn save_state(&self, id: Uuid, page: &WebKitPage, background: bool) {
@@ -252,6 +380,7 @@ impl Pages {
         for w in self.writes.borrow_mut().drain(..) {
             let _ = w.join();
         }
+        self.wait_extras(Duration::from_secs(2));
     }
 
     pub fn set_url(&mut self, id: Uuid, url: Url) {
