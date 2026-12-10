@@ -226,6 +226,20 @@ impl AppDelegate {
     }
 }
 
+/// WebKit freezes a hidden tab (frees its caches, stops its process) after this many seconds
+/// instead of its own 4 minutes. Measured 10 Dec: heavy tabs drop 34-57% (YouTube 833 to 360 MB),
+/// waking in 28-114 ms. WebKit reads the (undocumented) app default once, before the first web
+/// view, so this runs at launch; if the key ever goes away, WebKit simply keeps 4 minutes.
+fn set_freeze_delay(secs: u64) {
+    let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+    let key = objc2_foundation::NSString::from_str("DebugWebProcessSuspensionDelay");
+    if secs == 0 {
+        defaults.removeObjectForKey(&key);
+    } else {
+        defaults.setInteger_forKey(secs.clamp(5, 3600) as isize, &key);
+    }
+}
+
 /// Every registered setting, loaded from the saved file.
 fn load_settings(data: &std::path::Path) -> (Settings, sleeper::SleeperKeys, serde_json::Value) {
     let mut settings = Settings::default();
@@ -236,6 +250,7 @@ fn load_settings(data: &std::path::Path) -> (Settings, sleeper::SleeperKeys, ser
     let mut saved = read_settings(data);
     onyx_settings::wired::migrate(&mut saved);
     settings.load_json(&saved);
+    set_freeze_delay(settings.get(&sleep_keys.freeze_after_secs));
     // The tour's chosen preset fills only the settings the user never set.
     if let Some(p) = onyx_onboarding::state::load(data).preset {
         onyx_onboarding::presets::apply_missing(&mut settings, p);

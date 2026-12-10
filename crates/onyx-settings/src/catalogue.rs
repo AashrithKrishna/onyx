@@ -126,6 +126,7 @@ pub static REQUIRED: &[Required] = &[
     r("Sleep in the background", "tabs.sleep.in_background", SLEEPER, "3", true),
     r("Memory pressure limit", "tabs.sleep.pressure_percent", SLEEPER, "3", true),
     r("Hover preview delay", "tabs.preview.delay_ms", SLEEPER, "3", true),
+    r("Freeze hidden tabs after", "tabs.freeze_after_secs", SLEEPER, "3", true),
     // Search bar and switcher (step 6)
     r("Search engine", "bar.search_engine", BAR, "6", true),
     r("Search suggestions", "bar.search_suggestions", BAR, "6", true),

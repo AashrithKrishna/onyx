@@ -332,6 +332,9 @@ pub struct SleeperKeys {
     pub in_background: Key<bool>,
     pub pressure_percent: Key<u8>,
     pub preview_delay_ms: Key<u64>,
+    /// How long a hidden tab keeps running before WebKit frees its caches and freezes it
+    /// (read once at launch; 0 keeps WebKit's own 4 minutes).
+    pub freeze_after_secs: Key<u64>,
 }
 
 pub fn register(r: &mut Registry) -> SleeperKeys {
@@ -372,6 +375,12 @@ pub fn register(r: &mut Registry) -> SleeperKeys {
             "Tab preview delay",
             &["hover", "preview", "card"],
         ),
+        freeze_after_secs: r.register(
+            "tabs.freeze_after_secs",
+            25,
+            "Freeze hidden tabs after (seconds, from next launch)",
+            &["freeze", "suspend", "memory", "battery", "background tab"],
+        ),
     }
 }
 
@@ -385,6 +394,7 @@ pub fn current_rules(r: &Registry, memory: u64) -> Option<Rules> {
         in_background: r.existing_key("tabs.sleep.in_background")?,
         pressure_percent: r.existing_key("tabs.sleep.pressure_percent")?,
         preview_delay_ms: r.existing_key("tabs.preview.delay_ms")?,
+        freeze_after_secs: r.existing_key("tabs.freeze_after_secs")?,
     };
     Some(keys.rules(r, memory))
 }
@@ -405,6 +415,14 @@ impl SleeperKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_tabs_freeze_after_25_seconds_by_default() {
+        let mut r = Registry::default();
+        let k = register(&mut r);
+        assert_eq!(r.get(&k.freeze_after_secs), 25);
+        assert!(current_rules(&r, 16 << 30).is_some());
+    }
 
     fn ids(n: usize) -> Vec<Uuid> {
         (0..n).map(|i| Uuid::from_u128(i as u128 + 1)).collect()

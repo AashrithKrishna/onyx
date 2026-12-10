@@ -671,6 +671,11 @@ fn tabs() -> Vec<Step> {
                 pass("selected tab3")
             },
         ),
+        step("sleeping tabs", "WebKit is told to freeze hidden tabs after the set seconds", 100, || {
+            let v = objc2_foundation::NSUserDefaults::standardUserDefaults()
+                .integerForKey(&objc2_foundation::NSString::from_str("DebugWebProcessSuspensionDelay"));
+            expect(v == 25, "freeze delay 25 s", format!("DebugWebProcessSuspensionDelay = {v}"))
+        }),
         step("sleeping tabs", "sleep one tab, row dims", 2500, || {
             let t = id("tab1").unwrap();
             cmd(&format!("sleep:{t}"));
