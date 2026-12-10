@@ -1184,25 +1184,26 @@ pub fn settings() -> Vec<Step> {
         }),
         step(
             "settings",
-            "tabs.sleep.mode setting is honoured by the sleeper",
+            "memory.saving_level setting is honoured by the coordinator",
             100,
             || {
                 let c = cx();
                 let ok = crate::features::settings_ui::set(
                     &c,
-                    "tabs.sleep.mode",
-                    serde_json::json!("performance"),
+                    "memory.saving_level",
+                    serde_json::json!("aggressive"),
                 );
-                let v = c.settings.borrow().value_json("tabs.sleep.mode");
+                let v = c.settings.borrow().value_json("memory.saving_level");
+                let budget = crate::features::sleeper::coord(|c| c.budget_mb());
                 crate::features::settings_ui::set(
                     &c,
-                    "tabs.sleep.mode",
-                    serde_json::json!("standard"),
+                    "memory.saving_level",
+                    serde_json::json!("balanced"),
                 );
                 expect(
-                    ok && v == Some(serde_json::json!("performance")),
-                    "mode accepted",
-                    format!("set ok={ok} value {v:?}"),
+                    ok && v == Some(serde_json::json!("aggressive")) && budget == Some(750.0),
+                    "level accepted and the budget followed",
+                    format!("set ok={ok} value {v:?} budget {budget:?}"),
                 )
             },
         ),

@@ -226,6 +226,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::usage_trace::steps());
     v.extend(super::trim::steps());
     v.extend(super::tab_state::steps());
+    v.extend(super::coordinator::steps());
     // Last, so it covers every check before it.
     v.push(super::stream_c::focus_check());
     v
@@ -633,16 +634,10 @@ fn tabs() -> Vec<Step> {
         }),
         step(
             "sleeping tabs",
-            "automatic sleep: awake pages stay within the max-awake limit",
+            "automatic sleep: the coordinator tracks every tab and plans within its budget",
             3000,
             || {
-                let max = cx()
-                    .settings
-                    .borrow()
-                    .value_json("tabs.sleep.max_awake")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(0);
-                let br = b();
+                let _ = crate::features::sleeper::tick();
                 let total = {
                     let c = ctl();
                     let n = c
@@ -654,14 +649,12 @@ fn tabs() -> Vec<Step> {
                         .count();
                     n
                 };
-                let awake = br.pages.borrow().ids().len();
+                let tracked = crate::features::sleeper::coord(|c| c.ids().len()).unwrap_or(0);
                 shot("auto-sleep");
                 expect(
-                    max == 0 || (awake as u64) <= max + 1,
-                    format!("{awake} live pages of {total} tabs (limit {max})"),
-                    format!(
-                        "{awake} live pages of {total} tabs exceeds limit {max}: automatic sleeping not enforced"
-                    ),
+                    tracked >= total,
+                    format!("{tracked} tabs tracked for {total} tabs in this window"),
+                    format!("{tracked} tabs tracked but {total} tabs open"),
                 )
             },
         ),

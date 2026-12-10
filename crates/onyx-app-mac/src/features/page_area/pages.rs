@@ -1,5 +1,5 @@
-//! Live pages by tab: one WKWebView per awake tab, the sleeper that decides which to release,
-//! and the cache their history state and snapshots go to.
+//! Live pages by tab: one WKWebView per awake tab (the memory coordinator, in
+//! `features/sleeper`, decides which to release), and the cache their history state and snapshots go to.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::Instant;
 
-use onyx_browser::sleeper::{Flags, Level, Rules, Sleeper};
+use onyx_browser::sleeper::Flags;
 use onyx_engine_webkit::{InactivePolicy, WebKitPage};
 use onyx_store::pages::PageCache;
 use url::Url;
@@ -71,7 +71,6 @@ pub struct Pages {
     /// since its `window.opener` link ends with the opener's page.
     openers: Vec<(Uuid, Uuid)>,
     cache: PageCache,
-    sleeper: Sleeper,
     shown: Option<Uuid>,
     /// Tabs in the split group on screen: never put to sleep.
     visible_split: Vec<Uuid>,
@@ -90,12 +89,11 @@ pub struct Pages {
 }
 
 impl Pages {
-    pub fn new(cache: PageCache, rules: Rules) -> Pages {
+    pub fn new(cache: PageCache) -> Pages {
         Pages {
             live: HashMap::new(),
             openers: Vec::new(),
             cache,
-            sleeper: Sleeper::new(rules),
             shown: None,
             visible_split: Vec::new(),
             clock: Instant::now(),
@@ -109,11 +107,6 @@ impl Pages {
         }
     }
 
-    /// New sleep rules (the setting changed while the app runs).
-    pub fn set_rules(&mut self, rules: Rules) {
-        self.sleeper.set_rules(rules);
-    }
-
     pub fn mark_hand_slept(&mut self, ids: &[Uuid]) {
         let now = self.now();
         self.hand_slept.extend(ids.iter().map(|id| (*id, now)));
@@ -124,7 +117,7 @@ impl Pages {
         self.hand_slept.get(&id).map(|t| self.now() - t)
     }
 
-    /// Seconds since launch: the sleeper's clock.
+    /// Seconds since this window opened.
     pub fn now(&self) -> f64 {
         self.clock.elapsed().as_secs_f64()
     }
@@ -154,7 +147,6 @@ impl Pages {
     }
 
     pub fn insert(&mut self, id: Uuid, page: Rc<WebKitPage>, url: Url) {
-        let now = self.now();
         self.live.insert(
             id,
             Live {
@@ -165,34 +157,22 @@ impl Pages {
                 failure: None,
             },
         );
-        if self.shown == Some(id) {
-            self.sleeper.shown(id, now);
-        } else {
-            self.sleeper.woke(id, now);
-        }
     }
 
     /// Moves the "shown" mark. The page going hidden gets the scheduling policy that keeps
     /// what the user still hears or shares running.
     pub fn set_shown(&mut self, id: Option<Uuid>) {
-        let now = self.now();
-        if let Some(old) = self.shown.take() {
-            self.sleeper.hidden(old, now);
-            if let Some(l) = self.live.get(&old) {
-                let media = l.page.media();
-                l.page.set_inactive_policy(if media.capture {
-                    InactivePolicy::None
-                } else if media.audio {
-                    InactivePolicy::Throttle
-                } else {
-                    InactivePolicy::Suspend
-                });
-            }
+        if let Some(l) = self.shown.take().and_then(|old| self.live.get(&old)) {
+            let media = l.page.media();
+            l.page.set_inactive_policy(if media.capture {
+                InactivePolicy::None
+            } else if media.audio {
+                InactivePolicy::Throttle
+            } else {
+                InactivePolicy::Suspend
+            });
         }
         self.shown = id;
-        if let Some(id) = id.filter(|id| self.live.contains_key(id)) {
-            self.sleeper.shown(id, now);
-        }
     }
 
     /// Live tabs that may be put to sleep by hand: not on screen, not in the split on screen, and
@@ -226,13 +206,16 @@ impl Pages {
         self.visible_split = ids;
     }
 
+    pub fn visible_split(&self) -> &[Uuid] {
+        &self.visible_split
+    }
+
     /// Releases a page, saving its history state first. The shown page is never released.
     pub fn take(&mut self, id: Uuid) -> Option<Rc<WebKitPage>> {
         if self.shown == Some(id) {
             return None;
         }
         let live = self.live.remove(&id)?;
-        self.sleeper.slept(id);
         self.save_state(id, &live.page, true);
         Some(live.page)
     }
@@ -240,7 +223,6 @@ impl Pages {
     /// Releases a page whose tab is gone (closed). Its state is kept for Reopen.
     pub fn drop_closed(&mut self, id: Uuid) -> Option<Rc<WebKitPage>> {
         let live = self.live.remove(&id)?;
-        self.sleeper.forget(id);
         if self.shown == Some(id) {
             self.shown = None;
         }
@@ -252,7 +234,6 @@ impl Pages {
     /// store (the tab moved profile), so nothing of them is reused.
     pub fn discard(&mut self, id: Uuid) -> Option<Rc<WebKitPage>> {
         let live = self.live.remove(&id)?;
-        self.sleeper.forget(id);
         if self.shown == Some(id) {
             self.shown = None;
         }
@@ -421,17 +402,22 @@ impl Pages {
         }
     }
 
-    /// Reads audio and capture from WebKit so the sleeper decides on current facts.
-    fn refresh_flags(&mut self) {
-        for (id, l) in &self.live {
-            let media = l.page.media();
-            self.sleeper.set_flags(
-                *id,
-                Flags {
+    /// Why each live tab must stay awake, read from WebKit now, for the memory coordinator.
+    pub fn flags(&self) -> Vec<(Uuid, Flags)> {
+        self.live
+            .iter()
+            .map(|(id, l)| {
+                let media = l.page.media();
+                let opened_child_live = self
+                    .openers
+                    .iter()
+                    .any(|(o, c)| o == id && self.live.contains_key(c));
+                let flags = Flags {
                     audio: media.audio,
                     capture: media.capture,
-                    dirty_form: l.dirty,
-                    // Extension pages come in step 8.
+                    // A page whose `window.open` child is live keeps its opener link only
+                    // while it stays awake, so it counts like unsent typing.
+                    dirty_form: l.dirty || opened_child_live,
                     visible_split: self.visible_split.contains(id),
                     extension_page: false,
                     user_kept: onyx_engine::PageView::current_url(&*l.page)
@@ -440,30 +426,10 @@ impl Pages {
                             NEVER_SLEEP
                                 .with(|n| onyx_browser::sleeper::host_listed(&n.borrow(), &h))
                         }),
-                },
-            );
-        }
-    }
-
-    pub fn due(&mut self) -> Vec<Uuid> {
-        self.refresh_flags();
-        self.sleeper.due(self.now())
-    }
-
-    pub fn on_pressure(&mut self, level: Level) -> Vec<Uuid> {
-        self.refresh_flags();
-        self.sleeper.on_pressure(level, self.now())
-    }
-
-    pub fn on_background(&mut self) -> Vec<Uuid> {
-        self.refresh_flags();
-        self.sleeper.on_background(self.now())
-    }
-
-    /// Seconds until the sleeper next has work, if ever.
-    pub fn next_wait(&self) -> Option<f64> {
-        let now = self.now();
-        self.sleeper.next_deadline(now).map(|t| (t - now).max(1.0))
+                };
+                (*id, flags)
+            })
+            .collect()
     }
 
     /// The WebContent PID of each awake tab.

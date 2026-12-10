@@ -7,6 +7,8 @@ use onyx_settings::{Key, Registry};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::coordinator::SaveLevel;
+
 /// Nook's `TabManagementMode`, plus Custom.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -324,13 +326,11 @@ impl Sleeper {
     }
 }
 
-/// The sleeper's settings keys. The UI for them comes in step 10.
+/// The settings that remain from the old sleeper. The memory coordinator now decides when
+/// hidden tabs freeze or sleep (`memory.saving_level`); `Sleeper` above is only the baseline
+/// the tab simulator compares against.
 pub struct SleeperKeys {
-    pub mode: Key<SleepMode>,
-    pub after_secs: Key<u64>,
-    pub max_awake: Key<Option<usize>>,
-    pub in_background: Key<bool>,
-    pub pressure_percent: Key<u8>,
+    pub saving_level: Key<SaveLevel>,
     pub preview_delay_ms: Key<u64>,
     /// How long a hidden tab keeps running before WebKit frees its caches and freezes it
     /// (read once at launch; 0 keeps WebKit's own 4 minutes).
@@ -339,35 +339,19 @@ pub struct SleeperKeys {
 
 pub fn register(r: &mut Registry) -> SleeperKeys {
     SleeperKeys {
-        mode: r.register(
-            "tabs.sleep.mode",
-            SleepMode::Standard,
-            "Tab sleeping",
-            &["sleep", "unload", "memory", "power saving", "performance"],
-        ),
-        after_secs: r.register(
-            "tabs.sleep.after_secs",
-            1800,
-            "Sleep tabs after (custom)",
-            &["sleep", "timeout"],
-        ),
-        max_awake: r.register(
-            "tabs.sleep.max_awake",
-            None,
-            "Most awake tabs (custom)",
-            &["sleep", "limit"],
-        ),
-        in_background: r.register(
-            "tabs.sleep.in_background",
-            false,
-            "Sleep tabs when Onyx is in the background (custom)",
-            &["sleep", "background"],
-        ),
-        pressure_percent: r.register(
-            "tabs.sleep.pressure_percent",
-            50,
-            "Tabs to sleep when memory is low (custom)",
-            &["sleep", "memory pressure"],
+        saving_level: r.register(
+            "memory.saving_level",
+            SaveLevel::Balanced,
+            "Memory saving",
+            &[
+                "sleep",
+                "unload",
+                "memory",
+                "power saving",
+                "performance",
+                "ram",
+                "tabs",
+            ],
         ),
         preview_delay_ms: r.register(
             "tabs.preview.delay_ms",
@@ -384,34 +368,6 @@ pub fn register(r: &mut Registry) -> SleeperKeys {
     }
 }
 
-/// The rules the sleep settings in `r` give now (`None` before `register`), for a change made
-/// while the app runs.
-pub fn current_rules(r: &Registry, memory: u64) -> Option<Rules> {
-    let keys = SleeperKeys {
-        mode: r.existing_key("tabs.sleep.mode")?,
-        after_secs: r.existing_key("tabs.sleep.after_secs")?,
-        max_awake: r.existing_key("tabs.sleep.max_awake")?,
-        in_background: r.existing_key("tabs.sleep.in_background")?,
-        pressure_percent: r.existing_key("tabs.sleep.pressure_percent")?,
-        preview_delay_ms: r.existing_key("tabs.preview.delay_ms")?,
-        freeze_after_secs: r.existing_key("tabs.freeze_after_secs")?,
-    };
-    Some(keys.rules(r, memory))
-}
-
-impl SleeperKeys {
-    pub fn rules(&self, r: &Registry, memory: u64) -> Rules {
-        let custom = Rules {
-            sleep_after: r.get(&self.after_secs) as f64,
-            max_awake: r.get(&self.max_awake),
-            in_background: r.get(&self.in_background),
-            warning: Pressure::UnloadPercent(r.get(&self.pressure_percent)),
-            grace: 30.0,
-        };
-        r.get(&self.mode).rules(&custom, memory)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -421,7 +377,7 @@ mod tests {
         let mut r = Registry::default();
         let k = register(&mut r);
         assert_eq!(r.get(&k.freeze_after_secs), 25);
-        assert!(current_rules(&r, 16 << 30).is_some());
+        assert_eq!(r.get(&k.saving_level), SaveLevel::Balanced);
     }
 
     fn ids(n: usize) -> Vec<Uuid> {
@@ -756,42 +712,13 @@ mod tests {
     }
 
     #[test]
-    fn rules_follow_a_setting_changed_while_running() {
-        let mut r = Registry::default();
-        register(&mut r);
-        assert_eq!(
-            current_rules(&r, 16 << 30),
-            Some(rules(SleepMode::Standard))
-        );
-        r.load_json(&serde_json::json!({"tabs.sleep.mode": "performance"}));
-        assert_eq!(
-            current_rules(&r, 16 << 30),
-            Some(rules(SleepMode::Performance))
-        );
-        assert_eq!(current_rules(&Registry::default(), 16 << 30), None);
-    }
-
-    #[test]
-    fn settings_default_to_standard() {
+    fn saving_level_setting_round_trips() {
         let mut r = Registry::default();
         let keys = register(&mut r);
-        assert_eq!(keys.rules(&r, 16 << 30), rules(SleepMode::Standard));
         assert_eq!(r.get(&keys.preview_delay_ms), 350);
-    }
-
-    #[test]
-    fn settings_custom_round_trip() {
-        let mut r = Registry::default();
-        let keys = register(&mut r);
-        r.load_json(&serde_json::json!({
-            "tabs.sleep.mode": "custom",
-            "tabs.sleep.after_secs": 60,
-            "tabs.sleep.max_awake": 3,
-            "tabs.sleep.in_background": true,
-            "tabs.sleep.pressure_percent": 40,
-        }));
-        assert_eq!(keys.rules(&r, 16 << 30), CUSTOM);
-        r.load_json(&serde_json::json!({"tabs.sleep.mode": "power_saving"}));
-        assert_eq!(keys.rules(&r, 16 << 30), rules(SleepMode::PowerSaving));
+        r.load_json(&serde_json::json!({"memory.saving_level": "maximum"}));
+        assert_eq!(r.get(&keys.saving_level), SaveLevel::Maximum);
+        r.load_json(&serde_json::json!({"memory.saving_level": "nonsense"}));
+        assert_eq!(r.get(&keys.saving_level), SaveLevel::Balanced);
     }
 }

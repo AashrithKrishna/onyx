@@ -32,7 +32,7 @@ use objc2_app_kit::{
     NSWindowTitleVisibility,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
-use onyx_browser::sleeper::Rules;
+use onyx_browser::coordinator::SaveLevel;
 use onyx_browser::{Controller, Event};
 use onyx_core::model::SidebarSection;
 use onyx_core::url_input::Navigation;
@@ -345,7 +345,7 @@ pub struct Launch {
     pub data_dir: PathBuf,
     pub controller: Rc<RefCell<Controller>>,
     pub cache: PageCache,
-    pub rules: Rules,
+    pub saving_level: SaveLevel,
     pub favicons: Favicons,
     pub preview_delay_ms: u64,
     pub kind: WindowKind,
@@ -369,8 +369,6 @@ pub struct Browser {
     pub(crate) spares: RefCell<Vec<crate::features::page_area::Spare>>,
     /// The newest hide of each tab, so a late detach from an older hide is ignored.
     pub(crate) hides: RefCell<HashMap<Uuid, u64>>,
-    /// Bumped on each re-arm, so only the newest sleeper timer acts.
-    pub(crate) timer_gen: Cell<u64>,
     pub(crate) actions: Retained<Actions>,
     pub(crate) field: Retained<AddressField>,
     pub(crate) back: Retained<NSButton>,
@@ -430,12 +428,14 @@ impl Browser {
             data_dir,
             controller,
             cache,
-            rules,
+            saving_level,
             favicons,
             preview_delay_ms,
             kind,
             sync,
         } = launch;
+        // The first window makes the one app-wide memory coordinator at the saved level.
+        let _ = crate::features::sleeper::with(saving_level, |_| ());
         let actions = Actions::new(mtm);
         let target: &AnyObject = &actions;
         let button = |symbol: &NSString, label: &NSString, action| {
@@ -722,12 +722,11 @@ impl Browser {
             sync,
             cx,
             window,
-            pages: RefCell::new(Pages::new(cache, rules)),
+            pages: RefCell::new(Pages::new(cache)),
             content,
             cover,
             covering: Cell::new(None),
             hides: RefCell::default(),
-            timer_gen: Cell::new(0),
             actions,
             field,
             back,
@@ -1033,6 +1032,9 @@ impl Browser {
             Event::TreeChanged => "tree changed",
             _ => "other",
         };
+        if matches!(event, Event::TreeChanged | Event::StoreChanged { .. }) {
+            crate::features::sleeper::tree_changed();
+        }
         for (i, f) in FEATURES.iter().enumerate() {
             let t = std::time::Instant::now();
             f.on_controller_event(&self.cx, &event);

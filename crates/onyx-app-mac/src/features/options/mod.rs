@@ -327,16 +327,13 @@ impl Feature for Options {
         if action == "settings.changed:tabs.sleep.never_sites" {
             load_never_sleep(cx);
         }
-        if action.starts_with("settings.changed:tabs.sleep.") {
-            // Every window's sleeper takes the new rules now (they were read once, at launch).
-            if let Some(rules) = onyx_browser::sleeper::current_rules(
-                &cx.settings.borrow(),
-                crate::features::sleeper::physical_memory(),
-            ) {
-                for b in windows() {
-                    b.pages.borrow_mut().set_rules(rules);
-                    b.run_sleeper();
-                }
+        if action == "settings.changed:memory.saving_level" {
+            let level = {
+                let r = cx.settings.borrow();
+                r.existing_key("memory.saving_level").map(|k| r.get(&k))
+            };
+            if let Some(level) = level {
+                crate::features::sleeper::set_level(level);
             }
         }
         if action == "settings.changed:tabs.close_button" {

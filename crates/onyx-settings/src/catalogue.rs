@@ -120,11 +120,7 @@ pub static REQUIRED: &[Required] = &[
     r("Restore unsynced windows", "session.restore_unsynced_windows", UNOWNED, "10", true),
     r("Archive tabs after", "tabs.archive_after_hours", LIBRARY, "5c", true),
     // Tabs (step 3 sleeper)
-    r("Tab sleeping", "tabs.sleep.mode", SLEEPER, "3", true),
-    r("Sleep after", "tabs.sleep.after_secs", SLEEPER, "3", true),
-    r("Maximum awake tabs", "tabs.sleep.max_awake", SLEEPER, "3", true),
-    r("Sleep in the background", "tabs.sleep.in_background", SLEEPER, "3", true),
-    r("Memory pressure limit", "tabs.sleep.pressure_percent", SLEEPER, "3", true),
+    r("Memory saving", "memory.saving_level", SLEEPER, "3", true),
     r("Hover preview delay", "tabs.preview.delay_ms", SLEEPER, "3", true),
     r("Freeze hidden tabs after", "tabs.freeze_after_secs", SLEEPER, "3", true),
     // Search bar and switcher (step 6)
@@ -185,7 +181,7 @@ pub static REQUIRED: &[Required] = &[
     r("Clear cookies and site data when Onyx quits", "privacy.clear_cookies_on_quit", PRIVACY, "1.2.7", true),
     r("Clear cache when Onyx quits", "privacy.clear_cache_on_quit", PRIVACY, "1.2.7", true),
     r("Do Not Track", "privacy.do_not_track", PRIVACY, "1.2.7", true),
-    r("Learn from how I switch tabs", "privacy.usage_trace", "app-mac/usage_trace", "1.3.3", true),
+    r("Learn from how I switch tabs (stays on this Mac)", "privacy.usage_trace", "app-mac/usage_trace", "1.3.3", true),
     r("Global Privacy Control", "privacy.global_privacy_control", PRIVACY, "1.2.7", true),
     r("Search engine in private windows", "bar.private_search_engine", PRIVACY, "1.2.7", true),
     r("Dark mode for websites", "page.dark_mode", PRIVACY, "1.2.7", true),

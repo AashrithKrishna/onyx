@@ -33,8 +33,11 @@ thread_local! {
     static CONTRIBUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Whether the switch is on; false when the settings are borrowed right now.
 fn on(cx: &AppContext) -> bool {
-    ENABLED.get().is_some_and(|k| cx.settings.borrow().get(k))
+    ENABLED
+        .get()
+        .is_some_and(|k| cx.settings.try_borrow().is_ok_and(|s| s.get(k)))
 }
 
 fn unix_now() -> f64 {
@@ -52,24 +55,46 @@ fn with_trace(cx: &AppContext, f: impl FnOnce(&mut UsageTrace)) {
 
 /// Deletes the history (the Delete usage history button).
 pub fn delete_history(cx: &AppContext) {
-    with_trace(cx, UsageTrace::delete);
+    delete_history_in(&cx.data_dir);
 }
 
-/// Seconds-stamped memory samples of every awake tab in every normal window.
-fn sample() {
-    for b in crate::features::window::windows() {
-        if b.cx.controller.borrow().is_private() || !on(&b.cx) {
-            continue;
-        }
-        let pids = b.pages.borrow().pids();
+/// Deletes the history kept in `dir`, and starts a new salt (also from "Clear history").
+pub fn delete_history_in(dir: &std::path::Path) {
+    TRACE.with(|t| t.borrow_mut().get_or_insert_with(|| UsageTrace::open(dir)).delete());
+}
+
+/// A split pane or other tab that was shown while asleep: a tab fault with no selection.
+pub fn record_fault(cx: &AppContext, tab: uuid::Uuid) {
+    if cx.controller.borrow().is_private() || !on(cx) {
+        return;
+    }
+    let space = cx.controller.borrow().tree().space_id_of(tab);
+    if let Some(space) = space {
         let t = unix_now();
-        with_trace(&b.cx, |tr| {
-            for (tab, pid) in pids {
-                if let Some(bytes) = onyx_engine_webkit::memory::footprint(pid) {
-                    tr.record_mem(t, tab, bytes as f64 / 1_048_576.0);
-                }
+        with_trace(cx, |tr| tr.record_select(t, tab, space, TabState::Asleep));
+    }
+}
+
+/// The one footprint sampler: every awake tab's web process, in every window. The memory
+/// coordinator always gets the numbers; the trace gets them only when the switch is on and
+/// the window is not private, in one write. Skips a window whose state is borrowed (a modal
+/// or menu is running).
+fn sample() {
+    let t = unix_now();
+    for b in crate::features::window::windows() {
+        let Ok(pids) = b.pages.try_borrow().map(|p| p.pids()) else { continue };
+        let private = b.cx.controller.try_borrow().map_or(true, |c| c.is_private());
+        let mut rows: Vec<(uuid::Uuid, f64)> = Vec::new();
+        for (tab, pid) in pids {
+            if let Some(bytes) = onyx_engine_webkit::memory::footprint(pid) {
+                let mb = bytes as f64 / 1_048_576.0;
+                crate::features::sleeper::footprint(tab, mb);
+                rows.push((tab, mb));
             }
-        });
+        }
+        if !private && on(&b.cx) {
+            with_trace(&b.cx, |tr| tr.record_mems(t, &rows));
+        }
     }
 }
 
@@ -156,6 +181,14 @@ impl Feature for UsageTraceFeature {
             crate::features::settings_ui::contribute(Tab::Privacy, Box::new(body));
             arm();
         }
+    }
+
+    fn on_action(&self, cx: &AppContext, action: &str) -> bool {
+        // Switching it off deletes what was recorded.
+        if action == "settings.changed:privacy.usage_trace" && !on(cx) {
+            delete_history(cx);
+        }
+        false
     }
 
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {

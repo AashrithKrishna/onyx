@@ -76,11 +76,10 @@ pub const SEARCH_ENGINES: Options = &[
     ("kagi", "Kagi"),
     ("startpage", "Startpage"),
 ];
-const SLEEP_MODE: Options = &[
-    ("power_saving", "Power saving"),
-    ("standard", "Standard"),
-    ("performance", "Performance"),
-    ("custom", "Custom"),
+const SAVING_LEVEL: Options = &[
+    ("balanced", "Balanced"),
+    ("aggressive", "Aggressive"),
+    ("maximum", "Maximum"),
 ];
 const PINNED_CLOSE: Options = &[
     ("close", "Close the tab"),
@@ -131,7 +130,7 @@ fn options_for(key: &str) -> Option<Options> {
     Some(match key {
         "bar.search_engine" => SEARCH_ENGINES,
         "bar.private_search_engine" => crate::features::privacy::web_prefs::PRIVATE_ENGINES,
-        "tabs.sleep.mode" => SLEEP_MODE,
+        "memory.saving_level" => SAVING_LEVEL,
         "pinned.close_behaviour" => PINNED_CLOSE,
         "theme.dark_style" => DARK_STYLE,
         "spaces.switch_modifier" => SPACE_KEY,
@@ -167,14 +166,13 @@ pub fn widget_for(e: &Entry) -> Widget {
 /// The unit a number shows after its value.
 pub fn unit(key: &str) -> &'static str {
     match key {
-        "tabs.switcher.card_size" | "tabs.sleep.max_awake" | "session.quit_warn_tabs" => "tabs",
+        "tabs.switcher.card_size" | "session.quit_warn_tabs" => "tabs",
         "folders.max_depth" => "levels",
         "favorites.max" => "sites",
         "downloads.keep_records" => "items",
         "session.backup_hours" => "h",
         "fonts.web.minimum_size" | "fonts.web.default_size" | "fonts.web.fixed_size" => "px",
         "spaces.drag_switch_padding" => "px",
-        "tabs.sleep.pressure_percent" => "%",
         _ if key.ends_with("_ms") => "ms",
         _ if key.ends_with("_secs") => "s",
         _ if key.ends_with("_px") => "px",
@@ -186,9 +184,6 @@ pub fn unit(key: &str) -> &'static str {
 /// (min, max, step) for a number the registry leaves unbounded.
 pub fn range_for(key: &str, float: bool) -> (f64, f64, f64) {
     let r = match key {
-        "tabs.sleep.after_secs" => (60.0, 604_800.0, 60.0),
-        "tabs.sleep.pressure_percent" => (5.0, 100.0, 5.0),
-        "tabs.sleep.max_awake" => (1.0, 100.0, 1.0),
         "favorites.max" => (1.0, 30.0, 1.0),
         "folders.max_depth" => (1.0, 10.0, 1.0),
         "tabs.switcher.card_size" => (3.0, 20.0, 1.0),
@@ -261,11 +256,7 @@ pub fn help_for(key: &str, registered: &'static str) -> &'static str {
         "media.controls" => "Shows play and pause controls for pages playing sound.",
         "media.auto_pip" => "Moves a playing video into picture in picture when you leave its tab.",
         "downloads.animation" => "Animates the file flying to the downloads button.",
-        "tabs.sleep.mode" => "Sleeping tabs free memory and wake when you open them. Standard keeps 8, 12 or 20 hidden tabs awake depending on your Mac's memory (8 GB or less, 16 GB, more) and sleeps a tab after 30 minutes unused; a tab over that number sleeps after 10 minutes. The two tabs you used last never sleep on their own. Power saving keeps 5 and sleeps after 10 minutes; Performance sleeps after 4 hours. Tabs that play sound, use the camera or microphone or hold unsent typing stay awake.",
-        "tabs.sleep.after_secs" => "How long a tab sits unused before it sleeps.",
-        "tabs.sleep.max_awake" => "Leave empty for no limit.",
-        "tabs.sleep.in_background" => "Lets tabs sleep even while Onyx is not the front app.",
-        "tabs.sleep.pressure_percent" => "The share of awake tabs put to sleep when macOS warns about memory.",
+        "memory.saving_level" => "Onyx keeps the tabs you are likely to need awake and puts the rest to sleep when websites use too much memory. Balanced uses up to about 1.5 GB (1 GB on a Mac with 8 GB or less) and keeps the most tabs awake. Aggressive keeps about 750 MB and sleeps unused tabs after 5 minutes. Maximum keeps about 500 MB and sleeps them after a minute. Onyx adapts the limit to how often you come back to a sleeping tab, and tabs in other spaces go first. Under pressure from macOS the limit drops for two minutes. The level also sets how soon a hidden tab freezes (25, 10 or 5 seconds, from next launch) unless you set that yourself. Tabs that play sound, use the camera or microphone or hold unsent typing stay awake.",
         "tabs.preview.delay_ms" => "How long to hover a tab before its preview appears.",
         "tabs.select_recent_on_close" => "Otherwise Onyx selects the tab next to the closed one.",
         "tabs.nest_from_links" => "A link you open appears indented under the page it came from.",
@@ -296,17 +287,6 @@ pub fn help_for(key: &str, registered: &'static str) -> &'static str {
         "updates.auto_check" => "Looks for a new version of Onyx in the background.",
         _ => "",
     }
-}
-
-/// Whether a row is hidden given the Tab sleeping mode: the custom rules only apply there.
-pub fn hidden_by_mode(key: &str, sleep_mode: &str) -> bool {
-    matches!(
-        key,
-        "tabs.sleep.after_secs"
-            | "tabs.sleep.max_awake"
-            | "tabs.sleep.in_background"
-            | "tabs.sleep.pressure_percent"
-    ) && sleep_mode != "custom"
 }
 
 /// Whether the row shows its field under the label (long text, lists) instead of beside it.
@@ -353,6 +333,7 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         ("spaces.new_tab", "Behaviour"),
         ("spaces.", "Switching"),
         // Tabs
+        ("memory.", "Sleeping tabs"),
         ("tabs.sleep.", "Sleeping tabs"),
         ("tabs.preview.", "Previews"),
         ("tabs.switcher.", "Tab switcher (Ctrl+Tab)"),
@@ -493,11 +474,6 @@ pub fn is_compact(entries: &[Entry]) -> bool {
         })
 }
 
-/// Whether changing `key` changes which other rows show (and so needs the page redrawn).
-pub fn needs_rebuild(key: &str) -> bool {
-    key == "tabs.sleep.mode"
-}
-
 /// A typed number, strictly: the whole text must be a number within `min..=max`. Blank is
 /// `Ok(None)` when `optional`. `Err` says what to type instead.
 pub fn parse_number(text: &str, min: f64, max: f64, optional: bool) -> Result<Option<f64>, String> {
@@ -560,7 +536,7 @@ mod tests {
         // A removed engine still shows what is saved instead of silently changing it.
         let (titles, i) = choice_items(&choices, "custom:gone");
         assert_eq!(titles[i], "Other (custom:gone)");
-        assert_eq!(choices_for("tabs.sleep.mode", SLEEP_MODE, &custom).len(), SLEEP_MODE.len());
+        assert_eq!(choices_for("memory.saving_level", SAVING_LEVEL, &custom).len(), SAVING_LEVEL.len());
     }
 
     #[test]
@@ -666,10 +642,12 @@ mod tests {
     }
 
     #[test]
-    fn custom_sleep_rules_show_only_in_custom_mode() {
-        assert!(hidden_by_mode("tabs.sleep.after_secs", "standard"));
-        assert!(!hidden_by_mode("tabs.sleep.after_secs", "custom"));
-        assert!(!hidden_by_mode("tabs.sleep.mode", "standard"));
+    fn memory_saving_is_a_popup_in_the_sleeping_tabs_card() {
+        let e = entry("memory.saving_level", Widget::Text, json!("balanced"));
+        let Widget::Popup(items) = widget_for(&e) else { panic!("not a popup") };
+        assert_eq!(items.len(), 3);
+        assert_eq!(group_title("memory.saving_level", Tab::Tabs), "Sleeping tabs");
+        assert!(!help_for("memory.saving_level", "").is_empty());
     }
 
     #[test]
@@ -697,12 +675,10 @@ mod tests {
     }
 
     #[test]
-    fn two_columns_start_at_a_wide_page_and_only_the_sleep_mode_rebuilds() {
+    fn two_columns_start_at_a_wide_page() {
         assert_eq!(columns_for(487.0), 1);
         assert_eq!(columns_for(737.0), 1);
         assert_eq!(columns_for(TWO_COLUMNS_AT), 2);
-        assert!(needs_rebuild("tabs.sleep.mode"));
-        assert!(!needs_rebuild("zoom.default"));
     }
 
     #[test]

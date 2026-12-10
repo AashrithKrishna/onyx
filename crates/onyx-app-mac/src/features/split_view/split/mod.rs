@@ -101,10 +101,12 @@ pub(crate) fn relayout(window: u64) {
     };
     let Some(group) = group else {
         b.pages.borrow_mut().set_visible_split(Vec::new());
+        b.run_sleeper();
         return;
     };
     let tabs = group.tabs();
     b.pages.borrow_mut().set_visible_split(tabs.clone());
+    b.run_sleeper();
     // Pages first: making one runs other features' hooks, so no view state is borrowed.
     // A sleeping tab that is not focused stays asleep behind a stand-in until it is clicked;
     // a page made now is covered until it first paints.

@@ -1032,18 +1032,7 @@ fn build_tab(ui: &Ui, tab: Tab, _focus: Option<&str>) {
     let title = heading(mtm, tab.title());
     ui.page.addArrangedSubview(&title);
     space_after(ui, &title, 14.0);
-    let (entries, mode) = {
-        let reg = cx.settings.borrow();
-        let mode = reg
-            .value_json("tabs.sleep.mode")
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default();
-        (model::visible_entries(&reg, tab), mode)
-    };
-    let entries: Vec<Entry> = entries
-        .into_iter()
-        .filter(|e| tab == Tab::Advanced || !present::hidden_by_mode(e.key, &mode))
-        .collect();
+    let entries: Vec<Entry> = model::visible_entries(&cx.settings.borrow(), tab);
     if tab == Tab::Advanced {
         let changed = entries.iter().filter(|e| e.modified).count();
         let count = secondary(mtm, &format!("{} options, {changed} changed", entries.len()), HELP);
@@ -1385,10 +1374,6 @@ fn control(mtm: MainThreadMarker, ui: &Ui, e: &Entry) -> Retained<NSView> {
             f.setPlaceholderString(Some(&NSString::from_str("example.com, news.example.org")));
             field_view(f)
         }
-        // The one optional number: blank means no limit.
-        Widget::Json if key == "tabs.sleep.max_awake" => {
-            number_control(mtm, ui, e, present::range_for(key, false), true)
-        }
         Widget::Json | Widget::Custom => field_view(text_field(mtm, ui, e, &v.to_string(), true, None)),
         Widget::Folder => {
             let home = std::env::home_dir();
@@ -1496,8 +1481,7 @@ fn row(mtm: MainThreadMarker, ui: &Ui, e: &Entry, show_key: bool) -> Retained<NS
     ui.resets.borrow_mut().insert(e.key.to_string(), r.clone());
     let reset = r;
 
-    // The optional number is JSON to the registry but sits beside its label like the others.
-    let line: Retained<NSView> = if present::stacked(&widget) && e.key != "tabs.sleep.max_awake" {
+    let line: Retained<NSView> = if present::stacked(&widget) {
         // The field goes under the title, the width of the row.
         let stack = NSStackView::new(mtm);
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
@@ -1567,15 +1551,6 @@ fn read(e: &Entry, sender: &NSControl) -> Read {
         }
         Widget::Text => Read::Value(Value::from(sender.stringValue().to_string())),
         Widget::Custom if e.default.is_string() => Read::Value(Value::from(sender.stringValue().to_string())),
-        // The one optional number: blank means no limit.
-        Widget::Json if e.key == "tabs.sleep.max_awake" => {
-            let (min, max, _) = present::range_for(e.key, false);
-            match number(min, max, true) {
-                Ok(Some(x)) => Read::Value(Value::from(x.round() as u64)),
-                Ok(None) => Read::Value(Value::Null),
-                Err(m) => Read::Bad(m),
-            }
-        }
         Widget::Custom | Widget::Json => match serde_json::from_str(&sender.stringValue().to_string()) {
             Ok(v) => Read::Value(v),
             Err(_) => Read::Bad("That isn't valid JSON.".to_string()),
@@ -1665,10 +1640,6 @@ fn control_changed(key: &str, sender: &NSControl) {
         r.setHidden(!modified);
     }
     changed(&cx, key);
-    // Only rows that depend on this value are rebuilt, once the action has ended.
-    if present::needs_rebuild(key) {
-        refresh_now();
-    }
 }
 
 fn reset(key: &str) {

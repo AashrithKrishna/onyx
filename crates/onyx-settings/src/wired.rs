@@ -24,10 +24,15 @@ pub const CLOSE_BUTTON: &[(&str, &str)] = &[("hover", "On hover"), ("always", "A
 
 /// Keys `migrate` replaced. A save drops them: kept, `migrate` would apply an old "off" again
 /// at every launch, so resetting "When Onyx starts" would snap back after a restart.
-pub const MIGRATED_KEYS: [&str; 3] = [
+pub const MIGRATED_KEYS: [&str; 8] = [
     "session.continue_where_left_off",
     "session.startup_mode",
     "layout.sidebar_expand_on_hover",
+    "tabs.sleep.mode",
+    "tabs.sleep.after_secs",
+    "tabs.sleep.max_awake",
+    "tabs.sleep.in_background",
+    "tabs.sleep.pressure_percent",
 ];
 
 /// Carries values saved under the keys this replaced over to their successors: "Continue where
@@ -47,6 +52,21 @@ pub fn migrate(saved: &mut serde_json::Value) {
     }
     if continued == Some(serde_json::Value::Bool(false)) && !map.contains_key("session.startup") {
         map.insert("session.startup".into(), "new_tab".into());
+    }
+    // The old sleeping rules gave way to the memory coordinator: a user who chose Power saving
+    // gets Aggressive; Standard, Performance and Custom become the default, Balanced. The
+    // custom numbers have no equivalent.
+    let mode = map.remove("tabs.sleep.mode");
+    for k in [
+        "tabs.sleep.after_secs",
+        "tabs.sleep.max_awake",
+        "tabs.sleep.in_background",
+        "tabs.sleep.pressure_percent",
+    ] {
+        map.remove(k);
+    }
+    if mode == Some("power_saving".into()) && !map.contains_key("memory.saving_level") {
+        map.insert("memory.saving_level".into(), "aggressive".into());
     }
 }
 
@@ -176,6 +196,30 @@ mod tests {
         let mut v = serde_json::json!({"layout.sidebar_expand_on_hover": false});
         migrate(&mut v);
         assert!(v.get("layout.expand_tabs").is_none());
+    }
+
+    #[test]
+    fn old_sleep_rules_migrate_to_the_saving_level() {
+        let mut v = serde_json::json!({
+            "tabs.sleep.mode": "power_saving",
+            "tabs.sleep.after_secs": 60,
+            "tabs.sleep.max_awake": 3,
+            "tabs.sleep.never_sites": ["a.com"]
+        });
+        migrate(&mut v);
+        assert_eq!(
+            v,
+            serde_json::json!({"memory.saving_level": "aggressive", "tabs.sleep.never_sites": ["a.com"]})
+        );
+        for old in ["standard", "performance", "custom"] {
+            let mut v = serde_json::json!({"tabs.sleep.mode": old});
+            migrate(&mut v);
+            assert_eq!(v, serde_json::json!({}), "{old}");
+        }
+        // A choice already made under the new key wins.
+        let mut v = serde_json::json!({"tabs.sleep.mode": "power_saving", "memory.saving_level": "maximum"});
+        migrate(&mut v);
+        assert_eq!(v["memory.saving_level"], "maximum");
     }
 
     #[test]

@@ -276,11 +276,17 @@ fn load_settings(data: &std::path::Path) -> (Settings, sleeper::SleeperKeys, ser
     let mut saved = read_settings(data);
     onyx_settings::wired::migrate(&mut saved);
     settings.load_json(&saved);
-    set_freeze_delay(settings.get(&sleep_keys.freeze_after_secs));
     // The tour's chosen preset fills only the settings the user never set.
     if let Some(p) = onyx_onboarding::state::load(data).preset {
         onyx_onboarding::presets::apply_missing(&mut settings, p);
     }
+    // The level sets WebKit's freeze delay unless the user chose one.
+    let freeze = if settings.is_set("tabs.freeze_after_secs") {
+        settings.get(&sleep_keys.freeze_after_secs)
+    } else {
+        settings.get(&sleep_keys.saving_level).preset().freeze_after as u64
+    };
+    set_freeze_delay(freeze);
     (settings, sleep_keys, saved)
 }
 
@@ -312,7 +318,7 @@ fn launch_shared(
     sync: SyncKind,
 ) -> Launch {
     let typography = Typography::from_settings(&mut settings, &saved);
-    let rules = sleep_keys.rules(&settings, crate::features::sleeper::physical_memory());
+    let saving_level = settings.get(&sleep_keys.saving_level);
     let preview_delay_ms = settings.get(&sleep_keys.preview_delay_ms);
     let favicons = if persists(kind) {
         Favicons::new(data.join("Favicons"))
@@ -325,7 +331,7 @@ fn launch_shared(
         data_dir: data.to_path_buf(),
         controller,
         cache,
-        rules,
+        saving_level,
         favicons,
         preview_delay_ms,
         kind,

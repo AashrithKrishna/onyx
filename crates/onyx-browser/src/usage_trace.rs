@@ -96,20 +96,38 @@ impl UsageTrace {
     }
 
     pub fn record_mem(&mut self, t: f64, tab: Uuid, mb: f64) {
-        let r = Record::Mem {
-            t,
-            tab: self.hash(tab),
-            mb,
-        };
-        self.append(&r);
+        self.record_mems(t, &[(tab, mb)]);
+    }
+
+    /// One tick's samples, written with a single open of the file.
+    pub fn record_mems(&mut self, t: f64, samples: &[(Uuid, f64)]) {
+        let rs: Vec<Record> = samples
+            .iter()
+            .map(|(tab, mb)| Record::Mem {
+                t,
+                tab: self.hash(*tab),
+                mb: *mb,
+            })
+            .collect();
+        self.append_all(&rs);
     }
 
     fn append(&mut self, r: &Record) {
-        let Ok(mut line) = serde_json::to_string(r) else {
+        self.append_all(std::slice::from_ref(r));
+    }
+
+    fn append_all(&mut self, rs: &[Record]) {
+        let mut text = String::new();
+        for r in rs {
+            if let Ok(line) = serde_json::to_string(r) {
+                text.push_str(&line);
+                text.push('\n');
+            }
+        }
+        if text.is_empty() {
             return;
-        };
-        line.push('\n');
-        if self.size + line.len() as u64 > MAX_BYTES {
+        }
+        if self.size + text.len() as u64 > MAX_BYTES {
             let _ = fs::rename(self.dir.join(FILE), self.dir.join(OLD_FILE));
             self.size = 0;
         }
@@ -118,8 +136,8 @@ impl UsageTrace {
             .append(true)
             .open(self.dir.join(FILE));
         // Losing a line is fine; the trace is only a tuning aid.
-        if file.and_then(|mut f| f.write_all(line.as_bytes())).is_ok() {
-            self.size += line.len() as u64;
+        if file.and_then(|mut f| f.write_all(text.as_bytes())).is_ok() {
+            self.size += text.len() as u64;
         }
     }
 
@@ -165,6 +183,19 @@ mod tests {
                 st: TabState::Asleep
             }
         );
+    }
+
+    #[test]
+    fn a_tick_of_samples_is_one_write_of_many_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = UsageTrace::open(dir.path());
+        let ids: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+        let rows: Vec<(Uuid, f64)> = ids.iter().map(|i| (*i, 80.0)).collect();
+        t.record_mems(5.0, &rows);
+        t.record_mems(6.0, &[]);
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert_eq!(parse(&text).len(), 4);
+        assert_eq!(t.size, text.len() as u64);
     }
 
     #[test]

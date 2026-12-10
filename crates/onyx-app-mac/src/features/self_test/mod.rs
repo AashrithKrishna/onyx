@@ -50,6 +50,7 @@ mod stream_b;
 mod memory;
 mod trim;
 mod tab_state;
+mod coordinator;
 mod swipe;
 mod tab_strip;
 mod usage_trace;

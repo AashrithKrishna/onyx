@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::sleeper::Flags;
@@ -26,8 +27,9 @@ fn rank(r: Rung) -> u8 {
     }
 }
 
-/// The "Memory saving" levels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The "Memory saving" levels (`memory.saving_level`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SaveLevel {
     Balanced,
     Aggressive,
@@ -185,7 +187,18 @@ struct Tab {
     l_at_use: f64,
     /// Asleep because the budget evicted it (only those faults tune the budget).
     evicted: bool,
+    /// Smallest footprint sampled since the page last loaded (infinite until sampled).
+    base_mb: f64,
+    /// The tab's space is shown in no window: it goes first.
+    hidden_space: bool,
 }
+
+/// Keep-score multiplier for tabs in spaces no window shows.
+const HIDDEN_SPACE_FACTOR: f64 = 0.5;
+/// A hidden tab over this many times its footprint just after load, and over `BLOAT_MIN_MB`,
+/// is restarted (slept, then woken lazily).
+const BLOAT_FACTOR: f64 = 3.0;
+const BLOAT_MIN_MB: f64 = 400.0;
 
 #[derive(Clone, Copy, Debug)]
 struct Pending {
@@ -209,7 +222,12 @@ pub struct Coordinator {
     faults: u32,
     last_adapt: Option<f64>,
     next_slot: f64,
+    /// Memory pressure holds the budget at the level's minimum until this time.
+    pressure_until: f64,
 }
+
+/// How long a memory-pressure event keeps the budget at its minimum (s).
+const PRESSURE_HOLD: f64 = 120.0;
 
 impl Coordinator {
     pub fn new(level: SaveLevel) -> Coordinator {
@@ -232,6 +250,7 @@ impl Coordinator {
             faults: 0,
             last_adapt: None,
             next_slot: f64::NEG_INFINITY,
+            pressure_until: f64::NEG_INFINITY,
         }
     }
 
@@ -260,12 +279,51 @@ impl Coordinator {
         self.predicted
     }
 
+    /// The system reported memory pressure: for the next two minutes tabs are held to the
+    /// level's minimum budget, then the normal budget returns.
+    pub fn pressure(&mut self, now: f64) {
+        if now.is_finite() {
+            self.pressure_until = now + PRESSURE_HOLD;
+        }
+    }
+
+    /// The budget `plan` enforces at `now`.
+    pub fn limit_mb(&self, now: f64) -> f64 {
+        if now < self.pressure_until {
+            self.budget_mb.min(self.cfg.preset.min_mb)
+        } else {
+            self.budget_mb
+        }
+    }
+
     pub fn budget_mb(&self) -> f64 {
         self.budget_mb
     }
 
     pub fn inflation(&self) -> f64 {
         self.l
+    }
+
+    /// Budget-eviction faults since the last adaptation.
+    pub fn faults(&self) -> u32 {
+        self.faults
+    }
+
+    /// Every tracked tab, in id order.
+    pub fn ids(&self) -> Vec<Uuid> {
+        let mut v: Vec<Uuid> = self.tabs.keys().copied().collect();
+        v.sort();
+        v
+    }
+
+    /// Pins the budget at `mb` (the self-test hook; the fault loop then has no room to move it).
+    pub fn force_budget(&mut self, mb: f64) {
+        if mb.is_finite() && mb > 0.0 {
+            self.cfg.preset.min_mb = mb;
+            self.cfg.preset.max_mb = mb;
+            self.cfg.preset.budget_mb = mb;
+            self.budget_mb = mb;
+        }
     }
 
     pub fn rung(&self, id: Uuid) -> Option<Rung> {
@@ -290,6 +348,8 @@ impl Coordinator {
             flags: Flags::default(),
             l_at_use: l,
             evicted: false,
+            base_mb: f64::INFINITY,
+            hidden_space: false,
         });
         t.footprint_mb = footprint_mb.max(1.0);
         Self::report_rung(t, rung, now);
@@ -312,6 +372,9 @@ impl Coordinator {
         if rung == Rung::Live && t.rung != Rung::Live {
             t.since = now;
         }
+        if rung == Rung::Asleep {
+            t.base_mb = f64::INFINITY; // the next load starts a new baseline
+        }
         t.rung = rung;
         t.evicted = false;
     }
@@ -319,6 +382,16 @@ impl Coordinator {
     pub fn set_footprint(&mut self, id: Uuid, mb: f64, _now: f64) {
         if let (Some(t), true) = (self.tabs.get_mut(&id), mb.is_finite()) {
             t.footprint_mb = mb.max(1.0);
+            if t.rung != Rung::Asleep {
+                t.base_mb = t.base_mb.min(t.footprint_mb);
+            }
+        }
+    }
+
+    /// Whether the tab's space is shown in no window (its keep score is halved).
+    pub fn set_hidden_space(&mut self, id: Uuid, hidden: bool) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.hidden_space = hidden;
         }
     }
 
@@ -391,7 +464,16 @@ impl Coordinator {
 
     fn score_of(&self, t: &Tab, now: f64) -> f64 {
         let f = decayed(t.freq, now - t.freq_at, self.cfg.half_life);
-        t.l_at_use + f * t.restore_cost / t.footprint_mb.max(1.0)
+        let score = t.l_at_use + f * t.restore_cost / t.footprint_mb.max(1.0);
+        if t.hidden_space {
+            score * HIDDEN_SPACE_FACTOR
+        } else {
+            score
+        }
+    }
+
+    fn bloated(t: &Tab) -> bool {
+        t.footprint_mb > BLOAT_MIN_MB && t.footprint_mb > BLOAT_FACTOR * t.base_mb
     }
 
     /// Website memory held now: every tab not asleep, summed in id order.
@@ -495,7 +577,7 @@ impl Coordinator {
                 continue;
             }
             let idle = now - t.since;
-            let target = if idle >= p.sleep_after {
+            let target = if idle >= p.sleep_after || (idle >= p.freeze_after && Self::bloated(t)) {
                 Rung::Asleep
             } else if idle >= p.freeze_after {
                 Rung::Frozen
@@ -524,7 +606,8 @@ impl Coordinator {
         };
         let mut resident = held(&|_, _| true);
         let floor = held(&|id, t| !evictable(id, t));
-        if resident > self.budget_mb && floor <= self.budget_mb {
+        let limit = self.limit_mb(now);
+        if resident > limit && floor <= limit {
             let mut cands: Vec<(Uuid, f64, f64)> = ids
                 .iter()
                 .filter(|id| proj[*id] != Rung::Asleep && evictable(id, &self.tabs[*id]))
@@ -542,7 +625,7 @@ impl Coordinator {
                     .then(a.0.cmp(&b.0))
             });
             for (id, _, mb) in cands {
-                if resident <= self.budget_mb {
+                if resident <= limit {
                     break;
                 }
                 resident -= mb;
@@ -614,6 +697,9 @@ impl Coordinator {
         let t = self.tabs.get_mut(&id).expect("checked above");
         if to == Rung::Live && t.rung != Rung::Live {
             t.since = now;
+        }
+        if to == Rung::Asleep {
+            t.base_mb = f64::INFINITY;
         }
         t.rung = to;
         t.evicted = evict;
@@ -1065,6 +1151,89 @@ mod tests {
         c.set_level(SaveLevel::Maximum);
         assert_eq!(c.budget_mb(), 500.0);
         assert!(c.config().preset.front_only);
+    }
+
+    #[test]
+    fn hidden_space_tabs_go_first() {
+        let mut c = setup(SaveLevel::Maximum, 2, 300.0); // 700 MB held, budget 500
+        for n in [1, 2] {
+            c.set_visible(id(n), true, 1.0);
+            c.hidden(id(n), 2.0);
+        }
+        c.set_hidden_space(id(2), true);
+        let a = c.plan(10.0);
+        assert_eq!(
+            a.iter()
+                .filter(|x| x.to == Rung::Asleep)
+                .map(|x| x.id)
+                .collect::<Vec<_>>(),
+            vec![id(2)]
+        );
+    }
+
+    #[test]
+    fn hidden_space_halves_the_score() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_visible(id(1), true, 1.0);
+        c.hidden(id(1), 2.0);
+        let before = c.score(id(1), 2.0).unwrap();
+        assert!(before > 0.0);
+        c.set_hidden_space(id(1), true);
+        assert_eq!(c.score(id(1), 2.0).unwrap(), before * 0.5);
+    }
+
+    #[test]
+    fn bloated_hidden_tab_is_restarted_but_not_a_visible_or_protected_one() {
+        let mut c = setup(SaveLevel::Balanced, 2, 100.0);
+        for n in [1, 2, FRONT] {
+            c.set_footprint(id(n), 100.0, 1.0); // baseline after load
+        }
+        pin(&mut c, 2);
+        for n in [1, 2, FRONT] {
+            c.set_footprint(id(n), 450.0, 40.0); // over 3x and over 400 MB
+        }
+        let a = c.plan(40.0);
+        assert!(
+            a.contains(&Action {
+                id: id(1),
+                to: Rung::Asleep,
+                at: 40.0
+            }),
+            "{a:?}"
+        );
+        assert!(a.iter().all(|x| x.id == id(1)), "{a:?}"); // not the protected or visible one
+        // Not a budget eviction: waking it later is no fault for the budget.
+        assert!(c.confirm(id(1), Rung::Asleep, 40.0));
+        assert!(c.set_visible(id(1), true, 50.0));
+        assert_eq!(c.faults, 0);
+        // The new load starts a new baseline.
+        c.hidden(id(1), 60.0);
+        c.set_footprint(id(1), 450.0, 70.0);
+        assert!(
+            c.plan(100.0)
+                .iter()
+                .all(|x| x.id != id(1) || x.to != Rung::Asleep)
+        );
+    }
+
+    #[test]
+    fn slow_growth_is_not_bloat_until_it_passes_3x() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_footprint(id(1), 200.0, 1.0);
+        c.set_footprint(id(1), 500.0, 40.0); // 2.5x the minimum of 200
+        assert!(step(&mut c, 40.0).iter().all(|x| x.to != Rung::Asleep));
+        c.set_footprint(id(1), 700.0, 41.0); // 3.5x
+        assert!(c.plan(41.0).iter().any(|x| x.to == Rung::Asleep));
+    }
+
+    #[test]
+    fn pressure_lowers_the_limit_for_a_while_then_restores_it() {
+        let mut c = setup(SaveLevel::Balanced, 8, 150.0); // 1300 MB held, budget 1500
+        assert!(c.plan(1.0).iter().all(|a| a.to != Rung::Asleep));
+        c.pressure(2.0);
+        assert_eq!(c.limit_mb(3.0), c.config().preset.min_mb);
+        assert!(c.plan(3.0).iter().any(|a| a.to == Rung::Asleep));
+        assert_eq!(c.limit_mb(200.0), c.budget_mb());
     }
 
     #[test]

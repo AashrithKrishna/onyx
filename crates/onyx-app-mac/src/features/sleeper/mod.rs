@@ -1,29 +1,367 @@
-//! Tab sleeper wiring: the sleeper timer, memory-pressure warnings and going to the background.
-//! The rules themselves live in `onyx_browser::sleeper`; the bookkeeping in `page_area::pages`.
+//! Tab sleeping wiring. The memory coordinator (`onyx_browser::coordinator`) is the one owner of
+//! when hidden tabs freeze or sleep: this module feeds it the facts (tabs, what is on screen,
+//! protection flags, footprints, load times), runs its plan on a 5 s timer and on memory-pressure
+//! events, and carries out each action after `confirm`. Hand-sleep commands, hover wake and
+//! the page bookkeeping stay here and in `page_area::pages`.
 
-use std::cell::RefCell;
-use std::time::Duration;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use dispatch2::{
     _dispatch_source_type_memorypressure, DispatchObject, DispatchQueue, DispatchRetained,
     DispatchSource, DispatchTime, dispatch_source_memorypressure_flags_t,
 };
-use onyx_browser::sleeper::Level;
+use objc2_app_kit::{NSApplication, NSWindow, NSWindowOcclusionState};
+use onyx_browser::coordinator::{Action, Coordinator, Rung, SaveLevel};
+use onyx_browser::tabsim::Predictor;
 use uuid::Uuid;
 
-use crate::features::window::Browser;
+use crate::features::window::{Browser, windows};
 
-/// The Mac's memory in bytes: Standard sleeping keeps more tabs awake on bigger Macs.
+/// The Mac's memory in bytes.
 pub fn physical_memory() -> u64 {
     objc2_foundation::NSProcessInfo::processInfo().physicalMemory()
 }
 
+/// Seconds between plans.
+const TICK_SECS: u64 = 5;
+/// A sleep runs this long after it is planned, so its save (`presave_tab`) has landed.
+const PRESAVE_LEAD: f64 = 1.0;
+
+#[derive(Default)]
+struct State {
+    coord: Option<Coordinator>,
+    /// The tabs each window reports on screen (window id -> tabs).
+    visible: HashMap<u64, HashSet<Uuid>>,
+    /// Onyx resigned active and has not become active since.
+    background: bool,
+    load_start: HashMap<Uuid, Instant>,
+    /// Ids for the next-tab predictor (tabs and spaces share one numbering).
+    names: HashMap<Uuid, usize>,
+    predictor: Predictor,
+}
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+    static PRESSURE: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
+    static TICKING: Cell<bool> = const { Cell::new(false) };
+    static SYNC_QUEUED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Seconds since launch: the coordinator's clock.
+pub fn now() -> f64 {
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
+}
+
+/// Runs `f` on the coordinator (made on first use for this Mac's memory). `None` when the
+/// state is borrowed right now (a re-entrant call): callers skip, the next tick catches up.
+pub fn with<R>(level: SaveLevel, f: impl FnOnce(&mut Coordinator) -> R) -> Option<R> {
+    STATE.with(|s| {
+        let mut s = s.try_borrow_mut().ok()?;
+        let c = s
+            .coord
+            .get_or_insert_with(|| Coordinator::for_ram(level, physical_memory()));
+        Some(f(c))
+    })
+}
+
+fn level_now() -> SaveLevel {
+    crate::context::context()
+        .and_then(|cx| {
+            let r = cx.settings.try_borrow().ok()?;
+            let k = r.existing_key::<SaveLevel>("memory.saving_level")?;
+            Some(r.get(&k))
+        })
+        .unwrap_or(SaveLevel::Balanced)
+}
+
+pub(crate) fn coord<R>(f: impl FnOnce(&mut Coordinator) -> R) -> Option<R> {
+    with(level_now(), f)
+}
+
+/// The setting changed: every window's coordinator takes the new level now.
+pub fn set_level(level: SaveLevel) {
+    coord(|c| c.set_level(level));
+    let _ = tick();
+}
+
+/// The self-test hook: a fixed website-memory budget (MB) and stagger (s).
+pub fn force_budget(mb: f64, stagger: f64) {
+    coord(|c| {
+        c.force_budget(mb);
+        c.set_stagger(stagger);
+    });
+}
+
+/// The tab's last load took this long (didStart to didFinish): its cost to bring back.
+pub fn load_started(tab: Uuid) {
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            s.load_start.insert(tab, Instant::now());
+        }
+    });
+}
+
+pub fn load_finished(tab: Uuid) {
+    let took = STATE.with(|s| {
+        s.try_borrow_mut()
+            .ok()
+            .and_then(|mut s| s.load_start.remove(&tab))
+    });
+    if let Some(t) = took {
+        coord(|c| c.set_restore_cost(tab, t.elapsed().as_secs_f64(), now()));
+    }
+}
+
+/// A footprint sample (MB) of a tab's web process, from the usage trace's 30 s sampler.
+pub fn footprint(tab: Uuid, mb: f64) {
+    coord(|c| c.set_footprint(tab, mb, now()));
+}
+
+fn window_of_page(tab: Uuid) -> Option<std::rc::Rc<Browser>> {
+    windows().into_iter().find(|b| b.is_awake(tab))
+}
+
+fn window_of_tab(tab: Uuid) -> Option<std::rc::Rc<Browser>> {
+    windows().into_iter().find(|b| {
+        b.controller
+            .try_borrow()
+            .is_ok_and(|c| c.tree().item(tab).is_some())
+    })
+}
+
+/// Brings the coordinator's picture in line with the windows: tabs that exist (created,
+/// restored asleep, moved profile) are tracked and closed ones forgotten, rungs follow
+/// what pages exist, protection flags and hidden spaces are refreshed.
+fn sync_all() {
+    let now = now();
+    let mut seen: HashMap<Uuid, Uuid> = HashMap::new(); // tab -> space
+    let mut live: HashSet<Uuid> = HashSet::new();
+    let mut shown_spaces: HashSet<Uuid> = HashSet::new();
+    let mut flags: Vec<(Uuid, onyx_browser::sleeper::Flags)> = Vec::new();
+    for b in windows() {
+        let (Ok(c), Ok(p)) = (b.controller.try_borrow(), b.pages.try_borrow()) else {
+            return; // a modal or menu holds a window's state: try again next tick
+        };
+        shown_spaces.insert(c.current_space());
+        for item in c
+            .tree()
+            .items
+            .iter()
+            .filter(|i| i.deleted_at.is_none() && !i.is_folder())
+        {
+            if let Some(space) = c.tree().space_id_of(item.id) {
+                seen.insert(item.id, space);
+            }
+        }
+        live.extend(p.ids());
+        flags.extend(p.flags());
+    }
+    let on_screen: HashSet<Uuid> = STATE.with(|s| {
+        s.try_borrow()
+            .map(|s| s.visible.values().flatten().copied().collect())
+            .unwrap_or_default()
+    });
+    coord(|c| {
+        for (id, space) in &seen {
+            let is_live = live.contains(id);
+            match c.rung(*id) {
+                None => c.track(
+                    *id,
+                    50.0,
+                    if is_live { Rung::Live } else { Rung::Asleep },
+                    now,
+                ),
+                Some(Rung::Asleep) if is_live => c.set_rung(*id, Rung::Live, now),
+                Some(r) if r != Rung::Asleep && !is_live && !on_screen.contains(id) => {
+                    c.set_rung(*id, Rung::Asleep, now);
+                }
+                _ => {}
+            }
+            c.set_hidden_space(*id, !shown_spaces.contains(space));
+        }
+        for id in c.ids() {
+            if !seen.contains_key(&id) {
+                c.forget(id);
+            }
+        }
+        for (id, f) in flags {
+            c.set_flags(id, f, now);
+        }
+    });
+    for b in windows() {
+        b.sync_visible();
+    }
+}
+
+/// A tab was created, closed or moved: tracks and forgets now (after the controller's own
+/// event has finished, once per burst) instead of at the next tick.
+pub fn tree_changed() {
+    if SYNC_QUEUED.with(|q| q.replace(true)) {
+        return;
+    }
+    DispatchQueue::main().exec_async(|| {
+        SYNC_QUEUED.with(|q| q.set(false));
+        sync_all();
+    });
+}
+
+/// One planning round: sync, plan, and schedule every proposed action (returned for tests).
+pub fn tick() -> Vec<Action> {
+    sync_all();
+    let now = now();
+    let actions = coord(|c| c.plan(now)).unwrap_or_default();
+    for a in &actions {
+        schedule(*a, now);
+    }
+    actions
+}
+
+fn schedule(a: Action, now: f64) {
+    let mut delay = (a.at - now).max(0.0);
+    if a.to == Rung::Asleep {
+        // A planned sleep exists: save the tab's state and extras now so sleeping is instant.
+        if let Some(b) = window_of_page(a.id) {
+            b.presave_tab(a.id);
+        }
+        delay = delay.max(PRESAVE_LEAD);
+    }
+    let when = DispatchTime::try_from(Duration::from_secs_f64(delay)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, move || perform(a));
+}
+
+fn perform(a: Action) {
+    let now = now();
+    match a.to {
+        Rung::Live => {
+            if coord(|c| c.confirm(a.id, Rung::Live, now)) == Some(true)
+                && let Some(b) = window_of_tab(a.id)
+            {
+                b.page_for(a.id); // loads in the background, not attached
+            }
+        }
+        Rung::Frozen => {
+            // WebKit freezes a hidden page on its own (`tabs.freeze_after_secs`).
+            coord(|c| c.confirm(a.id, Rung::Frozen, now));
+        }
+        Rung::Asleep => {
+            let Some(b) = window_of_page(a.id) else {
+                return;
+            };
+            // Re-checked on the spot: shown, in a split on screen, or holding a live pop-up.
+            if b.shown() == Some(a.id) || !b.can_sleep(a.id) {
+                return;
+            }
+            if coord(|c| c.confirm(a.id, Rung::Asleep, now)) == Some(true) {
+                b.sleep(vec![a.id]);
+            }
+        }
+    }
+}
+
+fn arm_tick() {
+    let when = DispatchTime::try_from(Duration::from_secs(TICK_SECS)).unwrap_or(DispatchTime::NOW);
+    let _ = DispatchQueue::main().after(when, || {
+        let _ = tick();
+        arm_tick();
+    });
+}
+
+fn is_occluded(w: &NSWindow) -> bool {
+    w.isMiniaturized() || !w.occlusionState().contains(NSWindowOcclusionState::Visible)
+}
+
 impl Browser {
-    /// Puts to sleep what the sleeper says is due, then re-arms its timer.
+    /// Reports the tabs this window shows (the selected tab and a split's panes) to the
+    /// coordinator; none while Onyx is in the background and this window is minimised or
+    /// covered. A tab that becomes visible while asleep is a tab fault.
+    pub(crate) fn sync_visible(&self) {
+        let (shown, split) = {
+            let Ok(p) = self.pages.try_borrow() else {
+                return;
+            };
+            (p.shown(), p.visible_split().to_vec())
+        };
+        let background = STATE.with(|s| {
+            let Ok(mut s) = s.try_borrow_mut() else {
+                return false;
+            };
+            if s.background && NSApplication::sharedApplication(self.cx.mtm).isActive() {
+                s.background = false;
+            }
+            s.background
+        });
+        let mut want: HashSet<Uuid> = HashSet::new();
+        if !(background && is_occluded(&self.window)) {
+            want.extend(shown);
+            want.extend(split);
+        }
+        let Some(old) = STATE.with(|s| {
+            let mut s = s.try_borrow_mut().ok()?;
+            Some(s.visible.insert(self.id, want.clone()).unwrap_or_default())
+        }) else {
+            return;
+        };
+        let now = now();
+        let others: HashSet<Uuid> = STATE.with(|s| {
+            s.try_borrow()
+                .map(|s| {
+                    s.visible
+                        .iter()
+                        .filter(|(w, _)| **w != self.id)
+                        .flat_map(|(_, v)| v.iter().copied())
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+        for t in want.difference(&old) {
+            let fault = coord(|c| {
+                if c.rung(*t).is_none() {
+                    c.track(*t, 50.0, Rung::Live, now);
+                }
+                c.set_visible(*t, true, now)
+            });
+            // The trace records a selection itself; a split pane gets no selection.
+            if fault == Some(true) && Some(*t) != shown {
+                crate::features::usage_trace::record_fault(&self.cx, *t);
+            }
+        }
+        for t in old.difference(&want).filter(|t| !others.contains(t)) {
+            coord(|c| c.set_visible(*t, false, now));
+        }
+    }
+
+    /// The selection moved from `from` to `to`: teaches the next-tab predictor (never from
+    /// private windows) and tells the coordinator which tab to keep ready.
+    pub(crate) fn note_selection(&self, from: Option<Uuid>, to: Option<Uuid>) {
+        let Some(to) = to else { return };
+        let private = self.controller.borrow().is_private();
+        let space = self.controller.borrow().tree().space_id_of(to);
+        let Some(space) = space else { return };
+        let predicted = STATE.with(|s| {
+            let mut s = s.try_borrow_mut().ok()?;
+            let mut id = |u: Uuid| {
+                let n = s.names.len();
+                *s.names.entry(u).or_insert(n)
+            };
+            let (sp, t) = (id(space), id(to));
+            if let Some(f) = from.filter(|f| *f != to && !private) {
+                let f = id(f);
+                s.predictor.learn(sp, f, t);
+            }
+            let next = s.predictor.predict(sp, t, 1).first().copied()?;
+            s.names.iter().find(|(_, n)| **n == next).map(|(u, _)| *u)
+        });
+        coord(|c| c.set_predicted_next(predicted.filter(|p| *p != to)));
+    }
+
+    /// Re-reports what this window shows (the page area calls it as the selection or split
+    /// changes).
     pub(crate) fn run_sleeper(&self) {
-        let due = self.pages.borrow_mut().due();
-        self.sleep(due);
-        self.arm_sleeper();
+        self.sync_visible();
     }
 
     pub(crate) fn sleep(&self, ids: Vec<Uuid>) {
@@ -51,7 +389,6 @@ impl Browser {
         let ids = self.pages.borrow().sleepable();
         self.pages.borrow_mut().mark_hand_slept(&ids);
         self.sleep(ids);
-        self.arm_sleeper();
     }
 
     /// Puts `id` to sleep; when it is the tab on screen, the previous (or neighbouring) tab takes
@@ -68,7 +405,6 @@ impl Browser {
         self.pages.borrow_mut().mark_hand_slept(&[id]);
         if self.controller.borrow().selected() != Some(id) {
             self.sleep(vec![id]);
-            self.arm_sleeper();
             return;
         }
         {
@@ -82,7 +418,6 @@ impl Browser {
         DispatchQueue::main().exec_async(move || {
             if let Some(b) = crate::features::window::find(me) {
                 b.sleep(vec![id]);
-                b.arm_sleeper();
             }
         });
     }
@@ -98,52 +433,31 @@ impl Browser {
         self.pages.borrow().sleepable_if_hidden(tab)
     }
 
-    fn arm_sleeper(&self) {
-        let generation = self.timer_gen.get() + 1;
-        self.timer_gen.set(generation);
-        let Some(wait) = self.pages.borrow().next_wait() else {
-            return;
-        };
-        let when =
-            DispatchTime::try_from(Duration::from_secs_f64(wait)).unwrap_or(DispatchTime::NOW);
-        let me = self.id;
-        let _ = DispatchQueue::main().after(when, move || {
-            if let Some(b) =
-                crate::features::window::find(me).filter(|b| b.timer_gen.get() == generation)
-            {
-                b.run_sleeper();
-            }
-        });
-    }
-
-    /// The system says memory is short.
-    pub fn on_memory_pressure(&self, level: Level) {
+    /// The system says memory is short: the hooks of the features run, and the coordinator
+    /// plans at once (see `on_memory_pressure` below).
+    pub fn on_memory_pressure(&self) {
         for f in crate::features::FEATURES {
             f.on_memory_pressure(&self.cx);
         }
-        let ids = self.pages.borrow_mut().on_pressure(level);
-        eprintln!(
-            "onyx: memory pressure ({level:?}), sleeping {} tabs",
-            ids.len()
-        );
-        self.sleep(ids);
-        self.arm_sleeper();
     }
 
-    /// Onyx went to the background.
+    /// Onyx went to the background: windows that are minimised or covered stop counting their
+    /// tabs as on screen.
     pub fn on_background(&self) {
-        let ids = self.pages.borrow_mut().on_background();
-        self.sleep(ids);
-        self.arm_sleeper();
+        STATE.with(|s| {
+            if let Ok(mut s) = s.try_borrow_mut() {
+                s.background = true;
+            }
+        });
+        self.sync_visible();
     }
 }
 
-thread_local! {
-    static PRESSURE: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
-}
-
-/// Forwards the system's memory-pressure warnings to the sleeper.
+/// Starts the coordinator's 5 s timer and forwards the system's memory-pressure warnings to it.
 pub fn watch_memory_pressure() {
+    if !TICKING.with(|t| t.replace(true)) {
+        arm_tick();
+    }
     let mask = dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_WARN.0
         | dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0;
     // SAFETY: a memory-pressure source takes no handle; the mask holds memory-pressure flags;
@@ -162,15 +476,10 @@ pub fn watch_memory_pressure() {
 }
 
 extern "C" fn on_memory_pressure(_context: *mut std::ffi::c_void) {
-    let data = PRESSURE.with(|p| p.borrow().as_ref().map_or(0, |s| s.data()));
-    let critical = data
-        & dispatch_source_memorypressure_flags_t::DISPATCH_MEMORYPRESSURE_CRITICAL.0 as usize
-        != 0;
-    for b in crate::features::window::windows() {
-        b.on_memory_pressure(if critical {
-            Level::Critical
-        } else {
-            Level::Warning
-        });
+    for b in windows() {
+        b.on_memory_pressure();
     }
+    eprintln!("onyx: memory pressure, planning");
+    coord(|c| c.pressure(now()));
+    let _ = tick();
 }

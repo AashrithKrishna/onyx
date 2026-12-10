@@ -68,6 +68,7 @@ impl Browser {
         }
         let old = previous.and_then(|id| Some((id, self.pages.borrow().get(id)?)));
         self.pages.borrow_mut().set_shown(selected);
+        self.note_selection(previous, selected);
         self.sync_reload();
         if let Some((id, page)) = old {
             self.snapshot_then_detach(id, &page);
@@ -618,6 +619,7 @@ impl Browser {
                 self.record_page(id);
             }
             PageEvent::LoadStarted => {
+                crate::features::sleeper::load_started(id);
                 self.pages.borrow_mut().set_failure(id, None);
                 if let Some(page) = self.shown_page().filter(|_| shown) {
                     self.notice.setHidden(true);
@@ -625,6 +627,7 @@ impl Browser {
                 }
             }
             PageEvent::LoadFinished => {
+                crate::features::sleeper::load_finished(id);
                 self.cover_off(Some(id));
                 self.restore_extras(id);
                 if !self.warmed.replace(true)

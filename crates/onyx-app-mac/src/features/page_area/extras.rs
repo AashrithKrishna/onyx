@@ -141,7 +141,6 @@ impl Browser {
     /// Entry point for the memory coordinator: while the user is idle, saves live tab `id`'s
     /// history state and extras record, so putting it to sleep later is only dropping the page.
     /// Returns false when the tab has no live page. Private windows save no extras.
-    #[allow(dead_code)] // the coordinator calls it; the self-test uses `presave_tab_then`
     pub fn presave_tab(&self, id: Uuid) -> bool {
         self.presave_tab_then(id, Box::new(|_| {}))
     }

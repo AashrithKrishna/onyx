@@ -9,7 +9,7 @@ use crate::msg::PresetId;
 
 /// Every key any preset sets.
 pub const TOUCHED_KEYS: [&str; 5] = [
-    "tabs.sleep.mode",
+    "memory.saving_level",
     "tabs.switcher.card",
     "layout.compact.sidebar",
     "layout.compact.toolbar",
@@ -20,14 +20,14 @@ pub const TOUCHED_KEYS: [&str; 5] = [
 pub fn values(id: PresetId) -> Vec<(&'static str, Value)> {
     match id {
         PresetId::Calm => vec![
-            ("tabs.sleep.mode", json!("power_saving")),
+            ("memory.saving_level", json!("aggressive")),
             ("tabs.switcher.card", json!(false)),
             ("layout.compact.sidebar", json!(true)),
             ("layout.compact.toolbar", json!(true)),
         ],
         PresetId::Balanced => Vec::new(),
         PresetId::Everything => vec![
-            ("tabs.sleep.mode", json!("performance")),
+            ("memory.saving_level", json!("balanced")),
             ("tabs.switcher.card", json!(true)),
             ("layout.toolbar", json!("sidebar_and_toolbar")),
         ],
@@ -72,7 +72,7 @@ mod tests {
 
     fn registry() -> Registry {
         let mut r = Registry::default();
-        r.register("tabs.sleep.mode", "standard".to_string(), "Sleep", &[]);
+        r.register("memory.saving_level", "balanced".to_string(), "Sleep", &[]);
         r.register("tabs.switcher.card", true, "Card", &[]);
         r
     }
@@ -81,7 +81,7 @@ mod tests {
     fn balanced_clears_every_touched_key() {
         let mut r = registry();
         apply_preset(&mut r, PresetId::Everything);
-        assert!(r.is_set("tabs.sleep.mode"));
+        assert!(r.is_set("memory.saving_level"));
         let report = apply_preset(&mut r, PresetId::Balanced);
         assert_eq!(report, ApplyReport::default());
         for k in TOUCHED_KEYS {
@@ -93,23 +93,27 @@ mod tests {
     fn calm_sets_registered_and_reports_pending_keys() {
         let mut r = registry();
         let report = apply_preset(&mut r, PresetId::Calm);
-        assert_eq!(report.applied, ["tabs.sleep.mode", "tabs.switcher.card"]);
+        assert_eq!(
+            report.applied,
+            ["memory.saving_level", "tabs.switcher.card"]
+        );
         assert_eq!(
             report.not_registered,
             ["layout.compact.sidebar", "layout.compact.toolbar"]
         );
-        assert_eq!(r.to_json()["tabs.sleep.mode"], "power_saving");
+        assert_eq!(r.to_json()["memory.saving_level"], "aggressive");
     }
 
     #[test]
     fn apply_missing_skips_explicitly_set_keys() {
         let mut r = registry();
-        r.set_json("tabs.sleep.mode", json!("standard")).unwrap();
+        r.set_json("memory.saving_level", json!("balanced"))
+            .unwrap();
         r.register("layout.compact.sidebar", false, "Compact sidebar", &[]);
         let n = apply_missing(&mut r, PresetId::Calm);
         // tabs.switcher.card and layout.compact.sidebar; layout.compact.toolbar is unregistered.
         assert_eq!(n, 2);
-        assert_eq!(r.to_json()["tabs.sleep.mode"], "standard");
+        assert_eq!(r.to_json()["memory.saving_level"], "balanced");
         assert_eq!(r.to_json()["layout.compact.sidebar"], true);
     }
 

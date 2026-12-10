@@ -93,7 +93,8 @@ const MIX: [&str; 15] = [
 
 pub fn steps() -> Vec<Step> {
     let mut v = vec![step("mem", "no sleeping while measuring awake tabs", 1500, || {
-        crate::features::settings_ui::set(&super::steps::cx(), "tabs.sleep.mode", serde_json::json!("performance"));
+        // A huge budget: the coordinator sleeps nothing while measuring.
+        crate::features::sleeper::force_budget(1.0e9, 3.0);
         mark_before();
         totals("baseline")
     })];
