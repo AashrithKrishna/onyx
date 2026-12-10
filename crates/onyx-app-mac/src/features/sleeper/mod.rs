@@ -121,6 +121,68 @@ pub fn footprint(tab: Uuid, mb: f64) {
     coord(|c| c.set_footprint(tab, mb, now()));
 }
 
+/// What a tab row's status badge says: the tab is asleep or frozen (awake tabs have none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Asleep,
+    Frozen,
+}
+
+impl Status {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Status::Asleep => "moon.zzz",
+            Status::Frozen => "snowflake",
+        }
+    }
+
+    /// The VoiceOver label and badge tooltip.
+    pub fn spoken(self) -> &'static str {
+        match self {
+            Status::Asleep => "Asleep, using no memory",
+            Status::Frozen => "Frozen, paused to save memory",
+        }
+    }
+
+    /// The hover card's top line; `waking` when hovering will wake the tab.
+    pub fn note(self, waking: bool) -> String {
+        let what = match self {
+            Status::Asleep => "Asleep: using no memory.",
+            Status::Frozen => "Frozen: paused to save memory.",
+        };
+        if waking {
+            format!("{what} Waking it\u{2026}")
+        } else {
+            what.to_string()
+        }
+    }
+}
+
+/// The tab's badge: asleep when it has no live page (`awake` false), frozen when the
+/// coordinator froze its live page.
+pub fn status(tab: Uuid, awake: bool) -> Option<Status> {
+    if !awake {
+        return Some(Status::Asleep);
+    }
+    (coord(|c| c.rung(tab)).flatten() == Some(Rung::Frozen)).then_some(Status::Frozen)
+}
+
+/// Hovering woke a frozen tab: the coordinator treats it as live again (and won't refreeze it
+/// until its grace period passes), and its row drops the badge.
+pub fn unfreeze(tab: Uuid) {
+    if coord(|c| c.rung(tab)) == Some(Some(Rung::Frozen)) {
+        coord(|c| c.set_rung(tab, Rung::Live, now()));
+        rung_changed(tab);
+    }
+}
+
+/// Redraws just `tab`'s row in every window.
+pub fn rung_changed(tab: Uuid) {
+    for b in windows() {
+        b.sidebar.reload_row(tab);
+    }
+}
+
 fn window_of_page(tab: Uuid) -> Option<std::rc::Rc<Browser>> {
     windows().into_iter().find(|b| b.is_awake(tab))
 }
@@ -165,9 +227,11 @@ fn sync_all() {
             .map(|s| s.visible.values().flatten().copied().collect())
             .unwrap_or_default()
     });
+    let mut changed: Vec<Uuid> = Vec::new();
     coord(|c| {
         for (id, space) in &seen {
             let is_live = live.contains(id);
+            let before = c.rung(*id);
             match c.rung(*id) {
                 None => c.track(
                     *id,
@@ -181,6 +245,9 @@ fn sync_all() {
                 }
                 _ => {}
             }
+            if before.is_some() && c.rung(*id) != before {
+                changed.push(*id);
+            }
             c.set_hidden_space(*id, !shown_spaces.contains(space));
         }
         for id in c.ids() {
@@ -192,6 +259,9 @@ fn sync_all() {
             c.set_flags(id, f, now);
         }
     });
+    for id in changed {
+        rung_changed(id);
+    }
     for b in windows() {
         b.sync_visible();
     }
@@ -237,15 +307,18 @@ fn perform(a: Action) {
     let now = now();
     match a.to {
         Rung::Live => {
-            if coord(|c| c.confirm(a.id, Rung::Live, now)) == Some(true)
-                && let Some(b) = window_of_tab(a.id)
-            {
-                b.page_for(a.id); // loads in the background, not attached
+            if coord(|c| c.confirm(a.id, Rung::Live, now)) == Some(true) {
+                if let Some(b) = window_of_tab(a.id) {
+                    b.page_for(a.id); // loads in the background, not attached
+                }
+                rung_changed(a.id);
             }
         }
         Rung::Frozen => {
             // WebKit freezes a hidden page on its own (`tabs.freeze_after_secs`).
-            coord(|c| c.confirm(a.id, Rung::Frozen, now));
+            if coord(|c| c.confirm(a.id, Rung::Frozen, now)) == Some(true) {
+                rung_changed(a.id);
+            }
         }
         Rung::Asleep => {
             let Some(b) = window_of_page(a.id) else {

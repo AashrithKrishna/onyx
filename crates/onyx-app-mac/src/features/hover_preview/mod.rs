@@ -23,6 +23,8 @@ const WIDTH: f64 = 280.0;
 const IMAGE_HEIGHT: f64 = 175.0;
 /// How long the pointer rests on a sleeping tab before its page loads.
 const WAKE_MS: u64 = 150;
+/// How long a status note stays readable on the card before a frozen or sleeping tab wakes.
+const READ_MS: u64 = 700;
 const REFRESH: Duration = Duration::from_secs(2);
 
 /// What the card says about memory.
@@ -52,6 +54,8 @@ impl Memory {
 pub struct Preview {
     popover: Retained<NSPopover>,
     image: Retained<NSImageView>,
+    /// The top line for a frozen or sleeping tab ("Asleep: using no memory. Waking it…").
+    note: Retained<NSTextField>,
     title: Retained<NSTextField>,
     host: Retained<NSTextField>,
     memory: Retained<NSTextField>,
@@ -95,11 +99,13 @@ impl Preview {
             t.setPreferredMaxLayoutWidth(WIDTH);
             t
         };
-        let (title, host, memory) = (
+        let (note, title, host, memory) = (
+            label(Text::Label, Weight::Regular),
             label(Text::Body, Weight::Bold),
             label(Text::Label, Weight::Regular),
             label(Text::Label, Weight::Regular),
         );
+        note.setHidden(true);
         let stack = NSStackView::new(mtm);
         stack.setOrientation(NSUserInterfaceLayoutOrientation::Vertical);
         stack.setAlignment(NSLayoutAttribute::Leading);
@@ -111,7 +117,7 @@ impl Preview {
             bottom: 10.0,
             right: 10.0,
         });
-        for v in [&*image as &NSView, &title, &host, &memory] {
+        for v in [&*image as &NSView, &note, &title, &host, &memory] {
             stack.addView_inGravity(v, NSStackViewGravity::Top);
         }
         stack
@@ -127,6 +133,7 @@ impl Preview {
         Preview {
             popover,
             image,
+            note,
             title,
             host,
             memory,
@@ -173,6 +180,22 @@ impl Preview {
                 b.open_preview(id, generation);
             }
         });
+    }
+
+    /// The card's top line (none for an awake tab).
+    pub fn set_note(&self, note: Option<&str>) {
+        self.note
+            .setStringValue(&NSString::from_str(note.unwrap_or("")));
+        self.note.setHidden(note.is_none());
+    }
+
+    /// The card's top line as shown (the self-test reads it).
+    pub fn note_text(&self) -> Option<String> {
+        (!self.note.isHidden()).then(|| self.note.stringValue().to_string())
+    }
+
+    pub fn delay_ms(&self) -> u64 {
+        self.delay.as_millis() as u64
     }
 
     pub fn end(&self) {
@@ -258,7 +281,12 @@ impl Preview {
         let text = memory.text();
         self.memory.setStringValue(&NSString::from_str(&text));
         let label = format!(
-            "{}, {}, {}",
+            "{}{}, {}, {}",
+            if self.note.isHidden() {
+                String::new()
+            } else {
+                format!("{}, ", self.note.stringValue())
+            },
             self.title.stringValue(),
             self.host.stringValue(),
             text
@@ -285,7 +313,13 @@ impl Browser {
         if let Some(generation) = self.preview.rest_on(id).zip(id) {
             let (generation, id) = generation;
             let me = self.id;
-            crate::later(WAKE_MS, move || {
+            // A frozen or sleeping tab waits for the card (or tooltip) to say so, then wakes.
+            let wait = match crate::features::sleeper::status(id, self.is_awake(id)) {
+                Some(_) if self.card_on() => self.preview.delay_ms() + READ_MS,
+                Some(_) => READ_MS + 300,
+                None => WAKE_MS,
+            };
+            crate::later(wait, move || {
                 if let Some(b) = crate::features::window::find(me) {
                     b.wake_resting(id, generation);
                 }
@@ -318,6 +352,9 @@ impl Browser {
         if page_tab && !hosted && onyx_browser::sleeper::wakes_on_hover(awake, ago) {
             self.page_for(id);
             self.run_sleeper();
+            crate::features::sleeper::rung_changed(id);
+        } else if page_tab && awake {
+            crate::features::sleeper::unfreeze(id);
         }
     }
 
@@ -380,6 +417,18 @@ impl Browser {
             None if !picture => None,
             None => self.pages.borrow().cache().snapshot(id),
         };
+        let selected = self.controller.borrow().selected() == Some(id);
+        let note = crate::features::sleeper::status(id, self.is_awake(id))
+            .filter(|_| !selected)
+            .map(|st| {
+                let waking = self.is_awake(id)
+                    || onyx_browser::sleeper::wakes_on_hover(
+                        false,
+                        self.pages.borrow().hand_slept_ago(id),
+                    );
+                st.note(waking)
+            });
+        self.preview.set_note(note.as_deref());
         self.preview
             .show(&title, &host, snapshot, &self.memory_of(id));
         if !self.preview.is_open() {

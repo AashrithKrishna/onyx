@@ -32,8 +32,34 @@ fn tab() -> Uuid {
     id("hover tab").unwrap_or_default()
 }
 
+/// The status badges drawn in the tab outline: (symbol, VoiceOver label).
+fn badges() -> Vec<(String, String)> {
+    use objc2_app_kit::NSAccessibility as _;
+    use objc2_app_kit::NSUserInterfaceItemIdentification as _;
+    fn walk(v: &objc2_app_kit::NSView, out: &mut Vec<(String, String)>) {
+        if let Some(id) = v.identifier().map(|i| i.to_string())
+            && let Some(sym) = id.strip_prefix("tab-status-badge:")
+        {
+            let label = v.accessibilityLabel().map(|l| l.to_string()).unwrap_or_default();
+            out.push((sym.to_string(), label));
+        }
+        for s in v.subviews().iter() {
+            walk(&s, out);
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(o) = super::swipe::outline() {
+        walk(&o, &mut out);
+    }
+    out
+}
+
+fn badge_tabs() -> (Uuid, Uuid) {
+    (id("badge asleep").unwrap_or_default(), id("badge frozen").unwrap_or_default())
+}
+
 pub fn steps() -> Vec<Step> {
-    vec![
+    let mut v = vec![
         step("hover card", "a tab to hover", 100, || {
             set_id("hover tab", open("/p?t=Hover", "Hover"));
             pass("opened")
@@ -96,6 +122,82 @@ pub fn steps() -> Vec<Step> {
             let n = shown() - BASE.get();
             b().hover_end();
             expect(n == 1, "card shown again", format!("{n} card(s) shown"))
+        }),
+    ];
+    v.extend(badge_steps());
+    v
+}
+
+fn badge_steps() -> Vec<Step> {
+    use crate::features::sleeper;
+    use onyx_browser::coordinator::Rung;
+    vec![
+        step("tab badges", "force one tab asleep and another frozen", 600, || {
+            let (a, f) = (open("/p?t=Asleep", "Asleep"), open("/p?t=Frozen", "Frozen"));
+            set_id("badge asleep", a);
+            set_id("badge frozen", f);
+            open("/p?t=Current", "Current");
+            b().page_for(f); // frozen means a live page the coordinator froze
+            b().sleep(vec![a]);
+            sleeper::coord(|c| c.track(f, 50.0, Rung::Frozen, sleeper::now()));
+            sleeper::rung_changed(f);
+            pass("forced")
+        }),
+        step("tab badges", "the rows show a moon and a snowflake with VoiceOver labels", 400, || {
+            let all = badges();
+            let has = |s: &str, l: &str| all.iter().any(|(a, b)| a == s && b == l);
+            super::shot("tab-badges");
+            // The whole window may sit behind the welcome tour in a filtered run: also the sidebar.
+            let dir = super::with(|r| r.dir.clone());
+            super::snap::view(&b().sidebar.view(), &dir.join("tab-badges-sidebar.png"));
+            expect(
+                has("moon.zzz", "Asleep, using no memory")
+                    && has("snowflake", "Frozen, paused to save memory"),
+                "both badges with labels",
+                format!("badges: {all:?}"),
+            )
+        }),
+        step("tab badges", "hovering a frozen row explains it first", 0, || {
+            b().hover_end();
+            expect(hover(badge_tabs().1), "hovered", "no outline")
+        }),
+        step("tab badges", "the card says frozen, still frozen while read", 800, || {
+            let note = b().preview.note_text();
+            let frozen = sleeper::status(badge_tabs().1, true) == Some(sleeper::Status::Frozen);
+            expect(
+                note.as_deref() == Some("Frozen: paused to save memory. Waking it\u{2026}") && frozen,
+                "frozen note, not yet woken",
+                format!("note {note:?}, frozen {frozen}"),
+            )
+        }),
+        step("tab badges", "the frozen tab wakes and its badge goes", 1500, || {
+            let f = badge_tabs().1;
+            let status = sleeper::status(f, true);
+            b().hover_end();
+            expect(status.is_none(), "unfrozen", format!("status {status:?}"))
+        }),
+        step("tab badges", "hover a sleeping row", 0, || {
+            BASE.set(badges().iter().filter(|(s, _)| s == "moon.zzz").count() as u64);
+            expect(hover(badge_tabs().0), "hovered", "no outline")
+        }),
+        step("tab badges", "the card says asleep", 800, || {
+            let note = b().preview.note_text();
+            expect(
+                note.as_deref() == Some("Asleep: using no memory. Waking it\u{2026}"),
+                "asleep note",
+                format!("note {note:?}"),
+            )
+        }),
+        step("tab badges", "the sleeping tab wakes after the delay, badge gone", 1500, || {
+            let a = badge_tabs().0;
+            let awake = b().is_awake(a);
+            b().hover_end();
+            let moon = badges().iter().filter(|(s, _)| s == "moon.zzz").count() as u64;
+            expect(
+                awake && moon + 1 == BASE.get(),
+                "awake, one moon badge fewer",
+                format!("awake {awake}, moon badges {} before, {moon} after", BASE.get()),
+            )
         }),
     ]
 }

@@ -785,6 +785,19 @@ impl Sidebar {
         self.reload_parts(true, false, false);
     }
 
+    /// Redraws one tab's row alone (its status badge changed).
+    pub fn reload_row(&self, id: Uuid) {
+        let key = self.source.key(&id.to_string());
+        // SAFETY: the item is one this data source returned.
+        let row = unsafe { self.outline.rowForItem(Some(&key)) };
+        if row >= 0 {
+            self.outline.reloadDataForRowIndexes_columnIndexes(
+                &NSIndexSet::indexSetWithIndex(row as usize),
+                &NSIndexSet::indexSetWithIndex(0),
+            );
+        }
+    }
+
     /// The tab outline alone.
     pub fn reload_outline(&self) {
         self.reload_parts(false, true, false);
@@ -1937,8 +1950,16 @@ impl Source {
         // An awake tab other than the selected one gets a moon button, shown on hover.
         // The sidebar reloads before the page area updates `shown` on a selection change, so the
         // shown tab is not checked here (the selected-tab test covers it); the click re-checks.
+        let status = (!item.is_folder() && c.selected() != Some(id))
+            .then(|| {
+                self.browser()
+                    .and_then(|b| crate::features::sleeper::status(id, b.is_awake(id)))
+            })
+            .flatten();
+        // A frozen row shows its badge instead of the moon (hovering it wakes it).
         let awake_other = !item.is_folder()
             && !asleep
+            && status.is_none()
             && c.selected() != Some(id)
             && self
                 .browser()
@@ -1963,9 +1984,6 @@ impl Source {
             cell.setTextField(Some(&text));
         }
         let mut label = row_label(item, c.tree(), &title);
-        if asleep {
-            label.push_str(", asleep");
-        }
         let badge = crate::context::context().and_then(|cx| {
             crate::features::FEATURES
                 .iter()
@@ -2005,6 +2023,28 @@ impl Source {
             ));
             cell.addSubview(&mark);
             label.push_str(&extra);
+        }
+        if let Some(st) = status {
+            // Sits at the title's trailing end (beside any other mark), and the title makes room.
+            let mut f = text.frame();
+            let mark = NSImageView::imageViewWithImage(&symbol(st.symbol()), mtm);
+            mark.setContentTintColor(Some(&color(Tone::Ink2)));
+            mark.setFrame(NSRect::new(
+                NSPoint::new(f.origin.x + f.size.width - 14.0, y() + 1.0),
+                NSSize::new(14.0, 14.0),
+            ));
+            mark.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
+            mark.setIdentifier(Some(&NSString::from_str(&format!(
+                "tab-status-badge:{}",
+                st.symbol()
+            ))));
+            mark.setAccessibilityElement(false);
+            mark.setAccessibilityLabel(Some(&NSString::from_str(st.spoken())));
+            mark.setToolTip(Some(&NSString::from_str(st.spoken())));
+            f.size.width -= 18.0;
+            text.setFrame(f);
+            cell.addSubview(&mark);
+            label = format!("{label}, {}", st.spoken().to_lowercase());
         }
         if !item.is_folder() && c.is_unread(id) {
             cell.addSubview(&unread_dot(mtm, 15.0, y() + 9.0));
