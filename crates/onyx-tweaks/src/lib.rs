@@ -3,6 +3,7 @@
 pub mod boost;
 pub mod bundle;
 pub mod keys;
+pub mod lighter;
 pub mod resources;
 pub mod routing;
 pub mod sites;

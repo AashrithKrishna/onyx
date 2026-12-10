@@ -2,6 +2,7 @@
 //! [`TweakSettings`] that [`crate::tweaks_for`] takes (its `boosts` come from the store).
 use onyx_settings::{Info, Key, Registry, Tab, Widget};
 
+use crate::lighter::LighterSettings;
 use crate::sites::{HomeSection, VIDEOS_PER_ROW, YouTubeSettings};
 use crate::sponsorblock::{Category, Options, SkipOption, default_options};
 use crate::tweakset::TweakSettings;
@@ -22,6 +23,10 @@ pub struct TweakKeys {
     pub videos_per_row: Key<u32>,
     pub frame_thumbnails: Key<bool>,
     pub no_hover_preview: Key<bool>,
+    pub no_autoplay_next: Key<bool>,
+    pub embed_facades: Key<bool>,
+    pub embed_always_sites: Key<Vec<String>>,
+    pub gmail_hide_chat_meet: Key<bool>,
     pub sponsorblock: Key<bool>,
     /// One per [`Category::ALL`], same order.
     pub categories: Vec<Key<String>>,
@@ -156,9 +161,42 @@ pub fn register(r: &mut Registry) -> TweakKeys {
         ),
         no_hover_preview: r.register(
             "tweaks.youtube.no_hover_preview",
-            false,
-            "YouTube: no hover preview",
-            &["autoplay", "preview", "thumbnail"],
+            true,
+            "YouTube: no video previews when hovering",
+            &["autoplay", "preview", "thumbnail", "hover", "lighter"],
+        ),
+        no_autoplay_next: r.register(
+            "tweaks.youtube.no_autoplay_next",
+            true,
+            "YouTube: don't autoplay the next video",
+            &["autoplay", "up next", "lighter"],
+        ),
+        embed_facades: r.register(
+            "tweaks.embeds.facades",
+            true,
+            "Load embedded videos, posts and chat widgets only when clicked",
+            &[
+                "embed",
+                "youtube",
+                "vimeo",
+                "intercom",
+                "chat widget",
+                "facade",
+                "lighter",
+                "memory",
+            ],
+        ),
+        embed_always_sites: r.register(
+            "tweaks.embeds.always_sites",
+            Vec::<String>::new(),
+            "Sites where embeds always load",
+            &["embed", "always load", "facade"],
+        ),
+        gmail_hide_chat_meet: r.register(
+            "tweaks.gmail.hide_chat_meet",
+            true,
+            "Gmail: don't load Chat, Spaces and Meet",
+            &["gmail", "chat", "meet", "spaces", "lighter", "memory"],
         ),
         sponsorblock: r.register(
             "tweaks.youtube.sponsorblock",
@@ -242,6 +280,14 @@ pub fn register(r: &mut Registry) -> TweakKeys {
         ),
     );
     r.describe(
+        "tweaks.embeds.always_sites",
+        info(
+            Tab::Tweaks,
+            Widget::List,
+            "One site per line, such as example.com. Takes effect on the next page load.",
+        ),
+    );
+    r.describe(
         "tweaks.social.save_sites",
         info(
             Tab::Tweaks,
@@ -293,12 +339,19 @@ impl TweakKeys {
                 },
                 frame_thumbnails: r.get(&self.frame_thumbnails),
                 no_hover_preview: r.get(&self.no_hover_preview),
+                no_autoplay_next: r.get(&self.no_autoplay_next),
             },
             sponsor_block_enabled: r.get(&self.sponsorblock),
             reddit_sort_hot: r.get(&self.reddit_sort_hot),
             facebook_hide_reels: r.get(&self.facebook_hide_reels),
             facebook_hide_suggested: r.get(&self.facebook_hide_suggested),
             media_download_sites: r.get(&self.social_sites),
+            lighter: LighterSettings {
+                embed_facades: r.get(&self.embed_facades),
+                embed_always_sites: r.get(&self.embed_always_sites),
+                embed_test_mode: false,
+                gmail_hide_chat_meet: r.get(&self.gmail_hide_chat_meet),
+            },
             boosts: Vec::new(),
         }
     }
@@ -377,6 +430,7 @@ mod tests {
             "facebookHideReels",
             "facebookHideSuggested",
             "mediaDownloadSites",
+            "lighter",
             "boosts",
         ];
         let mut f = fields.clone();
@@ -391,7 +445,7 @@ mod tests {
             .keys()
             .cloned()
             .collect();
-        assert_eq!(yt.len(), 5);
+        assert_eq!(yt.len(), 6);
     }
 
     #[test]

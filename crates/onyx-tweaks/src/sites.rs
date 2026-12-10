@@ -56,6 +56,8 @@ pub struct YouTubeSettings {
     pub videos_per_row: u8,
     pub frame_thumbnails: bool,
     pub no_hover_preview: bool,
+    /// Turns the player's Autoplay switch off.
+    pub no_autoplay_next: bool,
 }
 
 fn shorts_selectors() -> Vec<String> {
@@ -107,10 +109,10 @@ pub fn youtube_css(s: &YouTubeSettings) -> String {
 /// The user script for youtube.com, or `None` when no YouTube option is on.
 pub fn youtube_script(s: &YouTubeSettings) -> Option<String> {
     let css = youtube_css(s);
-    if css.is_empty() && !s.frame_thumbnails && !s.no_hover_preview {
+    if css.is_empty() && !s.frame_thumbnails && !s.no_hover_preview && !s.no_autoplay_next {
         return None;
     }
-    let config = serde_json::json!({ "css": css, "frameThumbnails": s.frame_thumbnails, "noHoverPreview": s.no_hover_preview });
+    let config = serde_json::json!({ "css": css, "frameThumbnails": s.frame_thumbnails, "noHoverPreview": s.no_hover_preview, "noAutoplayNext": s.no_autoplay_next });
     Some(format!(
         "{YOUTUBE_MARKER}\n{}({config});",
         res::YOUTUBE_TWEAKS

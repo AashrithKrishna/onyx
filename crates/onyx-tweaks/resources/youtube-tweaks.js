@@ -1,5 +1,5 @@
 // Runs at document start on www.youtube.com in its own content world.
-// YouTubeTweaks.swift appends the call with { css, frameThumbnails, noHoverPreview }.
+// YouTubeTweaks.swift appends the call with { css, frameThumbnails, noHoverPreview, noAutoplayNext }.
 (function (config) {
     if (location.hostname !== 'www.youtube.com' && location.hostname !== 'youtube.com') return;
 
@@ -16,6 +16,19 @@
         for (const type of ['mouseover', 'mouseenter', 'mousemove', 'pointerover', 'pointerenter', 'pointermove']) {
             window.addEventListener(type, stop, true);
         }
+    }
+    if (config.noAutoplayNext) {
+        // The player's own Autoplay switch (it also sets the account's choice): turn it off once
+        // per page load, so a person who turns it back on keeps it.
+        let done = false;
+        const off = () => {
+            if (done) return;
+            const t = document.querySelector('.ytp-autonav-toggle-button[aria-checked="true"]');
+            if (!t) return;
+            done = true;
+            t.click();
+        };
+        new MutationObserver(off).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-checked'] });
     }
     if (!config.frameThumbnails) return;
 

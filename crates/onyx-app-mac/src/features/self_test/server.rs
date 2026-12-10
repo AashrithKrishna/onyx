@@ -348,6 +348,47 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
                  addEventListener('message',e=>{if(e.data=='bye')window.close()})</script>",
             ),
         ),
+        // Lighter pages: five YouTube-like frames (the other listener's `/embed/ytN`), a chat
+        // widget snippet, a long feed and a Gmail-like page (see `lighter.rs`).
+        "/embeds" => {
+            let p: u16 = query.strip_prefix("p=").and_then(|p| p.parse().ok()).unwrap_or(0);
+            let frames: String = (1..=5)
+                .map(|i| format!("<iframe src=\"http://127.0.0.1:{p}/embed/yt{i}\" width=420 height=236></iframe>"))
+                .collect();
+            let snippet = "<script>setTimeout(()=>{const s=document.createElement('script');s.src='/chat-widget.js';document.head.appendChild(s)},50)</script>";
+            (html, String::new(), page("Embeds", &format!("<p>An article with videos.</p>{frames}{snippet}")))
+        }
+        // A player stand-in: a few MB of script state, like a real player's.
+        "/embed" | "/embed/yt1" | "/embed/yt2" | "/embed/yt3" | "/embed/yt4" | "/embed/yt5" => (
+            html,
+            String::new(),
+            page("Player", &format!("<script>window.big=new Float64Array(2_500_000).fill(1);window.o=[];for(let i=0;i<40000;i++)o.push({{i,s:'frame'+i}});fetch('/b?frame={route}')</script>")),
+        ),
+        "/chat-widget.js" => (
+            "text/javascript",
+            String::new(),
+            "window.__chatLoaded=1;window.big2=new Float64Array(1_500_000).fill(2);window.o2=[];for(let i=0;i<30000;i++)o2.push({i,s:'chat'+i});fetch('/b?chat=1')".into(),
+        ),
+        "/feed" => {
+            let items: String = (0..2000)
+                .map(|i| format!("<div class=item style=\"height:{}px;margin:8px;padding:8px;border:1px solid #ccc\"><h3>Post {i}</h3><p>{}</p></div>", 200 + (i % 5) * 40, "Some feed text that a real post would carry. ".repeat(8)))
+                .collect();
+            (html, String::new(), page("Feed", &items))
+        }
+        "/gmail" => (
+            html,
+            String::new(),
+            page(
+                "Mail",
+                "<div role=navigation><div id=meet aria-label=Meet>Meet</div><div id=mail aria-label=Inbox>Inbox</div></div>\
+                 <script>window.addChat=()=>{for(let i=0;i<2;i++){const f=document.createElement('iframe');f.src='/chat-frame'+i;document.body.appendChild(f)}}</script>",
+            ),
+        ),
+        "/chat-frame0" | "/chat-frame1" => (
+            html,
+            String::new(),
+            page("Chat", &format!("<script>window.big=new Float64Array(2_500_000).fill(1);fetch('/b?chatframe={route}')</script>")),
+        ),
         "/okscript.js" => ("text/javascript", String::new(), "/* ok */".into()),
         "/dl" => (
             "application/octet-stream",

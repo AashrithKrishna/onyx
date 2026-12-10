@@ -204,6 +204,11 @@ pub static REQUIRED: &[Required] = &[
     // Tweaks and Boosts
     r("YouTube: hide Shorts", "tweaks.youtube.hide_shorts", STEP13, "13", true),
     r("SponsorBlock", "tweaks.youtube.sponsorblock", STEP13, "13", true),
+    r("YouTube: no video previews when hovering", "tweaks.youtube.no_hover_preview", STEP13, "13", true),
+    r("YouTube: don't autoplay the next video", "tweaks.youtube.no_autoplay_next", STEP13, "13", true),
+    r("Click-to-load embeds", "tweaks.embeds.facades", STEP13, "13", true),
+    r("Sites where embeds always load", "tweaks.embeds.always_sites", STEP13, "13", true),
+    r("Gmail: don't load Chat, Spaces and Meet", "tweaks.gmail.hide_chat_meet", STEP13, "13", true),
     r("Boosts", "boosts.enabled", STEP13, "13", true),
     // Developer
     r("Web Inspector", "developer.web_inspector", UNOWNED, "10", true),

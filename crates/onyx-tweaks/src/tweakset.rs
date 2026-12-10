@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::boost::{Boost, boost_to_script, css_for};
+use crate::lighter::{self, LighterSettings};
 use crate::resources as res;
 use crate::sites::{self, YouTubeSettings};
 use crate::sponsorblock::is_youtube_host;
@@ -48,6 +49,7 @@ pub struct TweakSettings {
     pub facebook_hide_suggested: bool,
     /// Domains where the save button over photos and videos is on.
     pub media_download_sites: Vec<String>,
+    pub lighter: LighterSettings,
     pub boosts: Vec<Boost>,
 }
 
@@ -134,6 +136,14 @@ pub fn tweaks_for(url: &Url, s: &TweakSettings, private: bool) -> TweakSet {
         set.injections
             .push(start("facebook-tweaks", Kind::Script, World::Page, src));
     }
+    if let Some(src) = lighter::embeds_script(host, &s.lighter) {
+        set.injections
+            .push(start("embed-facades", Kind::Script, World::Page, src));
+    }
+    if let Some(src) = lighter::gmail_script(host, &s.lighter) {
+        set.injections
+            .push(start("gmail-lighter", Kind::Script, World::Page, src));
+    }
     if let Some(social) = sites::social_scripts(url, &s.media_download_sites) {
         set.injections.push(start(
             "social-video-source",
@@ -172,7 +182,7 @@ mod tests {
             facebook_hide_reels: true,
             facebook_hide_suggested: true,
             media_download_sites: vec!["instagram.com".into()],
-            boosts: vec![],
+            ..Default::default()
         }
     }
 
@@ -297,6 +307,53 @@ mod tests {
         );
         assert!(
             tweaks_for(&u("https://example.com/"), &s, true)
+                .injections
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn lighter_tweaks_inject_only_where_and_when_on() {
+        let on = TweakSettings {
+            lighter: LighterSettings {
+                embed_facades: true,
+                gmail_hide_chat_meet: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            ids(&tweaks_for(&u("https://news.example.com/a"), &on, false)),
+            ["embed-facades"]
+        );
+        assert_eq!(
+            ids(&tweaks_for(
+                &u("https://mail.google.com/mail/u/0/"),
+                &on,
+                false
+            )),
+            ["embed-facades", "gmail-lighter"]
+        );
+        // A provider's own site is left alone; Reddit is a normal site.
+        assert!(
+            tweaks_for(
+                &u("https://www.youtube.com/"),
+                &TweakSettings::default(),
+                false
+            )
+            .injections
+            .is_empty()
+        );
+        assert!(
+            !ids(&tweaks_for(&u("https://vimeo.com/1"), &on, false)).contains(&"embed-facades")
+        );
+        assert_eq!(
+            ids(&tweaks_for(&u("https://www.reddit.com/"), &on, false)),
+            ["embed-facades"]
+        );
+        let off = TweakSettings::default();
+        assert!(
+            tweaks_for(&u("https://mail.google.com/"), &off, false)
                 .injections
                 .is_empty()
         );

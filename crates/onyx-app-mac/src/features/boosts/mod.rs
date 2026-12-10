@@ -85,6 +85,7 @@ impl injector::Source for WindowSource {
         let settings = b.cx.settings.borrow();
         let mut s = keys().read(&settings);
         s.boosts = store(&b.cx).borrow().boosts().to_vec();
+        s.lighter.embed_test_mode = crate::features::self_test::instant();
         let private = b.cx.controller.borrow().is_private();
         (s, settings.get(&keys().boosts_enabled), private)
     }
