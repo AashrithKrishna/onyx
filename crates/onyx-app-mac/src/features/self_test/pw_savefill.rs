@@ -19,6 +19,7 @@ const F: &str = "passwords save fill";
 
 thread_local! {
     static TAB: Cell<Option<Uuid>> = const { Cell::new(None) };
+    static PID: Cell<Option<i32>> = const { Cell::new(None) };
     static N: Cell<usize> = const { Cell::new(0) };
     static OK: RefCell<Option<bool>> = const { RefCell::new(None) };
 }
@@ -114,7 +115,60 @@ fn fields() -> &'static str {
     "document.querySelector('[name=username]').value + '|' + document.querySelector('[name=password]').value"
 }
 
+fn lbl(name: &str, what: &str) -> &'static str {
+    Box::leak(format!("{name}: {what}").into_boxed_str())
+}
+
+/// A sign-in whose page script does the request and then navigates (or shows an error): the
+/// save offer must come before the page unloads, and never after a visible error.
+fn nav_steps(name: &'static str, path: String, user: &'static str, formless: bool, offered: bool) -> Vec<Step> {
+    vec![
+        step(F, lbl(name, "the page opens"), 100, move || {
+            TAB.with(|t| t.set(Some(open(&path.replace("PORT2", &with(|r| r.port2).to_string()), "Sign in"))));
+            pass("opened")
+        }),
+        step(F, lbl(name, "its fields are reported"), 2500, || {
+            expect(!fill_menu::test_forms(tab()).is_empty(), "fields seen", "none reported")
+        }),
+        step(F, lbl(name, "sign in"), 100, move || {
+            save_bar::test_answers(vec![Answer::default()]);
+            N.with(|n| n.set(sheets()));
+            let page = b().shown_page().expect("page");
+            PID.with(|p| p.set(page.web_process_id()));
+            let f = fill_menu::test_main_frame(tab()).expect("frame");
+            super::pw_fix::touch(&page, &f.info);
+            eval("pwsf-nav", &format!("document.querySelector('[name=username]').value='{user}'; document.querySelector('[name=password]').value='pw-nav-1'; 'ok'"));
+            if formless {
+                let js = "return globalThis.__onyxPw.formless({ isTrusted: true, type: 'click', target: document.querySelector('button') }) ?? 1;";
+                page.call_async_js_in_frame(&f.info, crate::features::passwords::script::WORLD, js, &[], Box::new(|_| {}));
+            }
+            eval("pwsf-nav-go", "document.querySelector('button').click(); 'ok'");
+            pass("submitted")
+        }),
+        step(F, lbl(name, if offered { "the save offer appears" } else { "no offer" }), 2500, move || {
+            let n = sheets() - N.with(|n| n.get());
+            let ok = if offered { n == 1 && last_title() == "Save password?" && saved().iter().any(|(u, _)| u == user) } else { n == 0 };
+            expect(ok, "as expected", format!("{n} new sheets, title {:?}", last_title()))
+        }),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
+    let mut v = steps_base();
+    v.extend(nav_steps("xhr then location.assign", "/login-xhr".into(), "nav-a", false, true));
+    v.extend(nav_steps("formless then location.replace", "/login-formless".into(), "nav-b", true, true));
+    v.extend(nav_steps("visible error, no navigation", "/login-xhr-error".into(), "nav-c", false, false));
+    v.extend(nav_steps("empty error container", "/login-empty-error".into(), "nav-d", false, true));
+    let cross = "/login-xhr-cross?p=PORT2".to_owned();
+    v.extend(nav_steps("xhr then location.assign to another site", cross, "nav-e", false, true));
+    v.push(step(F, "the cross-site sign-in swapped the web process", 100, || {
+        let (before, after) = (PID.with(|p| p.get()), b().shown_page().and_then(|p| p.web_process_id()));
+        expect(before.is_some() && before != after, "process changed", format!("before {before:?}, after {after:?}"))
+    }));
+    v
+}
+
+fn steps_base() -> Vec<Step> {
     vec![
         step(F, "start clean with an open vault", 100, || {
             lock::lock();

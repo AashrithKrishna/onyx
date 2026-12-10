@@ -204,6 +204,31 @@ const LOGIN_FORM: &str = "<form id=f method=post action=/login-post>\
     <p><input type=password name=password autocomplete=current-password placeholder=Password></p>\
     <button>Sign in</button></form>";
 
+/// Sign-in pages whose script does the request itself and then navigates (or shows an error).
+/// `kind`: assign = form + fetch + location.assign; formless = no form + location.replace;
+/// error = fetch then a visible error, no navigation; empty = like assign, plus an always-present
+/// empty error container.
+fn xhr_login(kind: &str) -> String {
+    let inputs = "<p><input name=username autocomplete=username placeholder=Username></p>\
+        <p><input type=password name=password autocomplete=current-password placeholder=Password></p>";
+    let go = |after: &str| format!("fetch('/login-post',{{method:'POST',body:'username=x'}}).then(()=>{{{after}}})");
+    let (after, formless) = match kind {
+        "formless" => ("location.replace('/welcome')", true),
+        "error" => ("document.getElementById('e').textContent='Wrong password'", false),
+        _ => ("location.assign('/welcome')", false),
+    };
+    let err = match kind {
+        "empty" => "<div class=error-container></div>",
+        "error" => "<p id=e class=error></p>",
+        _ => "",
+    };
+    if formless {
+        format!("{inputs}<button id=b onclick=\"{}\">Sign in</button>", go(after))
+    } else {
+        format!("<form id=f onsubmit=\"event.preventDefault();{}\">{inputs}<button>Sign in</button></form>{err}", go(after))
+    }
+}
+
 fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -333,6 +358,17 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
         ),
         // Password manager test pages (see `pw_skeleton.rs`). Forms post to their own origin.
         "/login-form" => (html, String::new(), page("Sign in", LOGIN_FORM)),
+        "/login-xhr" => (html, String::new(), page("Sign in", &xhr_login("assign"))),
+        "/login-formless" => (html, String::new(), page("Sign in", &xhr_login("formless"))),
+        "/login-xhr-error" => (html, String::new(), page("Sign in", &xhr_login("error"))),
+        "/login-empty-error" => (html, String::new(), page("Sign in", &xhr_login("empty"))),
+        // Same as /login-xhr, but navigates to the other listener as `localhost` (another site, so WebKit swaps the web process) (`?p=<its port>`).
+        "/login-xhr-cross" => {
+            let p: u16 = query.strip_prefix("p=").and_then(|p| p.parse().ok()).unwrap_or(0);
+            let body = xhr_login("assign").replace("location.assign('/welcome')", &format!("location.assign('http://localhost:{p}/welcome')"));
+            (html, String::new(), page("Sign in", &body))
+        }
+        "/welcome" => (html, String::new(), page("Welcome", "<p>welcome</p>")),
         "/login-post" => {
             let user = form_value(post, "username");
             (html, String::new(), page("Signed in", &format!("<p id=who>welcome {}</p>", escape(&user))))

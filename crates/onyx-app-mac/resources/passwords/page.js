@@ -201,12 +201,27 @@
     if (c.op) m.op = c.op;
     post(m);
   };
-  const errorShown = () => deepAll("[role=alert],[aria-invalid=true],.error,.errors,.alert-danger,[class*=error i]").some(visible);
+  // An error a person can see: visible, and either an invalid field or a container with text
+  // (an always-present empty error wrapper is not an error).
+  const errorShown = () =>
+    deepAll("[role=alert],[aria-invalid=true],.error,.errors,.alert-danger,[class*=error i]").some(
+      (e) => visible(e) && (e.matches("[aria-invalid=true]") || (e.textContent || "").trim()),
+    );
+  // Watches still waiting. A login that navigates away (location.assign after the XHR, or a
+  // hidden form POST) unloads the page before the observer sees the field go: on pagehide the
+  // pending ones are sent unless an error shows.
+  const pending = new Set();
+  const leaving = () => {
+    for (const c of pending) if (!c.done && !errorShown()) send(c);
+    pending.clear();
+  };
+  addEventListener("pagehide", leaving);
+  addEventListener("beforeunload", leaving);
   // A page that handled the submit itself (XHR/SPA): save only when the form goes away and no
   // error shows. Gives up after 10 s.
   const watch = (c, scope) => {
     let obs;
-    const stop = () => { clearTimeout(t); obs.disconnect(); };
+    const stop = () => { clearTimeout(t); obs.disconnect(); pending.delete(c); };
     const check = () => {
       if (c.done) return stop();
       if (errorShown()) { c.done = true; return stop(); }
@@ -218,6 +233,7 @@
     obs = new MutationObserver(check);
     obs.observe(document, { childList: true, subtree: true, attributes: true });
     const t = setTimeout(stop, 10000);
+    pending.add(c);
   };
   const finish = (c, scope, prevented) => {
     if (!c) return;
@@ -244,6 +260,7 @@
       if (c) watch(c, null);
     }
   };
+  state.formless = formless; // self-tests call it with a stand-in event; the page cannot reach this world
   addEventListener("click", formless, true);
   addEventListener("keydown", formless, true);
 
