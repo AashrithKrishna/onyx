@@ -20,6 +20,26 @@ pub fn steps() -> Vec<Step> {
             t1.set(a);
             pass("selected")
         }),
+        step("usage_trace", "switching tabs trains Habits, which ranks the other tab and saves its weights", 300, {
+            let pair = Rc::new(Cell::new(None));
+            move || {
+                // One switch per attempt: each is noticed on its own run-loop turn.
+                let (a, b, flip) = pair.get().unwrap_or_else(|| {
+                    (open("/p?t=HabitA", "HabitA"), open("/p?t=HabitB", "HabitB"), false)
+                });
+                pair.set(Some((a, b, !flip)));
+                let _ = ctl().borrow_mut().select(if flip { a } else { b });
+                let cx = crate::context::context().expect("context");
+                let ranked = crate::features::sleeper::predict(&cx);
+                let file = cx.data_dir.join(onyx_browser::habits::FILE);
+                expect(
+                    !ranked.is_empty() && file.exists(),
+                    "ranked and saved",
+                    format!("ranked {} tabs, weights file exists {}", ranked.len(), file.exists()),
+                )
+            }
+        })
+        .retry(40),
         step(
             "usage_trace",
             "the record is hashed, and delete usage history clears it",
@@ -35,7 +55,8 @@ pub fn steps() -> Vec<Step> {
                     return fail(format!("no hashed select record: {text:?}"));
                 }
                 crate::features::usage_trace::delete_history(&cx);
-                expect(!file.exists(), "history deleted", "the trace file is still there")
+                let habits = cx.data_dir.join(onyx_browser::habits::FILE);
+                expect(!file.exists() && !habits.exists(), "history deleted", "the trace or Habits file is still there")
             },
         )
         .retry(5),

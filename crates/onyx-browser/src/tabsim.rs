@@ -454,6 +454,120 @@ pub fn predictor_hit_rate(tr: &Trace) -> (f64, f64) {
     }
 }
 
+/// Next-tab hit rates over all selections that change tab: (top-1, top-2) for most recent,
+/// the per-space Markov model and Habits.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Ranking {
+    pub recent: (f64, f64),
+    pub markov: (f64, f64),
+    pub habits: (f64, f64),
+}
+
+pub fn ranking_hit_rates(tr: &Trace) -> Ranking {
+    let mut m = Predictor::default();
+    let mut h = crate::habits::Habits::<usize>::new(crate::habits::Weights::default());
+    let mut recent: Vec<usize> = Vec::new();
+    let (mut n, mut r, mut k, mut g) = (0.0, (0.0, 0.0), (0.0, 0.0), (0.0, 0.0));
+    let mut prev: Option<Access> = None;
+    for a in &tr.accesses {
+        let (hour, wd) = (
+            ((a.t / 3600.0) % 24.0) as u8,
+            (((a.t / 86400.0) as u64 + 4) % 7) as u8,
+        );
+        if let Some(p) = prev.filter(|p| p.tab != a.tab) {
+            // `recent` holds the shown tab first, then the tabs left before it.
+            let rg: Vec<usize> = recent
+                .iter()
+                .copied()
+                .filter(|t| *t != p.tab)
+                .take(2)
+                .collect();
+            let mg = if p.space == a.space {
+                m.predict(p.space, p.tab, 2)
+            } else {
+                Vec::new()
+            };
+            let hg: Vec<usize> = h
+                .predict(a.t, hour, wd)
+                .into_iter()
+                .take(2)
+                .map(|x| x.0)
+                .collect();
+            n += 1.0;
+            for (guess, acc) in [(&rg, &mut r), (&mg, &mut k), (&hg, &mut g)] {
+                acc.0 += f64::from(u8::from(guess.first() == Some(&a.tab)));
+                acc.1 += f64::from(u8::from(guess.iter().take(2).any(|t| *t == a.tab)));
+            }
+            m.learn(p.space, p.tab, a.tab);
+        }
+        if prev.is_none_or(|p| p.tab != a.tab) {
+            h.select(a.tab, a.space, a.t, hour, wd);
+            recent.retain(|t| *t != a.tab);
+            recent.insert(0, a.tab);
+        }
+        prev = Some(*a);
+    }
+    let div = |x: (f64, f64)| {
+        if n > 0.0 {
+            (x.0 / n, x.1 / n)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    Ranking {
+        recent: div(r),
+        markov: div(k),
+        habits: div(g),
+    }
+}
+
+/// A synthetic person with routines (assumed, not measured): six days of three blocks (morning,
+/// midday, evening on UTC hours 6-10, 11-15, 18-22), each with its own tabs; weekends swap the
+/// morning block. Inside a block the next tab is the block's next tab 40% of the time, straight
+/// back 20%, any block tab 15%, any tab at all 25%.
+pub fn routine_records(seed: u64) -> Vec<Record> {
+    let mut rng = Rng::new(seed);
+    let blocks: [[usize; 4]; 4] = [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11], [12, 13, 2, 3]];
+    let mut out = Vec::new();
+    let mut cur = 0;
+    for day in 0..42u32 {
+        let weekend = day % 7 >= 5;
+        for (start, b) in [(6.0, if weekend { 3 } else { 0 }), (11.0, 1), (18.0, 2)] {
+            let mut t = 1_800_000_000.0 - 1_800_000_000.0 % 86400.0
+                + f64::from(day) * 86400.0
+                + start * 3600.0;
+            let end = t + 4.0 * 3600.0;
+            let mut prev = cur;
+            while t < end {
+                out.push(Record::Select {
+                    t,
+                    tab: format!("t{cur}"),
+                    space: format!("s{}", cur / 8),
+                    st: TabState::Asleep,
+                });
+                t += rng.lognormal(25.0, 1.0).clamp(2.0, 900.0);
+                let r = rng.f();
+                let blk = blocks[b];
+                let pos = blk.iter().position(|x| *x == cur);
+                let next = if r < 0.40 {
+                    blk[pos.map_or(0, |i| (i + 1) % 4)]
+                } else if r < 0.60 {
+                    prev
+                } else if r < 0.75 {
+                    blk[rng.below(4)]
+                } else {
+                    rng.below(14)
+                };
+                if next != cur {
+                    prev = cur;
+                    cur = next;
+                }
+            }
+        }
+    }
+    out
+}
+
 // ---- the engine ------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

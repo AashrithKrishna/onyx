@@ -2,7 +2,8 @@
 //! [--out file.md]` runs the built-in synthetic profiles and writes the results as markdown.
 
 use onyx_browser::tabsim::{
-    BUDGETS_MB, PROFILES, PolicyKind, Trace, average, faults_at, predictor_hit_rate, run,
+    BUDGETS_MB, PROFILES, PolicyKind, Trace, average, faults_at, predictor_hit_rate,
+    ranking_hit_rates, run,
 };
 use onyx_browser::usage_trace::parse;
 
@@ -23,6 +24,34 @@ fn header(out: &mut String) {
         out.push_str("---|");
     }
     out.push('\n');
+}
+
+fn pct(x: (f64, f64)) -> String {
+    format!("{:.1}% | {:.1}%", x.0 * 100.0, x.1 * 100.0)
+}
+
+fn ranking_table(p: Option<onyx_browser::tabsim::Profile>, seeds: &[u64]) -> String {
+    let mut sum = [(0.0, 0.0); 3];
+    for s in seeds {
+        let recs = match p {
+            Some(p) => onyx_browser::tabsim::synthetic_records(p, *s),
+            None => onyx_browser::tabsim::routine_records(*s),
+        };
+        let r = ranking_hit_rates(&Trace::from_records(&recs));
+        for (a, b) in sum.iter_mut().zip([r.recent, r.markov, r.habits]) {
+            *a = (
+                a.0 + b.0 / seeds.len() as f64,
+                a.1 + b.1 / seeds.len() as f64,
+            );
+        }
+    }
+    format!(
+        "Next-tab ranking, hit rate (mean of {} seeds):\n\n| Ranker | top-1 | top-2 |\n|---|---|---|\n| Most recent | {} |\n| Markov (per space) | {} |\n| Habits (learned) | {} |\n\n",
+        seeds.len(),
+        pct(sum[0]),
+        pct(sum[1]),
+        pct(sum[2])
+    )
 }
 
 fn synthetic() -> String {
@@ -46,6 +75,7 @@ fn synthetic() -> String {
             "### {}\n\nMarkov next-tab predictor, per space: top-1 hit rate {:.0}%, top-2 {:.0}%.\n\nEach cell: tab faults per hour · average/peak modelled website MB (mean of {} seeds, peak is the maximum).\n\n",
             p.name, hit.0 * 100.0, hit.1 * 100.0, seeds.len()
         ));
+        out.push_str(&ranking_table(Some(p), &seeds));
         header(&mut out);
         for kind in PolicyKind::ALL {
             out.push_str(&format!("| {} |", kind.name()));
@@ -98,6 +128,8 @@ fn synthetic() -> String {
         }
         out.push('\n');
     }
+    out.push_str("### Routine person (14 tabs, 6 weeks; assumed structure: morning, midday and evening tab blocks, weekends differ)\n\n");
+    out.push_str(&ranking_table(None, &seeds));
     out
 }
 
@@ -129,6 +161,13 @@ fn main() {
         tr.mb.len(),
         h1 * 100.0,
         h2 * 100.0
+    );
+    let r = ranking_hit_rates(&tr);
+    println!(
+        "next-tab top-1/top-2: most recent {}, Markov {}, Habits {}",
+        pct(r.recent).replace(" | ", " / "),
+        pct(r.markov).replace(" | ", " / "),
+        pct(r.habits).replace(" | ", " / ")
     );
     println!("cell: faults/h · avg/peak MB");
     let mut out = String::new();

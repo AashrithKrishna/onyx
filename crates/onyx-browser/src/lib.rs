@@ -8,6 +8,7 @@ pub mod controller;
 pub mod coordinator;
 pub mod dupes;
 pub mod favicons;
+pub mod habits;
 pub mod import_nook;
 pub mod little;
 pub mod memory;
