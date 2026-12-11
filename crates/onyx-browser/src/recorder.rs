@@ -222,6 +222,32 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+/// How many read-passage messages one page may send per minute (the page script sends at most
+/// about six; a page that floods is lying or broken).
+pub const READS_PER_MINUTE: usize = 20;
+
+/// Counts a page's read messages in the current minute.
+#[derive(Default)]
+pub struct ReadLimiter {
+    minute: std::collections::HashMap<uuid::Uuid, (i64, usize)>,
+}
+
+impl ReadLimiter {
+    /// Whether `tab` may send another message at `now` (seconds); counts it when it may.
+    pub fn allow(&mut self, tab: uuid::Uuid, now: i64) -> bool {
+        let slot = self.minute.entry(tab).or_insert((now, 0));
+        if now - slot.0 >= 60 {
+            *slot = (now, 0);
+        }
+        slot.1 += 1;
+        slot.1 <= READS_PER_MINUTE
+    }
+
+    pub fn forget(&mut self, tab: uuid::Uuid) {
+        self.minute.remove(&tab);
+    }
+}
+
 pub struct PageRecorder {
     service: Rc<HistoryService>,
 }
@@ -564,6 +590,18 @@ mod tests {
         let hits = search(&s, "blight");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].open_url, "https://snap.test/");
+    }
+
+    #[test]
+    fn a_flooding_page_is_limited_per_minute() {
+        let mut l = ReadLimiter::default();
+        let (a, b) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        assert!((0..READS_PER_MINUTE).all(|i| l.allow(a, 100 + i as i64 % 3)));
+        assert!(!l.allow(a, 105), "over the limit");
+        assert!(l.allow(b, 105), "another page is unaffected");
+        assert!(l.allow(a, 161), "a new minute starts again");
+        l.forget(a);
+        assert!(l.allow(a, 162));
     }
 
     #[test]

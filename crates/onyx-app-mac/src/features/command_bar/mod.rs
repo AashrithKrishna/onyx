@@ -36,7 +36,7 @@ use onyx_browser::bar::{
 };
 use onyx_browser::commands::{self, CommandContext, CommandRegistry, RunOutcome};
 use onyx_browser::memory::{self, HungryTab};
-use onyx_browser::recorder::{HistoryService, PageRecorder};
+use onyx_browser::recorder::{HistoryService, PageRecorder, ReadLimiter};
 use onyx_browser::runtime::{MemoryUse, TabRuntime};
 use onyx_browser::switcher::{SwitcherOptions, SwitcherOrder, SwitcherState, switcher_items};
 use onyx_browser::tint::tint_for_space;
@@ -150,6 +150,7 @@ thread_local! {
     static CX: OnceCell<&'static AppContext> = const { OnceCell::new() };
     static HISTORY: OnceCell<(&'static HistoryService, PageRecorder)> = const { OnceCell::new() };
     static TIMERS: RefCell<TextTimers> = RefCell::default();
+    static READS: RefCell<ReadLimiter> = RefCell::default();
     static BAR: RefCell<Option<Bar>> = const { RefCell::new(None) };
     static SWITCH: RefCell<Option<Switch>> = const { RefCell::new(None) };
     static CARD: OnceCell<Card> = const { OnceCell::new() };
@@ -239,7 +240,7 @@ pub(crate) fn remembering() -> bool {
 /// must be on the tab's own origin (a page can change its path without a load, never its
 /// origin). A private window or the setting turned off records nothing.
 fn on_read(b: &Browser, tab: Uuid, url: &Url, passages: &[onyx_engine::ReadPassage]) {
-    if history().is_none() {
+    if history().is_none() || !READS.with(|r| r.borrow_mut().allow(tab, unix_now())) {
         return;
     }
     let private = is_private(b) || !remembering();
@@ -1855,6 +1856,10 @@ impl Feature for CommandBar {
             }
             _ => {}
         }
+    }
+
+    fn on_tab_closed(&self, _cx: &AppContext, tab: Uuid) {
+        READS.with(|r| r.borrow_mut().forget(tab));
     }
 
     fn on_controller_event(&self, cx: &AppContext, event: &Event) {
