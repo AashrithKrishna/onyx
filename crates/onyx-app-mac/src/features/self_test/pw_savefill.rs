@@ -36,7 +36,17 @@ fn origin() -> Origin {
     Origin::parse(&format!("http://127.0.0.1:{}", with(|r| r.port))).expect("origin")
 }
 
+/// The vault may have locked since the last step (a screen lock or sleep notification, or an idle
+/// limit another section left short): open it again, as the first step did, before using it.
+fn unlock() {
+    if !lock::is_unlocked() {
+        gate::set_test_answer(true);
+        service::ensure_unlocked(Action::Show, AutofillAuth::EveryTime, |_| {});
+    }
+}
+
 fn saved() -> Vec<(String, String)> {
+    unlock();
     service::with_vault(|v| {
         v.find_by_origin(&origin())
             .unwrap_or_default()
@@ -48,11 +58,13 @@ fn saved() -> Vec<(String, String)> {
 }
 
 fn open_form() {
+    unlock();
     TAB.with(|t| t.set(Some(open("/login-form", "Sign in"))));
 }
 
 /// Types into the form and clicks Sign in like a person.
 fn submit(user: &str, pass: &str) {
+    unlock();
     let page = b().shown_page().expect("page");
     if let Some(f) = fill_menu::test_main_frame(tab()) {
         super::pw_fix::touch(&page, &f.info);
@@ -135,6 +147,7 @@ fn nav_steps(name: &'static str, path: String, user: &'static str, formless: boo
             N.with(|n| n.set(sheets()));
             let page = b().shown_page().expect("page");
             PID.with(|p| p.set(page.web_process_id()));
+            unlock();
             let f = fill_menu::test_main_frame(tab()).expect("frame");
             super::pw_fix::touch(&page, &f.info);
             eval("pwsf-nav", &format!("document.querySelector('[name=username]').value='{user}'; document.querySelector('[name=password]').value='pw-nav-1'; 'ok'"));
@@ -210,6 +223,7 @@ fn steps_base() -> Vec<Step> {
             expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form reported")
         }),
         step(F, "the fill action opens the menu with the saved login", 100, || {
+            unlock();
             let cx = crate::context::context().expect("context");
             let opened = fill_menu::fill(&cx);
             let rows = fill_menu::test_rows();
@@ -308,6 +322,7 @@ fn steps_base() -> Vec<Step> {
         }),
         step(F, "choosing the login asks first (answer no)", 100, || {
             fill_menu::test_confirms(vec![false]);
+            unlock();
             let cx = crate::context::context().expect("context");
             fill_menu::fill(&cx);
             fill_menu::test_pick(0);
@@ -325,6 +340,7 @@ fn steps_base() -> Vec<Step> {
         }),
         step(F, "choosing it again and saying yes fills", 100, || {
             fill_menu::test_confirms(vec![true]);
+            unlock();
             let cx = crate::context::context().expect("context");
             fill_menu::fill(&cx);
             fill_menu::test_pick(0);
