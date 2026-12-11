@@ -144,7 +144,10 @@ pub fn toggle() {
         let Some(panel) = build(&b) else { return };
         PANEL.with(|p| *p.borrow_mut() = Some(panel));
         show(&b, true);
-        detect_ollama();
+        // Only when Ollama is the chosen provider (choosing it in the picker looks too).
+        if super::prefs(&b.cx).kind == ProviderKind::Ollama {
+            detect_ollama();
+        }
         return;
     }
     let hidden = with(|p| p.root.isHidden()).unwrap_or(true);
