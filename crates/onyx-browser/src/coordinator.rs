@@ -260,6 +260,9 @@ pub struct Coordinator {
     next_slot: f64,
     spaces: HashMap<Uuid, SpaceState>,
     hot_secs: f64,
+    /// The user's "put frozen tabs to sleep after" (s; infinite = only when memory is needed).
+    /// Replaces the level's `sleep_after` and the hot window; the budget is untouched.
+    sleep_override: Option<f64>,
     /// Memory pressure holds the budget at the level's minimum until this time.
     pressure_until: f64,
     /// Closed loop on the system's free memory: smoothed free percent, the ceiling it sets on
@@ -268,6 +271,21 @@ pub struct Coordinator {
     cap_mb: f64,
     cap_at: f64,
     cap_dir: i8,
+}
+
+/// The "Put frozen tabs to sleep after" choices: seconds, `None` for the level's own delay and
+/// infinity for "only when memory is needed" (the budget and memory pressure still apply).
+pub fn sleep_choice_secs(choice: &str) -> Option<f64> {
+    match choice {
+        "5m" => Some(300.0),
+        "15m" => Some(900.0),
+        "30m" => Some(1800.0),
+        "1h" => Some(3600.0),
+        "2h" => Some(7200.0),
+        "4h" => Some(14_400.0),
+        "never" => Some(f64::INFINITY),
+        _ => None,
+    }
 }
 
 /// Free system memory (percent) below which the ceiling comes down, and above which it goes
@@ -313,7 +331,25 @@ impl Coordinator {
             cap_dir: 0,
             spaces: HashMap::new(),
             hot_secs: HOT_SECS,
+            sleep_override: None,
         }
+    }
+
+    /// Sets or clears the user's sleep delay (see `sleep_choice_secs`); survives level changes.
+    pub fn set_sleep_override(&mut self, secs: Option<f64>) {
+        self.sleep_override = secs.filter(|s| !s.is_nan() && *s >= 0.0);
+    }
+
+    /// Seconds a hidden tab waits before the timer puts it to sleep.
+    pub fn sleep_after(&self) -> f64 {
+        let p = self.cfg.preset;
+        self.sleep_override
+            .map_or(p.sleep_after, |s| s.max(p.freeze_after))
+    }
+
+    /// Seconds a space stays hot after the last visit.
+    pub fn hot_window(&self) -> f64 {
+        self.sleep_override.unwrap_or(self.hot_secs)
     }
 
     /// The self-test hook: shorten the hot window (the busy window scales with it).
@@ -375,9 +411,10 @@ impl Coordinator {
             .filter(|v| now - **v <= BUSY_WINDOW)
             .count();
         let window = if recent >= 2 {
-            self.hot_secs.max(BUSY_HOT_SECS * self.hot_secs / HOT_SECS)
+            let hot = self.hot_window();
+            hot.max(BUSY_HOT_SECS * hot / HOT_SECS)
         } else {
-            self.hot_secs
+            self.hot_window()
         };
         if age <= window { Temp::Hot } else { Temp::Cold }
     }
@@ -753,7 +790,8 @@ impl Coordinator {
         }
         self.adapt(now);
         self.pending.retain(|_, p| now <= p.at + PENDING_GRACE);
-        let p = self.cfg.preset;
+        let mut p = self.cfg.preset;
+        p.sleep_after = self.sleep_after();
         let predicted = self.predicted;
         let mut ids: Vec<Uuid> = self.tabs.keys().copied().collect();
         ids.sort();
@@ -1515,6 +1553,65 @@ mod tests {
         // system pressure lifts the exemption
         c.pressure(501.0);
         assert!(sleeps(&c.plan(502.0)).contains(&id(1)));
+    }
+
+    #[test]
+    fn sleep_override_survives_level_change_and_moves_the_hot_window() {
+        let mut c = Coordinator::new(SaveLevel::Maximum);
+        assert_eq!(c.sleep_after(), 60.0);
+        c.set_sleep_override(sleep_choice_secs("2h"));
+        for l in [
+            SaveLevel::Balanced,
+            SaveLevel::Aggressive,
+            SaveLevel::Maximum,
+        ] {
+            c.set_level(l);
+            assert_eq!(c.sleep_after(), 7200.0);
+            assert_eq!(c.hot_window(), 7200.0);
+        }
+        c.set_sleep_override(sleep_choice_secs("default"));
+        assert_eq!(c.sleep_after(), 60.0);
+        assert_eq!(c.hot_window(), HOT_SECS);
+    }
+
+    #[test]
+    fn timer_sleep_follows_the_override() {
+        let mut c = setup(SaveLevel::Maximum, 1, 10.0);
+        c.set_visible(id(1), true, 0.0);
+        c.hidden(id(1), 0.0);
+        c.set_sleep_override(sleep_choice_secs("15m"));
+        assert!(sleeps(&c.plan(800.0)).is_empty());
+        assert_eq!(sleeps(&c.plan(901.0)), vec![id(1)]);
+    }
+
+    #[test]
+    fn only_when_needed_never_time_sleeps_but_the_budget_still_evicts() {
+        let mut c = setup(SaveLevel::Maximum, 2, 400.0); // 800 MB held, budget 500
+        for n in [1, 2] {
+            c.set_visible(id(n), true, 0.0);
+            c.hidden(id(n), 0.0);
+        }
+        c.set_sleep_override(sleep_choice_secs("never"));
+        assert_eq!(c.sleep_after(), f64::INFINITY);
+        // past the level's own 60 s, so only the budget can do it
+        assert!(!sleeps(&c.plan(100.0)).is_empty());
+        let mut d = setup(SaveLevel::Maximum, 2, 10.0); // far under budget
+        for n in [1, 2] {
+            d.set_visible(id(n), true, 0.0);
+            d.hidden(id(n), 0.0);
+        }
+        d.set_sleep_override(sleep_choice_secs("never"));
+        assert!(sleeps(&d.plan(1.0e7)).is_empty());
+    }
+
+    #[test]
+    fn hot_window_follows_the_override() {
+        let mut c = spaces_setup();
+        c.set_sleep_override(sleep_choice_secs("1h"));
+        assert_eq!(c.temperature(id(SP_A), 10.0 + 3600.0), Temp::Hot);
+        assert_eq!(c.temperature(id(SP_A), 10.1 + 3600.0), Temp::Cold);
+        c.set_sleep_override(sleep_choice_secs("never"));
+        assert_eq!(c.temperature(id(SP_A), 1.0e9), Temp::Hot);
     }
 
     #[test]
