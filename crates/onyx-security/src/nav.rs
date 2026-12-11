@@ -19,7 +19,9 @@ pub struct NavSettings {
     pub lighter_off: Vec<String>,
 }
 
-/// Articles, wikis and documentation: pages that are read, not apps. At the Maximum memory level
+/// Text and reference sites (wikis, documentation, papers): pages that are read, with no logins
+/// and no video or audio players. News and media sites are left out on purpose.
+/// Pages that are read, not apps. At the Maximum memory level
 /// they open in the lighter mode by themselves. Never mail, calendars, editors, chat or shops.
 const READING_SITES: &[&str] = &[
     "wikipedia.org",
@@ -29,24 +31,20 @@ const READING_SITES: &[&str] = &[
     "docs.rs",
     "doc.rust-lang.org",
     "docs.python.org",
-    "learn.microsoft.com",
+    "pkg.go.dev",
     "readthedocs.io",
     "man7.org",
     "arxiv.org",
-    "bbc.com",
-    "bbc.co.uk",
-    "theguardian.com",
-    "reuters.com",
-    "apnews.com",
-    "npr.org",
-    "arstechnica.com",
-    "medium.com",
     "paulgraham.com",
-    "news.ycombinator.com",
-    "lobste.rs",
-    "stackoverflow.com",
-    "stackexchange.com",
 ];
+
+/// Drops every entry of `list` that covers `host` (the host itself or a parent domain).
+pub fn remove_covering(list: &mut Vec<String>, host: &str) {
+    list.retain(|h| h != host); // also an address that is not a domain name (127.0.0.1)
+    while let Some(e) = allowlist_covering(host, list).map(str::to_owned) {
+        list.retain(|h| *h != e);
+    }
+}
 
 /// Records the user's lighter-mode choice for `host` in the two lists: on adds it to `lighter`
 /// (and drops an opt-out), off drops it and, when `auto` would still lighten it, opts it out.
@@ -57,8 +55,8 @@ pub fn set_lighter(
     on: bool,
     auto: bool,
 ) {
-    lighter.retain(|h| h != host);
-    off.retain(|h| h != host);
+    remove_covering(lighter, host);
+    remove_covering(off, host);
     if on {
         lighter.push(host.to_owned());
     } else if auto && is_reading_site(host) {
@@ -146,14 +144,14 @@ mod tests {
         let u = |s: &str| Url::parse(s).unwrap();
         let mut s = NavSettings {
             auto_lighter: true,
-            lighter_off: vec!["medium.com".into()],
+            lighter_off: vec!["arxiv.org".into()],
             ..on()
         };
         let p = NavPolicy::new(s.clone());
         assert!(p.lighter(&u("https://en.wikipedia.org/wiki/Rust")));
         assert!(p.lighter(&u("https://docs.rs/url")));
-        assert!(!p.lighter(&u("https://medium.com/a"))); // opted out
-        assert!(!p.lighter(&u("https://x.medium.com/a")));
+        assert!(!p.lighter(&u("https://arxiv.org/a"))); // opted out
+        assert!(!p.lighter(&u("https://x.arxiv.org/a")));
         for app in [
             "mail.google.com",
             "docs.google.com",
@@ -168,6 +166,19 @@ mod tests {
         assert!(!p.lighter(&u("https://accounts.google.com/o/oauth2/auth?client_id=1")));
         s.auto_lighter = false;
         assert!(!NavPolicy::new(s).lighter(&u("https://en.wikipedia.org/")));
+    }
+
+    #[test]
+    fn a_listed_parent_domain_is_removed_when_its_subdomain_is_switched_off() {
+        let (mut on, mut off) = (
+            vec!["wikipedia.org".to_string(), "other.test".to_string()],
+            vec![],
+        );
+        set_lighter(&mut on, &mut off, "en.wikipedia.org", false, false);
+        assert_eq!(on, ["other.test"]);
+        let mut allow = vec!["example.com".to_string()];
+        remove_covering(&mut allow, "www.example.com");
+        assert!(allow.is_empty());
     }
 
     #[test]

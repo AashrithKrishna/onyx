@@ -18,7 +18,7 @@ fn entries(b: &Browser) -> Vec<(Entry, Url)> {
         .iter()
         .filter(|i| i.deleted_at.is_none() && !i.is_folder())
         .filter_map(|i| {
-            let url = c.tab_url(i.id)?;
+            let url = c.tab_url(i.id).filter(|u| matches!(u.scheme(), "http" | "https"))?;
             let space = c.tree().space_id_of(i.id)?;
             let kept = matches!(c.tree().section_of(i.id), Some(Parent::Pinned { .. } | Parent::Favorites { .. }));
             let entry = Entry {
@@ -61,7 +61,12 @@ pub fn close_duplicates(b: &Browser) {
         return b.toast("There are no duplicate tabs.");
     }
     let n = ids.len();
-    super::bar::close_all(&b.controller, ids);
-    super::bulk::set_burst(b, n);
-    b.toast_with_undo(&if n == 1 { "1 duplicate tab closed".to_owned() } else { format!("{n} duplicate tabs closed") });
+    super::bulk::begin_batch(b);
+    super::bulk::close_many(b, ids.clone());
+    // Closed on the spot (no question asked): say so; a question's own close speaks for itself.
+    let done = b.controller.borrow().tree().item(ids[0]).is_none_or(|i| i.deleted_at.is_some());
+    if done {
+        super::bulk::end_batch(b, n);
+        b.toast_with_undo(&if n == 1 { "1 duplicate tab closed".to_owned() } else { format!("{n} duplicate tabs closed") });
+    }
 }

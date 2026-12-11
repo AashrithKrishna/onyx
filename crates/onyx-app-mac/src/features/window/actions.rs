@@ -186,9 +186,7 @@ define_class!(
         #[unsafe(method(undoClosed:))]
         fn undo_closed(&self, _sender: Option<&AnyObject>) {
             if let Some(b) = browser() {
-                for _ in 0..crate::features::spaces::bulk::take_burst(&b) {
-                    crate::features::shell::recent::reopen_last(&b);
-                }
+                crate::features::spaces::bulk::undo_burst(&b);
                 b.hide_toast();
             }
         }

@@ -24,11 +24,17 @@ fn is_tracking(name: &str) -> bool {
         )
 }
 
-/// The address two tabs must share to count as the same page: no fragment, no tracking
+/// The address two tabs must share to count as the same page: no plain anchor, no tracking
 /// parameters, no trailing slash on the path, host in lower case.
 pub fn normalize(url: &Url) -> String {
     let mut u = url.clone();
-    u.set_fragment(None);
+    // A fragment that routes (#/inbox, #!/page) is part of the page; a plain anchor is not.
+    if !u
+        .fragment()
+        .is_some_and(|f| f.contains('/') || f.starts_with('!'))
+    {
+        u.set_fragment(None);
+    }
     let keep: Vec<(String, String)> = u
         .query_pairs()
         .filter(|(k, _)| !is_tracking(k))
@@ -186,6 +192,16 @@ mod tests {
             normalize(&u("https://a.com/?utm_medium=x")),
             normalize(&u("https://a.com/"))
         );
+    }
+
+    #[test]
+    fn route_fragments_keep_pages_apart_but_plain_anchors_do_not() {
+        let n = |s: &str| normalize(&u(s));
+        assert_ne!(n("https://app.test/#/inbox"), n("https://app.test/#/sent"));
+        assert_ne!(n("https://app.test/#!/a"), n("https://app.test/#!/b"));
+        assert_eq!(n("https://app.test/#/inbox"), n("https://app.test/#/inbox"));
+        assert_eq!(n("https://a.test/p#intro"), n("https://a.test/p#usage"));
+        assert_eq!(n("https://a.test/p#intro"), n("https://a.test/p"));
     }
 
     #[test]

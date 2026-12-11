@@ -86,7 +86,12 @@ pub fn steps() -> Vec<Step> {
                 format!("kept={kept} tabs {before}->{} toast {text:?}", live_tabs()),
             )
         }),
-        step(SECTION, "Undo brings every closed copy back at once", 400, || {
+        step(SECTION, "an older closed tab exists that Undo must leave alone", 800, || {
+            let old = open("/p?t=DupOlder", "DupOlder");
+            let _ = ctl().borrow_mut().close(old);
+            pass("closed")
+        }),
+        step(SECTION, "Undo brings every closed copy back at once, and no older tab", 400, || {
             for _ in 0..2 {
                 b().open_tab(url("/p?t=DupOne"));
             }

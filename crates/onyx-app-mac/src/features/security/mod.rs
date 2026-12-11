@@ -299,7 +299,7 @@ pub(crate) fn site_switches(cx: &AppContext) -> Option<(String, bool, bool)> {
     let host = site_key(url.host_str()?);
     let allowlist = nav_settings(&cx.settings.borrow()).allowlist;
     let lighter = lighter_now(cx, &host);
-    Some((host.clone(), !allowlist.contains(&host), lighter))
+    Some((host.clone(), onyx_adblock::allowlist_covering(&host, &allowlist).is_none(), lighter))
 }
 
 /// The padlock menu's "Ad blocker on this site" (`ad_blocker`) or "Lighter mode" switch: saved,
@@ -309,7 +309,7 @@ pub(crate) fn set_site_switch(cx: &AppContext, host: &str, ad_blocker: bool, on:
     if ad_blocker {
         let k = KEYS.get().expect("registered");
         let mut list: Vec<String> = cx.settings.borrow().get(&k.adblock_allowlist);
-        list.retain(|h| h != host);
+        onyx_security::nav::remove_covering(&mut list, host);
         if !on {
             list.push(host.to_owned());
         }
@@ -341,7 +341,7 @@ fn open_site_settings(cx: &AppContext) {
             camera: perms.policy(&host, SitePermission::Camera),
             microphone: perms.policy(&host, SitePermission::Microphone),
             autoplay: perms.autoplay(&host),
-            ad_blocking: !allowlist.contains(&host),
+            ad_blocking: onyx_adblock::allowlist_covering(&host, &allowlist).is_none(),
             lighter: lighter_now(cx, &host),
             popups: crate::features::privacy::tools::site_allows_popups(&b.cx, &host),
             dark: crate::features::privacy::web_prefs::site_dark(&b.cx, &host),
@@ -374,12 +374,14 @@ fn open_site_settings(cx: &AppContext) {
             let cx = &b.cx;
             {
                 let mut settings = cx.settings.borrow_mut();
-                let mut list: Vec<String> = settings.get(&k.adblock_allowlist);
-                list.retain(|h| *h != host);
-                if !s.ad_blocking {
-                    list.push(host.clone());
+                if s.ad_blocking != current.ad_blocking {
+                    let mut list: Vec<String> = settings.get(&k.adblock_allowlist);
+                    onyx_security::nav::remove_covering(&mut list, &host);
+                    if !s.ad_blocking {
+                        list.push(host.clone());
+                    }
+                    settings.set(&k.adblock_allowlist, list);
                 }
-                settings.set(&k.adblock_allowlist, list);
             }
             if s.lighter != current.lighter {
                 set_lighter_for(cx, &host, s.lighter);
