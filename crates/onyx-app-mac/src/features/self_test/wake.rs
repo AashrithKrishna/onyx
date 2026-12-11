@@ -148,6 +148,41 @@ fn crash_case() -> Vec<Step> {
     ]
 }
 
+/// A second window opened while the selected tab is asleep: what a relaunch does (an empty
+/// window, a picture, the page made on the next turn).
+fn second_window_case() -> Vec<Step> {
+    thread_local! { static W2: RefCell<Option<std::rc::Rc<crate::features::window::Browser>>> = const { RefCell::new(None) }; }
+    vec![
+        step("wake", "the selected tab sleeps and a second window opens on it", 100, || {
+            let _ = ctl().borrow_mut().select(tab(0));
+            b().sleep(vec![tab(0)]);
+            if b().is_awake(tab(0)) {
+                return fail("the tab did not sleep");
+            }
+            AT.set(Some(Instant::now()));
+            let w = crate::features::window::open_window(crate::features::window::SyncKind::Synced, None);
+            let ok = w.is_some();
+            W2.with(|x| *x.borrow_mut() = w);
+            expect(ok, "opened", "no window")
+        }),
+        step("wake", "the second window shows the live page, not its picture", 400, || {
+            let w = W2.with(|x| x.borrow().clone());
+            let Some(w) = w else { return fail("no second window") };
+            let live = w.shown_page().is_some_and(|p| p.ns_view().window().is_some());
+            let ok = live && w.covering.get().is_none() && w.shown() == Some(tab(0));
+            if ok {
+                w.window.close();
+            }
+            expect(
+                ok,
+                format!("live after {:?}", AT.get().map(|t| t.elapsed())),
+                format!("live {live} covering {:?} shown {:?}", w.covering.get(), w.shown()),
+            )
+        })
+        .retry(10),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
     let mut v = vec![
         step("wake", "no welcome tour in the way", 100, || {
@@ -184,6 +219,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(swipe_case("swipe to a space with an asleep front tab, landing at 400 ms", Some(400)));
     v.extend(swipe_case("same, and the strip never lands", None));
     v.extend(crash_case());
+    v.extend(second_window_case());
     // The saved picture must be as sharp as the screen draws it (1.3.3 saved it at half size).
     v.push(step("wake", "the saved picture is at the page area's device-pixel size", 300, || {
         let br = b();
