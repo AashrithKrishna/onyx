@@ -236,6 +236,16 @@ pub(crate) fn remembering() -> bool {
     keys_get(|k, s| s.get(&k.remember_reading)).unwrap_or(true)
 }
 
+/// Lets `tab`'s page track what is read only in a normal window with Remember what you read on
+/// (the page script does nothing until told, and stops its timers and observers when told no).
+fn apply_reading(b: &Browser, tab: Uuid) {
+    let on = !is_private(b) && remembering();
+    let page = b.pages.borrow().get(tab);
+    if let Some(page) = page {
+        page.set_reading(on);
+    }
+}
+
 /// Passages the user read on `tab`'s page. The page is untrusted, so the address it reports
 /// must be on the tab's own origin (a page can change its path without a load, never its
 /// origin). A private window or the setting turned off records nothing.
@@ -1810,6 +1820,14 @@ impl Feature for CommandBar {
         {
             offer_to_delete_page_text(cx);
         }
+        if action == "settings.changed:privacy.remember_reading" {
+            for b in crate::features::window::windows() {
+                let ids = b.pages.borrow().ids();
+                for id in ids {
+                    apply_reading(&b, id);
+                }
+            }
+        }
         if action == "settings.changed:general.open_at_login" {
             let on = keys(|k| cx.settings.borrow().get(&k.open_at_login)).unwrap_or(false);
             if let Some(why) = login::apply(on)
@@ -1846,7 +1864,13 @@ impl Feature for CommandBar {
             PageEvent::LoadFinished => {
                 // The window that owns the page, not whichever window is key.
                 if let Some(b) = crate::features::window::for_context(cx) {
+                    apply_reading(&b, tab);
                     on_load_finished(&b, tab);
+                }
+            }
+            PageEvent::FirstPaint => {
+                if let Some(b) = crate::features::window::for_context(cx) {
+                    apply_reading(&b, tab);
                 }
             }
             PageEvent::ReadPassages { url, passages } => {

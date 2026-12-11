@@ -9,6 +9,8 @@
 //! again when its dwell grew by 5 s, in batches of 40 at most every 10 s, on hide, and when the
 //! address changes without a load. Nothing is reported from a page with a password field, and
 //! nothing inside navigation, headers, footers, asides, forms or editable areas.
+//! It does nothing until the host calls `window.__onyxReading(true)` (a normal window with Remember
+//! what you read on), and its observers and timers stop while the page is hidden.
 //! `tests/read_tracker.mjs` runs it against a fake page in Node.
 
 pub(crate) const HANDLER: &str = "onyx";
@@ -76,20 +78,17 @@ pub(crate) const SOURCE: &str = r#"(() => {
       return n;
     };
     const need = (text) => Math.min(20000, Math.max(1500, text.split(" ").length * 100));
-    const known = new WeakSet();
-    const dwell = new WeakMap();
+    let known = new WeakSet();
+    let dwell = new WeakMap();
     const visible = new Set();
     const reading = new Set();
     let active = Date.now();
     let href = location.href;
-    const io = new IntersectionObserver((entries) => {
-      for (const e of entries) {
-        const r = e.intersectionRect.height, h = e.boundingClientRect.height;
-        if (e.isIntersecting && (r >= h * 0.5 || r >= innerHeight / 3)) visible.add(e.target);
-        else visible.delete(e.target);
-      }
-    }, { threshold: [0, 0.25, 0.5, 0.75, 1] });
+    // The host turns reading on (`gate`) for a normal window with Remember what you read on. The
+    // observers and timers exist only while it is on and the page is visible.
+    let gate = false, on = false, io = null, mo = null, timers = [];
     const scan = () => {
+      if (!on) return;
       for (const el of document.querySelectorAll(BLOCKS)) {
         if (known.has(el)) continue;
         known.add(el);
@@ -99,11 +98,6 @@ pub(crate) const SOURCE: &str = r#"(() => {
       }
     };
     let scanQueued = false;
-    new MutationObserver(() => {
-      if (scanQueued) return;
-      scanQueued = true;
-      setTimeout(() => { scanQueued = false; scan(); }, 2000);
-    }).observe(document.documentElement, { childList: true, subtree: true });
     const heading = (el) => {
       let found = null;
       for (const h of document.querySelectorAll(HEADINGS)) {
@@ -113,6 +107,7 @@ pub(crate) const SOURCE: &str = r#"(() => {
       return t || null;
     };
     const flush = (url) => {
+      if (!gate) return;
       if (document.querySelector("input[type=password i]")) { reading.clear(); return; }
       // Never-sent passages first, so blocks still being read can't starve new ones.
       const fresh = [], grown = [];
@@ -137,7 +132,7 @@ pub(crate) const SOURCE: &str = r#"(() => {
     for (const ev of ["scroll", "wheel", "mousemove", "keydown", "touchstart", "pointerdown"]) {
       addEventListener(ev, busy, { capture: true, passive: true });
     }
-    setInterval(() => {
+    const tick = () => {
       if (location.href !== href) { flush(href); href = location.href; }
       if (document.visibilityState !== "visible" || !document.hasFocus() || Date.now() - active > 60000) return;
       for (const el of visible) {
@@ -147,11 +142,55 @@ pub(crate) const SOURCE: &str = r#"(() => {
         dwell.set(el, d);
         reading.add(el);
       }
-    }, 1000);
-    setInterval(() => flush(href), 10000);
+    };
+    const start = () => {
+      if (on) return;
+      on = true;
+      io = new IntersectionObserver((entries) => {
+        for (const e of entries) {
+          const r = e.intersectionRect.height, h = e.boundingClientRect.height;
+          if (e.isIntersecting && (r >= h * 0.5 || r >= innerHeight / 3)) visible.add(e.target);
+          else visible.delete(e.target);
+        }
+      }, { threshold: [0, 0.25, 0.5, 0.75, 1] });
+      mo = new MutationObserver(() => {
+        if (scanQueued) return;
+        scanQueued = true;
+        setTimeout(() => { scanQueued = false; scan(); }, 2000);
+      });
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+      timers = [setInterval(tick, 1000), setInterval(() => flush(href), 10000)];
+      if (document.readyState === "loading") addEventListener("DOMContentLoaded", scan); else scan();
+    };
+    const stop = () => {
+      if (!on) return;
+      on = false;
+      for (const t of timers) clearInterval(t);
+      timers = [];
+      if (io) io.disconnect();
+      if (mo) mo.disconnect();
+      io = mo = null;
+      visible.clear();
+      known = new WeakSet();
+    };
+    const run = () => { if (gate && !document.hidden) start(); else stop(); };
+    // The host sets this at each load and when the setting changes. Off forgets what was counted.
+    Object.defineProperty(window, "__onyxReading", {
+      value: (v) => {
+        if (v !== undefined) {
+          gate = v === true;
+          if (!gate) { reading.clear(); dwell = new WeakMap(); }
+          run();
+        }
+        return on;
+      },
+      enumerable: false,
+    });
     addEventListener("pagehide", () => flush(href));
-    addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") flush(href); });
-    if (document.readyState === "loading") addEventListener("DOMContentLoaded", scan); else scan();
+    addEventListener("visibilitychange", () => {
+      if (document.hidden) flush(href);
+      run();
+    });
   } catch (_) {}
 })();"#;
 
@@ -195,6 +234,10 @@ mod tests {
         assert!(SOURCE.contains("slice(0, 2000)"));
         assert!(SOURCE.contains(r#"post({ t: "read", u: url, v })"#));
         assert!(SOURCE.contains("Date.now() - active > 60000"));
+        // Off until the host turns it on; no observers or timers while off or hidden.
+        assert!(SOURCE.contains("let gate = false"));
+        assert!(SOURCE.contains(r#""__onyxReading""#));
+        assert!(SOURCE.contains("if (gate && !document.hidden) start(); else stop();"));
     }
 
     #[test]

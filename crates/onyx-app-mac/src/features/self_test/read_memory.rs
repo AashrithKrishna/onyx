@@ -95,5 +95,31 @@ pub fn steps() -> Vec<Step> {
                 (Err(o), _) | (_, Err(o)) => o,
             }
         }),
+        step("read_memory", "the tracker runs only while remembering is on and the page is shown", 0, || {
+            set("privacy.remember_reading", false.into());
+            super::steps::eval("rm off", "String(window.__onyxReading())");
+            pass("asked with remembering off")
+        })
+        .retry(1),
+        step("read_memory", "off: the page's reading timers and observers are stopped", 800, || {
+            let off = super::steps::got("rm off");
+            set("privacy.remember_reading", true.into());
+            super::steps::eval("rm on", "String(window.__onyxReading()) + ',' + String(document.hidden)");
+            expect(off == "false", "the tracker was off", format!("tracker said {off}"))
+        })
+        .retry(3),
+        step("read_memory", "on: it runs exactly when the page is visible", 800, || {
+            let on = super::steps::got("rm on");
+            let want = match on.split(',').nth(1) {
+                Some("true") => "false",
+                _ => "true",
+            };
+            expect(
+                on.split(',').next() == Some(want),
+                format!("tracker {on} (running only while visible)"),
+                format!("tracker said {on}"),
+            )
+        })
+        .retry(3),
     ]
 }

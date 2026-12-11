@@ -77,7 +77,7 @@ let doc;
 
 // MARK: - The page's world
 
-function page(build, { url = "https://a.test/article" } = {}) {
+function page(build, { url = "https://a.test/article", gate = true } = {}) {
   const body = new El("body");
   const html = new El("html").add(body);
   doc = {
@@ -87,7 +87,7 @@ function page(build, { url = "https://a.test/article" } = {}) {
     visibilityState: "visible",
     focused: true,
     contentType: "text/html",
-    hidden: false,
+    get hidden() { return this.visibilityState === "hidden"; },
     hasFocus() { return this.focused; },
     querySelector: (s) => html.querySelector(s),
     querySelectorAll: (s) => html.querySelectorAll(s),
@@ -99,6 +99,7 @@ function page(build, { url = "https://a.test/article" } = {}) {
   const posts = [];
   const observed = new Set();
   let ioCallback;
+  const live = { io: false, mo: false };
   const g = {
     document: doc,
     location: { href: url },
@@ -106,17 +107,23 @@ function page(build, { url = "https://a.test/article" } = {}) {
     window: { webkit: { messageHandlers: { onyx: { postMessage: (m) => posts.push(JSON.parse(m)) } } } },
     addEventListener: (type, f) => { (listeners[type] ||= []).push(f); },
     requestAnimationFrame: () => 0,
-    setInterval: (f, ms) => timers.push({ f, ms, at: now + ms, every: true }),
+    setInterval: (f, ms) => { const t = { f, ms, at: now + ms, every: true }; timers.push(t); return t; },
+    clearInterval: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
     setTimeout: (f, ms) => timers.push({ f, ms, at: now + ms, every: false }),
     IntersectionObserver: class {
-      constructor(cb) { ioCallback = cb; }
+      constructor(cb) { ioCallback = cb; live.io = true; }
       observe(el) { observed.add(el); }
+      disconnect() { observed.clear(); live.io = false; }
     },
-    MutationObserver: class { observe() {} },
+    MutationObserver: class { observe(_, o) { if (o && o.childList) { live.mo = true; this.reading = true; } } disconnect() { if (this.reading) live.mo = false; } },
     Date: { now: () => now },
   };
   new Function(...Object.keys(g), SOURCE)(...Object.values(g));
+  if (gate) g.window.__onyxReading(true);
   const api = {
+    live,
+    timers: () => timers.filter((t) => t.every).length,
+    gate: (v) => g.window.__onyxReading(v),
     posts,
     observed,
     doc,
@@ -276,6 +283,52 @@ const tests = {
     assert.equal(seen.size, 60, "the 20 left over go out first next time, ahead of re-reports");
     const second = t.posts.filter((p) => p.t === "read")[1].v.map((x) => x.text);
     assert.ok(second.slice(0, 20).every((x) => x.includes("p4") || x.includes("p5")), "new ones lead the batch");
+  },
+
+  "off until the host turns it on: no timers, no observers, no reads"() {
+    let p;
+    const t = page((body) => body.add((p = new El("p").add(words(20)))), { gate: false });
+    assert.equal(t.timers(), 0);
+    assert.ok(!t.live.io && !t.live.mo, "no observers");
+    t.advance(60_000);
+    assert.equal(t.reads().length, 0);
+    assert.equal(t.gate(true), true);
+    assert.equal(t.timers(), 2);
+    t.fire("scroll");
+    t.show(p);
+    t.advance(10_000);
+    assert.equal(t.reads().length, 1);
+  },
+
+  "turning it off stops the timers and observers and forgets what was counted"() {
+    let p;
+    const t = page((body) => body.add((p = new El("p").add(words(20)))));
+    t.show(p);
+    t.advance(1_000);
+    t.gate(false);
+    assert.equal(t.timers(), 0);
+    assert.ok(!t.live.io && !t.live.mo);
+    t.advance(60_000);
+    t.fire("pagehide");
+    assert.equal(t.reads().length, 0, "nothing goes out once off");
+  },
+
+  "a hidden page has no timers or observers and posts nothing; showing it again resumes"() {
+    let p;
+    const t = page((body) => body.add((p = new El("p").add(words(20)))));
+    t.show(p);
+    t.advance(1_000);
+    t.doc.visibilityState = "hidden";
+    t.fire("visibilitychange");
+    assert.equal(t.timers(), 0);
+    assert.ok(!t.live.io && !t.live.mo);
+    const sent = t.posts.length;
+    t.advance(120_000);
+    assert.equal(t.posts.length, sent, "nothing posted while hidden");
+    t.doc.visibilityState = "visible";
+    t.fire("visibilitychange");
+    assert.equal(t.timers(), 2);
+    assert.ok(t.live.io && t.live.mo);
   },
 
   "a removed block stops counting"() {

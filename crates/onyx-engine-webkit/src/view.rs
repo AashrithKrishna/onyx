@@ -604,6 +604,20 @@ impl PageView for WebKitPage {
     }
 }
 
+impl WebKitPage {
+    /// Turns the page script's reading tracker on or off (it is off until told: private windows
+    /// and Remember what you read being off never turn it on). Call after each load and when the
+    /// setting changes.
+    pub fn set_reading(&self, on: bool) {
+        let js = format!("window.__onyxReading && window.__onyxReading({on})");
+        // SAFETY: evaluates a constant script on the main thread; no completion handler needed.
+        unsafe {
+            self.view
+                .evaluateJavaScript_completionHandler(&NSString::from_str(&js), None)
+        };
+    }
+}
+
 impl Drop for WebKitPage {
     fn drop(&mut self) {
         // SAFETY: undoes exactly the registrations made in `new`; the view may
