@@ -104,6 +104,7 @@ pub fn record_outcome(cx: &AppContext, tab: uuid::Uuid, kind: &str, used: bool, 
 /// the window is not private, in one write. Skips a window whose state is borrowed (a modal
 /// or menu is running).
 fn sample() {
+    crate::features::sleeper::sample_system_memory();
     let t = unix_now();
     for b in crate::features::window::windows() {
         let Ok(pids) = b.pages.try_borrow().map(|p| p.pids()) else { continue };

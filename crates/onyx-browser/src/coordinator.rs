@@ -262,7 +262,25 @@ pub struct Coordinator {
     hot_secs: f64,
     /// Memory pressure holds the budget at the level's minimum until this time.
     pressure_until: f64,
+    /// Closed loop on the system's free memory: smoothed free percent, the ceiling it sets on
+    /// the budget, when and which way it last moved.
+    free_ema: Option<f64>,
+    cap_mb: f64,
+    cap_at: f64,
+    cap_dir: i8,
 }
+
+/// Free system memory (percent) below which the ceiling comes down, and above which it goes
+/// back up; in between it holds (the dead band that stops oscillation).
+const FREE_TIGHT: f64 = 25.0;
+const FREE_RELAXED: f64 = 40.0;
+/// Weight of the newest free-memory sample in the smoothed value.
+const FREE_ALPHA: f64 = 0.3;
+/// The ceiling moves at most this often, by this fraction, and changes direction only after
+/// `CAP_REVERSE_HOLD` seconds since its last move.
+const CAP_EVERY: f64 = 90.0;
+const CAP_STEP: f64 = 0.08;
+const CAP_REVERSE_HOLD: f64 = 300.0;
 
 /// How long a memory-pressure event keeps the budget at its minimum (s).
 const PRESSURE_HOLD: f64 = 120.0;
@@ -289,6 +307,10 @@ impl Coordinator {
             last_adapt: None,
             next_slot: f64::NEG_INFINITY,
             pressure_until: f64::NEG_INFINITY,
+            free_ema: None,
+            cap_mb: cfg.preset.max_mb,
+            cap_at: f64::NEG_INFINITY,
+            cap_dir: 0,
             spaces: HashMap::new(),
             hot_secs: HOT_SECS,
         }
@@ -392,6 +414,7 @@ impl Coordinator {
     pub fn set_level(&mut self, level: SaveLevel) {
         self.cfg.preset = level.preset_for(self.cfg.ram_bytes);
         self.budget_mb = self.cfg.preset.budget_mb;
+        self.cap_mb = self.cfg.preset.max_mb;
     }
 
     pub fn set_stagger(&mut self, secs: f64) {
@@ -431,13 +454,58 @@ impl Coordinator {
         now >= self.pressure_until && self.resident_mb() + extra <= self.limit_mb(now)
     }
 
-    /// The budget `plan` enforces at `now`.
+    /// The budget `plan` enforces at `now`: the budget under the free-memory ceiling.
     pub fn limit_mb(&self, now: f64) -> f64 {
+        let p = self.cfg.preset;
+        let b = self.budget_mb.min(self.cap_mb.clamp(p.min_mb, p.max_mb));
         if now < self.pressure_until {
-            self.budget_mb.min(self.cfg.preset.min_mb)
+            b.min(p.min_mb)
         } else {
-            self.budget_mb
+            b
         }
+    }
+
+    /// The ceiling the free-memory loop currently puts on the budget (MB).
+    pub fn cap_mb(&self) -> f64 {
+        self.cap_mb
+    }
+
+    /// One sample of the system's free memory (percent, free + reclaimable + compressed
+    /// headroom, as the 30 s sampler reads it). A Mac that stays tight lowers the ceiling a
+    /// step at a time down to the level's minimum; one with room raises it back to the
+    /// maximum. The smoothed value, the dead band between the two thresholds, the move
+    /// interval and the hold before reversing keep it from oscillating.
+    pub fn observe_memory(&mut self, now: f64, free_pct: f64) {
+        if !now.is_finite() || !free_pct.is_finite() {
+            return;
+        }
+        let ema = match self.free_ema {
+            Some(e) => e + FREE_ALPHA * (free_pct - e),
+            None => free_pct,
+        };
+        self.free_ema = Some(ema);
+        if now - self.cap_at < CAP_EVERY {
+            return;
+        }
+        let dir: i8 = if ema < FREE_TIGHT {
+            -1
+        } else if ema > FREE_RELAXED {
+            1
+        } else {
+            return;
+        };
+        if dir != self.cap_dir && self.cap_dir != 0 && now - self.cap_at < CAP_REVERSE_HOLD {
+            return;
+        }
+        let p = self.cfg.preset;
+        self.cap_mb = if dir < 0 {
+            self.cap_mb.min(self.budget_mb) * (1.0 - CAP_STEP)
+        } else {
+            self.cap_mb * (1.0 + CAP_STEP)
+        }
+        .clamp(p.min_mb, p.max_mb);
+        self.cap_at = now;
+        self.cap_dir = dir;
     }
 
     pub fn budget_mb(&self) -> f64 {
@@ -1590,6 +1658,95 @@ mod tests {
         assert_eq!(c.limit_mb(3.0), c.config().preset.min_mb);
         assert!(c.plan(3.0).iter().any(|a| a.to == Rung::Asleep));
         assert_eq!(c.limit_mb(200.0), c.budget_mb());
+    }
+
+    /// A Mac with `ram_gb` of memory of which `other_gb` is not website memory: free percent
+    /// as the loop would read it with the coordinator's limit in use.
+    fn free_pct(ram_gb: f64, other_gb: f64, limit_mb: f64) -> f64 {
+        100.0 * (ram_gb - other_gb - limit_mb / 1024.0) / ram_gb
+    }
+
+    /// Runs the closed loop for `hours` with a 30 s sampler; returns the limit trace.
+    fn settle(c: &mut Coordinator, ram_gb: f64, other_gb: f64, hours: f64) -> Vec<f64> {
+        let mut out = Vec::new();
+        let mut t = 0.0;
+        while t < hours * 3600.0 {
+            let f = free_pct(ram_gb, other_gb, c.limit_mb(t));
+            c.observe_memory(t, f);
+            out.push(c.limit_mb(t));
+            t += 30.0;
+        }
+        out
+    }
+
+    #[test]
+    fn tight_and_roomy_macs_settle_at_different_budgets() {
+        let mut big = Coordinator::for_ram(SaveLevel::Balanced, 16 * GIB);
+        let mut small = Coordinator::for_ram(SaveLevel::Balanced, 8 * GIB);
+        // The 16 GB Mac has room: it keeps its budget. The 8 GB Mac is squeezed to the minimum.
+        let b = settle(&mut big, 16.0, 6.0, 3.0);
+        let s = settle(&mut small, 8.0, 6.0, 3.0);
+        assert_eq!(*b.last().unwrap(), 1500.0);
+        assert_eq!(*s.last().unwrap(), 600.0);
+    }
+
+    #[test]
+    fn a_mildly_tight_mac_stops_in_the_dead_band() {
+        let mut c = Coordinator::for_ram(SaveLevel::Balanced, 8 * GIB);
+        let v = settle(&mut c, 8.0, 5.4, 4.0);
+        let end = *v.last().unwrap();
+        assert!((600.0..1000.0).contains(&end), "{end}");
+        // It moved down only, then stayed put for the last two hours.
+        assert!(v.windows(2).all(|w| w[1] <= w[0]));
+        assert!(v[v.len() / 2..].windows(2).all(|w| w[1] == w[0]));
+    }
+
+    #[test]
+    fn noise_around_a_threshold_does_not_oscillate() {
+        let mut c = Coordinator::for_ram(SaveLevel::Balanced, 16 * GIB);
+        c.observe_memory(-30.0, 32.0); // settled in the dead band
+        let mut moves = 0;
+        let mut last = c.limit_mb(0.0);
+        for i in 0..240 {
+            let t = f64::from(i) * 30.0;
+            c.observe_memory(t, if i % 2 == 0 { 20.0 } else { 45.0 });
+            let l = c.limit_mb(t);
+            if l != last {
+                moves += 1;
+                last = l;
+            }
+        }
+        // 2 hours of 20/45 alternation: the smoothed value sits in the dead band.
+        assert_eq!(moves, 0);
+    }
+
+    #[test]
+    fn the_ceiling_returns_after_the_squeeze_ends_but_not_at_once() {
+        let mut c = Coordinator::for_ram(SaveLevel::Balanced, 16 * GIB);
+        for i in 0..40 {
+            c.observe_memory(f64::from(i) * 30.0, 10.0);
+        }
+        let low = c.limit_mb(1200.0);
+        assert!(low < 1500.0);
+        // Plenty free again: no growth inside the reverse hold, growth after it, never above max.
+        c.observe_memory(1230.0, 90.0);
+        for i in 0..4 {
+            c.observe_memory(1260.0 + f64::from(i) * 30.0, 90.0);
+        }
+        assert_eq!(c.limit_mb(1400.0), low);
+        for i in 0..200 {
+            c.observe_memory(1500.0 + f64::from(i) * 30.0, 90.0);
+        }
+        assert_eq!(c.limit_mb(8000.0), 1500.0);
+        assert!(c.cap_mb() <= c.config().preset.max_mb);
+    }
+
+    #[test]
+    fn bad_samples_are_ignored() {
+        let mut c = Coordinator::new(SaveLevel::Balanced);
+        c.observe_memory(f64::NAN, 5.0);
+        c.observe_memory(10.0, f64::NAN);
+        assert_eq!(c.limit_mb(10.0), 1500.0);
     }
 
     #[test]
