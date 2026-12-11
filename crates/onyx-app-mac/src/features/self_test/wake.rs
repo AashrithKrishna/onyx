@@ -73,6 +73,116 @@ fn wake_case_with(label: &'static str, i: usize, title: &'static str, warmed: bo
     v
 }
 
+/// A swipe to the next space whose front tab is asleep, with no spare web view waiting. `land`
+/// is when (ms after the lift) the strip lands (`settle_now`); `None`: it never does.
+fn swipe_case(label: &'static str, land: Option<u64>) -> Vec<Step> {
+    vec![
+        step("wake", label, 100, move || {
+            crate::features::pager::settle_now();
+            let first = ctl().borrow().tree().ordered_spaces().first().map(|s| s.id).expect("space");
+            let _ = ctl().borrow_mut().switch_space(first);
+            crate::features::pager::settle_now();
+            sleep_all();
+            // The tab the swipe lands on is asleep and has no spare to use.
+            b().spares.borrow_mut().clear();
+            let Some(rows) = super::swipe::outline() else { return fail("no tab list") };
+            AT.set(Some(Instant::now()));
+            super::with(|r| r.strs.remove("wake title"));
+            let _ = super::swipe::send(super::swipe::centre(&rows), -24.0, 0.0);
+            if let Some(ms) = land {
+                crate::later(ms, crate::features::pager::settle_now);
+            }
+            pass(format!("swiped, moving {}, spares {}", crate::features::pager::is_moving(), b().spares.borrow().len()))
+        }),
+        step("wake", "the page of the space it landed on is up before the cover's 4 s", 400, move || {
+            let br = b();
+            let front = ctl().borrow().selected();
+            let late = AT.get().is_some_and(|t| t.elapsed() > Duration::from_millis(3900));
+            let said = got("wake title");
+            eval("wake title", "document.title + '|' + document.readyState");
+            let ok = front.is_some_and(|f| TABS.with(|t| t.borrow().contains(&f)))
+                && br.covering.get().is_none()
+                && said.ends_with("|complete")
+                && said.starts_with("Wk");
+            expect(
+                ok && !late,
+                format!("{said} live after {:?}", AT.get().map(|t| t.elapsed())),
+                format!("late {late} covering {:?} said {said:?} shown {:?} moving {}", br.covering.get(), br.shown(), crate::features::pager::is_moving()),
+            )
+        })
+        .retry(14),
+    ]
+}
+
+/// Kills the web process of a hidden live page, then shows it.
+fn crash_case() -> Vec<Step> {
+    vec![
+        step("wake", "a live tab is shown", 2500, || {
+            let _ = ctl().borrow_mut().select(tab(1));
+            pass("shown")
+        }),
+        step("wake", "kill its web process behind another tab", 2500, || {
+            let _ = ctl().borrow_mut().select(tab(2));
+            let page = b().pages.borrow().get(tab(1));
+            let Some(page) = page else { return fail("the tab has no page") };
+            let Some(pid) = onyx_engine_webkit::private::web_process_identifier(page.web_view()) else {
+                return fail("no web process id");
+            };
+            // SAFETY: signals a WebContent process this test owns.
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+            pass(format!("killed {pid}"))
+        }),
+        step("wake", "show the crashed tab", 100, || {
+            AT.set(Some(Instant::now()));
+            super::with(|r| r.strs.remove("wake title"));
+            cmd(&format!("select:{}", tab(1)));
+            pass("selected")
+        }),
+        step("wake", "it is a live page, not blank", 500, || {
+            let said = got("wake title");
+            eval("wake title", "document.title + '|' + document.readyState");
+            let ok = said == "Wk2|complete" && b().covering.get().is_none();
+            expect(ok, format!("{said} after {:?}", AT.get().map(|t| t.elapsed())), format!("said {said:?} after {:?}", AT.get().map(|t| t.elapsed())))
+        })
+        .retry(12),
+    ]
+}
+
+/// A second window opened while the selected tab is asleep: what a relaunch does (an empty
+/// window, a picture, the page made on the next turn).
+fn second_window_case() -> Vec<Step> {
+    thread_local! { static W2: RefCell<Option<std::rc::Rc<crate::features::window::Browser>>> = const { RefCell::new(None) }; }
+    vec![
+        step("wake", "the selected tab sleeps and a second window opens on it", 100, || {
+            let _ = ctl().borrow_mut().select(tab(0));
+            b().sleep(vec![tab(0)]);
+            if b().is_awake(tab(0)) {
+                return fail("the tab did not sleep");
+            }
+            AT.set(Some(Instant::now()));
+            let w = crate::features::window::open_window(crate::features::window::SyncKind::Synced, None);
+            let ok = w.is_some();
+            W2.with(|x| *x.borrow_mut() = w);
+            expect(ok, "opened", "no window")
+        }),
+        step("wake", "the second window shows the live page, not its picture", 400, || {
+            let w = W2.with(|x| x.borrow().clone());
+            let Some(w) = w else { return fail("no second window") };
+            let live = w.shown_page().is_some_and(|p| p.ns_view().window().is_some());
+            let ok = live && w.covering.get().is_none() && w.shown() == Some(tab(0));
+            if ok {
+                w.window.close();
+            }
+            expect(
+                ok,
+                format!("live after {:?}", AT.get().map(|t| t.elapsed())),
+                format!("live {live} covering {:?} shown {:?}", w.covering.get(), w.shown()),
+            )
+        })
+        .retry(10),
+    ]
+}
+
 pub fn steps() -> Vec<Step> {
     let mut v = vec![
         step("wake", "no welcome tour in the way", 100, || {
@@ -106,6 +216,10 @@ pub fn steps() -> Vec<Step> {
     v.extend(wake_case("back home", 2, "Wk3"));
     v.extend(wake_case_with("warmed by the coordinator", 0, "Wk1", true));
     v.extend(wake_case_with("warmed, other space", 4, "Wk5", true));
+    v.extend(swipe_case("swipe to a space with an asleep front tab, landing at 400 ms", Some(400)));
+    v.extend(swipe_case("same, and the strip never lands", None));
+    v.extend(crash_case());
+    v.extend(second_window_case());
     // The saved picture must be as sharp as the screen draws it (1.3.3 saved it at half size).
     v.push(step("wake", "the saved picture is at the page area's device-pixel size", 300, || {
         let br = b();

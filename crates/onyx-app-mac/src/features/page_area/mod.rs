@@ -221,6 +221,11 @@ impl Browser {
         let page = self.make_page(id, url);
         trace("page made, restoring state");
         self.attach(&page);
+        if self.covering.get() == Some(id) {
+            // The click's own timer is void; the page's starts now.
+            self.cover_gen.set(self.cover_gen.get() + 1);
+            self.arm_cover_timeout(id);
+        }
     }
 
     /// Tab `id`'s live page, made through the same path as any tab's (profile store, rule
@@ -629,14 +634,25 @@ impl Browser {
         WAKE_TRACE
             .with(|t| *t.borrow_mut() = vec![("cover shown".into(), std::time::Instant::now())]);
         self.window.makeFirstResponder(Some(&self.cover));
+        self.arm_cover_timeout(id);
+    }
+
+    /// The cover comes off by itself `COVER_MAX_MS` after the page exists (not after the click:
+    /// a page made late, behind a swipe, still gets its time to load behind the picture).
+    fn arm_cover_timeout(&self, id: Uuid) {
         let (me, generation) = (self.id, self.cover_gen.get());
         crate::later(COVER_MAX_MS, move || {
             let Some(b) = crate::features::window::find(me) else {
                 return;
             };
-            if b.cover_gen.get() == generation && b.covering.get() == Some(id) {
-                b.cover_off_fade(Some(id));
+            if b.cover_gen.get() != generation || b.covering.get() != Some(id) {
+                return;
             }
+            if b.pages.borrow().get(id).is_none() {
+                // Not made yet (create_when_quiet): `create_page` arms the timer when it is.
+                return;
+            }
+            b.cover_off_fade(Some(id));
         });
     }
 
