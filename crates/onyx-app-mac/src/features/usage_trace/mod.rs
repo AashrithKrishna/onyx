@@ -34,6 +34,10 @@ thread_local! {
 }
 
 /// Whether the switch is on; false when the settings are borrowed right now.
+pub fn enabled(cx: &AppContext) -> bool {
+    on(cx)
+}
+
 fn on(cx: &AppContext) -> bool {
     ENABLED
         .get()
@@ -61,6 +65,8 @@ pub fn delete_history(cx: &AppContext) {
 /// Deletes the history kept in `dir`, and starts a new salt (also from "Clear history").
 pub fn delete_history_in(dir: &std::path::Path) {
     TRACE.with(|t| t.borrow_mut().get_or_insert_with(|| UsageTrace::open(dir)).delete());
+    let _ = std::fs::remove_file(dir.join(onyx_browser::habits::FILE));
+    crate::features::sleeper::reset_habits();
 }
 
 /// A split pane or other tab that was shown while asleep: a tab fault with no selection.

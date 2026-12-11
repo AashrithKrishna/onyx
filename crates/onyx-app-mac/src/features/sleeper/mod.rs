@@ -15,7 +15,7 @@ use dispatch2::{
 };
 use objc2_app_kit::{NSApplication, NSWindow, NSWindowOcclusionState};
 use onyx_browser::coordinator::{Action, Coordinator, Rung, SaveLevel};
-use onyx_browser::tabsim::Predictor;
+use onyx_browser::habits::{self, Habits, Weights};
 use uuid::Uuid;
 
 use crate::features::window::{Browser, windows};
@@ -38,16 +38,67 @@ struct State {
     /// Onyx resigned active and has not become active since.
     background: bool,
     load_start: HashMap<Uuid, Instant>,
-    /// Ids for the next-tab predictor (tabs and spaces share one numbering).
-    names: HashMap<Uuid, usize>,
-    predictor: Predictor,
 }
 
 thread_local! {
+    /// The next-tab model (kept apart from STATE so closing a tab can reach it from inside the
+    /// coordinator's borrow).
+    static HABITS: RefCell<Option<Habits<Uuid>>> = const { RefCell::new(None) };
     static STATE: RefCell<State> = RefCell::default();
     static PRESSURE: RefCell<Option<DispatchRetained<DispatchSource>>> = const { RefCell::new(None) };
     static TICKING: Cell<bool> = const { Cell::new(false) };
     static SYNC_QUEUED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Weights are saved after the first trained switch, then after this many more.
+const SAVE_EVERY: u32 = 10;
+
+fn clock() -> (f64, u8, u8) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let secs = now as libc::time_t;
+    // SAFETY: localtime_r fills the zeroed struct we pass and keeps no pointer to it.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&secs, &mut tm);
+        tm
+    };
+    (now, tm.tm_hour as u8, tm.tm_wday as u8)
+}
+
+fn with_habits<R>(dir: &std::path::Path, f: impl FnOnce(&mut Habits<Uuid>) -> R) -> Option<R> {
+    HABITS.with(|h| {
+        let mut h = h.try_borrow_mut().ok()?;
+        let h = h.get_or_insert_with(|| {
+            let w = std::fs::read(dir.join(habits::FILE)).map(|b| Weights::from_bytes(&b));
+            Habits::new(w.unwrap_or_default())
+        });
+        Some(f(h))
+    })
+}
+
+fn save_habits(dir: &std::path::Path, h: &Habits<Uuid>) {
+    let _ = onyx_store::atomic::write(&dir.join(habits::FILE), &h.weights.to_bytes());
+}
+
+/// The other tabs, likeliest next first, with scores: what the intent builder (pointer, swipe
+/// and keyboard hints) ranks by. Empty until the first selection.
+pub fn predict(cx: &crate::context::AppContext) -> Vec<(Uuid, f32)> {
+    with_habits(&cx.data_dir, |h| {
+        let (now, hour, weekday) = clock();
+        h.predict(now, hour, weekday)
+    })
+    .unwrap_or_default()
+}
+
+/// "Delete usage history": the learned weights go too (the file is removed by the trace).
+pub fn reset_habits() {
+    HABITS.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            *h = None;
+        }
+    });
 }
 
 /// Seconds since launch: the coordinator's clock.
@@ -238,6 +289,7 @@ fn sync_all() {
             .unwrap_or_default()
     });
     let mut changed: Vec<Uuid> = Vec::new();
+    let mut gone: Vec<Uuid> = Vec::new();
     coord(|c| {
         for (sp, keep) in &space_keep {
             c.set_space_shown(*sp, shown_spaces.contains(sp), now);
@@ -287,10 +339,18 @@ fn sync_all() {
         for id in c.ids() {
             if !seen.contains_key(&id) {
                 c.forget(id);
+                gone.push(id);
             }
         }
         for (id, f) in flags {
             c.set_flags(id, f, now);
+        }
+    });
+    HABITS.with(|h| {
+        if let Ok(mut h) = h.try_borrow_mut() {
+            for id in gone {
+                h.iter_mut().for_each(|h| h.forget(id));
+            }
         }
     });
     for id in changed {
@@ -441,27 +501,26 @@ impl Browser {
         }
     }
 
-    /// The selection moved from `from` to `to`: teaches the next-tab predictor (never from
-    /// private windows) and tells the coordinator which tab to keep ready.
-    pub(crate) fn note_selection(&self, from: Option<Uuid>, to: Option<Uuid>) {
+    /// The selection moved to `to`: teaches the Habits model (never from private windows, and
+    /// only while "usage history" is on) and tells the coordinator which tab to keep ready.
+    pub(crate) fn note_selection(&self, _from: Option<Uuid>, to: Option<Uuid>) {
         let Some(to) = to else { return };
-        let private = self.controller.borrow().is_private();
         let space = self.controller.borrow().tree().space_id_of(to);
-        let Some(space) = space else { return };
-        let predicted = STATE.with(|s| {
-            let mut s = s.try_borrow_mut().ok()?;
-            let mut id = |u: Uuid| {
-                let n = s.names.len();
-                *s.names.entry(u).or_insert(n)
-            };
-            let (sp, t) = (id(space), id(to));
-            if let Some(f) = from.filter(|f| *f != to && !private) {
-                let f = id(f);
-                s.predictor.learn(sp, f, t);
+        let (Some(space), false) = (space, self.controller.borrow().is_private()) else {
+            coord(|c| c.set_predicted_next(None));
+            return;
+        };
+        let train = crate::features::usage_trace::enabled(&self.cx);
+        with_habits(&self.cx.data_dir, |h| {
+            let (now, hour, weekday) = clock();
+            let before = h.weights.updates;
+            h.train = train;
+            h.select(to, space, now, hour, weekday);
+            if h.weights.updates != before && (before == 0 || h.weights.updates % SAVE_EVERY == 0) {
+                save_habits(&self.cx.data_dir, h);
             }
-            let next = s.predictor.predict(sp, t, 1).first().copied()?;
-            s.names.iter().find(|(_, n)| **n == next).map(|(u, _)| *u)
         });
+        let predicted = predict(&self.cx).first().map(|p| p.0);
         coord(|c| c.set_predicted_next(predicted.filter(|p| *p != to)));
     }
 
