@@ -50,7 +50,7 @@ thread_local! {
     static SYNC_QUEUED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Weights are saved to disk after this many trained switches.
+/// Weights are saved after the first trained switch, then after this many more.
 const SAVE_EVERY: u32 = 10;
 
 fn clock() -> (f64, u8, u8) {
@@ -516,7 +516,7 @@ impl Browser {
             let before = h.weights.updates;
             h.train = train;
             h.select(to, space, now, hour, weekday);
-            if h.weights.updates != before && h.weights.updates % SAVE_EVERY == 0 {
+            if h.weights.updates != before && (before == 0 || h.weights.updates % SAVE_EVERY == 0) {
                 save_habits(&self.cx.data_dir, h);
             }
         });

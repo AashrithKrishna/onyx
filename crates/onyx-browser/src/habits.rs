@@ -235,6 +235,9 @@ impl<K: Copy + Eq + Hash + Ord> Habits<K> {
     /// A closed tab leaves the candidates.
     pub fn forget(&mut self, tab: K) {
         self.stats.remove(&tab);
+        self.follows.retain(|(a, b), _| *a != tab && *b != tab);
+        self.out_total.remove(&tab);
+        self.recent.retain(|t| *t != tab);
         if self.current.is_some_and(|(c, _)| c == tab) {
             self.current = None;
         }
@@ -298,6 +301,18 @@ mod tests {
         w.updates = 7;
         assert_eq!(Weights::from_bytes(&w.to_bytes()), w);
         assert_eq!(Weights::from_bytes(b"nonsense"), Weights::default());
+    }
+
+    #[test]
+    fn forget_prunes_follow_pairs_and_totals() {
+        let mut h = Habits::<u32>::new(Weights::default());
+        for t in [1, 2, 3, 1, 2] {
+            h.select(t, 0, f64::from(t), 9, 1);
+        }
+        h.forget(1);
+        assert!(h.follows.keys().all(|(a, b)| *a != 1 && *b != 1));
+        assert!(!h.out_total.contains_key(&1));
+        assert!(!h.recent.contains(&1));
     }
 
     #[test]
