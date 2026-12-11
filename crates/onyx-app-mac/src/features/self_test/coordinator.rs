@@ -6,7 +6,7 @@
 use onyx_browser::coordinator::{Action, Rung, SaveLevel};
 use uuid::Uuid;
 
-use super::steps::{b, cmd, cx, eval, open};
+use super::steps::{b, cmd, ctl, cx, eval, open};
 use super::*;
 use crate::features::sleeper::{coord, force_budget, footprint, physical_memory, tick};
 
@@ -166,7 +166,9 @@ pub fn steps() -> Vec<Step> {
         step("coordinator", "waking a slept tab counts a fault", 600, || {
             let before = FAULTS.with(|f| f.get());
             let after = coord(|c| c.faults()).unwrap_or(0);
-            expect(after == before + 1, format!("faults {before} -> {after}"), format!("faults {before} -> {after}"))
+            let t = tabs();
+            let rungs: Vec<_> = [t[2], t[3]].iter().map(|x| (coord(|c| c.rung(*x)).flatten(), live(*x))).collect();
+            expect(after == before + 1, format!("faults {before} -> {after}"), format!("faults {before} -> {after}, tabs 3 and 4 (rung, awake) {rungs:?}, selected {:?}, ids {:?}", ctl().borrow().selected(), &t[2..4]))
         })
         .retry(4),
     );

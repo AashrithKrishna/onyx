@@ -40,6 +40,20 @@ fn undo_button() {
     unsafe { msg_send![b().actions(), undoClosed: None::<&AnyObject>] }
 }
 
+/// Earlier sections leave duplicate pages (and a hundred tabs): close them first, with the
+/// "ask before closing 5 or more" question off, so this section counts only its own copies.
+fn clear_old_duplicates() {
+    let warn = |on: bool| {
+        let c = ctl();
+        let mut p = c.borrow().prefs().clone();
+        p.warn_close_many = on;
+        c.borrow_mut().set_prefs(p);
+    };
+    warn(false);
+    crate::features::dispatch_action(&crate::context::context().expect("context"), "close-duplicate-tabs");
+    warn(true);
+}
+
 fn setting(key: &str) -> serde_json::Value {
     let cx = crate::context::context().expect("context");
     cx.settings.borrow().value_json(key).unwrap_or_default()
@@ -47,6 +61,10 @@ fn setting(key: &str) -> serde_json::Value {
 
 pub fn steps() -> Vec<Step> {
     vec![
+        step(SECTION, "duplicates left by earlier sections are closed first", 1200, || {
+            clear_old_duplicates();
+            pass("cleared")
+        }),
         step(SECTION, "opening an open page again says where it already is", 600, || {
             crate::features::import_tour::welcome::dismiss();
             let first = open("/p?t=DupOne", "DupOne");
