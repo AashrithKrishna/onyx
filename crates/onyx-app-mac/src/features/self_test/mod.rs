@@ -53,6 +53,7 @@ mod settings_search;
 mod stream_b;
 mod memory;
 mod picture_first;
+mod wake;
 mod trim;
 mod tab_state;
 mod coordinator;

@@ -527,8 +527,8 @@ impl Browser {
         });
     }
 
-    /// Saves `page`'s picture as tab `id`'s snapshot: 1x (one pixel per point), the size the page
-    /// area draws, so the file stays small and the cover decodes without scaling. Skipped when
+    /// Saves `page`'s picture as tab `id`'s snapshot at the page area's device-pixel width, the
+    /// size the cover draws, so it decodes without scaling and is sharp. Skipped when
     /// the tab has a picture and nothing happened to the page since it (no load, address change,
     /// scroll, wheel, key or click). The JPEG is encoded and written on a thread of its own;
     /// `then` runs on the main thread once the bitmap is taken (or when nothing is to be taken).
@@ -558,8 +558,9 @@ impl Browser {
                     return then();
                 }
                 let cache = b.pages.borrow().cache().clone();
+                // Device pixels: the cover draws it at the screen's scale, so 1x would be upscaled.
                 held.snapshot_jpeg_off_main(
-                    b.content.bounds().size.width.max(1.0),
+                    b.content.bounds().size.width.max(1.0) * b.window.backingScaleFactor(),
                     Box::new(move |taken| {
                         if taken && let Some(b) = crate::features::window::find(me) {
                             b.snap_marks.borrow_mut().insert(id, (mark, std::time::Instant::now()));
