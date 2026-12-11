@@ -169,21 +169,40 @@ pub fn steps() -> Vec<Step> {
             it::pressure();
             expect(!b().is_awake(tab), "asleep", "still awake")
         }),
-        step("intent", "a swipe's first movements wake the target space's front tab", 300, || {
-            let (s, tab) = OTHER.with(|o| o.borrow().expect("other"));
+        step("intent", "mid-swipe a sleeping target is not reloaded", 300, || {
+            let (s, _) = OTHER.with(|o| o.borrow().expect("other"));
+            it::force_moving(true);
             it::swipe_begin();
             for o in [4.0, 12.0, 21.0, 33.0, 47.0] {
                 it::swipe_track(o, |_| Some(s));
             }
-            pass(format!("tracked toward {tab}"))
+            pass("tracked")
         }),
-        step("intent", "the hint ran after the frame and the tab is warm", 400, || {
+        step("intent", "no web view was made while the pager was moving", 400, || {
+            let (_, tab) = OTHER.with(|o| o.borrow().expect("other"));
+            let (w, awake) = (it::warm_now(), b().is_awake(tab));
+            it::force_moving(false);
+            expect(w.is_none() && !awake, "still asleep, nothing warm", format!("warm {w:?}, awake {awake}"))
+        }),
+        step("intent", "a frozen target is thawed by a swipe, after the frame", 300, || {
+            let (s, tab) = OTHER.with(|o| o.borrow().expect("other"));
+            b().page_for(tab);
+            coord(|c| c.set_rung(tab, Rung::Frozen, now()));
+            it::force_moving(true);
+            it::swipe_begin();
+            for o in [4.0, 12.0, 21.0, 33.0, 47.0] {
+                it::swipe_track(o, |_| Some(s));
+            }
+            pass("tracked")
+        }),
+        step("intent", "the frozen target is warm", 400, || {
             let (_, tab) = OTHER.with(|o| o.borrow().expect("other"));
             let w = it::warm_now();
+            let frozen = crate::features::sleeper::status(tab, true).is_some();
             expect(
-                w.is_some_and(|w| w.tab == tab && w.kind == Kind::Swipe) && b().is_awake(tab),
-                "warm",
-                format!("warm {w:?}, awake {}", b().is_awake(tab)),
+                w.is_some_and(|w| w.tab == tab && w.kind == Kind::Swipe) && !frozen,
+                "thawed",
+                format!("warm {w:?}, frozen {frozen}"),
             )
         }),
         step("intent", "reversing the swipe cools it again", 300, || {
@@ -191,13 +210,11 @@ pub fn steps() -> Vec<Step> {
             it::swipe_track(20.0, |_| Some(s));
             pass("reversed")
         }),
-        step("intent", "the swipe's warm tab went back to sleep", 400, || {
+        step("intent", "the swipe's warm tab is frozen again", 400, || {
             let (_, tab) = OTHER.with(|o| o.borrow().expect("other"));
-            expect(
-                it::warm_now().is_none() && !b().is_awake(tab),
-                "cooled",
-                format!("warm {:?}, awake {}", it::warm_now(), b().is_awake(tab)),
-            )
+            it::force_moving(false);
+            let frozen = crate::features::sleeper::status(tab, true) == Some(crate::features::sleeper::Status::Frozen);
+            expect(it::warm_now().is_none() && frozen, "cooled", format!("warm {:?}, frozen {frozen}", it::warm_now()))
         }),
         step("intent", "warms and outcomes are in the usage trace as hashed ids", 300, || {
             let cx = super::steps::cx();

@@ -31,11 +31,15 @@ struct State {
     swipe: Swipe,
     typing: Typing,
     ctrl_down: bool,
+    /// Bumped by every key, click and modifier change: a Ctrl hold is only clean if it did not move.
+    ctrl_gen: u64,
 }
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
     static T0: Instant = Instant::now();
+    /// The self-test pretends the pager is moving.
+    static FORCE_MOVING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
@@ -44,6 +48,15 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 
 fn ms() -> f64 {
     T0.with(|t| t.elapsed().as_secs_f64() * 1000.0)
+}
+
+/// Self-test hook: act as if a swipe were running.
+pub fn force_moving(on: bool) {
+    FORCE_MOVING.with(|f| f.set(on));
+}
+
+fn swiping() -> bool {
+    FORCE_MOVING.with(std::cell::Cell::get) || crate::features::pager::is_moving()
 }
 
 /// Forgets every outcome (the self-test starts from a clean ledger).
@@ -97,6 +110,10 @@ pub fn hint(b: &Browser, tab: Uuid, kind: Kind) {
     }
     let awake = b.is_awake(tab);
     let was = if !awake {
+        // Never make a web view while the sidebar is moving between spaces.
+        if swiping() {
+            return;
+        }
         let ago = b.pages.try_borrow().ok().and_then(|p| p.hand_slept_ago(tab));
         if !onyx_browser::sleeper::wakes_on_hover(false, ago) {
             return;
@@ -318,26 +335,44 @@ pub fn typing_done() {
     with(|s| s.typing.reset());
 }
 
+/// How long Ctrl must be held by itself before it counts as a hint (ms).
+const CTRL_HOLD_MS: u64 = 150;
+
 impl Feature for IntentFeature {
     fn on_event(&self, _cx: &AppContext, event: &NSEvent) -> bool {
-        if event.r#type() != NSEventType::FlagsChanged {
-            return false;
-        }
-        let f = event.modifierFlags();
-        let only_ctrl = f.contains(NSEventModifierFlags::Control)
-            && !f.intersects(
-                NSEventModifierFlags::Command
-                    | NSEventModifierFlags::Option
-                    | NSEventModifierFlags::Shift,
-            );
-        let was = with(|s| std::mem::replace(&mut s.ctrl_down, only_ctrl)).unwrap_or(false);
-        if only_ctrl && !was {
-            // After the event: nothing runs inside the key handler.
-            crate::later(0, || {
-                if let Some(b) = crate::features::window::browser() {
-                    ctrl_held(&b);
+        match event.r#type() {
+            // Any key or click spoils a Ctrl hold (Ctrl+click, Ctrl+A, Ctrl+Tab).
+            NSEventType::KeyDown
+            | NSEventType::LeftMouseDown
+            | NSEventType::RightMouseDown
+            | NSEventType::OtherMouseDown => {
+                with(|s| s.ctrl_gen += 1);
+            }
+            NSEventType::FlagsChanged => {
+                let f = event.modifierFlags();
+                let only_ctrl = f.contains(NSEventModifierFlags::Control)
+                    && !f.intersects(
+                        NSEventModifierFlags::Command
+                            | NSEventModifierFlags::Option
+                            | NSEventModifierFlags::Shift,
+                    );
+                let gen_ = with(|s| {
+                    s.ctrl_down = only_ctrl;
+                    s.ctrl_gen += 1;
+                    s.ctrl_gen
+                });
+                if let (true, Some(g)) = (only_ctrl, gen_) {
+                    // Only if nothing else happened for the whole hold, and after the event.
+                    crate::later(CTRL_HOLD_MS, move || {
+                        if with(|s| s.ctrl_gen == g && s.ctrl_down) == Some(true)
+                            && let Some(b) = crate::features::window::browser()
+                        {
+                            ctrl_held(&b);
+                        }
+                    });
                 }
-            });
+            }
+            _ => {}
         }
         false
     }

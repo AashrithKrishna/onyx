@@ -77,7 +77,7 @@ pub fn record_fault(cx: &AppContext, tab: uuid::Uuid) {
 
 /// A hint warmed `tab` (never from private windows, only with the switch on).
 pub fn record_warm(cx: &AppContext, tab: uuid::Uuid, kind: &str) {
-    if cx.controller.borrow().is_private() || !on(cx) {
+    if cx.controller.try_borrow().map_or(true, |c| c.is_private()) || !on(cx) {
         return;
     }
     let t = unix_now();

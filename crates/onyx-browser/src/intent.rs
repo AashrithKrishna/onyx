@@ -186,6 +186,14 @@ impl Ledger {
     /// Whether `kind` may reload a sleeping tab: strong kinds until they miss too often, weak
     /// kinds once they have proved themselves.
     pub fn may_reload(&self, kind: Kind) -> bool {
+        // Hover, a press, the switcher and a swipe always may: they are the user's own choice of
+        // a row. Trust only gates the guesses (approach, Ctrl, typed letters).
+        if matches!(
+            kind,
+            Kind::Hover | Kind::Press | Kind::Switcher | Kind::Swipe
+        ) {
+            return true;
+        }
         let c = self.counts(kind);
         if c.decided() < TRUST_AFTER {
             return kind.strong_by_default();
@@ -698,11 +706,19 @@ mod tests {
         assert!(l.may_reload(Kind::CtrlSpace));
         for _ in 0..6 {
             let a = id();
+            l.request(t, a, Kind::Typing, Was::Frozen, true);
+            l.expire(t + 6.0);
+            t += 10.0;
+        }
+        assert!(!l.may_reload(Kind::Typing));
+        // Hover never loses it, however often it misses.
+        for _ in 0..6 {
+            let a = id();
             l.request(t, a, Kind::Hover, Was::Frozen, true);
             l.expire(t + 6.0);
             t += 10.0;
         }
-        assert!(!l.may_reload(Kind::Hover));
+        assert!(l.may_reload(Kind::Hover));
     }
 
     #[test]
