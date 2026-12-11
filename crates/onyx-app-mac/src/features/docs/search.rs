@@ -67,6 +67,7 @@ pub fn page_matches(data_dir: &Path, query: &str) -> Vec<PageMatch> {
     find_in(data_dir, query)
         .into_iter()
         .map(|m| PageMatch {
+            open_url: format!("onyx-doc:{}", m.uuid),
             url: format!("onyx-doc:{}", m.uuid),
             title: m.title,
             snippet: m.snippet,
