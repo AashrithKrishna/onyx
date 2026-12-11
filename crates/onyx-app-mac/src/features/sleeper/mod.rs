@@ -662,6 +662,16 @@ impl Browser {
     }
 }
 
+/// Self-test only: the hidden test app is never active, so after a resign-active it counts as
+/// "in the background" for good; a step that clicks a tab like a user would clears that first.
+pub(crate) fn clear_background() {
+    STATE.with(|s| {
+        if let Ok(mut s) = s.try_borrow_mut() {
+            s.background = false;
+        }
+    });
+}
+
 /// Starts the coordinator's 5 s timer and forwards the system's memory-pressure warnings to it.
 pub fn watch_memory_pressure() {
     if !TICKING.with(|t| t.replace(true)) {

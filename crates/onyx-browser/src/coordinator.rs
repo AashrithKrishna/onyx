@@ -432,6 +432,11 @@ impl Coordinator {
         self.predicted
     }
 
+    /// Whether `id` is asleep because the budget evicted it (waking it counts as a fault).
+    pub fn evicted(&self, id: Uuid) -> bool {
+        self.tabs.get(&id).is_some_and(|t| t.evicted)
+    }
+
     /// The system reported memory pressure: for the next two minutes tabs are held to the
     /// level's minimum budget, then the normal budget returns.
     pub fn pressure(&mut self, now: f64) {

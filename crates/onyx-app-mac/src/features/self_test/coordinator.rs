@@ -162,10 +162,15 @@ pub fn steps() -> Vec<Step> {
         // the slept tab that isn't the guess, and drop the guess so nothing wakes it first.
         let guess = coord(|c| c.predicted()).flatten();
         coord(|c| c.set_predicted_next(None));
-        let slept = [t[2], t[3]]
+        let evicted = |x: Uuid| coord(|c| c.evicted(x)).unwrap_or(false);
+        let Some(slept) = [t[2], t[3]]
             .into_iter()
-            .find(|x| !live(*x) && Some(*x) != guess)
-            .unwrap_or(t[2]);
+            .find(|x| !live(*x) && Some(*x) != guess && evicted(*x))
+        else {
+            let why: Vec<_> = [t[2], t[3]].iter().map(|x| (live(*x), evicted(*x), Some(*x) == guess)).collect();
+            return fail(format!("no slept tab was evicted by the budget: (awake, evicted, guess) {why:?}"));
+        };
+        crate::features::sleeper::clear_background();
         cmd(&format!("select:{slept}"));
         pass("selected")
     }));
