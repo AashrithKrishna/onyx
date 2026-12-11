@@ -10,7 +10,6 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{Browser, find};
-use crate::features::page_area::SNAPSHOT_PIXELS;
 use crate::features::{FEATURES, PageGate};
 
 impl Browser {
@@ -44,7 +43,7 @@ impl Browser {
         let me = self.id;
         let cache = self.pages.borrow().cache().clone();
         page.snapshot_jpeg(
-            SNAPSHOT_PIXELS,
+            self.content.bounds().size.width.max(1.0) * self.window.backingScaleFactor(),
             Box::new(move |jpeg| {
                 let Some(jpeg) = jpeg else { return };
                 if let Err(e) = cache.put_snapshot(tab, &jpeg) {
