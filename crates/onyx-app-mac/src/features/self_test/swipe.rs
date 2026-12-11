@@ -88,7 +88,7 @@ fn scroll_event(at: NSPoint, phase: usize, dx: f64, dy: f64) -> Option<Retained<
 /// Sends a swipe (a began, twelve moves of `dx`, `dy` each, an ended) over `at` through every
 /// feature's `on_event`, as `OnyxApplication::sendEvent` does first. Returns how many events
 /// some feature took.
-fn send(at: NSPoint, dx: f64, dy: f64) -> Result<usize, String> {
+pub(super) fn send(at: NSPoint, dx: f64, dy: f64) -> Result<usize, String> {
     let cx = crate::context::context().ok_or("no context")?;
     let mut phases = vec![(1, 0.0, 0.0)];
     phases.extend((0..12).map(|_| (4, dx, dy)));
@@ -195,7 +195,7 @@ fn library_steps() -> Vec<Step> {
 }
 
 /// The middle of `view`, in window coordinates.
-fn centre(view: &NSView) -> NSPoint {
+pub(super) fn centre(view: &NSView) -> NSPoint {
     let r = view.bounds();
     view.convertPoint_toView(NSPoint::new(r.size.width / 2.0, r.size.height / 2.0), None)
 }
