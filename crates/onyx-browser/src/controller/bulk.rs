@@ -116,6 +116,88 @@ impl Controller {
         Ok(folder)
     }
 
+    /// The current space's tabs (Tabs section, inside folders too) in sidebar order, with their
+    /// titles and addresses: what "Organize tabs" shows the assistant.
+    pub fn space_tabs(&self) -> Vec<(Uuid, String, Option<url::Url>)> {
+        let mut ids = Vec::new();
+        let parent = Parent::Tabs {
+            space_id: self.current_space(),
+        };
+        for item in self.tree.children(&parent) {
+            if item.is_folder() {
+                folder_tabs(&self.tree, item.id, &mut ids);
+            } else {
+                ids.push(item.id);
+            }
+        }
+        ids.into_iter()
+            .filter_map(|id| self.tree.item(id))
+            .map(|i| (i.id, i.display_title().to_string(), i.url().cloned()))
+            .collect()
+    }
+
+    /// Applies an "Organize tabs" plan in the current space: each group becomes a folder at the
+    /// end of the Tabs section holding its tabs, all in one undo step, then the tabs in `close`
+    /// are closed (and archived, as any close). Ids that are gone, are folders, or are not in
+    /// this space's Tabs section are skipped, and a group left empty makes no folder. Returns
+    /// (folders made, tabs closed).
+    pub fn organize(
+        &mut self,
+        groups: &[(String, Vec<Uuid>)],
+        close: &[Uuid],
+    ) -> Result<(usize, usize), TreeError> {
+        let space = self.current_space();
+        let movable = |c: &Controller, id: Uuid| {
+            c.tree.item(id).is_some_and(|i| !i.is_folder())
+                && c.tree.section_of(id) == Some(Parent::Tabs { space_id: space })
+        };
+        let mut seen = std::collections::HashSet::new();
+        let groups: Vec<(&str, Uuid, Vec<Uuid>)> = groups
+            .iter()
+            .map(|(name, ids)| {
+                let ids: Vec<Uuid> = ids
+                    .iter()
+                    .copied()
+                    .filter(|&id| movable(self, id) && seen.insert(id))
+                    .collect();
+                (name.as_str(), Uuid::new_v4(), ids)
+            })
+            .filter(|(name, _, ids)| !ids.is_empty() && !name.trim().is_empty())
+            .collect();
+        let parent = Parent::Tabs { space_id: space };
+        if !groups.is_empty() {
+            let mut after = self.tree.children(&parent).last().map(|i| i.id);
+            self.edit(|tree, now| {
+                let mut change = Change::default();
+                for (name, folder, ids) in &groups {
+                    change.merge(tree.create_folder(
+                        *folder,
+                        name.trim(),
+                        parent.clone(),
+                        after,
+                        None,
+                        now,
+                    )?);
+                    after = Some(*folder);
+                    let inside = Parent::Folder { item_id: *folder };
+                    let mut prev = None;
+                    for &id in ids {
+                        change.merge(tree.move_item(id, inside.clone(), prev, None, now)?);
+                        prev = Some(id);
+                    }
+                }
+                Ok(change)
+            })?;
+        }
+        let mut closed = 0;
+        for &id in close {
+            if !seen.contains(&id) && movable(self, id) && self.close(id).is_ok() {
+                closed += 1;
+            }
+        }
+        Ok((groups.len(), closed))
+    }
+
     /// Gives a tab, pinned tab, favourite or folder its own icon (a space icon's wire value),
     /// or with `None` takes it back. Undoable.
     pub fn set_item_icon(&mut self, item: Uuid, icon: Option<&str>) -> Result<(), TreeError> {
@@ -235,6 +317,85 @@ mod tests {
             c.open_in_space(Url::parse("https://a.b/").unwrap(), Uuid::new_v4())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn space_tabs_lists_tabs_in_folders_too_in_sidebar_order() {
+        let mut c = Controller::new_private(now());
+        let a = tab(&mut c, "a");
+        let b = tab(&mut c, "b");
+        c.folder_with(&[b], "F").unwrap();
+        let ids: Vec<Uuid> = c.space_tabs().into_iter().map(|(id, _, _)| id).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&a) && ids.contains(&b));
+    }
+
+    #[test]
+    fn organize_makes_folders_in_one_undo_step_then_closes() {
+        let mut c = Controller::new_private(now());
+        let t: Vec<Uuid> = (0..5).map(|i| tab(&mut c, &format!("t{i}"))).collect();
+        let (made, closed) = c
+            .organize(
+                &[
+                    ("Research".into(), vec![t[0], t[2]]),
+                    ("Music".into(), vec![t[1]]),
+                    ("Empty".into(), vec![]),
+                ],
+                &[t[4]],
+            )
+            .unwrap();
+        assert_eq!((made, closed), (2, 1));
+        let folders: Vec<(String, Uuid)> = c
+            .tree()
+            .children(&Parent::Tabs {
+                space_id: c.current_space(),
+            })
+            .into_iter()
+            .filter(|i| i.is_folder())
+            .map(|i| (i.display_title().to_string(), i.id))
+            .collect();
+        assert_eq!(
+            folders.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(),
+            ["Research", "Music"]
+        );
+        assert_eq!(c.tabs_in_folder(folders[0].1), vec![t[0], t[2]]);
+        assert!(c.tree().item(t[4]).is_none(), "closed");
+        // Undo the close, then the folders in one step.
+        c.undo().unwrap();
+        assert!(c.tree().item(t[4]).is_some());
+        c.undo().unwrap();
+        assert!(
+            c.tree()
+                .children(&Parent::Tabs {
+                    space_id: c.current_space()
+                })
+                .iter()
+                .all(|i| !i.is_folder())
+        );
+        assert_eq!(c.space_tabs().len(), 5);
+    }
+
+    #[test]
+    fn organize_skips_unknown_reused_and_other_space_tabs_and_never_closes_a_moved_tab() {
+        let mut c = Controller::new_private(now());
+        let here = tab(&mut c, "here");
+        let other = c.new_space("B", "", "#112233", false).unwrap();
+        let there = c
+            .open_in_space(Url::parse("https://b.test/").unwrap(), other)
+            .unwrap();
+        let (made, closed) = c
+            .organize(
+                &[
+                    ("One".into(), vec![here, Uuid::new_v4(), there]),
+                    ("Two".into(), vec![here]),
+                ],
+                &[here, there],
+            )
+            .unwrap();
+        assert_eq!((made, closed), (1, 0));
+        assert!(c.tree().item(here).is_some() && c.tree().item(there).is_some());
+        assert_eq!(c.tree().space_id_of(there), Some(other));
+        assert_eq!(c.organize(&[], &[]).unwrap(), (0, 0));
     }
 
     #[test]

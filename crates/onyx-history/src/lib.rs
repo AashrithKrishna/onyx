@@ -1,5 +1,5 @@
-//! Command-bar data for Onyx: history and page text in SQLite, ranking, the results
-//! learner, site search and the search-engine list. Pure Rust, no UI.
+//! Command-bar data for Onyx: history, page text and read passages in SQLite, ranking, the
+//! results learner, site search and the search-engine list. Pure Rust, no UI.
 
 pub mod autofill;
 pub mod db;
@@ -8,6 +8,7 @@ pub mod engines;
 pub mod learner;
 pub mod library;
 pub mod media;
+pub mod memory;
 pub mod page_text;
 pub mod ranker;
 pub mod site_search;
@@ -23,6 +24,7 @@ pub use library::{
     ClearRange, HistoryQuery, HistorySort, When, group_by_day, group_by_site, local_midnight,
 };
 pub use media::{MediaItem, MediaKind};
+pub use memory::{MemoryHit, MemoryQuery, Passage, jump_url, parse_query};
 pub use page_text::{PAGE_TEXT_CAP, PageMatch};
 pub use ranker::{
     Candidate, Group, GroupKind, Limits, RankInput, Ranked, Ranker, Ranking, SiteSearchState,

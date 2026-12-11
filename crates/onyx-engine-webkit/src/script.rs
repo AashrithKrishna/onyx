@@ -1,7 +1,15 @@
-//! The page script: reports first paint, whether a form has unsent input, and the page's icon
-//! links, through the `onyx` message handler. Main frame only. Typed input marks the page
-//! dirty until it navigates away: a submit may be cancelled or cover another form, so it
-//! doesn't count as sent.
+//! The page script: reports first paint, whether a form has unsent input, the page's icon
+//! links and what the user read, through the `onyx` message handler. Main frame only. Typed
+//! input marks the page dirty until it navigates away: a submit may be cancelled or cover
+//! another form, so it doesn't count as sent.
+//!
+//! Reading: text blocks at least half on screen (or filling a third of it) gain a second of dwell
+//! for every second the page is visible, the window focused and the user active in the last
+//! minute. A block that reached `max(1.5 s, 100 ms a word)` (at most 20 s) is reported once, and
+//! again when its dwell grew by 5 s, in batches of 40 at most every 10 s, on hide, and when the
+//! address changes without a load. Nothing is reported from a page with a password field, and
+//! nothing inside navigation, headers, footers, asides, forms or editable areas.
+//! `tests/read_tracker.mjs` runs it against a fake page in Node.
 
 pub(crate) const HANDLER: &str = "onyx";
 
@@ -55,6 +63,96 @@ pub(crate) const SOURCE: &str = r#"(() => {
   })) });
   // A hidden page gets no animation frames, so it counts as painted at load.
   addEventListener("load", () => { if (document.hidden) paint(); else requestAnimationFrame(paint); icons(); });
+  // What the user read (see the module comment).
+  try {
+    const BLOCKS = "p,li,blockquote,pre,dd,dt,figcaption,td,th,div";
+    const INNER = "p,li,blockquote,pre,dd,dt,figcaption,td,th";
+    const SKIP = "nav,header,footer,aside,form,button,[aria-hidden=true],[contenteditable],input,textarea,select,script,style,noscript";
+    const HEADINGS = "h1,h2,h3,h4";
+    const tidy = (s) => (s || "").replace(/\s+/g, " ").trim();
+    const ownText = (el) => {
+      let n = 0;
+      for (const c of el.childNodes) if (c.nodeType === 3) n += c.data.trim().length;
+      return n;
+    };
+    const need = (text) => Math.min(20000, Math.max(1500, text.split(" ").length * 100));
+    const known = new WeakSet();
+    const dwell = new WeakMap();
+    const visible = new Set();
+    const reading = new Set();
+    let active = Date.now();
+    let href = location.href;
+    const io = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        const r = e.intersectionRect.height, h = e.boundingClientRect.height;
+        if (e.isIntersecting && (r >= h * 0.5 || r >= innerHeight / 3)) visible.add(e.target);
+        else visible.delete(e.target);
+      }
+    }, { threshold: [0, 0.25, 0.5, 0.75, 1] });
+    const scan = () => {
+      for (const el of document.querySelectorAll(BLOCKS)) {
+        if (known.has(el)) continue;
+        known.add(el);
+        if (el.closest(SKIP)) continue;
+        if (el.tagName === "DIV" ? ownText(el) < 80 : !!el.querySelector(INNER)) continue;
+        io.observe(el);
+      }
+    };
+    let scanQueued = false;
+    new MutationObserver(() => {
+      if (scanQueued) return;
+      scanQueued = true;
+      setTimeout(() => { scanQueued = false; scan(); }, 2000);
+    }).observe(document.documentElement, { childList: true, subtree: true });
+    const heading = (el) => {
+      let found = null;
+      for (const h of document.querySelectorAll(HEADINGS)) {
+        if (h.compareDocumentPosition(el) & 4) found = h; else break;
+      }
+      const t = found ? tidy(found.innerText).slice(0, 200) : "";
+      return t || null;
+    };
+    const flush = (url) => {
+      if (document.querySelector("input[type=password i]")) { reading.clear(); return; }
+      // Never-sent passages first, so blocks still being read can't starve new ones.
+      const fresh = [], grown = [];
+      for (const el of reading) {
+        const d = dwell.get(el);
+        if (!el.isConnected) reading.delete(el);
+        if (!d) continue;
+        if (d.text === undefined) d.text = tidy(el.innerText).slice(0, 2000);
+        if (d.text.length < 40) { reading.delete(el); continue; }
+        if (d.ms < need(d.text) || d.ms - d.sent < (d.sent ? 5000 : 1)) continue;
+        (d.sent ? grown : fresh).push([el, d]);
+      }
+      const v = [];
+      for (const [el, d] of fresh.concat(grown)) {
+        if (v.length >= 40) break;
+        d.sent = d.ms;
+        v.push({ text: d.text, h: heading(el), ms: d.ms });
+      }
+      if (v.length) post({ t: "read", u: url, v });
+    };
+    const busy = () => { active = Date.now(); };
+    for (const ev of ["scroll", "wheel", "mousemove", "keydown", "touchstart", "pointerdown"]) {
+      addEventListener(ev, busy, { capture: true, passive: true });
+    }
+    setInterval(() => {
+      if (location.href !== href) { flush(href); href = location.href; }
+      if (document.visibilityState !== "visible" || !document.hasFocus() || Date.now() - active > 60000) return;
+      for (const el of visible) {
+        if (!el.isConnected) { visible.delete(el); continue; }
+        const d = dwell.get(el) || { ms: 0, sent: 0 };
+        d.ms += 1000;
+        dwell.set(el, d);
+        reading.add(el);
+      }
+    }, 1000);
+    setInterval(() => flush(href), 10000);
+    addEventListener("pagehide", () => flush(href));
+    addEventListener("visibilitychange", () => { if (document.visibilityState !== "visible") flush(href); });
+    if (document.readyState === "loading") addEventListener("DOMContentLoaded", scan); else scan();
+  } catch (_) {}
 })();"#;
 
 /// Characters of page text the extractor returns at most (onyx-history's `PAGE_TEXT_CAP`).
@@ -84,6 +182,19 @@ mod tests {
     #[test]
     fn page_text_script_caps_length() {
         assert!(PAGE_TEXT.contains(&format!("slice(0, {PAGE_TEXT_LIMIT})")));
+    }
+
+    #[test]
+    fn read_tracker_guards_are_in_the_script() {
+        // Never from a password page, never from forms or navigation, batches of 40, text of 2000.
+        assert!(SOURCE.contains(
+            r#"if (document.querySelector("input[type=password i]")) { reading.clear(); return; }"#
+        ));
+        assert!(SOURCE.contains("nav,header,footer,aside,form,"));
+        assert!(SOURCE.contains("v.length >= 40"));
+        assert!(SOURCE.contains("slice(0, 2000)"));
+        assert!(SOURCE.contains(r#"post({ t: "read", u: url, v })"#));
+        assert!(SOURCE.contains("Date.now() - active > 60000"));
     }
 
     #[test]

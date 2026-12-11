@@ -25,7 +25,7 @@ use onyx_settings::{Key, Registry as Settings};
 use uuid::Uuid;
 
 use crate::context::AppContext;
-use crate::features::ai::{self, keychain, model::provider_name};
+use crate::features::ai::{self, keychain, provider::provider_name};
 use crate::features::lookup::{Readiness, readiness};
 use crate::features::window::{Browser, WindowKind, find, for_context, owner_of_view};
 use crate::features::{Feature, MenuItem};

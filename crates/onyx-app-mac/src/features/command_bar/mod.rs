@@ -218,8 +218,52 @@ fn history() -> Option<&'static HistoryService> {
     }))
 }
 
+/// The history service, opened if it isn't yet, with the local zone set for "yesterday" and
+/// "last week": for features that look through what the person read (the assistant).
+pub(crate) fn history_service() -> Option<&'static HistoryService> {
+    let h = history()?;
+    h.set_utc_offset(objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32);
+    Some(h)
+}
+
 fn on_load_started(tab: Uuid) {
     TIMERS.with(|t| t.borrow_mut().cancel(tab));
+}
+
+/// Privacy > Remember what you read: page text and read passages are kept only while it is on.
+pub(crate) fn remembering() -> bool {
+    keys_get(|k, s| s.get(&k.remember_reading)).unwrap_or(true)
+}
+
+/// Passages the user read on `tab`'s page. The page is untrusted, so the address it reports
+/// must be on the tab's own origin (a page can change its path without a load, never its
+/// origin). A private window or the setting turned off records nothing.
+fn on_read(b: &Browser, tab: Uuid, url: &Url, passages: &[onyx_engine::ReadPassage]) {
+    if history().is_none() {
+        return;
+    }
+    let private = is_private(b) || !remembering();
+    let Some((Some(current), title)) = b.pages.borrow().page_info(tab) else {
+        return;
+    };
+    if current.origin() != url.origin() {
+        return;
+    }
+    // The tab's title belongs to its current address; an older address gets its host instead.
+    let title = if current == *url { title } else { String::new() };
+    let passages: Vec<onyx_history::Passage> = passages
+        .iter()
+        .map(|p| onyx_history::Passage {
+            text: p.text.clone(),
+            heading: p.heading.clone(),
+            dwell_ms: p.ms,
+        })
+        .collect();
+    HISTORY.with(|h| {
+        if let Some((_, recorder)) = h.get() {
+            recorder.on_read_passages(url, &title, passages, unix_now(), private);
+        }
+    });
 }
 
 /// Records the selected tab's visit, then indexes its text once the page has settled.
@@ -231,6 +275,8 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
         return;
     };
     let private = is_private(b);
+    // The visit is history; the page's words are kept only while Remember what you read is on.
+    let text_private = private || !remembering();
     let index_text = b.cx.settings.borrow().value_json("privacy.index_page_text").and_then(|v| v.as_bool()) != Some(false);
     let timer = HISTORY.with(|h| {
         let (_, recorder) = h.get()?;
@@ -255,7 +301,7 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
             let Some(text) = text else { return };
             HISTORY.with(|h| {
                 if let Some((_, recorder)) = h.get() {
-                    recorder.on_page_text(&url, &title, text, unix_now(), private);
+                    recorder.on_page_text(&url, &title, text, unix_now(), text_private);
                 }
             });
         }));
@@ -478,6 +524,8 @@ impl Bar {
             // Docs are found by title and text too (never from a private window).
             let docs_dir = (!is_private(b)).then(|| b.context().data_dir.clone());
             let docs_query = typed.to_owned();
+            // "Yesterday" and "last week" are the user's local days (re-read: they may travel).
+            h.set_utc_offset(objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32);
             h.search_text(
                 typed.to_owned(),
                 token,
@@ -1793,6 +1841,11 @@ impl Feature for CommandBar {
                 // The window that owns the page, not whichever window is key.
                 if let Some(b) = crate::features::window::for_context(cx) {
                     on_load_finished(&b, tab);
+                }
+            }
+            PageEvent::ReadPassages { url, passages } => {
+                if let Some(b) = crate::features::window::for_context(cx) {
+                    on_read(&b, tab, url, passages);
                 }
             }
             _ => {}

@@ -11,6 +11,8 @@ pub struct PageMatch {
     pub url: String,
     pub title: String,
     pub snippet: String,
+    /// Where choosing it goes: `url`, or `url` scrolled to the passage that matched.
+    pub open_url: String,
 }
 
 /// Each word as a quoted prefix term, so no FTS5 operator or quote in the query can reach the parser.
@@ -79,8 +81,10 @@ impl HistoryDb {
              ORDER BY bm25(page_fts, 5.0, 1.0), p.visited_at DESC LIMIT ?3",
         )?;
         let rows = st.query_map(params![m, self.profile, limit as i64], |r| {
+            let url: String = r.get(0)?;
             Ok(PageMatch {
-                url: r.get(0)?,
+                open_url: url.clone(),
+                url,
                 title: r.get(1)?,
                 snippet: r.get(2)?,
             })

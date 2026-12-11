@@ -1,9 +1,12 @@
-//! Providers, streaming chat and read-only page tools. Pure Rust; the app supplies a
-//! `KeyStore` (Keychain) and a `ToolHost` (the current page), and may swap the `Transport`.
+//! Providers, streaming chat, read-only page tools, answers from what the user read and tab
+//! organizing plans. Pure Rust; the app supplies a `KeyStore` (Keychain) and a `ToolHost` (the
+//! current page), and may swap the `Transport`.
 
 mod client;
 mod config;
+pub mod library;
 mod models;
+pub mod organize;
 mod stream;
 mod tools;
 mod transport;

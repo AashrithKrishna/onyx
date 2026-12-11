@@ -72,6 +72,7 @@ impl HistoryDb {
         if found < 1 {
             migrate_to_v1(&mut conn)?;
         }
+        crate::memory::ensure_tables(&conn)?;
         Ok(Self {
             conn,
             profile: profile.to_string(),
@@ -288,10 +289,14 @@ impl HistoryDb {
     }
 }
 
-/// Page text never outlives its history row. Runs in the caller's transaction.
+/// Page text and read passages never outlive their history row. Runs in the caller's transaction.
 pub(crate) fn drop_orphans(tx: &Connection, profile: &str) -> Result<()> {
     tx.execute(
         "DELETE FROM pages WHERE profile=?1 AND url NOT IN (SELECT url FROM history WHERE profile=?1)",
+        params![profile],
+    )?;
+    tx.execute(
+        "DELETE FROM passages WHERE profile=?1 AND url NOT IN (SELECT url FROM history WHERE profile=?1)",
         params![profile],
     )?;
     Ok(())

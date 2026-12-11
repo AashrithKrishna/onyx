@@ -1,14 +1,17 @@
-//! The history service (one connection on the main thread, one on a worker for page text and
-//! full-text reads) and the hooks that record visits and page text. A private tab records nothing.
+//! The history service (one connection on the main thread, one on a worker for page text, read
+//! passages and full-text reads) and the hooks that record visits, page text and what the user
+//! read. A private tab records nothing.
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-use onyx_history::{HistoryDb, PAGE_TEXT_CAP, PageMatch, RETENTION_DAYS, Visit};
+use onyx_history::{
+    HistoryDb, MemoryHit, PAGE_TEXT_CAP, PageMatch, Passage, RETENTION_DAYS, Visit, parse_query,
+};
 use url::Url;
 
 const DAY: i64 = 86_400;
@@ -16,6 +19,7 @@ const DAY: i64 = 86_400;
 const MATCH_LIMIT: usize = 5;
 
 type Done = Box<dyn FnOnce(u64, Vec<PageMatch>) + Send>;
+type Recalled = Box<dyn FnOnce(Vec<MemoryHit>) + Send>;
 
 enum Job {
     PageText {
@@ -24,10 +28,21 @@ enum Job {
         text: String,
         at: i64,
     },
+    Passages {
+        url: String,
+        title: String,
+        passages: Vec<Passage>,
+        at: i64,
+    },
     Search {
         query: String,
         token: u64,
         done: Done,
+    },
+    Recall {
+        query: String,
+        limit: usize,
+        done: Recalled,
     },
     Sync(Sender<()>),
     #[cfg(test)]
@@ -40,6 +55,8 @@ pub struct HistoryService {
     jobs: Sender<Job>,
     worker: Mutex<Option<JoinHandle<()>>>,
     latest_search: Arc<AtomicU64>,
+    /// The local zone's offset east of UTC in seconds, for "yesterday" and "last week" in searches.
+    utc_offset: Arc<AtomicI32>,
     queued: AtomicUsize,
     dir: PathBuf,
     /// Keeps a test database's directory alive.
@@ -69,6 +86,8 @@ impl HistoryService {
         let (jobs, rx) = mpsc::channel::<Job>();
         let latest_search = Arc::new(AtomicU64::new(0));
         let latest = latest_search.clone();
+        let utc_offset = Arc::new(AtomicI32::new(0));
+        let offset = utc_offset.clone();
         let worker = std::thread::Builder::new()
             .name("onyx-history".into())
             .spawn(move || {
@@ -84,14 +103,38 @@ impl HistoryService {
                         } => {
                             let _ = db.record_page_text(&url, &title, &text, at, false);
                         }
+                        // Best effort too. A page whose address changed without a load (a
+                        // single-page app) has no visit yet: reading it is one.
+                        Job::Passages {
+                            url,
+                            title,
+                            passages,
+                            at,
+                        } => {
+                            if !db.has_url(&url).unwrap_or(true) {
+                                let visit = Visit {
+                                    url: &url,
+                                    title: &title,
+                                    at,
+                                };
+                                let _ = db.record_visit(&visit, false);
+                            }
+                            let _ = db.record_passages(&url, &title, &passages, at, false);
+                        }
                         Job::Search { query, token, done } => {
                             // A newer query makes this one worthless: drop it silently.
                             if token >= latest.load(Ordering::SeqCst) {
+                                let off = offset.load(Ordering::SeqCst);
                                 done(
                                     token,
-                                    db.search_page_text(&query, MATCH_LIMIT).unwrap_or_default(),
+                                    db.search_read(&query, unix_now(), off, MATCH_LIMIT)
+                                        .unwrap_or_default(),
                                 );
                             }
+                        }
+                        Job::Recall { query, limit, done } => {
+                            let q = parse_query(&query, unix_now(), offset.load(Ordering::SeqCst));
+                            done(db.search_memory(&q, unix_now(), limit).unwrap_or_default());
                         }
                         Job::Sync(ack) => {
                             let _ = ack.send(());
@@ -110,6 +153,7 @@ impl HistoryService {
             jobs,
             worker: Mutex::new(Some(worker)),
             latest_search,
+            utc_offset,
             queued: AtomicUsize::new(0),
             dir: path.parent().map(Path::to_path_buf).unwrap_or_default(),
             _temp: temp,
@@ -121,11 +165,24 @@ impl HistoryService {
         &self.db
     }
 
-    /// Full-text search of page text on the worker. `done` gets the answer unless a newer
-    /// `token` was queued first. Tokens must grow with each query.
+    /// Sets the local zone (seconds east of UTC) that searches like "yesterday" are read in.
+    pub fn set_utc_offset(&self, seconds: i32) {
+        self.utc_offset.store(seconds, Ordering::SeqCst);
+    }
+
+    /// Searches what the user read (passages, then page text) on the worker, understanding
+    /// sites and times in the query. `done` gets the answer unless a newer `token` was queued
+    /// first. Tokens must grow with each query.
     pub fn search_text(&self, query: String, token: u64, done: Done) {
         self.latest_search.fetch_max(token, Ordering::SeqCst);
         self.send(Job::Search { query, token, done });
+    }
+
+    /// What the user read that bears on `query` (a question in their words), best first, at
+    /// most `limit` pages with their best passage, for the assistant's answers. Runs on the
+    /// worker; `done` is called there.
+    pub fn recall(&self, query: String, limit: usize, done: Recalled) {
+        self.send(Job::Recall { query, limit, done });
     }
 
     /// Jobs queued to the worker so far (a test hook for the private-mode invariant).
@@ -157,6 +214,12 @@ impl HistoryService {
 
 fn is_web(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https")
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 pub struct PageRecorder {
@@ -205,6 +268,29 @@ impl PageRecorder {
             url: url.as_str().to_owned(),
             title: title.to_owned(),
             text,
+            at,
+        });
+        true
+    }
+
+    /// Queues passages the user read on a page. `false`, with nothing queued, when private, not
+    /// http(s), or there is nothing to store. A page without a visit (its address changed without
+    /// a load) gets one, since reading it is visiting it.
+    pub fn on_read_passages(
+        &self,
+        url: &Url,
+        title: &str,
+        passages: Vec<Passage>,
+        at: i64,
+        private: bool,
+    ) -> bool {
+        if private || !is_web(url) || passages.is_empty() {
+            return false;
+        }
+        self.service.send(Job::Passages {
+            url: url.as_str().to_owned(),
+            title: title.to_owned(),
+            passages,
             at,
         });
         true
@@ -362,6 +448,122 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(s.db().borrow().recent(300, 0).unwrap().len(), 200);
         assert_eq!(text_hits(&s, "word199").len(), 1);
+    }
+
+    fn passage(text: &str, ms: u32) -> Passage {
+        Passage {
+            text: text.into(),
+            heading: Some("Findings".into()),
+            dwell_ms: ms,
+        }
+    }
+
+    const READ: &str = "The engineered enzyme breaks the carbon fluorine bond at room temperature.";
+
+    fn search(s: &HistoryService, q: &str) -> Vec<PageMatch> {
+        let (tx, rx) = channel();
+        s.search_text(q.into(), 1, Box::new(move |_, m| tx.send(m).unwrap()));
+        s.sync();
+        rx.try_recv().unwrap_or_default()
+    }
+
+    #[test]
+    fn read_passages_are_found_and_jump_to_the_passage() {
+        let (s, r) = setup();
+        let url = u("https://news.test/pfas");
+        r.on_commit(&url, "PFAS news", 100, false);
+        assert!(r.on_read_passages(&url, "PFAS news", vec![passage(READ, 9000)], 100, false));
+        let hits = search(&s, "carbon fluorine");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].url, "https://news.test/pfas");
+        assert!(
+            hits[0]
+                .open_url
+                .starts_with("https://news.test/pfas#:~:text="),
+            "{}",
+            hits[0].open_url
+        );
+    }
+
+    #[test]
+    fn private_or_non_web_reading_records_nothing_and_enqueues_nothing() {
+        let (s, r) = setup();
+        let url = u("https://secret.test/");
+        assert!(!r.on_read_passages(&url, "S", vec![passage(READ, 9000)], 1, true));
+        assert!(!r.on_read_passages(&u("file:///a"), "S", vec![passage(READ, 9000)], 1, false));
+        assert!(!r.on_read_passages(&url, "S", vec![], 1, false));
+        assert_eq!(s.queued(), 0);
+        assert!(s.db().borrow().recent(10, 0).unwrap().is_empty());
+        assert!(search(&s, "fluorine").is_empty());
+    }
+
+    #[test]
+    fn reading_a_page_without_a_load_records_the_visit() {
+        let (s, r) = setup();
+        let url = u("https://app.test/feed/42");
+        assert!(r.on_read_passages(&url, "Feed", vec![passage(READ, 9000)], 50, false));
+        s.sync();
+        let rows = s.db().borrow().recent(10, 0).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].url, "https://app.test/feed/42");
+        assert_eq!(search(&s, "enzyme").len(), 1);
+    }
+
+    #[test]
+    fn searches_understand_the_local_day() {
+        let (s, r) = setup();
+        let url = u("https://a.test/");
+        let now = unix_now();
+        r.on_commit(&url, "A", now, false);
+        r.on_read_passages(&url, "A", vec![passage(READ, 9000)], now, false);
+        // Whatever the zone, something read a moment ago was read today and not yesterday.
+        for off in [-11 * 3600, 0, 5 * 3600 + 1800, 14 * 3600] {
+            s.set_utc_offset(off);
+            assert_eq!(search(&s, "enzyme today").len(), 1, "{off}");
+            assert!(search(&s, "enzyme yesterday").is_empty(), "{off}");
+        }
+    }
+
+    #[test]
+    fn recall_finds_passages_for_a_question_in_plain_words() {
+        let (s, r) = setup();
+        let url = u("https://news.test/pfas");
+        r.on_commit(&url, "PFAS news", unix_now(), false);
+        r.on_read_passages(
+            &url,
+            "PFAS news",
+            vec![passage(READ, 9000)],
+            unix_now(),
+            false,
+        );
+        let (tx, rx) = channel();
+        s.recall(
+            "what did that article say breaks the carbon fluorine bond?".into(),
+            4,
+            Box::new(move |hits| tx.send(hits).unwrap()),
+        );
+        s.sync();
+        let hits = rx.try_recv().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].passage.as_deref(), Some(READ));
+        assert!(hits[0].open_url().contains("#:~:text="));
+    }
+
+    #[test]
+    fn page_text_still_found_without_passages() {
+        let (s, r) = setup();
+        let url = u("https://snap.test/");
+        r.on_commit(&url, "Snap", 1, false);
+        r.on_page_text(
+            &url,
+            "Snap",
+            "a quick look at tomato blight".into(),
+            2,
+            false,
+        );
+        let hits = search(&s, "blight");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].open_url, "https://snap.test/");
     }
 
     #[test]

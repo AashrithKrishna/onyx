@@ -1,0 +1,99 @@
+//! Find anything you've read (feature name "read_memory"): a passage the shown page reports as read
+//! is kept and found by the bar's search, opens scrolled to it, and nothing is kept when the
+//! page claims another site or Remember what you read is off. Private windows are covered by
+//! `onyx-browser`'s recorder tests and `is_private` in the command bar's `on_read`.
+
+use onyx_engine::{PageEvent, ReadPassage};
+
+use super::steps::{b, cx, history_db, open};
+use super::*;
+
+fn set(key: &str, v: serde_json::Value) {
+    crate::features::settings_ui::set(&cx(), key, v);
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Sends a "read" report for the shown tab, as its page script would, claiming `url` (the
+/// shown page's own address when `None`).
+fn report(word: &str, url: Option<url::Url>) -> Outcome {
+    let br = b();
+    let Some(tab) = br.shown() else {
+        return fail("no shown tab");
+    };
+    let current = br.pages.borrow().page_info(tab).and_then(|(u, _)| u);
+    let Some(url) = url.or(current) else {
+        return fail("the shown tab has no address");
+    };
+    let text = format!("The self-test read this passage about {word} for long enough to count it.");
+    crate::features::dispatch_page_event_for_test(
+        &br.cx,
+        tab,
+        &PageEvent::ReadPassages {
+            url,
+            passages: vec![ReadPassage {
+                text,
+                heading: Some("Self-test".into()),
+                ms: 9000,
+            }],
+        },
+    );
+    pass(format!("reported {word}"))
+}
+
+fn found(word: &str) -> Result<Vec<onyx_history::PageMatch>, Outcome> {
+    let db = history_db().ok_or_else(|| fail("history db will not open"))?;
+    db.search_read(word, now(), 0, 5)
+        .map_err(|e| fail(format!("search failed: {e}")))
+}
+
+pub fn steps() -> Vec<Step> {
+    vec![
+        step("read_memory", "start: a web page is shown and remembering is on", 0, || {
+            set("privacy.remember_reading", true.into());
+            open("/p?t=Memory", "Memory");
+            pass("opened /p?t=Memory")
+        }),
+        step("read_memory", "the shown page reports a passage", 2500, || {
+            report("zebrapassageRead", None)
+        }),
+        step("read_memory", "the passage is kept and found, and opens at it", 1500, || {
+            match found("zebrapassageRead") {
+                Ok(m) => {
+                    let at = m.first().map(|h| h.open_url.clone()).unwrap_or_default();
+                    expect(
+                        m.len() == 1 && at.contains("#:~:text=The%20self%2Dtest"),
+                        format!("found, opens at {at}"),
+                        format!("{} hit(s): {m:?}", m.len()),
+                    )
+                }
+                Err(o) => o,
+            }
+        }),
+        step("read_memory", "a page claiming another site's address", 0, || {
+            report(
+                "zebrapassageForged",
+                url::Url::parse("https://another-site.test/stolen").ok(),
+            )
+        }),
+        step("read_memory", "remembering turned off", 0, || {
+            set("privacy.remember_reading", false.into());
+            report("zebrapassageOff", None)
+        }),
+        step("read_memory", "neither was kept", 1500, || {
+            set("privacy.remember_reading", true.into());
+            match (found("zebrapassageForged"), found("zebrapassageOff")) {
+                (Ok(a), Ok(b)) => expect(
+                    a.is_empty() && b.is_empty(),
+                    "nothing kept for the forged address or with remembering off",
+                    format!("forged {} hit(s), off {} hit(s)", a.len(), b.len()),
+                ),
+                (Err(o), _) | (_, Err(o)) => o,
+            }
+        }),
+    ]
+}

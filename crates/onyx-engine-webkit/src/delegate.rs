@@ -24,7 +24,7 @@ use objc2_web_kit::{
     WKUserContentController, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
     WKWindowFeatures,
 };
-use onyx_engine::{JsDialogKind, PageEvent, PageHost};
+use onyx_engine::{JsDialogKind, PageEvent, PageHost, ReadPassage};
 
 use crate::blocking::RuleLists;
 use crate::{challenge, download, policy, ui_delegate};
@@ -512,8 +512,50 @@ fn script_event(text: &str) -> Option<PageEvent> {
             });
             Some(PageEvent::LinkHover(text.filter(|s| !s.is_empty())))
         }
+        "read" => read_passages(&v),
         _ => None,
     }
+}
+
+/// Passages a page says were read: at most 40, text and headings bounded, control characters
+/// turned into spaces, dwell capped at an hour. Only for an http(s) page address.
+fn read_passages(v: &serde_json::Value) -> Option<PageEvent> {
+    let url = url::Url::parse(v.get("u")?.as_str()?).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let clean = |s: &str, max: usize| -> String {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .take(max)
+            .collect::<String>()
+            .trim()
+            .to_owned()
+    };
+    let passages: Vec<ReadPassage> = v
+        .get("v")?
+        .as_array()?
+        .iter()
+        .take(40)
+        .filter_map(|p| {
+            let text = clean(p.get("text")?.as_str()?, 2000);
+            if text.is_empty() {
+                return None;
+            }
+            let heading = p
+                .get("h")
+                .and_then(|h| h.as_str())
+                .map(|h| clean(h, 200))
+                .filter(|h| !h.is_empty());
+            let ms = p
+                .get("ms")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0)
+                .min(3_600_000) as u32;
+            Some(ReadPassage { text, heading, ms })
+        })
+        .collect();
+    (!passages.is_empty()).then_some(PageEvent::ReadPassages { url, passages })
 }
 
 /// The size a page asked for with `window.open(url, name, "width=…,height=…")`: `Some` makes
@@ -566,6 +608,46 @@ mod tests {
             Some(PageEvent::LinkHover(None))
         );
         assert_eq!(script_event("not json"), None);
+        assert_eq!(
+            script_event(
+                r#"{"t":"read","u":"https://a.test/p","v":[{"text":"Hello\u0007 world","h":"Intro","ms":4200},{"text":""}]}"#
+            ),
+            Some(PageEvent::ReadPassages {
+                url: url::Url::parse("https://a.test/p").unwrap(),
+                passages: vec![ReadPassage {
+                    text: "Hello  world".into(),
+                    heading: Some("Intro".into()),
+                    ms: 4200
+                }],
+            })
+        );
+        assert_eq!(
+            script_event(r#"{"t":"read","u":"file:///etc/passwd","v":[{"text":"x"}]}"#),
+            None
+        );
+        assert_eq!(
+            script_event(r#"{"t":"read","u":"https://a.test/","v":[]}"#),
+            None
+        );
+        let flood = format!(
+            r#"{{"t":"read","u":"https://a.test/","v":[{}]}}"#,
+            vec![
+                format!(
+                    r#"{{"text":"{}","h":"{}","ms":99999999999}}"#,
+                    "w".repeat(5000),
+                    "h".repeat(500)
+                );
+                100
+            ]
+            .join(",")
+        );
+        let Some(PageEvent::ReadPassages { passages, .. }) = script_event(&flood) else {
+            panic!()
+        };
+        assert_eq!(passages.len(), 40);
+        assert_eq!(passages[0].text.chars().count(), 2000);
+        assert_eq!(passages[0].heading.as_ref().unwrap().chars().count(), 200);
+        assert_eq!(passages[0].ms, 3_600_000);
         assert_eq!(script_event(r#"{"t":"other"}"#), None);
         let many = format!(
             r#"{{"t":"icons","v":[{}]}}"#,

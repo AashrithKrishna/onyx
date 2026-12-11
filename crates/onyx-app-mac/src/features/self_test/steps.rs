@@ -222,8 +222,10 @@ pub fn all() -> Vec<Step> {
     v.extend(super::lights::steps());
     v.extend(super::local_files::steps());
     v.extend(super::other_macs::steps());
-    v.extend(super::tab_strip::steps());
     v.extend(super::memory::steps());
+    v.extend(super::assistant::steps());
+    v.extend(super::tab_strip::steps());
+    v.extend(super::read_memory::steps());
     v.extend(super::usage_trace::steps());
     v.extend(super::trim::steps());
     v.extend(super::tab_state::steps());

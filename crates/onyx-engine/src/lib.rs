@@ -70,6 +70,23 @@ pub enum PageEvent {
         url: url::Url,
         kind: CertErrorKind,
     },
+    /// Text blocks that stayed on screen long enough to read while the user was there. `url` is
+    /// the page's address when they were read (it can change without a load); the page is
+    /// untrusted, so the host must check it is the tab's own origin before using it.
+    ReadPassages {
+        url: url::Url,
+        passages: Vec<ReadPassage>,
+    },
+}
+
+/// One block of text the user read, as the page script saw it (already bounded by the engine).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadPassage {
+    pub text: String,
+    /// The nearest heading above it.
+    pub heading: Option<String>,
+    /// How long it was on screen while the user was active, in milliseconds.
+    pub ms: u32,
 }
 
 /// How a navigation started.

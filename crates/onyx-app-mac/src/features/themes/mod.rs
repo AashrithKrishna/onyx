@@ -505,6 +505,7 @@ fn apply_look(
             }
         }
     });
+    crate::features::ai::follow_theme();
     crate::context::set_theme_font(theme.overrides.font.clone());
     crate::features::fonts::apply(cx);
     if changed {
@@ -580,6 +581,24 @@ fn on_resolved(resolved: &Resolved) {
     });
     set_warning(s.is_some());
     redraw(&sidebar);
+    crate::features::ai::follow_theme();
+}
+
+/// What the sidebar paints under its text, bottom first (the theme's tint, then the scrim when
+/// the gradient needs one), and its light or dark appearance: a column beside the page (the
+/// assistant) paints the same, so it reads as the sidebar's twin.
+pub(crate) fn sidebar_backing() -> (Vec<Retained<NSColor>>, Option<Retained<NSAppearance>>) {
+    let fills = STATE.with(|st| {
+        st.borrow().as_ref().map_or_else(Vec::new, |st| {
+            [&st.tint, &st.scrim]
+                .into_iter()
+                .filter(|b| !b.isHidden())
+                .map(|b| b.fillColor())
+                .collect()
+        })
+    });
+    let appearance = browser().and_then(|b| b.sidebar.view().appearance());
+    (fills, appearance)
 }
 
 fn set_warning(on: bool) {

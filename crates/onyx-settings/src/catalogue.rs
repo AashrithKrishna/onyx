@@ -126,6 +126,7 @@ pub static REQUIRED: &[Required] = &[
     // Search bar and switcher (step 6)
     r("Search engine", "bar.search_engine", BAR, "6", true),
     r("Search suggestions", "bar.search_suggestions", BAR, "6", true),
+    r("Remember what you read", "privacy.remember_reading", BAR, "6", true),
     r("Keep bar text after closing", "bar.wait_to_clear_secs", BAR, "6", true),
     r("Ctrl+Tab order", "tabs.switcher.order", BAR, "6", true),
     r("Ctrl+Tab scope", "tabs.switcher.scope", BAR, "6", true),
