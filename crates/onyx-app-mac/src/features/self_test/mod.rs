@@ -23,6 +23,7 @@ mod lighter;
 mod lights;
 mod local_files;
 mod hover;
+mod intent;
 mod server;
 mod snap;
 mod steps;

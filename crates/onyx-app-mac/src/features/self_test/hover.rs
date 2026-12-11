@@ -161,12 +161,12 @@ fn badge_steps() -> Vec<Step> {
             b().hover_end();
             expect(hover(badge_tabs().1), "hovered", "no outline")
         }),
-        step("tab badges", "the card says frozen, still frozen while read", 800, || {
+        step("tab badges", "the card explains while the frozen tab is already waking", 800, || {
             let note = b().preview.note_text();
             let frozen = sleeper::status(badge_tabs().1, true) == Some(sleeper::Status::Frozen);
             expect(
-                note.as_deref() == Some("Frozen: paused to save memory. Waking it\u{2026}") && frozen,
-                "frozen note, not yet woken",
+                note.as_deref() == Some("Frozen: paused to save memory. Waking it\u{2026}") && !frozen,
+                "frozen note, woken at once",
                 format!("note {note:?}, frozen {frozen}"),
             )
         }),

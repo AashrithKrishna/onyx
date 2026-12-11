@@ -1360,6 +1360,7 @@ define_class!(
                 return;
             }
             let id = outline.itemAtRow(outline.selectedRow()).and_then(|i| uuid_of(&i));
+            crate::features::intent::pointer_left();
             if let Some(b) = crate::features::window::browser() {
                 b.hover_end();
             }
@@ -1516,6 +1517,23 @@ impl Source {
             });
         if let Some(b) = crate::features::window::browser() {
             b.hover_row(id, &outline, outline.rectOfRow(row.max(0)));
+            let rows = || {
+                let range = outline.rowsInRect(outline.visibleRect());
+                (range.location..range.location + range.length)
+                    .filter_map(|r| {
+                        let id = uuid_of(&*outline.itemAtRow(r as isize)?)?;
+                        let f = outline.rectOfRow(r as isize);
+                        Some(onyx_browser::intent::RowRect {
+                            id,
+                            x: f.origin.x,
+                            y: f.origin.y,
+                            w: f.size.width,
+                            h: f.size.height,
+                        })
+                    })
+                    .collect()
+            };
+            crate::features::intent::pointer(&b, point.x, point.y, id, rows);
         }
     }
 
@@ -2298,6 +2316,12 @@ define_class!(
             if event.clickCount() == 2 && self.rowAtPoint(at) < 0 {
                 open_new_tab_bar();
                 return;
+            }
+            // The click is about to complete: a sleeping tab starts loading behind its picture.
+            let row = self.rowAtPoint(at);
+            let id = (row >= 0).then(|| self.itemAtRow(row)).flatten().and_then(|i| uuid_of(&i));
+            if let (Some(id), Some(b)) = (id, crate::features::window::browser()) {
+                crate::features::intent::press(&b, id);
             }
             // SAFETY: forwards to NSOutlineView's implementation.
             let () = unsafe { msg_send![super(self), mouseDown: event] };

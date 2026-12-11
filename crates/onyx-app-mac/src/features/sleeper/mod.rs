@@ -445,6 +445,7 @@ impl Browser {
     /// private windows) and tells the coordinator which tab to keep ready.
     pub(crate) fn note_selection(&self, from: Option<Uuid>, to: Option<Uuid>) {
         let Some(to) = to else { return };
+        crate::features::intent::used(self, to);
         let private = self.controller.borrow().is_private();
         let space = self.controller.borrow().tree().space_id_of(to);
         let Some(space) = space else { return };

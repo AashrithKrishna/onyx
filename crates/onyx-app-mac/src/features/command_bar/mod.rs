@@ -447,6 +447,7 @@ impl Bar {
 
     fn close(&mut self, b: &Browser) {
         OWNER.with(|o| o.set(None));
+        crate::features::intent::typing_done();
         if self.live.take().is_some() {
             self.last = (self.panel.text(), unix_now());
         }
@@ -465,6 +466,11 @@ impl Bar {
         let (token, pending) = (view.token, view.pending);
         let want = live.session.want_suggestions(typed);
         self.show_view(b, view, 0);
+        let top = match &self.list {
+            List::Results(refs) => refs.first().and_then(|r| self.tab_at(r)),
+            _ => None,
+        };
+        crate::features::intent::typed(b, typed, top);
         if !pending || typed.trim().is_empty() {
             return;
         }
@@ -1276,6 +1282,14 @@ fn switcher_key(
         })
 }
 
+/// The tabs Ctrl+Tab would cycle through, current first (the intent feature warms the second).
+pub(crate) fn switcher_targets(b: &Browser) -> Vec<Uuid> {
+    let (opts, _) = switcher_options(&b.cx);
+    let c = b.controller.borrow();
+    let rt = AppRuntime::new(b);
+    switcher_items(c.tree(), c.device(), c.current_space(), c.selected(), &opts, &rt)
+}
+
 fn ctrl_tab(b: &Browser, backwards: bool, hold: NSEventModifierFlags) {
     let step = if backwards { -1 } else { 1 };
     let advanced = SWITCH.with(|s| {
@@ -1285,9 +1299,10 @@ fn ctrl_tab(b: &Browser, backwards: bool, hold: NSEventModifierFlags) {
         if sw.state.presented {
             CARD.with(|c| c.get().map(|c| c.highlight(sw.state.index())));
         }
-        Some(())
+        Some(sw.state.highlighted())
     });
-    if advanced.is_some() {
+    if let Some(tab) = advanced {
+        crate::features::intent::switcher(b, tab);
         return;
     }
     let (opts, show_card) = switcher_options(&b.cx);
@@ -1310,6 +1325,7 @@ fn ctrl_tab(b: &Browser, backwards: bool, hold: NSEventModifierFlags) {
         let _ = b.controller.borrow_mut().select(state.highlighted());
         return;
     }
+    crate::features::intent::switcher(b, state.highlighted());
     let generation = SWITCH_GEN.with(|g| {
         g.set(g.get() + 1);
         g.get()

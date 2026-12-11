@@ -75,6 +75,24 @@ pub fn record_fault(cx: &AppContext, tab: uuid::Uuid) {
     }
 }
 
+/// A hint warmed `tab` (never from private windows, only with the switch on).
+pub fn record_warm(cx: &AppContext, tab: uuid::Uuid, kind: &str) {
+    if cx.controller.borrow().is_private() || !on(cx) {
+        return;
+    }
+    let t = unix_now();
+    with_trace(cx, |tr| tr.record_warm(t, tab, kind));
+}
+
+/// How a warm ended.
+pub fn record_outcome(cx: &AppContext, tab: uuid::Uuid, kind: &str, used: bool, head_ms: f64) {
+    if cx.controller.try_borrow().map_or(true, |c| c.is_private()) || !on(cx) {
+        return;
+    }
+    let t = unix_now();
+    with_trace(cx, |tr| tr.record_outcome(t, tab, kind, used, head_ms));
+}
+
 /// The one footprint sampler: every awake tab's web process, in every window. The memory
 /// coordinator always gets the numbers; the trace gets them only when the switch is on and
 /// the window is not private, in one write. Skips a window whose state is borrowed (a modal

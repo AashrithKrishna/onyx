@@ -70,7 +70,7 @@ impl Kind {
     pub fn strong_by_default(self) -> bool {
         matches!(
             self,
-            Kind::Hover | Kind::Press | Kind::Switcher | Kind::Swipe
+            Kind::Hover | Kind::Press | Kind::Switcher | Kind::Swipe | Kind::CtrlTab | Kind::Typing
         )
     }
 }
@@ -306,33 +306,63 @@ impl RowRect {
     }
 }
 
-/// The pointer's recent path: (ms, x, y).
+/// The pointer's recent path: (ms, x, y), and where the current movement began.
 #[derive(Debug, Default)]
 pub struct Pointer {
     samples: VecDeque<(f64, f64, f64)>,
+    origin: Option<(f64, f64)>,
+    peak: f64,
+    /// The row the last projection named, and in how many samples in a row.
+    named: Option<(Uuid, u32)>,
 }
 
 /// Samples older than this (ms) are dropped.
 const WINDOW_MS: f64 = 160.0;
-/// How far ahead (ms) a decelerating pointer is projected.
-const LOOKAHEAD_MS: f64 = 110.0;
+/// The furthest (points) a decelerating pointer is projected to travel.
+const STOP_MAX: f64 = 600.0;
 /// Pointer speeds (points per ms) between which a move counts as an approach.
-const MIN_SPEED: f64 = 0.12;
-const MAX_SPEED: f64 = 2.5;
+const MIN_SPEED: f64 = 0.10;
+const MAX_SPEED: f64 = 3.0;
+/// Below this speed the pointer counts as at rest and the next movement starts afresh.
+const REST_SPEED: f64 = 0.02;
+
+/// Fraction of a reach already covered when its speed has fallen to `q` of its peak, for a
+/// minimum-jerk reach (the shape of a hand moving a mouse to a target), on the slowing half.
+fn covered_at(q: f64) -> f64 {
+    let (mut lo, mut hi) = (0.5_f64, 1.0_f64);
+    for _ in 0..30 {
+        let u = (lo + hi) / 2.0;
+        if 16.0 * u * u * (1.0 - u) * (1.0 - u) > q {
+            lo = u;
+        } else {
+            hi = u;
+        }
+    }
+    let u = (lo + hi) / 2.0;
+    u * u * u * (10.0 - 15.0 * u + 6.0 * u * u)
+}
 
 impl Pointer {
     pub fn push(&mut self, t_ms: f64, x: f64, y: f64) {
         if self.samples.back().is_some_and(|s| t_ms < s.0) {
-            self.samples.clear();
+            self.clear();
         }
         self.samples.push_back((t_ms, x, y));
         while self.samples.front().is_some_and(|s| t_ms - s.0 > WINDOW_MS) {
             self.samples.pop_front();
         }
+        let speed = self.speed();
+        if speed < REST_SPEED {
+            self.origin = Some((x, y));
+            self.peak = 0.0;
+        } else {
+            self.origin.get_or_insert((x, y));
+            self.peak = self.peak.max(speed);
+        }
     }
 
     pub fn clear(&mut self) {
-        self.samples.clear();
+        *self = Pointer::default();
     }
 
     /// Velocity (points per ms) between two samples.
@@ -341,36 +371,66 @@ impl Pointer {
         (dt >= 4.0).then(|| ((b.1 - a.1) / dt, (b.2 - a.2) / dt))
     }
 
-    /// The row the pointer is heading for: moving at a pace that is neither a crawl nor a
-    /// flick, slowing down, and projected (a little way ahead) onto a row that is not the one
-    /// it is on.
-    pub fn approach(&self, rows: &[RowRect]) -> Option<Uuid> {
-        let n = self.samples.len();
-        if n < 4 {
+    /// The newest velocity: over the last 24 ms or more.
+    fn newest(&self) -> Option<(f64, f64)> {
+        let last = *self.samples.back()?;
+        let from = self.samples.iter().rev().find(|s| last.0 - s.0 >= 24.0)?;
+        Self::velocity(*from, last)
+    }
+
+    fn speed(&self) -> f64 {
+        self.newest().map_or(0.0, |(vx, vy)| vx.hypot(vy))
+    }
+
+    /// Where the pointer is heading, if it is moving at a pace that is neither a crawl nor a
+    /// flick and is past the fastest point of its reach: its position now, and where it will
+    /// stop (from how far it has come and how much speed it has shed).
+    pub fn projection(&self) -> Option<((f64, f64), (f64, f64))> {
+        let last = *self.samples.back()?;
+        let (vx, vy) = self.newest()?;
+        let speed = vx.hypot(vy);
+        let (ox, oy) = self.origin?;
+        let q = speed / self.peak;
+        if !(MIN_SPEED..=MAX_SPEED).contains(&speed) || q > 0.6 || self.peak <= 0.0 {
             return None;
         }
-        let (first, mid, last) = (self.samples[0], self.samples[n / 2], self.samples[n - 1]);
-        let older = Self::velocity(first, mid)?;
-        let newer = Self::velocity(mid, last)?;
-        let (s_old, s_new) = (older.0.hypot(older.1), newer.0.hypot(newer.1));
-        if !(MIN_SPEED..=MAX_SPEED).contains(&s_new) || s_new > s_old * 0.92 {
+        // Still speeding up or steady a moment ago: not slowing yet.
+        let before = self.samples.iter().find(|s| last.0 - s.0 >= 60.0)?;
+        let older = Self::velocity(*before, last)?;
+        if speed > older.0.hypot(older.1) * 0.98 && q > 0.8 {
             return None;
         }
-        // A decelerating pointer travels about half of what its speed would carry it.
-        let (px, py) = (
-            last.1 + newer.0 * LOOKAHEAD_MS * 0.5,
-            last.2 + newer.1 * LOOKAHEAD_MS * 0.5,
-        );
-        let here = rows
-            .iter()
-            .find(|r| r.contains(last.1, last.2))
-            .map(|r| r.id);
-        rows.iter()
-            .find(|r| r.contains(px, py))
-            .map(|r| r.id)
-            .filter(|id| Some(*id) != here)
+        let traveled = (last.1 - ox).hypot(last.2 - oy);
+        let remaining = (traveled * (1.0 / covered_at(q) - 1.0)).min(STOP_MAX);
+        let (ux, uy) = (vx / speed, vy / speed);
+        Some((
+            (last.1, last.2),
+            (last.1 + ux * remaining, last.2 + uy * remaining),
+        ))
+    }
+
+    /// The row the pointer is heading for: the one under `projection` (unless it is already on
+    /// that row), once two samples in a row name it.
+    pub fn approach(&mut self, rows: impl FnOnce() -> Vec<RowRect>) -> Option<Uuid> {
+        let row = self.projection().and_then(|((x, y), (px, py))| {
+            let rows = rows();
+            let here = rows.iter().find(|r| r.contains(x, y)).map(|r| r.id);
+            rows.iter()
+                .find(|r| r.contains(px, py))
+                .map(|r| r.id)
+                .filter(|id| Some(*id) != here)
+        });
+        self.named = match (row, self.named) {
+            (Some(r), Some((n, c))) if r == n => Some((n, c + 1)),
+            (Some(r), _) => Some((r, 1)),
+            (None, _) => None,
+        };
+        self.named.filter(|(_, c)| *c == CONFIRM).map(|(r, _)| r)
     }
 }
+
+/// Samples in a row that must name the same row before it counts.
+const CONFIRM: u32 = 2;
 
 /// Tracks how long the pointer has rested on one row.
 #[derive(Debug, Default)]
@@ -512,45 +572,31 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn decelerating_pointer_approaches_the_row_ahead() {
-        let rs = rows(10);
+    /// Feeds a bell-shaped reach from `y0` to `y1` over `dur` ms, returning the first approach.
+    fn reach(rs: &[RowRect], y0: f64, y1: f64, dur: f64) -> Option<Uuid> {
         let mut p = Pointer::default();
-        // From y=10 down, slowing: long early steps, short late ones.
-        for (t, y) in [
-            (0.0, 10.0),
-            (16.0, 40.0),
-            (32.0, 66.0),
-            (48.0, 86.0),
-            (64.0, 100.0),
-            (80.0, 108.0),
-        ] {
-            p.push(t, 50.0, y);
+        let mut t = 0.0;
+        while t <= dur {
+            let u = t / dur;
+            let m = u * u * u * (10.0 - 15.0 * u + 6.0 * u * u);
+            p.push(t, 50.0, y0 + (y1 - y0) * m);
+            if let Some(id) = p.approach(|| rs.to_vec()) {
+                return Some(id);
+            }
+            t += 12.0;
         }
-        let got = p.approach(&rs);
-        assert!(got.is_some());
-        // It is on row 3 (y 90..120): the projected row is another one.
-        assert_ne!(got, Some(rs[3].id));
+        None
     }
 
     #[test]
-    fn steady_flick_or_crawl_is_no_approach() {
-        let rs = rows(10);
-        let mut fast = Pointer::default();
-        for i in 0..6 {
-            fast.push(f64::from(i) * 16.0, 50.0, 10.0 + f64::from(i) * 60.0);
-        }
-        assert_eq!(fast.approach(&rs), None);
-        let mut slow = Pointer::default();
-        for i in 0..6 {
-            slow.push(f64::from(i) * 16.0, 50.0, 10.0 + f64::from(i) * 0.5);
-        }
-        assert_eq!(slow.approach(&rs), None);
-        let mut steady = Pointer::default();
-        for i in 0..6 {
-            steady.push(f64::from(i) * 16.0, 50.0, 10.0 + f64::from(i) * 10.0);
-        }
-        assert_eq!(steady.approach(&rs), None);
+    fn decelerating_pointer_approaches_the_row_it_stops_on() {
+        let rs = rows(20);
+        assert_eq!(reach(&rs, 15.0, 15.0 + 30.0 * 12.0, 500.0), Some(rs[12].id));
+        // And upward.
+        assert_eq!(
+            reach(&rs, 15.0 + 30.0 * 15.0, 15.0 + 30.0 * 4.0, 500.0),
+            Some(rs[4].id)
+        );
     }
 
     #[test]
@@ -644,11 +690,12 @@ mod tests {
         let mut t = 0.0;
         for _ in 0..4 {
             let a = id();
-            l.request(t, a, Kind::CtrlTab, Was::Frozen, true);
+            l.request(t, a, Kind::CtrlSpace, Was::Frozen, true);
             l.used(t + 0.2, a);
             t += 10.0;
         }
-        assert!(l.may_reload(Kind::CtrlTab));
+        assert!(!l.may_reload(Kind::Approach));
+        assert!(l.may_reload(Kind::CtrlSpace));
         for _ in 0..6 {
             let a = id();
             l.request(t, a, Kind::Hover, Was::Frozen, true);
@@ -706,5 +753,61 @@ mod tests {
         assert_eq!(t.typed("gith", None), None);
         assert_eq!(t.typed("", Some(a)), None);
         assert_eq!(t.typed("a", Some(a)), Some((a, false)));
+    }
+
+    /// Replays many synthetic reaches (bell-shaped speed, a little noise) down a sidebar and
+    /// checks the first approach hint of each: how often it names the row the pointer really
+    /// stops on, how often it fires at all, and how far ahead of arrival it is.
+    #[test]
+    fn approach_precision_on_synthetic_reaches() {
+        let rs = rows(30);
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (mut paths, mut fired, mut right, mut ahead_sum) = (0, 0, 0, 0.0);
+        for _ in 0..2000 {
+            let from = (rnd() * 28.0).floor() as usize;
+            let to = (rnd() * 28.0).floor() as usize;
+            if from.abs_diff(to) < 2 {
+                continue;
+            }
+            paths += 1;
+            let (y0, y1) = (rs[from].y + 15.0, rs[to].y + 15.0 + (rnd() - 0.5) * 16.0);
+            let dur = 250.0 + rnd() * 450.0;
+            let mut p = Pointer::default();
+            let mut t = 0.0;
+            let mut hint = None;
+            while t <= dur + 100.0 {
+                let u = (t / dur).min(1.0);
+                let m = u * u * u * (10.0 - 15.0 * u + 6.0 * u * u);
+                let y = y0 + (y1 - y0) * m + (rnd() - 0.5) * 1.0;
+                p.push(t, 60.0 + rnd() * 20.0, y);
+                if hint.is_none() && u < 1.0 {
+                    hint = p.approach(|| rs.clone()).map(|id| (id, t));
+                }
+                t += 8.0 + rnd() * 8.0;
+            }
+            if let Some((id, at)) = hint {
+                fired += 1;
+                if id == rs[to].id {
+                    right += 1;
+                    ahead_sum += dur - at;
+                }
+            }
+        }
+        let precision = f64::from(right) / f64::from(fired.max(1));
+        let recall = f64::from(fired) / f64::from(paths);
+        eprintln!(
+            "approach: {paths} reaches, fired {:.0}%, right row {:.0}% of those, mean lead {:.0} ms",
+            recall * 100.0,
+            precision * 100.0,
+            ahead_sum / f64::from(right.max(1))
+        );
+        assert!(precision >= 0.6, "precision {precision}");
+        assert!(recall >= 0.5, "recall {recall}");
     }
 }
