@@ -205,6 +205,11 @@ impl Shield {
         *self.nav.borrow_mut() = NavPolicy::new(nav);
     }
 
+    /// Whether `url` opens in the lighter mode under the settings the shield holds now.
+    pub fn lighter(&self, url: &Url) -> bool {
+        self.nav.borrow().lighter(url)
+    }
+
     /// Before a download writes to `path`: an existing file there moves aside (a download needs a
     /// free path) and is kept until [`Shield::settle`] says how the download ended. `Err` when it
     /// can't be moved, and the download should not start.
@@ -592,6 +597,8 @@ mod tests {
             blocking: true,
             allowlist: Vec::new(),
             lighter: Vec::new(),
+            auto_lighter: false,
+            lighter_off: Vec::new(),
         }
     }
 
@@ -994,6 +1001,8 @@ mod tests {
         r.shield.set_nav(NavSettings {
             allowlist: vec!["news.test".into()],
             lighter: Vec::new(),
+            auto_lighter: false,
+            lighter_off: Vec::new(),
             ..nav()
         });
         assert!(h.exempt_from_blocking(&u));

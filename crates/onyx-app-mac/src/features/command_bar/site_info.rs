@@ -11,7 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSButton, NSImage, NSLayoutAttribute, NSPopover, NSPopoverBehavior, NSStackView,
+    NSAccessibility, NSButton, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSLayoutAttribute, NSPopover, NSPopoverBehavior, NSStackView,
     NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSViewController,
 };
 use objc2_foundation::{NSEdgeInsets, NSRect, NSRectEdge, NSSize, NSString};
@@ -187,10 +187,23 @@ unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
+/// `SecTrustRef` as WebKit declares it, so a debug build's encoding check accepts `serverTrust`.
+#[repr(C)]
+struct OpaqueSecTrust {
+    _private: [u8; 0],
+}
+
+// SAFETY: matches the encoding of a `SecTrustRef` (`^{__SecTrust=}`); the type is only pointed to.
+unsafe impl objc2::RefEncode for OpaqueSecTrust {
+    const ENCODING_REF: objc2::encode::Encoding = objc2::encode::Encoding::Pointer(&objc2::encode::Encoding::Struct("__SecTrust", &[]));
+}
+
 /// The leaf certificate of the page's connection, as WebKit validated it.
 fn leaf_certificate(page: &onyx_engine_webkit::WebKitPage) -> Option<Cert> {
     // SAFETY: -[WKWebView serverTrust] is public API: a SecTrustRef the web view owns, or nil.
-    let trust: *const c_void = unsafe { msg_send![page.web_view(), serverTrust] };
+    let trust = unsafe { msg_send![page.web_view(), serverTrust] };
+    let trust: *const OpaqueSecTrust = trust;
+    let trust = trust.cast::<c_void>();
     if trust.is_null() {
         return None;
     }
@@ -271,6 +284,16 @@ define_class!(
             show_popover(&b, button);
         }
 
+        #[unsafe(method(toggleAdBlocker:))]
+        fn toggle_ad_blocker(&self, sender: Option<&AnyObject>) {
+            self.flip(sender, true);
+        }
+
+        #[unsafe(method(toggleLighter:))]
+        fn toggle_lighter(&self, sender: Option<&AnyObject>) {
+            self.flip(sender, false);
+        }
+
         #[unsafe(method(siteSettings:))]
         fn site_settings(&self, _sender: Option<&AnyObject>) {
             if let Some(b) = crate::features::window::find(self.ivars().window.get()) {
@@ -284,6 +307,23 @@ define_class!(
         }
     }
 );
+
+impl Target {
+    /// A padlock switch was clicked: saves it for the page's site and reloads the page.
+    fn flip(&self, sender: Option<&AnyObject>, ad_blocker: bool) {
+        let (Some(b), Some(on)) = (
+            crate::features::window::find(self.ivars().window.get()),
+            sender
+                .and_then(|s| s.downcast_ref::<NSButton>())
+                .map(|s| s.state() == NSControlStateValueOn),
+        ) else {
+            return;
+        };
+        if let Some((host, ..)) = crate::features::security::site_switches(&b.cx) {
+            crate::features::security::set_site_switch(&b.cx, &host, ad_blocker, on);
+        }
+    }
+}
 
 pub struct SiteInfoUi {
     pub button: Retained<NSButton>,
@@ -359,6 +399,19 @@ fn show_popover(b: &Rc<Browser>, button: &NSButton) {
         return;
     };
     let target: &AnyObject = &ui.target;
+    if let Some((_, ad_blocker, lighter)) = crate::features::security::site_switches(&b.cx) {
+        for (title, tip, on, action) in [
+            ("Ad blocker on this site", "Blocks ads and trackers here. Turning it off reloads the page.", ad_blocker, sel!(toggleAdBlocker:)),
+            ("Lighter mode", "Uses much less memory; the page's scripts run slower. Reloads the page.", lighter, sel!(toggleLighter:)),
+        ] {
+            // SAFETY: `Target` implements both actions; the popover's button keeps no strong reference.
+            let check = unsafe { NSButton::checkboxWithTitle_target_action(&NSString::from_str(title), Some(target), Some(action), mtm) };
+            check.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+            check.setAccessibilityLabel(Some(&NSString::from_str(title)));
+            check.setToolTip(Some(&NSString::from_str(tip)));
+            stack.addArrangedSubview(&check);
+        }
+    }
     // SAFETY: `Target` implements `siteSettings:`; the leaked reference lives for the run.
     let settings = unsafe {
         NSButton::buttonWithTitle_target_action(&NSString::from_str("Site settings\u{2026}"), Some(target), Some(sel!(siteSettings:)), mtm)
@@ -375,6 +428,32 @@ fn show_popover(b: &Rc<Browser>, button: &NSButton) {
     popover.setContentViewController(Some(&vc));
     popover.showRelativeToRect_ofView_preferredEdge(NSRect::ZERO, button, NSRectEdge::MinY);
     POPOVER.with(|p| *p.borrow_mut() = Some(popover));
+}
+
+/// Opens window `window`'s padlock popover (the self-test reads it).
+pub(crate) fn open_popover(window: u64) -> bool {
+    let (Some(b), Some(ui)) = (
+        crate::features::window::find(window),
+        UIS.with(|u| u.borrow().iter().find(|(w, _)| *w == window).map(|(_, ui)| ui.clone())),
+    ) else {
+        return false;
+    };
+    show_popover(&b, &ui.button);
+    true
+}
+
+/// The open padlock popover's content view.
+pub(crate) fn popover_view() -> Option<Retained<NSView>> {
+    POPOVER.with(|p| Some(p.borrow().as_ref()?.contentViewController()?.view()))
+}
+
+/// Closes the padlock popover.
+pub(crate) fn close_popover() {
+    POPOVER.with(|p| {
+        if let Some(p) = p.borrow_mut().take() {
+            p.close();
+        }
+    });
 }
 
 /// The padlock for window `cx`, for the toolbar.

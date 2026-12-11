@@ -19,6 +19,7 @@ mod pdf;
 mod word_open;
 mod downloads_ui;
 mod hide;
+mod dupes_ux;
 mod lighter;
 mod lights;
 mod local_files;

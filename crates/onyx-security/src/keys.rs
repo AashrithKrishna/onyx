@@ -6,6 +6,7 @@ pub struct Keys {
     pub adblock_enabled: Key<bool>,
     pub adblock_allowlist: Key<Vec<String>>,
     pub lighter_sites: Key<Vec<String>>,
+    pub lighter_off_sites: Key<Vec<String>>,
     pub strip_tracking_params: Key<bool>,
     pub skip_redirects: Key<bool>,
     /// One switch per downloadable filter list, in `LISTS` order.
@@ -76,6 +77,12 @@ pub fn register(r: &mut Registry) -> Keys {
             Vec::<String>::new(),
             "Sites that open in the lighter mode",
             &["lighter", "lockdown", "memory", "reading"],
+        ),
+        lighter_off_sites: r.register(
+            "page.lighter_off_sites",
+            Vec::<String>::new(),
+            "Sites kept out of the automatic lighter mode",
+            &["lighter", "lockdown", "memory", "reading", "maximum"],
         ),
         strip_tracking_params: r.register(
             "privacy.strip_tracking_params",
