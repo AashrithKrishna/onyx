@@ -9,6 +9,7 @@ pub mod coordinator;
 pub mod dupes;
 pub mod favicons;
 pub mod import_nook;
+pub mod intent;
 pub mod little;
 pub mod memory;
 pub mod prefs;
