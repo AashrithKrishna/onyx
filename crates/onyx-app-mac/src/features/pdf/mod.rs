@@ -346,6 +346,11 @@ impl Feature for Pdf {
             return;
         }
         let Some(b) = crate::features::window::windows().into_iter().find(|b| std::ptr::eq(&*b.cx, cx)) else { return };
+        // The last normal window stays in the list when closed and shows again, with its PDFs.
+        use crate::features::window::{persists, windows};
+        if persists(b.kind) && !windows().iter().any(|w| persists(w.kind) && !std::ptr::eq(&**w, &*b)) {
+            return;
+        }
         let mine: Vec<Uuid> = TABS.with(|t| t.borrow().iter().filter(|(_, t)| t.window == b.id).map(|(id, _)| *id).collect());
         for id in mine {
             drop_tab(cx, id);
