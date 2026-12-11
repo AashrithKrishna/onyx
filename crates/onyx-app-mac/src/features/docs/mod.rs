@@ -567,6 +567,11 @@ impl Feature for Docs {
             return;
         }
         let Some(b) = for_context(cx) else { return };
+        // The last normal window stays in the list when closed and shows again, with its docs.
+        use crate::features::window::{persists, windows};
+        if persists(b.kind) && !windows().iter().any(|w| persists(w.kind) && !std::ptr::eq(&**w, &*b)) {
+            return;
+        }
         HOMES.with(|h| h.borrow_mut().retain(|_, (w, _)| *w != b.id));
         sidebar::forget_window(b.id);
         let mine: Vec<Uuid> = TABS.with(|t| t.borrow().iter().filter(|(_, t)| t.window == b.id).map(|(id, _)| *id).collect());
