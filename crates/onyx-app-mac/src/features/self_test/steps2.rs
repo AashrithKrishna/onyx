@@ -1266,6 +1266,33 @@ pub fn settings() -> Vec<Step> {
         ),
         step(
             "settings",
+            "tabs.sleep_after (2 hours) sets the coordinator's sleep delay and hot window at every level",
+            400,
+            || {
+                use onyx_browser::coordinator::SaveLevel;
+                let c = cx();
+                let set = |v: &str| {
+                    crate::features::settings_ui::set(&c, "tabs.sleep_after", serde_json::json!(v))
+                };
+                let ok = set("2h");
+                let mut got = Vec::new();
+                for l in [SaveLevel::Maximum, SaveLevel::Aggressive, SaveLevel::Balanced] {
+                    crate::features::sleeper::set_level(l);
+                    got.push(crate::features::sleeper::coord(|c| (c.sleep_after(), c.hot_window())));
+                }
+                crate::features::dispatch_action(&c, "settings.open:tabs.sleep_after");
+                super::shot("sleep-after-2h");
+                let reset = set("default");
+                let after = crate::features::sleeper::coord(|c| (c.sleep_after(), c.hot_window()));
+                expect(
+                    ok && reset && got.iter().all(|g| *g == Some((7200.0, 7200.0))) && after == Some((1800.0, 600.0)),
+                    "7200 s at every level, back to the level's default after reset",
+                    format!("ok={ok} reset={reset} got {got:?} after {after:?}"),
+                )
+            },
+        ),
+        step(
+            "settings",
             "a switch flipped from outside the window is saved, announced and drawn (open or closed)",
             400,
             || {

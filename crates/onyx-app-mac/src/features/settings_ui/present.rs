@@ -81,6 +81,16 @@ const SAVING_LEVEL: Options = &[
     ("aggressive", "Aggressive"),
     ("maximum", "Maximum"),
 ];
+const SLEEP_AFTER: Options = &[
+    ("default", "Memory saving level's default"),
+    ("5m", "5 minutes"),
+    ("15m", "15 minutes"),
+    ("30m", "30 minutes"),
+    ("1h", "1 hour"),
+    ("2h", "2 hours"),
+    ("4h", "4 hours"),
+    ("never", "Only when memory is needed"),
+];
 const PINNED_CLOSE: Options = &[
     ("close", "Close the tab"),
     ("reset", "Reset to its pinned page"),
@@ -131,6 +141,7 @@ fn options_for(key: &str) -> Option<Options> {
         "bar.search_engine" => SEARCH_ENGINES,
         "bar.private_search_engine" => crate::features::privacy::web_prefs::PRIVATE_ENGINES,
         "memory.saving_level" => SAVING_LEVEL,
+        "tabs.sleep_after" => SLEEP_AFTER,
         "pinned.close_behaviour" => PINNED_CLOSE,
         "theme.dark_style" => DARK_STYLE,
         "spaces.switch_modifier" => SPACE_KEY,
@@ -257,6 +268,7 @@ pub fn help_for(key: &str, registered: &'static str) -> &'static str {
         "media.auto_pip" => "Moves a playing video into picture in picture when you leave its tab.",
         "downloads.animation" => "Animates the file flying to the downloads button.",
         "memory.saving_level" => "Onyx keeps the tabs you are likely to need awake and puts the rest to sleep when websites use too much memory. Balanced uses up to about 1.5 GB (1 GB on a Mac with 8 GB or less) and keeps the most tabs awake. Aggressive keeps about 750 MB and sleeps unused tabs after 5 minutes. Maximum keeps about 500 MB and sleeps them after a minute. Onyx adapts the limit to how often you come back to a sleeping tab, and tabs in other spaces go first. Under pressure from macOS the limit drops for two minutes. The level also sets how soon a hidden tab freezes (25, 10 or 5 seconds, from next launch) unless you set that yourself. Tabs that play sound, use the camera or microphone or hold unsent typing stay awake.",
+        "tabs.sleep_after" => "How long a tab can stay frozen in the background before Onyx puts it to sleep. It replaces the Memory saving level's own delay, and a space you left keeps its tabs awake for the same time. Onyx can still put tabs to sleep sooner when memory is short: the memory limit and pressure from macOS always apply, so \"Only when memory is needed\" means no timer at all.",
         "tabs.preview.delay_ms" => "How long to hover a tab before its preview appears.",
         "tabs.select_recent_on_close" => "Otherwise Onyx selects the tab next to the closed one.",
         "tabs.nest_from_links" => "A link you open appears indented under the page it came from.",
@@ -337,6 +349,7 @@ pub fn group_title(key: &str, tab: Tab) -> &'static str {
         // Tabs
         ("memory.", "Sleeping tabs"),
         ("tabs.sleep.", "Sleeping tabs"),
+        ("tabs.sleep_after", "Sleeping tabs"),
         ("tabs.preview.", "Previews"),
         ("tabs.switcher.", "Tab switcher (Ctrl+Tab)"),
         ("tabs.", "Opening and closing"),

@@ -336,6 +336,9 @@ impl Feature for Options {
                 crate::features::sleeper::set_level(level);
             }
         }
+        if action == "settings.changed:tabs.sleep_after" {
+            crate::features::sleeper::sleep_setting_changed();
+        }
         if action == "settings.changed:tabs.close_button" {
             for b in windows() {
                 b.sidebar.reload();

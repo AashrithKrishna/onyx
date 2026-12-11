@@ -131,13 +131,33 @@ fn level_now() -> SaveLevel {
         .unwrap_or(SaveLevel::Balanced)
 }
 
+/// The user's "put frozen tabs to sleep after" choice, as the coordinator takes it.
+fn sleep_override_now() -> Option<f64> {
+    crate::context::context().and_then(|cx| {
+        let r = cx.settings.try_borrow().ok()?;
+        let k = r.existing_key::<String>("tabs.sleep_after")?;
+        onyx_browser::coordinator::sleep_choice_secs(&r.get(&k))
+    })
+}
+
 pub(crate) fn coord<R>(f: impl FnOnce(&mut Coordinator) -> R) -> Option<R> {
-    with(level_now(), f)
+    let over = sleep_override_now();
+    with(level_now(), |c| {
+        // Every access re-reads it, so launch, a rebuilt coordinator and a changed setting all agree.
+        c.set_sleep_override(over);
+        f(c)
+    })
 }
 
 /// The setting changed: every window's coordinator takes the new level now.
 pub fn set_level(level: SaveLevel) {
     coord(|c| c.set_level(level));
+    let _ = tick();
+}
+
+/// The setting changed: the coordinator takes the new delay now.
+pub fn sleep_setting_changed() {
+    coord(|_| ());
     let _ = tick();
 }
 
