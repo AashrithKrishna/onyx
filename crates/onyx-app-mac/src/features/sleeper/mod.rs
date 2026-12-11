@@ -52,6 +52,8 @@ thread_local! {
 
 /// Weights are saved after the first trained switch, then after this many more.
 const SAVE_EVERY: u32 = 10;
+/// How sure the trained Habits model must be before its top guess is woken ahead of time.
+const CONFIDENT: f32 = 0.5;
 
 fn clock() -> (f64, u8, u8) {
     let now = std::time::SystemTime::now()
@@ -426,6 +428,15 @@ fn perform(a: Action) {
     let now = now();
     match a.to {
         Rung::Live => {
+            // A tab a feature shows itself (a doc, a PDF) never gets a web page this way.
+            let hosted = window_of_tab(a.id).is_some_and(|b| {
+                crate::features::FEATURES
+                    .iter()
+                    .any(|f| f.page_content(&b.cx, a.id).is_some())
+            });
+            if hosted {
+                return;
+            }
             if coord(|c| c.confirm(a.id, Rung::Live, now)) == Some(true) {
                 if let Some(b) = window_of_tab(a.id) {
                     b.page_for(a.id); // loads in the background, not attached
@@ -546,7 +557,13 @@ impl Browser {
                 save_habits(&self.cx.data_dir, h);
             }
         });
-        let predicted = predict(&self.cx).first().map(|p| p.0);
+        // Only a confident, trained guess is kept ready: the coordinator reloads it if it is
+        // asleep, which would undo every sleep of "the previous tab" while the model is untrained.
+        let trained = with_habits(&self.cx.data_dir, |h| h.trained()).unwrap_or(false);
+        let predicted = predict(&self.cx)
+            .first()
+            .filter(|p| trained && p.1 >= CONFIDENT)
+            .map(|p| p.0);
         coord(|c| c.set_predicted_next(predicted.filter(|p| *p != to)));
     }
 
