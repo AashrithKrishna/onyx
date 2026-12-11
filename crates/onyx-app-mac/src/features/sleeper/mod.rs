@@ -121,6 +121,31 @@ pub fn footprint(tab: Uuid, mb: f64) {
     coord(|c| c.set_footprint(tab, mb, now()));
 }
 
+/// The system's free memory in percent (`kern.memorystatus_level`, what the kernel itself
+/// uses for pressure: free, reclaimable and compressible memory over the total).
+fn system_free_percent() -> Option<f64> {
+    let mut v: libc::c_int = 0;
+    let mut len = std::mem::size_of::<libc::c_int>();
+    // SAFETY: the name is a NUL-terminated string; `v` and `len` describe a valid c_int buffer.
+    let r = unsafe {
+        libc::sysctlbyname(
+            c"kern.memorystatus_level".as_ptr(),
+            (&raw mut v).cast(),
+            &raw mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (r == 0).then_some(f64::from(v))
+}
+
+/// The 30 s sampler's reading of system memory: the coordinator's budget follows it.
+pub fn sample_system_memory() {
+    if let Some(p) = system_free_percent() {
+        coord(|c| c.observe_memory(now(), p));
+    }
+}
+
 /// What a tab row's status badge says: the tab is asleep or frozen (awake tabs have none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
