@@ -20,7 +20,7 @@ fn now() -> i64 {
 
 /// Sends a "read" report for the shown tab, as its page script would, claiming `url` (the
 /// shown page's own address when `None`).
-fn report(word: &str, url: Option<url::Url>) -> Outcome {
+pub(super) fn report(word: &str, url: Option<url::Url>) -> Outcome {
     let br = b();
     let Some(tab) = br.shown() else {
         return fail("no shown tab");
@@ -45,7 +45,7 @@ fn report(word: &str, url: Option<url::Url>) -> Outcome {
     pass(format!("reported {word}"))
 }
 
-fn found(word: &str) -> Result<Vec<onyx_history::PageMatch>, Outcome> {
+pub(super) fn found(word: &str) -> Result<Vec<onyx_history::PageMatch>, Outcome> {
     let db = history_db().ok_or_else(|| fail("history db will not open"))?;
     db.search_read(word, now(), 0, 5)
         .map_err(|e| fail(format!("search failed: {e}")))
@@ -55,6 +55,15 @@ pub fn steps() -> Vec<Step> {
     vec![
         step("read_memory", "start: a web page is shown and remembering is on", 0, || {
             set("privacy.remember_reading", true.into());
+            // Earlier sections signed in to this local site and saved a login for it: forget both.
+            crate::features::command_bar::forget_signed_in_for_test();
+            crate::features::passwords::service::with_vault(|v| {
+                for (l, _) in v.logins().unwrap_or_default().into_iter().map(|l| (l, ())) {
+                    if l.origin.starts_with("http://127.0.0.1") {
+                        let _ = v.delete_login(l.id);
+                    }
+                }
+            });
             open("/p?t=Memory", "Memory");
             pass("opened /p?t=Memory")
         }),

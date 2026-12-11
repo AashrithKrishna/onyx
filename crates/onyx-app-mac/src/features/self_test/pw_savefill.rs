@@ -215,6 +215,15 @@ fn steps_base() -> Vec<Step> {
             }
             expect(ok, "saved", format!("sheets {}, title {:?}, saved {}", sheets(), last_title(), saved().len()))
         }),
+        step(F, "a site with a saved login: what is read there is reported", 100, || {
+            super::read_memory::report("zebrapassageSignedIn", None)
+        }),
+        step(F, "a site with a saved login posts no reads: nothing was kept", 1500, || {
+            match super::read_memory::found("zebrapassageSignedIn") {
+                Ok(m) => expect(m.is_empty(), "nothing kept for a signed-in site", format!("{} hit(s)", m.len())),
+                Err(o) => o,
+            }
+        }),
         step(F, "revisiting the sign-in page", 100, || {
             open_form();
             pass("opened")

@@ -236,10 +236,49 @@ pub(crate) fn remembering() -> bool {
     keys_get(|k, s| s.get(&k.remember_reading)).unwrap_or(true)
 }
 
-/// Lets `tab`'s page track what is read only in a normal window with Remember what you read on
-/// (the page script does nothing until told, and stops its timers and observers when told no).
+thread_local! {
+    /// Registrable domains where a sign-in form was submitted this session (memory only).
+    static SIGNED_IN: RefCell<std::collections::HashSet<String>> = RefCell::default();
+}
+
+/// The site a sign-in belongs to: its registrable domain, or the host for IPs and "localhost".
+fn site_key(origin: &onyx_passwords::origin::Origin) -> String {
+    origin.registrable_domain().unwrap_or_else(|| origin.host.clone())
+}
+
+/// A sign-in form was submitted on `origin`: Remember what you read skips that site from now on.
+pub(crate) fn note_signed_in(origin: &onyx_passwords::origin::Origin) {
+    SIGNED_IN.with(|s| s.borrow_mut().insert(site_key(origin)));
+}
+
+/// Forgets this session's sign-ins (self-test).
+pub(crate) fn forget_signed_in_for_test() {
+    SIGNED_IN.with(|s| s.borrow_mut().clear());
+}
+
+/// Whether the person is signed in to `url`'s site as far as Onyx can tell: a built-in signed-in
+/// app, a sign-in submitted this session, or a login saved in the vault (when it is unlocked).
+fn signed_in_to(url: &Url) -> bool {
+    let Some(host) = url.host_str() else { return false };
+    if onyx_privacy::signed_in::is_signed_in_app(host) {
+        return true;
+    }
+    let Some(origin) = onyx_passwords::origin::Origin::parse(url.as_str()).ok() else { return false };
+    if SIGNED_IN.with(|s| s.borrow().contains(&site_key(&origin))) {
+        return true;
+    }
+    crate::features::passwords::service::with_vault(|v| {
+        v.find_by_origin(&origin).is_ok_and(|found| !found.is_empty())
+    })
+    .unwrap_or(false)
+}
+
+/// Lets `tab`'s page track what is read only in a normal window with Remember what you read on,
+/// on a site the person is not signed in to (the page script does nothing until told, and stops
+/// its timers and observers when told no).
 fn apply_reading(b: &Browser, tab: Uuid) {
-    let on = !is_private(b) && remembering();
+    let url = b.pages.borrow().page_info(tab).and_then(|(u, _)| u);
+    let on = !is_private(b) && remembering() && url.is_some_and(|u| !signed_in_to(&u));
     let page = b.pages.borrow().get(tab);
     if let Some(page) = page {
         page.set_reading(on);
@@ -257,7 +296,7 @@ fn on_read(b: &Browser, tab: Uuid, url: &Url, passages: &[onyx_engine::ReadPassa
     let Some((Some(current), title)) = b.pages.borrow().page_info(tab) else {
         return;
     };
-    if current.origin() != url.origin() {
+    if current.origin() != url.origin() || signed_in_to(url) {
         return;
     }
     // The tab's title belongs to its current address; an older address gets its host instead.

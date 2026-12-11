@@ -7,6 +7,7 @@ pub mod errors;
 pub mod find;
 pub mod https;
 pub mod nav_menu;
+pub mod signed_in;
 pub mod sizes;
 pub mod titles;
 pub mod zoom;

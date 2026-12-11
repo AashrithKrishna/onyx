@@ -127,10 +127,12 @@ pub fn on_candidate(tab: Uuid, frame: &Frame, private: bool, c: SaveCandidate) {
     }
     let Some(cx) = crate::context::context() else { return };
     let prefs = super::Prefs::read(&cx.settings.borrow());
+    let Ok(origin) = Origin::from_parts(&frame.origin.scheme, &frame.origin.host, frame.origin.port) else { return };
+    // A sign-in was submitted here, whether or not a save is offered: don't record reading it.
+    crate::features::command_bar::note_signed_in(&origin);
     if !prefs.enabled || !prefs.offer_to_save {
         return;
     }
-    let Ok(origin) = Origin::from_parts(&frame.origin.scheme, &frame.origin.host, frame.origin.port) else { return };
     if prefs.never_save_sites.iter().any(|s| *s == origin.to_string() || *s == origin.host) {
         return;
     }
