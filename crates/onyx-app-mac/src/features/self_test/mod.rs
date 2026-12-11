@@ -405,6 +405,13 @@ fn start(out: PathBuf) {
         let keep: Vec<&str> = only.split(',').collect();
         all.retain(|s| keep.contains(&s.feature));
     }
+    // `ONYX_SELFTEST_UPTO=stream-a` runs everything up to that feature's last step (to chase a
+    // failure that only shows after earlier sections).
+    if let Ok(upto) = std::env::var("ONYX_SELFTEST_UPTO")
+        && let Some(end) = all.iter().rposition(|s| s.feature == upto)
+    {
+        all.truncate(end + 1);
+    }
     let queue: VecDeque<Step> = all.into();
     RUN.with(|r| {
         *r.borrow_mut() = Some(Run {

@@ -95,6 +95,8 @@ fn sidebar_toggles() -> Vec<Step> {
     use super::steps::{ctl, open};
     vec![
         step("stream-a", "set up: enough tabs so the list scrolls", 100, || {
+            // An earlier section may have left the sidebar hidden, where none of these apply.
+            crate::features::window::set_chrome(&cx(), crate::features::window::ChromeMode::Docked, false);
             for n in 0..45 {
                 open("/page-a", &format!("Scroll tab {n}"));
             }
