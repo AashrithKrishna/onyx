@@ -66,6 +66,8 @@ thread_local! {
     /// How many snapshots hides and saves have taken (the self-test checks that an unchanged tab
     /// isn't pictured again).
     pub(crate) static SNAPS_TAKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Woken pages found idle without having loaded when their cover timed out (loaded again).
+    pub(crate) static STUCK_WAKES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// A tab's picture older than this is retaken even if nothing the page reported changed (pages
@@ -648,9 +650,21 @@ impl Browser {
             if b.cover_gen.get() != generation || b.covering.get() != Some(id) {
                 return;
             }
-            if b.pages.borrow().get(id).is_none() {
+            let Some(page) = b.pages.borrow().get(id) else {
                 // Not made yet (create_when_quiet): `create_page` arms the timer when it is.
                 return;
+            };
+            // A woken page that is idle without having loaded (its restore went nowhere) is
+            // loaded again, so the owner never has to reload it by hand.
+            // SAFETY: property getters on the main thread.
+            let stuck = unsafe {
+                let v = page.web_view();
+                !v.isLoading() && (v.URL().is_none() || v.estimatedProgress() < 1.0)
+            };
+            if stuck {
+                trace("woken page idle without loading: loading it again");
+                STUCK_WAKES.with(|n| n.set(n.get() + 1));
+                onyx_engine::PageView::load(&*page, &b.tab_url(id));
             }
             b.cover_off_fade(Some(id));
         });

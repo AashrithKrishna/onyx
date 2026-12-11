@@ -228,6 +228,10 @@ pub fn steps() -> Vec<Step> {
         let got_px = br.snapshot_picture(t).map(|i| i.size().width).unwrap_or(0.0);
         expect(got_px >= want * 0.95, format!("{got_px} px wide, page area {want} px"), format!("picture {got_px} px wide, page area {want} px"))
     }));
+    v.push(step("wake", "no healthy wake needed the stuck-page reload", 100, || {
+        let n = crate::features::page_area::STUCK_WAKES.with(|n| n.get());
+        expect(n == 0, "none", format!("{n} woken pages were reloaded by the safety net"))
+    }));
     v.push(step("wake", "close the test tabs", 300, || {
         for t in TABS.with(|t| t.borrow().clone()) {
             let _ = ctl().borrow_mut().close(t);
