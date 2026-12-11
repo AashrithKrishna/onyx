@@ -168,12 +168,19 @@ fn allowlist_rules(allowlist: &[String]) -> Vec<CbRule> {
 const NEEDS_AD_TAG: [&str; 1] = ["unsplash.com"];
 
 fn compat_rules() -> Vec<CbRule> {
+    // One rule per ad host: WebKit's rule regexes have no alternation, and one `(a|b)` makes the
+    // whole list fail to compile (no ad blocking at all).
+    let ad_hosts = [
+        "doubleclick\\.net",
+        "googletagservices\\.com",
+        "googlesyndication\\.com",
+    ];
     NEEDS_AD_TAG
         .iter()
-        .map(|host| CbRule {
+        .flat_map(|host| ad_hosts.iter().map(move |ad| (host, ad)))
+        .map(|(host, ad)| CbRule {
             trigger: CbTrigger {
-                url_filter: "(doubleclick\\.net|googletagservices\\.com|googlesyndication\\.com)"
-                    .into(),
+                url_filter: (*ad).into(),
                 if_domain: Some(vec![format!("*{host}")]),
                 ..CbTrigger::default()
             },
@@ -382,6 +389,13 @@ fn names_sites(parsed: &ParsedLine) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compat_rules_have_no_alternation_which_webkit_rejects() {
+        let rules = super::compat_rules();
+        assert!(!rules.is_empty());
+        assert!(rules.iter().all(|r| !r.trigger.url_filter.contains('|') && !r.trigger.url_filter.contains('(')));
+    }
+
     use super::*;
     use serde_json::Value;
 
@@ -557,22 +571,24 @@ mod tests {
             .iter()
             .map(|c| serde_json::from_str::<Vec<Value>>(c).unwrap().len())
             .collect();
-        assert_eq!(sizes, [30_000, 30_000, 5_003]); // each chunk also holds the site-compat rule
+        assert_eq!(sizes, [30_000, 30_000, 5_009]); // each chunk also holds the three site-compat rules
     }
 
     #[test]
     fn ad_tag_stays_loadable_on_unsplash_only() {
         let out = compile_rule_lists(&[list("||doubleclick.net^\n")], &[]);
         let rules: Vec<Value> = serde_json::from_str(&out.chunks[0]).unwrap();
-        let last = rules.last().unwrap();
-        assert_eq!(last["action"]["type"], "ignore-previous-rules");
-        assert_eq!(last["trigger"]["if-domain"][0], "*unsplash.com");
-        assert!(
-            last["trigger"]["url-filter"]
+        let compat = &rules[rules.len() - 3..];
+        for r in compat {
+            assert_eq!(r["action"]["type"], "ignore-previous-rules");
+            assert_eq!(r["trigger"]["if-domain"][0], "*unsplash.com");
+        }
+        assert!(compat.iter().any(|r| {
+            r["trigger"]["url-filter"]
                 .as_str()
                 .unwrap()
                 .contains("doubleclick")
-        );
+        }));
     }
 
     #[test]
@@ -596,7 +612,7 @@ mod tests {
                 "*unsplash.com"
             );
             assert_ne!(
-                rules[rules.len() - 3]["action"]["type"],
+                rules[rules.len() - 5]["action"]["type"],
                 "ignore-previous-rules"
             );
         }
