@@ -43,6 +43,20 @@ fn newest_close(b: &Browser) -> Option<(f64, bool)> {
     c.device().closed.last().map(|e| (e.closed_at, e.ended_page.is_none()))
 }
 
+/// How many tabs the last burst of closes took, once (the toast's Undo reopens that many).
+pub fn take_burst(b: &Browser) -> usize {
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        let seen = s.entry(b.id).or_insert((f64::MIN, 0, None));
+        std::mem::take(&mut seen.1).max(1)
+    })
+}
+
+/// A command closed `n` tabs at once: its toast's Undo reopens all of them.
+pub fn set_burst(b: &Browser, n: usize) {
+    SEEN.with(|s| s.borrow_mut().entry(b.id).or_insert((f64::MIN, 0, None)).1 = n);
+}
+
 /// Notes the closes already on the list, so only new ones speak.
 pub fn init(cx: &AppContext) {
     let Some(b) = for_context(cx) else { return };

@@ -13,6 +13,8 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, ns_string};
 
+use uuid::Uuid;
+
 use crate::context::Typography;
 use crate::features::window::Browser;
 
@@ -85,12 +87,20 @@ pub fn add_banners(mtm: MainThreadMarker, typography: &Typography, content: &NSV
 impl Browser {
     /// Shows "Brought over N spaces and M tabs from Nook" for a few seconds.
     pub fn toast(&self, text: &str) {
+        SWITCH_TO.set(None);
         self.toast_with(text, None);
     }
 
-    /// "<text> · Undo": the toast with a button that reopens the last closed tab.
+    /// "<text> · Undo": the toast with a button that reopens the tabs just closed.
     pub fn toast_with_undo(&self, text: &str) {
+        SWITCH_TO.set(None);
         self.toast_with(text, Some("Undo"));
+    }
+
+    /// "<text> · Switch": the toast with a button that selects `tab`.
+    pub fn toast_with_switch(&self, text: &str, tab: Uuid) {
+        SWITCH_TO.set(Some(tab));
+        self.toast_with(text, Some("Switch"));
     }
 
     fn toast_with(&self, text: &str, action: Option<&str>) {
@@ -208,10 +218,7 @@ impl Browser {
             b.setIdentifier(Some(&NSString::from_str(BUTTON)));
             b.setFont(Some(&self.cx.typography.font(Text::Body, Weight::Semibold)));
             // SAFETY: targets are weak; the window's actions outlive the toast.
-            unsafe {
-                b.setTarget(Some(self.actions() as &objc2::runtime::AnyObject));
-                b.setAction(Some(objc2::sel!(reopenClosed:)));
-            }
+            unsafe { b.setTarget(Some(self.actions() as &objc2::runtime::AnyObject)) };
             if let Some(p) = &parent {
                 p.addSubview_positioned_relativeTo(
                     &b,
@@ -221,12 +228,35 @@ impl Browser {
             }
             b
         });
+        // SAFETY: both actions are methods of the window's actions.
+        unsafe {
+            button.setAction(Some(if title == "Switch" {
+                objc2::sel!(switchToDuplicate:)
+            } else {
+                objc2::sel!(undoClosed:)
+            }));
+        }
         button.setTitle(&NSString::from_str(title));
         button.setContentTintColor(Some(&NSColor::controlAccentColor()));
-        button.setAccessibilityLabel(Some(&NSString::from_str("Undo close tab")));
+        let label = if title == "Switch" {
+            "Switch to the open tab"
+        } else {
+            "Undo close tab"
+        };
+        button.setAccessibilityLabel(Some(&NSString::from_str(label)));
         button.sizeToFit();
         button
     }
+}
+
+thread_local! {
+    /// The tab the toast's "Switch" button selects.
+    static SWITCH_TO: std::cell::Cell<Option<Uuid>> = const { std::cell::Cell::new(None) };
+}
+
+/// The tab the visible toast offers to switch to (once).
+pub(crate) fn take_switch() -> Option<Uuid> {
+    SWITCH_TO.take()
 }
 
 /// The toast in the theme's look: its sidebar tint, its text colour and its corner radius,

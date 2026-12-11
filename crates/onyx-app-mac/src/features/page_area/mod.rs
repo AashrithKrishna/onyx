@@ -911,12 +911,14 @@ impl Browser {
                 if crate::features::new_tab_request(&self.cx, &url) {
                     return;
                 }
+                let open = crate::features::spaces::duplicates::already_open(self, &url);
                 let opened = self.controller.borrow_mut().open_from_link(id, url);
                 match opened {
                     Ok(new) => {
                         if !self.controller.borrow().prefs().open_links_in_background {
                             let _ = self.controller.borrow_mut().select(new);
                         }
+                        crate::features::spaces::duplicates::announce(self, open);
                     }
                     Err(e) => eprintln!("onyx: couldn't open the link: {e}"),
                 }

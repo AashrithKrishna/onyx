@@ -105,6 +105,54 @@ pub fn closable(groups: &[Vec<Entry>]) -> Vec<Uuid> {
         .collect()
 }
 
+/// The open tab of profile `store` already showing `url`, if any: the visible one, else an awake
+/// one, else the one used last. Only web pages count.
+pub fn existing(tabs: &[(Entry, Url)], store: Uuid, url: &Url) -> Option<Uuid> {
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let want = normalize(url);
+    tabs.iter()
+        .filter(|(e, u)| e.store == store && normalize(u) == want)
+        .map(|(e, _)| e)
+        .max_by(|a, b| {
+            (a.visible, a.awake)
+                .cmp(&(b.visible, b.awake))
+                .then(a.last_used.total_cmp(&b.last_used))
+                .then(b.id.cmp(&a.id))
+        })
+        .map(|e| e.id)
+}
+
+/// The page address without scheme or `www.`, for comparing what was typed.
+fn typed_key(url: &Url) -> String {
+    let n = normalize(url);
+    let rest = n.split_once("://").map_or(n.as_str(), |(_, r)| r);
+    rest.strip_prefix("www.").unwrap_or(rest).to_owned()
+}
+
+/// Whether the text typed in the command bar names exactly the page at `address` (a tab's
+/// address): the same page, with or without the scheme, `www.`, fragment or tracking parameters.
+pub fn typed_names(typed: &str, address: &str) -> bool {
+    let typed = typed.trim();
+    if typed.is_empty() || typed.contains(char::is_whitespace) {
+        return false;
+    }
+    let parsed = if typed.contains("://") {
+        Url::parse(typed)
+    } else if typed.contains('.') {
+        Url::parse(&format!("https://{typed}"))
+    } else {
+        return false;
+    };
+    match (parsed, Url::parse(address)) {
+        (Ok(t), Ok(a)) => {
+            matches!(t.scheme(), "http" | "https") && t.has_host() && typed_key(&t) == typed_key(&a)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +219,54 @@ mod tests {
         );
         let t = vec![e(1, 7, 5.0, false, false), e(2, 7, 9.0, false, false)];
         assert!(sleep_first(&groups(&t)).is_empty()); // none awake: nothing to share
+    }
+
+    #[test]
+    fn an_already_open_page_is_found_in_its_own_profile() {
+        let t = vec![
+            e(1, 7, 5.0, false, false),
+            e(2, 7, 9.0, true, false),
+            e(3, 8, 99.0, true, true),
+        ];
+        let page = u("https://example.com/a?x=1&utm_source=z");
+        assert_eq!(
+            existing(&t, Uuid::from_u128(7), &page),
+            Some(Uuid::from_u128(2))
+        );
+        assert_eq!(
+            existing(&t, Uuid::from_u128(8), &page),
+            Some(Uuid::from_u128(3))
+        );
+        assert_eq!(existing(&t, Uuid::from_u128(9), &page), None);
+        assert_eq!(
+            existing(&t, Uuid::from_u128(7), &u("https://example.com/b")),
+            None
+        );
+        assert_eq!(existing(&t, Uuid::from_u128(7), &u("about:blank")), None);
+    }
+
+    #[test]
+    fn typed_text_names_a_tab_only_when_it_is_that_exact_page() {
+        let a = "https://www.example.com/a/?x=1&utm_source=n#top";
+        for typed in [
+            "https://example.com/a?x=1",
+            "example.com/a?x=1",
+            "www.example.com/a?x=1",
+            " http://example.com/a?x=1 ",
+        ] {
+            // the scheme is ignored, as typing a bare address picks one
+            assert!(typed_names(typed, a), "{typed}");
+        }
+        for typed in [
+            "example.com/a?x=2",
+            "example.com",
+            "exam",
+            "example.com/a x",
+            "",
+            "javascript:alert(1)",
+            "about:blank",
+        ] {
+            assert!(!typed_names(typed, a), "{typed}");
+        }
     }
 }

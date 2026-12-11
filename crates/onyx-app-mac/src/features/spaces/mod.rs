@@ -7,6 +7,7 @@
 
 pub mod bar;
 pub(crate) mod bulk;
+pub(crate) mod duplicates;
 pub(crate) mod edge;
 pub(crate) mod icons;
 mod picker;
@@ -190,6 +191,13 @@ impl Feature for Spaces {
                 modifiers: NSEventModifierFlags::empty(),
                 action,
             });
+        let close_duplicates = MenuItem {
+            menu: "File",
+            title: "Close duplicate tabs".to_string(),
+            key: String::new(),
+            modifiers: NSEventModifierFlags::empty(),
+            action: "close-duplicate-tabs",
+        };
         [
             ("File", "New private window", Action::NewPrivateWindow, "window.new_private"),
             ("File", "New space", Action::NewSpace, "spaces.new"),
@@ -204,6 +212,7 @@ impl Feature for Spaces {
             MenuItem { menu, title: title.to_string(), key, modifiers, action: id }
         })
         .chain(folders)
+        .chain([close_duplicates])
         .collect()
     }
 
@@ -245,6 +254,12 @@ impl Feature for Spaces {
                     let verb = if action == "spaces.move_left" { "space-left" } else { "space-right" };
                     let id = cx.controller.borrow().current_space();
                     bar::run(&format!("{verb}:{id}"));
+                }
+                return true;
+            }
+            "close-duplicate-tabs" => {
+                if let Some(b) = crate::features::window::for_context(cx) {
+                    duplicates::close_duplicates(&b);
                 }
                 return true;
             }
