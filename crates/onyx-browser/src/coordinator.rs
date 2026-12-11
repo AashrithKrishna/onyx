@@ -535,6 +535,8 @@ impl Coordinator {
             self.cfg.preset.max_mb = mb;
             self.cfg.preset.budget_mb = mb;
             self.budget_mb = mb;
+            // A real memory-pressure event (a busy Mac) must not decide a test's budget.
+            self.pressure_until = f64::NEG_INFINITY;
         }
     }
 

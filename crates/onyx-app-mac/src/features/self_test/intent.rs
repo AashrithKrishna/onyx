@@ -46,6 +46,8 @@ pub fn steps() -> Vec<Step> {
     }
     v.extend(vec![
         step("intent", "tabs 0-3 asleep, tab 4 frozen, tab 6 on screen", 300, || {
+            // Also clears any memory-pressure hold a busy Mac set since the first step.
+            force_budget(100_000.0, 0.0);
             b().page_for(t(4));
             for i in 0..4 {
                 b().sleep(vec![t(i)]);
