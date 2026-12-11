@@ -524,12 +524,17 @@ impl Bar {
             // Docs are found by title and text too (never from a private window).
             let docs_dir = (!is_private(b)).then(|| b.context().data_dir.clone());
             let docs_query = typed.to_owned();
+            // Remember what you read off: what was kept stays on disk but is not offered.
+            let remember = remembering();
             // "Yesterday" and "last week" are the user's local days (re-read: they may travel).
             h.set_utc_offset(objc2_foundation::NSTimeZone::localTimeZone().secondsFromGMT() as i32);
             h.search_text(
                 typed.to_owned(),
                 token,
                 Box::new(move |token, mut matches| {
+                    if !remember {
+                        matches.clear();
+                    }
                     if let Some(dir) = &docs_dir {
                         matches.extend(crate::features::docs::search::page_matches(dir, &docs_query));
                     }
