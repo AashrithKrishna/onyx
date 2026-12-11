@@ -294,7 +294,10 @@ impl WebKitPage {
         // ignores one it can't read.
         unsafe {
             self.view.setInteractionState(Some(&data));
-            self.view.backForwardList().currentItem().is_some() && self.view.reload().is_some()
+            // Setting the state may already navigate to its current item; a reload on top of
+            // that navigation stalled the wake (1.7 s before the load started).
+            self.view.backForwardList().currentItem().is_some()
+                && (self.view.isLoading() || self.view.reload().is_some())
         }
     }
 
