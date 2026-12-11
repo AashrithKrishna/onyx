@@ -1945,10 +1945,12 @@ pub fn library_reopen() -> Vec<Step> {
                 }
             }
             crate::features::library::close();
+            // The window stayed listed, so its Docs sidebar section must still be tracked too.
+            let docs_side = crate::features::docs::sidebar::state(b().id).is_some();
             expect(
-                open && missing.is_empty(),
+                open && missing.is_empty() && docs_side,
                 format!("open after the window came back; shows {names:?}"),
-                format!("open={open}; space names not shown: {missing:?}; texts {t:?}"),
+                format!("open={open}; docs section tracked={docs_side}; space names not shown: {missing:?}; texts {t:?}"),
             )
         }),
     ]
@@ -2043,8 +2045,10 @@ pub fn library_bar() -> Vec<Step> {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs() as i64);
             let v = onyx_history::Visit { url: "https://history-only.test/x", title: "HistoryOnlySite", at };
-            if db.record_visit(&v, false).is_err() {
-                return fail("couldn't record the history-only visit");
+            // Its own visited page too, so the "visited pages" check needs no earlier section.
+            let w = onyx_history::Visit { url: "https://history-only.test/y", title: "LibVisitedPage", at };
+            if db.record_visit(&v, false).is_err() || db.record_visit(&w, false).is_err() {
+                return fail("couldn't record the history-only visits");
             }
             crate::features::library::open(Some(History));
             pass("recorded and reloaded")
@@ -2061,13 +2065,27 @@ pub fn library_bar() -> Vec<Step> {
         step("library", "History shows visited pages", 2500, || {
             shot("library-history");
             let t = window_texts().join(" | ");
-            expect(
-                t.contains("One") || t.contains("Zoom"),
+            let result = expect(
+                t.contains("LibVisitedPage"),
                 "visited page titles listed",
                 format!("history text: {}", t.chars().take(300).collect::<String>()),
-            )
+            );
+            // A real page for the Archive step to start its own download from (Downloads below
+            // lists it, so the check needs no earlier section).
+            if !crate::features::downloads::store_io::items().iter().any(|i| i.name.starts_with("qa-download")) {
+                let dir = cx().data_dir.join("qa-downloads");
+                let _ = std::fs::create_dir_all(&dir);
+                crate::features::settings_ui::set(&cx(), "downloads.folder", serde_json::Value::String(dir.to_string_lossy().into_owned()));
+                open("/p?t=DLlib", "DLlib");
+            }
+            result
         }),
         step("library", "Archive section", 100, || {
+            if !crate::features::downloads::store_io::items().iter().any(|i| i.name.starts_with("qa-download"))
+                && let Some(p) = b().shown_page()
+            {
+                p.download_url(&url("/dl"));
+            }
             crate::features::library::select(Archive);
             pass("selected")
         }),
@@ -2159,6 +2177,14 @@ pub fn library_bar() -> Vec<Step> {
             ))
         }),
         step("library", "Site rules section", 100, || {
+            // Its own rule, when the site rules section has not run before this one.
+            let dir = cx().data_dir.clone();
+            let mut t = crate::features::boosts::routing::load(&dir);
+            if !format!("{:?}", t.rules).contains("example.org")
+                && crate::features::boosts::routing::add_rule(&mut t, onyx_tweaks::MatchKind::Domain, "example.org", id1()).is_some()
+            {
+                let _ = crate::features::boosts::routing::save(&dir, &t);
+            }
             crate::features::library::select(SiteRules);
             pass("selected")
         }),

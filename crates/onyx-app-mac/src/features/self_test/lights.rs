@@ -321,8 +321,8 @@ fn top_button_steps() -> Vec<Step> {
         }),
         step("window buttons", "a hovered top row button gets a highlight; leaving removes it", 200, || {
             let all = boxes();
-            // Back is disabled in this window, reload is not.
-            let Some(live) = all.iter().find(|h| h.highlighted_if_hovered()) else {
+            // Back is disabled in this window, reload is not; a button folded into More is hidden and draws nothing.
+            let Some(live) = all.iter().find(|h| h.highlighted_if_hovered() && !h.isHiddenOrHasHiddenAncestor()) else {
                 return fail("no enabled button in the row");
             };
             live.set_hovered(false);

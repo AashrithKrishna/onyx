@@ -30,15 +30,19 @@ pub fn steps() -> Vec<Step> {
             let Some(t) = id("word tab") else { return fail("no tab") };
             let now = b().pages.borrow().get(t).and_then(|p| p.current_url());
             let dl = docs::word::viewer_url(&url("/sample.docx"));
+            let issued = docs::word::LAST_VIEWER.with(|v| v.borrow().as_ref() == Some(&dl));
+            let reached = now.as_ref().is_some_and(|u| u.as_str().starts_with("https://docs.google.com/viewer?url="));
+            // The app's part is issuing the viewer load; whether Google answers (offline, a captcha) is not the app's.
+            if issued && !reached {
+                eprintln!("self-test: word open: the viewer load was issued but Google was not reached from this network (tab at {now:?}); counted by the issued load");
+            }
             expect(
-                // Google's answer to a loopback address varies (sometimes a response WebKit turns into a download, which puts the old address back), so the viewer load being issued counts too.
-                (now.as_ref().is_some_and(|u| u.as_str().starts_with("https://docs.google.com/viewer?url="))
-                    || docs::word::LAST_VIEWER.with(|v| v.borrow().as_ref() == Some(&dl)))
-                    && !docs::is_doc_tab(t),
+                (reached || issued) && !docs::is_doc_tab(t),
                 format!("tab address {now:?}, viewer {dl}"),
-                format!("tab address {now:?}"),
+                format!("tab address {now:?}, viewer load issued {issued}"),
             )
-        }),
+        })
+        .retry(3),
         step("word open", "Onyx mode: the .docx downloads and opens as a doc tab", 500, || {
             let dir = cx().data_dir.join("qa-downloads");
             let _ = std::fs::create_dir_all(&dir);

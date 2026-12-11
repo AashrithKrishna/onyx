@@ -153,6 +153,9 @@ pub fn steps() -> Vec<Step> {
         .retry(6),
     );
     v.push(step("coordinator", "select a slept tab", 1200, || {
+        // The fault loop consumes the fault count when it adapts (once a minute, inside a tick):
+        // run any due adaptation now, so the next one is a minute away from this wake.
+        let _ = tick();
         FAULTS.with(|f| f.set(coord(|c| c.faults()).unwrap_or(0)));
         let t = tabs();
         let slept = [t[2], t[3]].into_iter().find(|x| !live(*x)).unwrap_or(t[2]);
@@ -168,6 +171,9 @@ pub fn steps() -> Vec<Step> {
         .retry(4),
     );
     v.push(step("coordinator", "the Memory saving level changes the budget", 300, || {
+        // Every level change ticks the coordinator, and a due fault-loop adaptation would move the
+        // budget off the preset: do any due one now, so none falls inside the three changes below.
+        let _ = tick();
         let ram = physical_memory();
         let want = |l: SaveLevel| l.preset_for(ram).budget_mb;
         let m = level_budget("maximum");
