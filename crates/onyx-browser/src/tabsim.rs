@@ -58,6 +58,7 @@ impl Trace {
                     sums[i].0 += mb;
                     sums[i].1 += 1.0;
                 }
+                Record::Warm { .. } | Record::Outcome { .. } => {}
             }
         }
         sums.resize(tabs.len().max(sums.len()), (0.0, 0.0));

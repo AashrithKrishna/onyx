@@ -23,8 +23,6 @@ const WIDTH: f64 = 280.0;
 const IMAGE_HEIGHT: f64 = 175.0;
 /// How long the pointer rests on a sleeping tab before its page loads.
 const WAKE_MS: u64 = 150;
-/// How long a status note stays readable on the card before a frozen or sleeping tab wakes.
-const READ_MS: u64 = 700;
 const REFRESH: Duration = Duration::from_secs(2);
 
 /// What the card says about memory.
@@ -194,10 +192,6 @@ impl Preview {
         (!self.note.isHidden()).then(|| self.note.stringValue().to_string())
     }
 
-    pub fn delay_ms(&self) -> u64 {
-        self.delay.as_millis() as u64
-    }
-
     pub fn end(&self) {
         self.hovered.set(None);
         self.close();
@@ -313,10 +307,10 @@ impl Browser {
         if let Some(generation) = self.preview.rest_on(id).zip(id) {
             let (generation, id) = generation;
             let me = self.id;
-            // A frozen or sleeping tab waits for the card (or tooltip) to say so, then wakes.
+            // A frozen or sleeping tab wakes after the pointer's rest (about 65 ms, tuned to
+            // this mouse) while the card explains it, with no reading wait.
             let wait = match crate::features::sleeper::status(id, self.is_awake(id)) {
-                Some(_) if self.card_on() => self.preview.delay_ms() + READ_MS,
-                Some(_) => READ_MS + 300,
+                Some(_) => crate::features::intent::dwell_ms(),
                 None => WAKE_MS,
             };
             crate::later(wait, move || {
@@ -338,24 +332,7 @@ impl Browser {
         if !self.preview.is_resting(id, generation) || crate::features::library::is_open() {
             return;
         }
-        let page_tab = self
-            .controller
-            .borrow()
-            .tree()
-            .item(id)
-            .is_some_and(|i| !i.is_folder());
-        let ago = self.pages.borrow().hand_slept_ago(id);
-        let awake = self.pages.borrow().get(id).is_some();
-        let hosted = crate::features::FEATURES
-            .iter()
-            .any(|f| f.page_content(&self.cx, id).is_some());
-        if page_tab && !hosted && onyx_browser::sleeper::wakes_on_hover(awake, ago) {
-            self.page_for(id);
-            self.run_sleeper();
-            crate::features::sleeper::rung_changed(id);
-        } else if page_tab && awake {
-            crate::features::sleeper::unfreeze(id);
-        }
+        crate::features::intent::hint(self, id, onyx_browser::intent::Kind::Hover);
     }
 
     /// Whether hovering a tab shows the hover card (then no tooltip is needed).
@@ -419,6 +396,7 @@ impl Browser {
         };
         let selected = self.controller.borrow().selected() == Some(id);
         let note = crate::features::sleeper::status(id, self.is_awake(id))
+            .or_else(|| crate::features::intent::waking(id))
             .filter(|_| !selected)
             .map(|st| {
                 let waking = self.is_awake(id)

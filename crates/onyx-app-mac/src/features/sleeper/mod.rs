@@ -505,6 +505,7 @@ impl Browser {
     /// only while "usage history" is on) and tells the coordinator which tab to keep ready.
     pub(crate) fn note_selection(&self, _from: Option<Uuid>, to: Option<Uuid>) {
         let Some(to) = to else { return };
+        crate::features::intent::used(self, to);
         let space = self.controller.borrow().tree().space_id_of(to);
         let (Some(space), false) = (space, self.controller.borrow().is_private()) else {
             coord(|c| c.set_predicted_next(None));

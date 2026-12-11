@@ -417,6 +417,20 @@ impl Coordinator {
         }
     }
 
+    /// Whether memory allows warming hidden tab `id` now: no recent pressure, and what is
+    /// resident plus the tab's last known footprint stays within the budget.
+    pub fn room_for(&self, id: Uuid, now: f64) -> bool {
+        let Some(t) = self.tabs.get(&id) else {
+            return false;
+        };
+        let extra = if t.rung == Rung::Asleep {
+            t.footprint_mb
+        } else {
+            0.0
+        };
+        now >= self.pressure_until && self.resident_mb() + extra <= self.limit_mb(now)
+    }
+
     /// The budget `plan` enforces at `now`.
     pub fn limit_mb(&self, now: f64) -> f64 {
         if now < self.pressure_until {

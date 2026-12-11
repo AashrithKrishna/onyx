@@ -41,6 +41,16 @@ pub enum Record {
     },
     /// An awake tab's memory footprint, sampled every 30 seconds.
     Mem { t: f64, tab: String, mb: f64 },
+    /// A hint woke (or thawed) a hidden tab ahead of a selection.
+    Warm { t: f64, tab: String, kind: String },
+    /// How a warm ended: used (with the head start in ms) or not.
+    Outcome {
+        t: f64,
+        tab: String,
+        kind: String,
+        used: bool,
+        head_ms: f64,
+    },
 }
 
 pub struct UsageTrace {
@@ -110,6 +120,26 @@ impl UsageTrace {
             })
             .collect();
         self.append_all(&rs);
+    }
+
+    pub fn record_warm(&mut self, t: f64, tab: Uuid, kind: &str) {
+        let r = Record::Warm {
+            t,
+            tab: self.hash(tab),
+            kind: kind.to_owned(),
+        };
+        self.append(&r);
+    }
+
+    pub fn record_outcome(&mut self, t: f64, tab: Uuid, kind: &str, used: bool, head_ms: f64) {
+        let r = Record::Outcome {
+            t,
+            tab: self.hash(tab),
+            kind: kind.to_owned(),
+            used,
+            head_ms,
+        };
+        self.append(&r);
     }
 
     fn append(&mut self, r: &Record) {
@@ -183,6 +213,18 @@ mod tests {
                 st: TabState::Asleep
             }
         );
+    }
+
+    #[test]
+    fn intent_records_are_hashed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = UsageTrace::open(dir.path());
+        let tab = Uuid::new_v4();
+        t.record_warm(1.0, tab, "hover");
+        t.record_outcome(2.0, tab, "hover", true, 180.0);
+        let text = fs::read_to_string(dir.path().join(FILE)).unwrap();
+        assert!(!text.contains(&tab.to_string()));
+        assert_eq!(parse(&text).len(), 2);
     }
 
     #[test]

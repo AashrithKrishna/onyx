@@ -405,6 +405,7 @@ impl SpacePager {
             Command::Begin { .. } => {
                 self.add_space.set(false);
                 self.adopt();
+                super::super::intent::swipe_begin();
                 let center = self.gesture.borrow().selected();
                 self.ensure_current_image(cx);
                 self.show(center);
@@ -417,6 +418,11 @@ impl SpacePager {
                 neighbour,
             } => {
                 self.place(shown);
+                let (center, width) = (self.center.get(), self.width());
+                super::super::intent::swipe_track(shown - center as f64 * width, |dir| {
+                    let i = center as i64 + i64::from(dir);
+                    self.space_at(usize::try_from(i).ok()?)
+                });
                 super::frame_test::on_track(shown);
                 super::fades::on_progress(neighbour, progress);
             }
