@@ -129,7 +129,8 @@ const UI_COMMANDS: [(&str, UiCommand); 53] = [
 ];
 
 /// Commands another feature runs: the bar sends the id on as an action (`dispatch_action`).
-pub const FEATURE_COMMANDS: [&str; 6] = [
+pub const FEATURE_COMMANDS: [&str; 7] = [
+    "close-duplicate-tabs",
     "translate-page",
     "show-developer-tools",
     "show-tour",

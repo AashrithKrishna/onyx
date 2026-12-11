@@ -43,6 +43,42 @@ fn newest_close(b: &Browser) -> Option<(f64, bool)> {
     c.device().closed.last().map(|e| (e.closed_at, e.ended_page.is_none()))
 }
 
+// Per window: the newest close from before the current burst of closes began.
+thread_local! {
+    static FLOOR: RefCell<HashMap<u64, f64>> = RefCell::new(HashMap::new());
+}
+
+/// A command is about to close tabs as one batch: its Undo takes back only those.
+pub fn begin_batch(b: &Browser) {
+    let floor = newest_close(b).map_or(f64::MIN, |(t, _)| t);
+    FLOOR.with(|f| f.borrow_mut().insert(b.id, floor));
+    SEEN.with(|s| {
+        let mut s = s.borrow_mut();
+        let seen = s.entry(b.id).or_insert((f64::MIN, 0, None));
+        (seen.1, seen.2) = (0, Some(Instant::now()));
+    });
+}
+
+/// The batch closed `n` tabs.
+pub fn end_batch(b: &Browser, n: usize) {
+    SEEN.with(|s| s.borrow_mut().entry(b.id).or_insert((f64::MIN, 0, None)).1 = n);
+}
+
+/// The toast's Undo: reopens the tabs the last burst of closes took (never more than it
+/// counted), and nothing older.
+pub fn undo_burst(b: &Browser) {
+    let floor = FLOOR.with(|f| f.borrow().get(&b.id).copied()).unwrap_or(f64::MAX);
+    let n = SEEN.with(|s| s.borrow_mut().get_mut(&b.id).map_or(1, |s| std::mem::take(&mut s.1).max(1)));
+    for _ in 0..n {
+        let newer = b.controller.borrow().device().closed.last().is_some_and(|e| e.closed_at > floor);
+        if !newer {
+            break;
+        }
+        let last = b.controller.borrow().device().closed.len() - 1;
+        let _ = b.controller.borrow_mut().reopen_closed_at(last);
+    }
+}
+
 /// Notes the closes already on the list, so only new ones speak.
 pub fn init(cx: &AppContext) {
     let Some(b) = for_context(cx) else { return };
@@ -61,11 +97,16 @@ pub fn on_tree_changed(cx: &AppContext) {
         if at <= seen.0 {
             return 0;
         }
+        let before = seen.0;
         seen.0 = at;
         if !is_close {
             return 0;
         }
-        seen.1 = if seen.2.is_some_and(|t| t.elapsed() < BURST) { seen.1 + 1 } else { 1 };
+        let continues = seen.2.is_some_and(|t| t.elapsed() < BURST);
+        if !continues {
+            FLOOR.with(|f| f.borrow_mut().insert(b.id, before));
+        }
+        seen.1 = if continues { seen.1 + 1 } else { 1 };
         seen.2 = Some(Instant::now());
         seen.1
     });

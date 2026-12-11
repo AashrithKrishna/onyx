@@ -550,6 +550,7 @@ impl<'a> BarSession<'a> {
             site_search,
             now: self.ctx.now,
         });
+        self.lead_with_exact_tab(&mut ranking, typed);
         // "w rust": the plain search stays first; searching that site is the next row.
         if self.site_active.is_none()
             && let Some((i, rest)) = keyword_search(typed, sites)
@@ -573,6 +574,40 @@ impl<'a> BarSession<'a> {
             );
         }
         ranking
+    }
+
+    /// Typed text that is exactly the address of an open tab leads, so Return switches to it
+    /// instead of opening the page twice (of several copies, the one used last). Editing the
+    /// current tab's own address never jumps to the tab itself.
+    fn lead_with_exact_tab(&self, ranking: &mut Ranking, typed: &str) {
+        if self.site_active.is_some() || !self.ctx.sources.tabs {
+            return;
+        }
+        let edit = matches!(self.mode, BarMode::Edit { .. });
+        let own = self.ctx.command_ctx.selected.map(|id| format!("tab:{id}"));
+        let best = self
+            .index
+            .candidates
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.source,
+                    Source::OpenTab | Source::Favourite | Source::Pinned
+                )
+            })
+            .filter(|c| !(edit && Some(&c.id) == own.as_ref()))
+            .filter(|c| {
+                c.url
+                    .as_deref()
+                    .is_some_and(|u| crate::dupes::typed_names(typed, u))
+            })
+            .max_by_key(|c| c.last_visit);
+        let Some(best) = best else { return };
+        for g in &mut ranking.groups {
+            g.results.retain(|r| r.candidate.id != best.id);
+        }
+        ranking.groups.retain(|g| !g.results.is_empty());
+        ranking.top = Some(TopRow::Tab(best.clone()));
     }
 
     /// Tab: starts searching the matched site (and clears the field), or `None` so the panel
@@ -1037,6 +1072,49 @@ mod tests {
     }
 
     // MARK: - Results
+
+    #[test]
+    fn an_exactly_typed_open_page_leads_and_return_switches_to_it() {
+        let mut env = Env::new();
+        let old = env.tab("https://docs.test/guide?utm_source=n", "Guide");
+        env.visit("https://docs.test/guide", "Guide", NOW - 100);
+        let _newer = env.tab("https://docs.test/guide#intro", "Guide again");
+        let _other = env.tab("https://docs.test/guide/more", "More");
+        let mut s = env.session(BarMode::NewTab, false);
+        let v = s.set_query("https://docs.test/guide");
+        let Some(TopRow::Tab(c)) = &v.ranking.top else {
+            panic!("{:?}", v.ranking.top)
+        };
+        assert_eq!(
+            c.url
+                .as_deref()
+                .map(|u| u.starts_with("https://docs.test/guide")),
+            Some(true)
+        );
+        assert!(c.id.starts_with("tab:"));
+        assert!(ids(&v, GroupKind::OpenTabs).iter().all(|i| *i != c.id));
+        // the scheme may be left out
+        let v = s.set_query("docs.test/guide");
+        assert!(matches!(v.ranking.top, Some(TopRow::Tab(_))));
+        // a longer address is not an exact match
+        let v = s.set_query("https://docs.test/gui");
+        assert!(!matches!(v.ranking.top, Some(TopRow::Tab(_))));
+        let _ = old;
+    }
+
+    #[test]
+    fn editing_the_current_address_does_not_jump_to_the_tab_itself() {
+        let mut env = Env::new();
+        let _ = env.tab("https://docs.test/guide", "Guide");
+        let mut s = env.session(
+            BarMode::Edit {
+                current: Url::parse("https://docs.test/guide").unwrap(),
+            },
+            false,
+        );
+        let v = s.set_query("https://docs.test/guide");
+        assert!(!matches!(v.ranking.top, Some(TopRow::Tab(_))));
+    }
 
     #[test]
     fn typed_prefix_tab_leads_and_return_switches() {

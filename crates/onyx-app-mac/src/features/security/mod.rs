@@ -25,7 +25,7 @@ use onyx_engine::{CertErrorKind, PageEvent, PageView};
 use onyx_engine_webkit::WebKitPage;
 use onyx_security::certs::interstitial_copy;
 use onyx_security::keys::{Keys, register};
-use onyx_security::nav::NavSettings;
+use onyx_security::nav::{NavPolicy, NavSettings};
 use onyx_security::permissions::{SitePermission, site_key};
 use onyx_settings::Registry as Settings;
 use url::Url;
@@ -80,7 +80,13 @@ fn state_for(cx: &AppContext) -> Option<Rc<WindowState>> {
 fn is_nav_key(key: &str) -> bool {
     matches!(
         key,
-        "adblock.enabled" | "adblock.allowlist" | "page.lighter_sites" | "privacy.strip_tracking_params" | "privacy.skip_redirects"
+        "adblock.enabled"
+            | "adblock.allowlist"
+            | "page.lighter_sites"
+            | "page.lighter_off_sites"
+            | "memory.saving_level"
+            | "privacy.strip_tracking_params"
+            | "privacy.skip_redirects"
     )
 }
 
@@ -108,6 +114,8 @@ fn nav_settings(s: &Settings) -> NavSettings {
         blocking: s.get(&k.adblock_enabled),
         allowlist: s.get(&k.adblock_allowlist),
         lighter: s.get(&k.lighter_sites),
+        auto_lighter: s.value_json("memory.saving_level").and_then(|v| v.as_str().map(str::to_owned)).as_deref() == Some("maximum"),
+        lighter_off: s.get(&k.lighter_off_sites),
     }
 }
 
@@ -254,6 +262,70 @@ pub(crate) fn allow_site(cx: &AppContext, host: &str) {
     shield.set_nav(nav_settings(&cx.settings.borrow()));
 }
 
+/// Whether the shield opens `url` in the lighter mode now (the self-test reads it).
+pub(crate) fn lighter_for(url: &Url) -> bool {
+    shield().is_some_and(|s| s.lighter(url))
+}
+
+/// Whether pages of `host` open in the lighter mode now (the user's choice or the Maximum level's).
+fn lighter_now(cx: &AppContext, host: &str) -> bool {
+    let Ok(url) = Url::parse(&format!("https://{host}/")) else { return false };
+    NavPolicy::new(nav_settings(&cx.settings.borrow())).lighter(&url)
+}
+
+/// Saves the lighter-mode choice for `host` (a private window's lasts for the session only).
+fn set_lighter_for(cx: &AppContext, host: &str, on: bool) {
+    let k = KEYS.get().expect("registered");
+    let auto = nav_settings(&cx.settings.borrow()).auto_lighter;
+    {
+        let mut settings = cx.settings.borrow_mut();
+        let (mut lighter, mut off) = (settings.get(&k.lighter_sites), settings.get(&k.lighter_off_sites));
+        onyx_security::nav::set_lighter(&mut lighter, &mut off, host, on, auto);
+        settings.set(&k.lighter_sites, lighter);
+        settings.set(&k.lighter_off_sites, off);
+    }
+    if !cx.controller.borrow().is_private() {
+        crate::features::settings_ui::commit(cx, &["page.lighter_sites", "page.lighter_off_sites"], &[]);
+    }
+}
+
+/// What the padlock menu's switches show for window `cx`'s page: (host, ad blocker on, lighter
+/// mode on). `None` for a page that is not on the web.
+pub(crate) fn site_switches(cx: &AppContext) -> Option<(String, bool, bool)> {
+    let url = browser_for(cx)?.current.borrow().clone()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = site_key(url.host_str()?);
+    let allowlist = nav_settings(&cx.settings.borrow()).allowlist;
+    let lighter = lighter_now(cx, &host);
+    Some((host.clone(), onyx_adblock::allowlist_covering(&host, &allowlist).is_none(), lighter))
+}
+
+/// The padlock menu's "Ad blocker on this site" (`ad_blocker`) or "Lighter mode" switch: saved,
+/// applied to the next load and the page reloaded.
+pub(crate) fn set_site_switch(cx: &AppContext, host: &str, ad_blocker: bool, on: bool) {
+    let (Some(b), Some(shield)) = (browser_for(cx), shield()) else { return };
+    if ad_blocker {
+        let k = KEYS.get().expect("registered");
+        let mut list: Vec<String> = cx.settings.borrow().get(&k.adblock_allowlist);
+        onyx_security::nav::remove_covering(&mut list, host);
+        if !on {
+            list.push(host.to_owned());
+        }
+        cx.settings.borrow_mut().set(&k.adblock_allowlist, list);
+        if !cx.controller.borrow().is_private() {
+            crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
+        }
+    } else {
+        set_lighter_for(cx, host, on);
+    }
+    shield.set_nav(nav_settings(&cx.settings.borrow()));
+    if let Some(page) = b.shown_page() {
+        page.reload();
+    }
+}
+
 fn open_site_settings(cx: &AppContext) {
     let (Some(b), Some(state), Some(shield)) = (browser_for(cx), state_for(cx), shield()) else {
         return;
@@ -269,8 +341,8 @@ fn open_site_settings(cx: &AppContext) {
             camera: perms.policy(&host, SitePermission::Camera),
             microphone: perms.policy(&host, SitePermission::Microphone),
             autoplay: perms.autoplay(&host),
-            ad_blocking: !allowlist.contains(&host),
-            lighter: nav_settings(&cx.settings.borrow()).lighter.contains(&host),
+            ad_blocking: onyx_adblock::allowlist_covering(&host, &allowlist).is_none(),
+            lighter: lighter_now(cx, &host),
             popups: crate::features::privacy::tools::site_allows_popups(&b.cx, &host),
             dark: crate::features::privacy::web_prefs::site_dark(&b.cx, &host),
         }
@@ -302,25 +374,21 @@ fn open_site_settings(cx: &AppContext) {
             let cx = &b.cx;
             {
                 let mut settings = cx.settings.borrow_mut();
-                let mut list: Vec<String> = settings.get(&k.adblock_allowlist);
-                list.retain(|h| *h != host);
-                if !s.ad_blocking {
-                    list.push(host.clone());
+                if s.ad_blocking != current.ad_blocking {
+                    let mut list: Vec<String> = settings.get(&k.adblock_allowlist);
+                    onyx_security::nav::remove_covering(&mut list, &host);
+                    if !s.ad_blocking {
+                        list.push(host.clone());
+                    }
+                    settings.set(&k.adblock_allowlist, list);
                 }
-                settings.set(&k.adblock_allowlist, list);
             }
-            {
-                let mut settings = cx.settings.borrow_mut();
-                let mut list: Vec<String> = settings.get(&k.lighter_sites);
-                list.retain(|h| *h != host);
-                if s.lighter {
-                    list.push(host.clone());
-                }
-                settings.set(&k.lighter_sites, list);
+            if s.lighter != current.lighter {
+                set_lighter_for(cx, &host, s.lighter);
             }
             // A private window's choice lasts for the session only.
             if persist {
-                crate::features::settings_ui::commit(cx, &["adblock.allowlist", "page.lighter_sites"], &[]);
+                crate::features::settings_ui::commit(cx, &["adblock.allowlist"], &[]);
             }
             crate::features::privacy::tools::set_site_popups(cx, &host, s.popups);
             crate::features::privacy::web_prefs::set_site_dark(cx, &host, s.dark);

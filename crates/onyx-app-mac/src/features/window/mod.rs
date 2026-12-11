@@ -1010,12 +1010,14 @@ impl Browser {
     }
 
     pub(crate) fn open_tab(&self, url: Url) {
+        let open = crate::features::spaces::duplicates::already_open(self, &url);
         let result = self
             .controller
             .borrow_mut()
             .new_tab(url, "", SidebarSection::Tabs);
-        if let Err(e) = result {
-            eprintln!("onyx: couldn't open a tab: {e}");
+        match result {
+            Ok(()) => crate::features::spaces::duplicates::announce(self, open),
+            Err(e) => eprintln!("onyx: couldn't open a tab: {e}"),
         }
     }
 

@@ -478,6 +478,13 @@ const COMMANDS: &[Command] = &[
         Nothing,
     ),
     cmd(
+        "close-duplicate-tabs",
+        "Close duplicate tabs",
+        &["copies", "same page", "twice", "tidy"],
+        None,
+        Nothing,
+    ),
+    cmd(
         "unload-other-spaces",
         "Unload other spaces",
         &["memory", "sleep"],

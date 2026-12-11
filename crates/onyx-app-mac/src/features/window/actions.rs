@@ -182,6 +182,24 @@ define_class!(
             }
         }
 
+        /// The closed-tabs toast's Undo: brings back every tab of the close it names.
+        #[unsafe(method(undoClosed:))]
+        fn undo_closed(&self, _sender: Option<&AnyObject>) {
+            if let Some(b) = browser() {
+                crate::features::spaces::bulk::undo_burst(&b);
+                b.hide_toast();
+            }
+        }
+
+        /// The "Already open" toast's Switch.
+        #[unsafe(method(switchToDuplicate:))]
+        fn switch_to_duplicate(&self, _sender: Option<&AnyObject>) {
+            if let (Some(b), Some(tab)) = (browser(), crate::features::toasts::take_switch()) {
+                let _ = b.controller.borrow_mut().select(tab);
+                b.hide_toast();
+            }
+        }
+
         /// A "Recently closed" menu item: its tag is its place in the list.
         #[unsafe(method(reopenRecent:))]
         fn reopen_recent(&self, sender: Option<&AnyObject>) {
