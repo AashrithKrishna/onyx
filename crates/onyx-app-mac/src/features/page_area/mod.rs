@@ -63,6 +63,12 @@ thread_local! {
 }
 
 thread_local! {
+    /// The self-test's measuring hook: runs when a woken tab's cover starts to come off.
+    #[allow(clippy::type_complexity)]
+    pub(crate) static REVEAL_PROBE: std::cell::RefCell<Option<Box<dyn Fn(Uuid)>>> = const { std::cell::RefCell::new(None) };
+}
+
+thread_local! {
     /// How many snapshots hides and saves have taken (the self-test checks that an unchanged tab
     /// isn't pictured again).
     pub(crate) static SNAPS_TAKEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
@@ -220,8 +226,12 @@ impl Browser {
         if self.shown() != Some(id) || self.pages.borrow().get(id).is_some() {
             return;
         }
+        let started = std::time::Instant::now();
         let page = self.make_page(id, url);
-        trace("page made, restoring state");
+        trace(format!(
+            "page made and restore called (main thread {:.1} ms)",
+            started.elapsed().as_secs_f64() * 1000.0
+        ));
         self.attach(&page);
         if self.covering.get() == Some(id) {
             // The click's own timer is void; the page's starts now.
@@ -456,7 +466,13 @@ impl Browser {
         if crate::features::window::persists(self.kind) {
             self.pages.borrow_mut().expect_extras(id);
         }
+        let restore_started = std::time::Instant::now();
         let restored = state.is_some_and(|s| page.restore_state(&s));
+        trace(format!(
+            "restore_state call {:.1} ms (make page {:.1} ms)",
+            restore_started.elapsed().as_secs_f64() * 1000.0,
+            (restore_started - started).as_secs_f64() * 1000.0
+        ));
         if !restored {
             page.load(&url);
         }
@@ -629,12 +645,20 @@ impl Browser {
     /// The cover of a waking tab: it takes clicks and keys (dropped, not queued), shows no
     /// loading sign at all, and comes off by itself after 4 s even if the page never settles.
     fn cover_with_snapshot(&self, id: Uuid) {
+        let started = std::time::Instant::now();
         if !self.show_cover_picture(id) {
             return;
         }
         self.cover.set_blocking(true, false);
-        WAKE_TRACE
-            .with(|t| *t.borrow_mut() = vec![("cover shown".into(), std::time::Instant::now())]);
+        WAKE_TRACE.with(|t| {
+            *t.borrow_mut() = vec![(
+                format!(
+                    "cover shown (decode+show took {:.1} ms)",
+                    started.elapsed().as_secs_f64() * 1000.0
+                ),
+                std::time::Instant::now(),
+            )]
+        });
         self.window.makeFirstResponder(Some(&self.cover));
         self.arm_cover_timeout(id);
     }
@@ -766,6 +790,11 @@ impl Browser {
                         scroll.unwrap_or(-1.0),
                         std::time::Instant::now(),
                     )))
+                });
+                REVEAL_PROBE.with(|p| {
+                    if let Some(f) = &*p.borrow() {
+                        f(id)
+                    }
                 });
                 b.cover_off_fade(Some(id));
             }),
