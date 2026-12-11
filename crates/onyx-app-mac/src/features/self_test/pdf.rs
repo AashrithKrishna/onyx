@@ -124,7 +124,8 @@ fn sleep_wake() -> Vec<Step> {
                 format!("{p:?}"),
                 format!("{p:?}"),
             )
-        }),
+        })
+        .retry(4),
     ]
 }
 

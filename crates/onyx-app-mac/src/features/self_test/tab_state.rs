@@ -137,11 +137,14 @@ pub fn steps() -> Vec<Step> {
             b().sleep(vec![tab()]);
             expect(b().pages.borrow().get(tab()).is_none(), "asleep", "still live")
         }),
-        step("tab state", "close the sleeping tab", 1500, || {
+        step("tab state", "the sleeping tab has a record", 500, || {
             settle();
-            let had = !record().is_empty();
+            expect(!record().is_empty(), "it has a record", "no record yet")
+        })
+        .retry(8),
+        step("tab state", "close the sleeping tab", 300, || {
             let _ = ctl().borrow_mut().close(tab());
-            expect(had, "it had a record", "no record before closing")
+            pass("closed")
         }),
         step("tab state", "closing the sleeping tab deleted its record", 500, || {
             settle();

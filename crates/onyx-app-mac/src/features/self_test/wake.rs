@@ -79,8 +79,17 @@ fn swipe_case(label: &'static str, land: Option<u64>) -> Vec<Step> {
     vec![
         step("wake", label, 100, move || {
             crate::features::pager::settle_now();
-            let first = ctl().borrow().tree().ordered_spaces().first().map(|s| s.id).expect("space");
-            let _ = ctl().borrow_mut().switch_space(first);
+            // Start on the space just before this section's own (earlier sections add spaces),
+            // so the swipe lands on WakeSp.
+            let start = {
+                let ctl = ctl();
+                let c = ctl.borrow();
+                let spaces: Vec<(Uuid, bool)> =
+                    c.tree().ordered_spaces().iter().map(|s| (s.id, s.name == "WakeSp")).collect();
+                let at = spaces.iter().position(|s| s.1).unwrap_or(1);
+                spaces.get(at.saturating_sub(1)).map(|s| s.0).expect("space")
+            };
+            let _ = ctl().borrow_mut().switch_space(start);
             crate::features::pager::settle_now();
             sleep_all();
             // The tab the swipe lands on is asleep and has no spare to use.

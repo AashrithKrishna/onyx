@@ -158,7 +158,14 @@ pub fn steps() -> Vec<Step> {
         let _ = tick();
         FAULTS.with(|f| f.set(coord(|c| c.faults()).unwrap_or(0)));
         let t = tabs();
-        let slept = [t[2], t[3]].into_iter().find(|x| !live(*x)).unwrap_or(t[2]);
+        // The Habits guess is woken ahead of time on purpose (no fault when it's right): pick
+        // the slept tab that isn't the guess, and drop the guess so nothing wakes it first.
+        let guess = coord(|c| c.predicted()).flatten();
+        coord(|c| c.set_predicted_next(None));
+        let slept = [t[2], t[3]]
+            .into_iter()
+            .find(|x| !live(*x) && Some(*x) != guess)
+            .unwrap_or(t[2]);
         cmd(&format!("select:{slept}"));
         pass("selected")
     }));
