@@ -3,6 +3,10 @@
 //! SHA-256 hashes of each site (registrable domain, or the host for IPs) are stored, never a
 //! host name; the salt is per install and lives in the same file. Rewritten on every vault
 //! change and unlock; deleted once the vault file is gone.
+//!
+//! This is obfuscation, not secrecy: a hash of a guessable site name can be tested by anyone
+//! who can read the file, so it is written owner-only (0600) and atomically, and only says
+//! "some login is saved for a site like this", never which account or password.
 
 use std::path::{Path, PathBuf};
 
@@ -53,8 +57,21 @@ pub fn refresh(vault: &Path, origins: &[String]) {
         text.push('\n');
         text.push_str(&s);
     }
+    // A temp file made owner-only from the start, then renamed over the old one.
     let tmp = file.with_extension("sites.tmp");
-    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &file).is_err() {
+    let written = (|| {
+        use std::io::Write;
+        let _ = std::fs::remove_file(&tmp);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &file)
+    })();
+    if written.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -105,6 +122,17 @@ mod tests {
         assert!(!has_login(&vault, &o("https://other.com")));
         let text = std::fs::read_to_string(hints_path(&vault)).unwrap();
         assert!(!text.contains("example.co.uk") && !text.contains("127.0.0.1"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(hints_path(&vault))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        assert!(!hints_path(&vault).with_extension("sites.tmp").exists());
     }
 
     #[test]
