@@ -61,6 +61,10 @@ pub(crate) struct Ivars {
     gesture_count: Cell<u64>,
     /// `window.open` and `target=_blank` make a real page for the host (`PageEvent::PopupOpened`).
     real_popups: Cell<bool>,
+    /// The last main-frame navigation was a POST (a reload would send the form again).
+    loaded_by_post: Cell<bool>,
+    /// JavaScript dialogs the host has not answered yet.
+    dialogs_open: Cell<u32>,
 }
 
 /// A second crash within this long of the first is not retried.
@@ -392,6 +396,14 @@ impl NavigationDelegate {
 
     pub(crate) fn last_error(&self) -> Option<(String, i64)> {
         self.ivars().last_error.borrow().clone()
+    }
+
+    pub(crate) fn loaded_by_post(&self) -> &Cell<bool> {
+        &self.ivars().loaded_by_post
+    }
+
+    pub(crate) fn dialogs_open(&self) -> &Cell<u32> {
+        &self.ivars().dialogs_open
     }
 
     pub(crate) fn pdf_handoff(&self) -> &Cell<bool> {

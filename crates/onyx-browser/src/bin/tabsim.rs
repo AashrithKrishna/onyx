@@ -1,9 +1,10 @@
 //! `cargo xtask tabsim <trace.jsonl>` replays a usage trace; `cargo xtask tabsim --synthetic
-//! [--out file.md]` runs the built-in synthetic profiles and writes the results as markdown.
+//! [--out file.md]` runs the built-in synthetic profiles and writes the results as markdown;
+//! `--wake` compares the real coordinator before and after each 1.3.6 wake change.
 
 use onyx_browser::tabsim::{
-    BUDGETS_MB, PROFILES, PolicyKind, Trace, average, faults_at, predictor_hit_rate,
-    ranking_hit_rates, run,
+    BUDGETS_MB, CoordSim, PROFILES, PolicyKind, Trace, average, average_coord, faults_at,
+    predictor_hit_rate, ranking_hit_rates, run,
 };
 use onyx_browser::usage_trace::parse;
 
@@ -133,8 +134,46 @@ fn synthetic() -> String {
     out
 }
 
+const WAKE_ROWS: [(&str, CoordSim); 2] = [
+    ("Before (1.3.5)", CoordSim::BEFORE),
+    ("A space you just left stays frozen", CoordSim::AFTER),
+];
+
+fn wake_cell(o: &onyx_browser::tabsim::Outcome) -> String {
+    format!(
+        "{:.1} f/h, {:.0} s/h wait, {:.0}/{:.0} MB",
+        o.faults_per_hour, o.wait_secs_per_hour, o.avg_mb, o.peak_mb
+    )
+}
+
+/// The real coordinator before and after each 1.3.6 wake change, on the synthetic profiles.
+fn wake() -> String {
+    let seeds: Vec<u64> = (1..=8).collect();
+    let mut out = String::new();
+    for p in PROFILES {
+        out.push_str(&format!(
+            "### {}\n\nCell: tab faults per hour, seconds waited per hour, average/peak modelled website MB (mean of {} seeds).\n\n| Change | 1 GB start | 1.5 GB start |\n|---|---|---|\n",
+            p.name,
+            seeds.len()
+        ));
+        for (name, o) in WAKE_ROWS {
+            out.push_str(&format!(
+                "| {name} | {} | {} |\n",
+                wake_cell(&average_coord(p, 1024.0, o, &seeds)),
+                wake_cell(&average_coord(p, 1536.0, o, &seeds))
+            ));
+        }
+        out.push('\n');
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--wake") {
+        print!("{}", wake());
+        return;
+    }
     if args.first().map(String::as_str) == Some("--synthetic") {
         let text = synthetic();
         match args

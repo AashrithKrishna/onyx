@@ -96,6 +96,46 @@ fn dialogs_without_a_host_are_dismissed() {
     );
 }
 
+/// A host that sits on the dialog until told.
+type Held = RefCell<Option<Box<dyn FnOnce(Option<String>)>>>;
+
+#[derive(Default)]
+struct Slow {
+    held: Held,
+}
+
+impl PageHost for Slow {
+    fn js_dialog(&self, _req: JsDialog, reply: Box<dyn FnOnce(Option<String>)>) {
+        *self.held.borrow_mut() = Some(reply);
+    }
+}
+
+fn a_waiting_dialog_is_pending_until_answered() {
+    let host = Rc::new(Slow::default());
+    let (page, _s) = page_with(host.clone());
+    assert!(!page.dialog_pending());
+    eval(&page, "setTimeout(() => alert('wait'), 0); 'armed'");
+    assert!(pump_until(15, || host.held.borrow().is_some()));
+    assert!(page.dialog_pending());
+    let reply = host.held.borrow_mut().take().expect("held");
+    reply(Some(String::new()));
+    assert!(pump_until(15, || !page.dialog_pending()));
+}
+
+fn a_post_result_is_known_and_a_get_clears_it() {
+    let s = LocalServer::new(|_| {
+        html("<form id=f method=post action=\"/p\"><input name=a value=1></form>")
+    });
+    let page = WebKitPage::new(main_thread());
+    let events = record(&page);
+    assert!(load_and_wait(&page, &events, &s.url("/")));
+    assert!(!page.loaded_by_post());
+    eval(&page, "document.getElementById('f').submit(); 'sent'");
+    assert!(pump_until(15, || page.loaded_by_post()));
+    assert!(load_and_wait(&page, &events, &s.url("/again")));
+    assert!(!page.loaded_by_post());
+}
+
 fn download_attribute_becomes_a_download() {
     let host = Rc::new(TestHost::default());
     let (page, _s) = page_with(host.clone());
@@ -121,6 +161,14 @@ fn main() {
             (
                 "dialogs_without_a_host_are_dismissed",
                 dialogs_without_a_host_are_dismissed,
+            ),
+            (
+                "a_waiting_dialog_is_pending_until_answered",
+                a_waiting_dialog_is_pending_until_answered,
+            ),
+            (
+                "a_post_result_is_known_and_a_get_clears_it",
+                a_post_result_is_known_and_a_get_clears_it,
             ),
             (
                 "download_attribute_becomes_a_download",

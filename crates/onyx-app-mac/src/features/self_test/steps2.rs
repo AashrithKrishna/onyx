@@ -1266,6 +1266,33 @@ pub fn settings() -> Vec<Step> {
         ),
         step(
             "settings",
+            "tabs.sleep_after (2 hours) sets the coordinator's sleep delay and hot window at every level",
+            400,
+            || {
+                use onyx_browser::coordinator::SaveLevel;
+                let c = cx();
+                let set = |v: &str| {
+                    crate::features::settings_ui::set(&c, "tabs.sleep_after", serde_json::json!(v))
+                };
+                let ok = set("2h");
+                let mut got = Vec::new();
+                for l in [SaveLevel::Maximum, SaveLevel::Aggressive, SaveLevel::Balanced] {
+                    crate::features::sleeper::set_level(l);
+                    got.push(crate::features::sleeper::coord(|c| (c.sleep_after(), c.hot_window())));
+                }
+                crate::features::dispatch_action(&c, "settings.open:tabs.sleep_after");
+                super::shot("sleep-after-2h");
+                let reset = set("default");
+                let after = crate::features::sleeper::coord(|c| (c.sleep_after(), c.hot_window()));
+                expect(
+                    ok && reset && got.iter().all(|g| *g == Some((7200.0, 7200.0))) && after == Some((1800.0, 1800.0)),
+                    "7200 s at every level, back to the level's default after reset",
+                    format!("ok={ok} reset={reset} got {got:?} after {after:?}"),
+                )
+            },
+        ),
+        step(
+            "settings",
             "a switch flipped from outside the window is saved, announced and drawn (open or closed)",
             400,
             || {
@@ -2427,6 +2454,82 @@ pub fn extras() -> Vec<Step> {
                     has && !leaked,
                     format!("folders {found:?}; no secret strings in the data dir"),
                     format!("folders {found:?}; secret strings leaked={leaked}"),
+                )
+            },
+        ),
+        step(
+            "import",
+            "profile lists are made off the main thread",
+            600,
+            || {
+                let flow = crate::features::import_tour::import::flow(&cx());
+                flow.load_cards(Box::new(|_| {}));
+                // Nothing is cached until the worker answers.
+                expect(
+                    flow.profiles(onyx_importers::BrowserKind::Chrome).is_empty(),
+                    "listing started on a worker",
+                    "the list was already there: it was made on the main thread",
+                )
+            },
+        ),
+        step(
+            "import",
+            "the import sheet offers each profile by name with the last used ticked",
+            100,
+            || {
+                use crate::features::import_tour::import::sheet;
+                let mtm = objc2::MainThreadMarker::new().expect("main thread");
+                let flow = crate::features::import_tour::import::flow(&cx());
+                // As on a Mac that has not imported yet (the earlier step did).
+                let mut cards = flow.cards();
+                cards.iter_mut().for_each(|c| c.already_imported = false);
+                let rows = sheet::rows(&cards);
+                let titles: Vec<(String, bool)> =
+                    rows.iter().map(|r| (r.title.clone(), r.ticked)).collect();
+                let (alert, _) = sheet::build_sheet(mtm, &rows);
+                // An alert draws nothing until it is shown, so its checkbox list is pictured alone.
+                if let Some(v) = alert.accessoryView() {
+                    shot_view("import-sheet", &v);
+                }
+                let ok = titles.iter().any(|(t, on)| t == "Chrome: Work" && *on)
+                    && titles.iter().any(|(t, on)| t == "Chrome: Personal" && !*on);
+                expect(ok, format!("rows {titles:?}"), format!("rows {titles:?}"))
+            },
+        ),
+        step(
+            "import",
+            "the summary says what came over and what was left out",
+            100,
+            || {
+                use crate::features::import_tour::import::sheet;
+                use onyx_onboarding::{service, sources::Source};
+                let mtm = objc2::MainThreadMarker::new().expect("main thread");
+                let home = std::path::PathBuf::from(std::env::var_os("ONYX_IMPORT_HOME").unwrap_or_default());
+                let env = onyx_importers::Env::new(&home, vec![]);
+                let p = service::read_selected(
+                    &env,
+                    &home,
+                    &[
+                        Source::Browser(onyx_importers::BrowserKind::Chrome),
+                        Source::Browser(onyx_importers::BrowserKind::Firefox),
+                    ],
+                    0,
+                    &|_| {},
+                );
+                let v = crate::features::import_tour::import::done_view(&p, Some(&service::ApplyReport::default()));
+                let alert = sheet::build_summary(mtm, &v.title, &v.lines);
+                let label = objc2_app_kit::NSTextField::wrappingLabelWithString(
+                    &objc2_foundation::NSString::from_str(&format!("{}\n\n{}", v.title, alert.informativeText())),
+                    mtm,
+                );
+                label.setPreferredMaxLayoutWidth(320.0);
+                label.setFrameSize(label.fittingSize());
+                shot_view("import-summary", &label);
+                let text = v.lines.join(" | ");
+                expect(
+                    text.contains("Chrome (Personal, Work)") && text.contains("Firefox: nothing was found"),
+                    text.clone(),
+                    text,
                 )
             },
         ),

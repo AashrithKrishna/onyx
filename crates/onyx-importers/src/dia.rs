@@ -57,6 +57,30 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<DiaProfile>> {
     Ok(out)
 }
 
+/// Dia's profiles, named as the person named them.
+pub fn list_profiles(env: &Env) -> Result<Vec<ProfileInfo>> {
+    let root = env
+        .data_dirs(BrowserKind::Dia)
+        .into_iter()
+        .next()
+        .ok_or(ImportError::NotFound("Dia"))?;
+    let bytes = guard::read_opt(&root.join("StorableProfileContainers.json"))?
+        .ok_or(ImportError::NotFound("Dia"))?;
+    let state = chromium::local_state(&chromium::user_data_dir(&root));
+    Ok(parse(&bytes)?
+        .into_iter()
+        .map(|d| ProfileInfo {
+            name: state
+                .names
+                .get(&d.profile_id)
+                .cloned()
+                .unwrap_or_else(|| "Dia".to_owned()),
+            last_used: state.last_used.as_deref() == Some(d.profile_id.as_str()),
+            id: d.profile_id,
+        })
+        .collect())
+}
+
 pub fn read(env: &Env) -> Result<ImportBundle> {
     let root = env
         .data_dirs(BrowserKind::Dia)
@@ -74,11 +98,27 @@ pub fn read(env: &Env) -> Result<ImportBundle> {
             .cloned()
             .unwrap_or_else(|| "Dia".to_owned());
         let dir = base.join(&d.profile_id);
-        let mut p = if dir.is_dir() {
-            chromium::read_profile(&dir, &name).unwrap_or_default()
+        let mut p = if !guard::safe_component(&d.profile_id) {
+            ImportedProfile {
+                notes: vec!["Its history and bookmarks were skipped: the profile's folder name isn't valid.".into()],
+                ..Default::default()
+            }
+        } else if dir.is_dir() {
+            match chromium::read_profile(&dir, &name) {
+                Ok(p) => p,
+                Err(e) if e.is_permission() => return Err(e),
+                Err(e) => ImportedProfile {
+                    notes: vec![format!(
+                        "History and bookmarks were skipped: {}.",
+                        e.plain()
+                    )],
+                    ..Default::default()
+                },
+            }
         } else {
             ImportedProfile::default()
         };
+        p.id = d.profile_id.clone();
         p.name = name.clone();
         p.spaces = vec![ImportedSpace {
             name,

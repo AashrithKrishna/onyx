@@ -285,6 +285,8 @@ features! {
     passwords,
     usage_trace,
     intent,
+    impatience,
+    active_restart,
     self_test,
 }
 
@@ -332,6 +334,6 @@ mod tests {
 
     #[test]
     fn every_future_step_has_a_registered_feature() {
-        assert_eq!(FEATURES.len(), 38);
+        assert_eq!(FEATURES.len(), 40);
     }
 }

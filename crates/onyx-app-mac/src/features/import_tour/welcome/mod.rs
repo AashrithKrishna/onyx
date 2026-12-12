@@ -190,13 +190,40 @@ impl Welcome {
                     Rc::new(|installed, failed| post(&Outbound::ExtensionsDone { installed, failed })),
                 );
             }
-            Inbound::DetectBrowsers => post(&Outbound::Browsers {
-                browsers: import::flow(&self.cx).cards(),
-            }),
-            Inbound::StartImport(ids) => {
+            Inbound::DetectBrowsers => {
+                // Profiles are listed on a worker; the page gets its cards when they are ready.
+                import::flow(&self.cx)
+                    .load_cards(Box::new(|browsers| post(&Outbound::Browsers { browsers })));
+            }
+            Inbound::StartImport(_) | Inbound::StartImportProfiles(..) => {
+                let (ids, picks): (&[String], &[(String, String)]) = match &m {
+                    Inbound::StartImportProfiles(ids, picks) => (ids, picks),
+                    Inbound::StartImport(ids) => (ids, &[]),
+                    _ => unreachable!(),
+                };
                 let sources: Vec<Source> = ids.iter().filter_map(|i| Source::from_id(i)).collect();
-                import::flow(&self.cx).start(
+                let flow = import::flow(&self.cx);
+                // Only profiles the app itself listed count; anything else is dropped.
+                let mut choice = onyx_onboarding::service::ProfileChoice::new();
+                // A source that had picks always gets an entry, even an empty one: picks that
+                // don't validate import nothing from it, never every profile.
+                for (src, _) in picks {
+                    if let Some(source) = Source::from_id(src) {
+                        choice.entry(source).or_default();
+                    }
+                }
+                for (src, profile) in picks {
+                    if let Some(source @ Source::Browser(kind)) = Source::from_id(src)
+                        && sources.contains(&source)
+                        && flow.profiles(kind).iter().any(|p| &p.id == profile)
+                    {
+                        choice.entry(source).or_default().push(profile.clone());
+                    }
+                }
+                flow.start_with(
                     sources,
+                    choice,
+                    false,
                     Rc::new(|m| {
                         if let Outbound::Extensions { items } = &m
                             && let Some(w) = current()

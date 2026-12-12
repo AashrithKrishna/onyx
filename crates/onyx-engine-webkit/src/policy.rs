@@ -88,6 +88,12 @@ pub(crate) fn action(
         });
         return handler.call((WKNavigationActionPolicy::Cancel, NonNull::from(prefs)));
     }
+    if main_frame {
+        // SAFETY: property getters on a live navigation action, on the main thread.
+        let post = unsafe { action.request().HTTPMethod() }
+            .is_some_and(|m| !m.to_string().eq_ignore_ascii_case("GET"));
+        delegate.loaded_by_post().set(post);
+    }
     let (Some(host), Some(url), true) = (delegate.host(), url, main_frame) else {
         return allow(&handler, prefs, download);
     };

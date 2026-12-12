@@ -798,6 +798,27 @@ impl Sidebar {
         }
     }
 
+    /// Moves the selection highlight to `new` (a click on a tab) without redrawing any row: a
+    /// row's cell costs 5 to 35 ms to rebuild, so the caller redraws the old and new rows in a
+    /// later turn. False when `new` has no row in the outline: the caller reloads it all.
+    pub fn move_selection(&self, new: Uuid) -> bool {
+        let key = self.source.key(&new.to_string());
+        // SAFETY: the item is one this data source returned.
+        let row = unsafe { self.outline.rowForItem(Some(&key)) };
+        if row < 0 || self.source.ivars().renaming.get().is_some() {
+            return false;
+        }
+        let ivars = self.source.ivars();
+        // The selection change is ours: the delegate must not select the tab again.
+        ivars.reloading.set(true);
+        self.outline.selectRowIndexes_byExtendingSelection(
+            &NSIndexSet::indexSetWithIndex(row as usize),
+            false,
+        );
+        ivars.reloading.set(false);
+        true
+    }
+
     /// The tab outline alone.
     pub fn reload_outline(&self) {
         self.reload_parts(false, true, false);

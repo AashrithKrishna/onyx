@@ -11,21 +11,50 @@ use std::path::{Path, PathBuf};
 const CHROME_EPOCH_OFFSET: i64 = 11_644_473_600;
 
 pub fn read(env: &Env, kind: BrowserKind) -> Result<ImportBundle> {
+    read_filtered(env, kind, None)
+}
+
+/// `only`: the profile folder names to read (None: all).
+pub fn read_filtered(
+    env: &Env,
+    kind: BrowserKind,
+    only: Option<&[String]>,
+) -> Result<ImportBundle> {
     let roots = env.data_dirs(kind);
     let mut bundle = ImportBundle::new(kind);
     let mut first_error = None;
     for root in &roots {
         let base = user_data_dir(root);
-        let names = profile_names(&base);
-        for (dir_name, dir) in profile_dirs(&base)? {
-            let name = names
+        let state = local_state(&base);
+        let dirs = match profile_dirs(&base) {
+            Ok(d) => d,
+            Err(e) => {
+                first_error = first_error.or(Some(e));
+                continue;
+            }
+        };
+        for (dir_name, dir) in dirs {
+            if only.is_some_and(|o| !o.contains(&dir_name)) {
+                continue;
+            }
+            let name = state
+                .names
                 .get(&dir_name)
                 .cloned()
                 .unwrap_or_else(|| dir_name.clone());
             // One unreadable profile must not hide the others.
             match read_profile(&dir, &name) {
-                Ok(p) => bundle.profiles.push(p),
-                Err(e) => first_error = first_error.or(Some(e)),
+                Ok(mut p) => {
+                    p.id = dir_name;
+                    bundle.profiles.push(p)
+                }
+                Err(e) => {
+                    bundle.notes.push(format!(
+                        "Profile \u{201c}{name}\u{201d} was skipped: {}.",
+                        e.plain()
+                    ));
+                    first_error = first_error.or(Some(e));
+                }
             }
         }
     }
@@ -33,6 +62,23 @@ pub fn read(env: &Env, kind: BrowserKind) -> Result<ImportBundle> {
         return Err(first_error.unwrap_or(ImportError::NotFound(kind.name())));
     }
     Ok(bundle)
+}
+
+/// The profiles a person can pick from, by the name they gave them; the last used is flagged.
+pub fn list_profiles(env: &Env, kind: BrowserKind) -> Result<Vec<ProfileInfo>> {
+    let mut out = Vec::new();
+    for root in env.data_dirs(kind) {
+        let base = user_data_dir(&root);
+        let state = local_state(&base);
+        for (id, _) in profile_dirs(&base)? {
+            out.push(ProfileInfo {
+                name: state.names.get(&id).cloned().unwrap_or_else(|| id.clone()),
+                last_used: state.last_used.as_deref() == Some(id.as_str()),
+                id,
+            });
+        }
+    }
+    Ok(out)
 }
 
 /// Arc, Dia and Ardia keep Chromium's folder in `User Data`; Opera keeps profile files in the root.
@@ -47,14 +93,17 @@ fn has_profile_files(dir: &Path) -> bool {
         .any(|f| dir.join(f).is_file())
 }
 
+/// Profile folders: "Default", "Profile N", and any other folder `Local State` lists as a profile.
 pub fn profile_dirs(base: &Path) -> Result<Vec<(String, PathBuf)>> {
+    let listed = local_state(base).names;
     let mut out: Vec<(String, PathBuf)> = guard::list_dir(base)?
         .into_iter()
         .filter(|p| p.is_dir())
         .filter_map(|p| {
             let n = p.file_name()?.to_str()?.to_owned();
-            ((n == "Default" || n.starts_with("Profile ")) && has_profile_files(&p))
-                .then_some((n, p))
+            ((n == "Default" || n.starts_with("Profile ") || listed.contains_key(&n))
+                && has_profile_files(&p))
+            .then_some((n, p))
         })
         .collect();
     if out.is_empty() && has_profile_files(base) {
@@ -63,8 +112,15 @@ pub fn profile_dirs(base: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(out)
 }
 
-/// Directory name -> the name the person gave the profile, from `Local State` (only that field is kept).
-pub fn profile_names(base: &Path) -> BTreeMap<String, String> {
+#[derive(Default)]
+pub struct LocalState {
+    /// Directory name -> the name the person gave the profile.
+    pub names: BTreeMap<String, String>,
+    pub last_used: Option<String>,
+}
+
+/// `Local State`: only the profile names and the last used profile are kept.
+pub fn local_state(base: &Path) -> LocalState {
     #[derive(serde::Deserialize, Default)]
     struct State {
         #[serde(default)]
@@ -74,6 +130,7 @@ pub fn profile_names(base: &Path) -> BTreeMap<String, String> {
     struct Prof {
         #[serde(default)]
         info_cache: BTreeMap<String, Info>,
+        last_used: Option<String>,
     }
     #[derive(serde::Deserialize, Default)]
     struct Info {
@@ -84,12 +141,20 @@ pub fn profile_names(base: &Path) -> BTreeMap<String, String> {
         .flatten()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    state
-        .profile
-        .info_cache
-        .into_iter()
-        .filter_map(|(k, v)| v.name.filter(|n| !n.is_empty()).map(|n| (k, n)))
-        .collect()
+    LocalState {
+        names: state
+            .profile
+            .info_cache
+            .into_iter()
+            .filter_map(|(k, v)| v.name.filter(|n| !n.is_empty()).map(|n| (k, n)))
+            .collect(),
+        last_used: state.profile.last_used,
+    }
+}
+
+/// Directory name -> the name the person gave the profile, from `Local State`.
+pub fn profile_names(base: &Path) -> BTreeMap<String, String> {
+    local_state(base).names
 }
 
 pub fn read_profile(dir: &Path, name: &str) -> Result<ImportedProfile> {
@@ -97,14 +162,33 @@ pub fn read_profile(dir: &Path, name: &str) -> Result<ImportedProfile> {
         name: name.to_owned(),
         ..Default::default()
     };
-    if let Some(b) = guard::read_opt(&dir.join("Bookmarks"))? {
-        p.bookmarks = parse_bookmarks(&b)?;
+    match guard::read_opt(&dir.join("Bookmarks")) {
+        Ok(Some(b)) => match parse_bookmarks(&b) {
+            Ok(n) => p.bookmarks = n,
+            Err(e) => p
+                .notes
+                .push(format!("Bookmarks were skipped: {}.", e.plain())),
+        },
+        Ok(None) => {}
+        Err(e) if e.is_permission() => return Err(e),
+        Err(e) => p
+            .notes
+            .push(format!("Bookmarks were skipped: {}.", e.plain())),
     }
-    p.history = read_history(&dir.join("History")).unwrap_or_default();
+    match read_history(&dir.join("History")) {
+        Ok(h) => p.history = h,
+        Err(e) if e.is_permission() => return Err(e),
+        Err(e) => p.notes.push(format!("History was skipped: {}.", e.plain())),
+    }
     let mut prefs = Vec::new();
     for f in ["Secure Preferences", "Preferences"] {
-        if let Some(b) = guard::read_opt(&dir.join(f))? {
-            prefs.push(b);
+        match guard::read_opt(&dir.join(f)) {
+            Ok(Some(b)) => prefs.push(b),
+            Ok(None) => {}
+            Err(e) if e.is_permission() => return Err(e),
+            Err(_) => p.notes.push(
+                "Search engine and extensions were skipped: a settings file was busy.".into(),
+            ),
         }
     }
     p.extension_ids = extension_ids(&prefs);
@@ -127,7 +211,11 @@ pub fn parse_bookmarks(bytes: &[u8]) -> Result<Vec<Node>> {
     })?;
     fn node(v: &Value) -> Option<Node> {
         let title = v["name"].as_str().unwrap_or("");
-        match v["type"].as_str()? {
+        // A node without a "type" but with a url is still a bookmark.
+        let kind = v["type"]
+            .as_str()
+            .or_else(|| v["url"].is_string().then_some("url"))?;
+        match kind {
             "url" => {
                 let url = v["url"].as_str()?;
                 is_web_url(url).then(|| Node::tab(url, title))

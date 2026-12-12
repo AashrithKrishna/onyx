@@ -13,6 +13,9 @@ fn child_title(p: &onyx_engine_webkit::WebKitPage) -> String {
 pub fn steps() -> Vec<Step> {
     vec![
         step(F, "a page with a sign-in button is open", 1500, || {
+            if crate::features::import_tour::welcome::is_showing() {
+                crate::features::import_tour::welcome::receive(r#"{"type":"finish","skipped":true}"#);
+            }
             let id = open("/popup-opener", "Opener");
             set_id("popup-opener", id);
             pass("opened")
@@ -20,6 +23,14 @@ pub fn steps() -> Vec<Step> {
         // shortcut: a sized window.open never reaches createWebView in the hidden test window
         // (the same call does with a real click), so sized pop-ups are checked by hand; 1.2.9
         // brings their own window (branch s-popup) and a test that can drive it.
+        step(F, "the page has finished loading", 300, || {
+            let opener = with(|r| r.ids.get("popup-opener").copied());
+            let page = opener.and_then(|id| b().pages.borrow().get(id));
+            // SAFETY: property getters on a live web view, on the main thread.
+            let ready = page.as_ref().is_some_and(|p| unsafe { !p.web_view().isLoading() } && child_title(p) == "Opener");
+            expect(ready, "loaded", format!("title {:?}", page.as_ref().map(|p| child_title(p))))
+        })
+        .retry(10),
         step(F, "let the test page open pop-ups", 300, || {
             let opener = with(|r| r.ids.get("popup-opener").copied());
             if let Some(p) = opener.and_then(|id| b().pages.borrow().get(id)) {
@@ -29,7 +40,9 @@ pub fn steps() -> Vec<Step> {
         }),
         step(F, "window.open without a size opens a tab whose opener works", 100, || {
             eval("popup-reset", "document.title='reset'; document.getElementById('b2').click(); 'ok'");
-            pass("clicked")
+            let shown = b().shown();
+            let opener = with(|r| r.ids.get("popup-opener").copied());
+            expect(shown.is_some() && shown == opener, "clicked on the opener", format!("shown {shown:?}, opener {opener:?}"))
         }),
         step(F, "the new tab has the page and the opener got its message", 2500, || {
             let opener = with(|r| r.ids.get("popup-opener").copied());

@@ -176,10 +176,10 @@ fn compute_ids(url: &str) -> Vec<String> {
 
 fn steps_toggles() -> Vec<Step> {
     vec![
-        step("lighter pages", "YouTube tweaks are on by default; the untested Gmail one is off", 100, || {
+        step("lighter pages", "YouTube keeps its hover previews and the untested Gmail tweak is off by default", 100, || {
             let g = compute_ids("https://mail.google.com/mail/u/0/");
             let y = compute_ids("https://www.youtube.com/watch?v=abcdefghijk");
-            let ok = !g.contains(&"gmail-lighter".to_string()) && y.contains(&"youtube-tweaks".to_string());
+            let ok = !g.contains(&"gmail-lighter".to_string()) && !y.contains(&"youtube-tweaks".to_string());
             expect(ok, format!("gmail {g:?}, youtube {y:?}"), format!("gmail {g:?}, youtube {y:?}"))
         }),
         step("lighter pages", "the Gmail switch adds and removes its script", 100, || {
@@ -204,12 +204,12 @@ fn steps_toggles() -> Vec<Step> {
                     .find(|i| i.id == "youtube-tweaks")
                     .map(|i| i.source)
             };
+            set("tweaks.youtube.no_hover_preview", json!(true));
             set("tweaks.youtube.no_autoplay_next", json!(true));
             let on = src(&cx).unwrap_or_default();
             set("tweaks.youtube.no_hover_preview", json!(false));
             set("tweaks.youtube.no_autoplay_next", json!(false));
             let off = src(&cx);
-            set("tweaks.youtube.no_hover_preview", json!(true));
             set("tweaks.youtube.no_autoplay_next", json!(false));
             let ok = on.contains("\"noHoverPreview\":true") && on.contains("\"noAutoplayNext\":true") && off.is_none();
             expect(ok, "on: both set; off: no script", format!("on has both: {}, off: {off:?}", on.contains("\"noAutoplayNext\":true")))

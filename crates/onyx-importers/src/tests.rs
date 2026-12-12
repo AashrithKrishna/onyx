@@ -423,10 +423,10 @@ fn missing_dir_is_not_installed_error() {
 fn malformed_input_is_an_error_not_a_panic() {
     let h = Home::new();
     h.write("Google/Chrome/Default/Bookmarks", "{ not json");
-    assert!(matches!(
-        chromium::read(&h.env(), BrowserKind::Chrome),
-        Err(ImportError::Malformed { .. })
-    ));
+    // The rest of the profile is still read; the bad file is reported, not silently dropped.
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert!(b.profiles[0].bookmarks.is_empty());
+    assert!(b.profiles[0].notes[0].starts_with("Bookmarks were skipped"));
     h.write("Google/Chrome/Default/History", "this is not a database");
     assert!(chromium::read_history(&h.support().join("Google/Chrome/Default/History")).is_err());
     assert!(arc::parse_sidebar(b"[1,2").is_err());
@@ -1059,6 +1059,7 @@ mod convert_tests {
             source: BrowserKind::Arc,
             profiles: vec![profile],
             skipped_routing_rules: 0,
+            notes: vec![],
         }
     }
 
@@ -1261,7 +1262,10 @@ fn bad_profile_does_not_hide_readable_ones() {
     let h = chrome_home();
     h.write("Google/Chrome/Profile 1/Bookmarks", "{not json");
     let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
-    assert_eq!(b.profiles.len(), 1);
+    assert_eq!(b.profiles.len(), 2);
+    assert!(b.profiles[0].notes.is_empty());
+    assert!(b.profiles[1].bookmarks.is_empty());
+    assert!(b.profiles[1].notes[0].contains("format Onyx doesn't understand"));
 }
 
 #[test]
@@ -1274,4 +1278,526 @@ fn safari_history_with_wrong_schema_is_an_error() {
         .execute_batch("create table other(x)")
         .unwrap();
     assert!(safari::read(&h.env()).is_err());
+}
+
+// MARK: - permissions, running browsers, profiles, schema drift
+
+/// (path, length, mtime) of every file and folder under `root`.
+fn snapshot(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let m = fs::metadata(&p).unwrap();
+            out.push((p.clone(), m.len(), m.modified().unwrap()));
+            if m.is_dir() {
+                walk(&p, out);
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(root, &mut v);
+    v.sort();
+    v
+}
+
+#[test]
+fn reading_never_changes_the_source_browsers_files() {
+    let h = chrome_home();
+    // A running Chrome: History open with its rows still in the -wal, and a write lock held.
+    let live = chromium_history(
+        &h.support().join("Google/Chrome/Default/History"),
+        &[("https://example.com/a", "A", 3, 1_700_000_000)],
+    );
+    live.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    h.write(
+        "Firefox/Profiles/abc.default/sessionstore.jsonlz4",
+        mozlz4::encode(b"{}"),
+    );
+    places(
+        &h.support()
+            .join("Firefox/Profiles/abc.default/places.sqlite"),
+    );
+    h.write("Arc/StorableSidebar.json", arc_sidebar().to_string());
+    h.write("Dia/StorableProfileContainers.json", dia_json());
+    let safari = h.path().join("Library/Safari");
+    fs::create_dir_all(&safari).unwrap();
+    fs::write(safari.join("Bookmarks.plist"), safari_plist()).unwrap();
+    safari_history(&safari.join("History.db"));
+    let before = snapshot(h.path());
+    for kind in BrowserKind::ALL {
+        let _ = read_browser(&h.env(), kind);
+        let _ = list_profiles(&h.env(), kind);
+    }
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert_eq!(
+        b.profiles[0].history.len(),
+        1,
+        "read while the browser holds a write lock"
+    );
+    live.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        snapshot(h.path()),
+        before,
+        "no file changed, none was added"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_read_is_a_permission_error_never_nothing_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let safari = h.path().join("Library/Safari");
+    fs::create_dir_all(&safari).unwrap();
+    safari_history(&safari.join("History.db"));
+    fs::set_permissions(&safari, fs::Permissions::from_mode(0o000)).unwrap();
+    let probe = fs::read_dir(&safari).is_err();
+    let r = safari::read(&h.env());
+    let copy = guard::open_sqlite_copy(&safari.join("History.db"));
+    fs::set_permissions(&safari, fs::Permissions::from_mode(0o700)).unwrap();
+    if !probe {
+        return; // running as root: nothing to deny
+    }
+    assert!(matches!(r, Err(ImportError::NeedsFullDiskAccess)));
+    assert!(copy.err().is_some_and(|e| e.is_permission()));
+
+    // The same for another browser: a profile macOS refuses is reported, not dropped quietly.
+    let c = chrome_home();
+    let hist = c.support().join("Google/Chrome/Default/History");
+    chromium_history(&hist, &[("https://example.com/", "E", 1, 1)]);
+    fs::set_permissions(&hist, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = chromium::read(&c.env(), BrowserKind::Chrome);
+    fs::set_permissions(&hist, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(r.err().is_some_and(|e| e.is_permission()));
+}
+
+#[test]
+fn safari_inside_its_container_is_found() {
+    let h = Home::new();
+    let dir = h
+        .path()
+        .join("Library/Containers/com.apple.Safari/Data/Library/Safari");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Bookmarks.plist"), safari_plist()).unwrap();
+    assert!(detect(&h.env(), &NoDefault)[0].has_data);
+    assert_eq!(
+        safari::read(&h.env()).unwrap().profiles[0].bookmarks.len(),
+        1
+    );
+}
+
+#[test]
+fn safari_bookmarks_survive_a_history_schema_change_with_a_note() {
+    let h = Home::new();
+    let dir = h.path().join("Library/Safari");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Bookmarks.plist"), safari_plist()).unwrap();
+    Connection::open(dir.join("History.db"))
+        .unwrap()
+        .execute_batch("create table other(x)")
+        .unwrap();
+    let p = &safari::read(&h.env()).unwrap().profiles[0];
+    assert_eq!(p.bookmarks.len(), 1);
+    assert!(p.history.is_empty());
+    assert!(p.notes[0].starts_with("History was skipped"));
+}
+
+#[test]
+fn chromium_profiles_are_listed_by_name_with_the_last_used_flagged() {
+    let h = chrome_home();
+    h.write(
+        "Google/Chrome/Profile 2/Bookmarks",
+        sample_bookmarks().to_string(),
+    );
+    h.write("Google/Chrome/Person 7/Preferences", "{}");
+    h.write(
+        "Google/Chrome/Local State",
+        json!({"profile": {
+            "last_used": "Profile 2",
+            "info_cache": {"Default": {"name": "Me"}, "Profile 2": {"name": "Work"}, "Person 7": {"name": "Kids"}}
+        }})
+        .to_string(),
+    );
+    let l = list_profiles(&h.env(), BrowserKind::Chrome).unwrap();
+    let got: Vec<_> = l
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str(), p.last_used))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Default", "Me", false),
+            ("Person 7", "Kids", false),
+            ("Profile 2", "Work", true)
+        ]
+    );
+    let only = ["Profile 2".to_string()];
+    let b = read_browser_profiles(&h.env(), BrowserKind::Chrome, Some(&only)).unwrap();
+    assert_eq!(b.profiles.len(), 1);
+    assert_eq!(
+        (b.profiles[0].id.as_str(), b.profiles[0].name.as_str()),
+        ("Profile 2", "Work")
+    );
+}
+
+#[test]
+fn firefox_profiles_use_profiles_ini_names_and_default() {
+    let h = Home::new();
+    for d in ["aaa.default", "bbb.work"] {
+        h.write(&format!("Firefox/Profiles/{d}/places.sqlite"), "");
+    }
+    h.write(
+        "Firefox/profiles.ini",
+        "[Profile1]\nName=Work stuff\nIsRelative=1\nPath=Profiles/bbb.work\n\n\
+         [Profile0]\nName=default\nIsRelative=1\nPath=Profiles/aaa.default\nDefault=1\n\n\
+         [Install4F96D1932A9F858E]\nDefault=Profiles/bbb.work\nLocked=1\n",
+    );
+    let l = list_profiles(&h.env(), BrowserKind::Firefox).unwrap();
+    let got: Vec<_> = l.iter().map(|p| (p.name.as_str(), p.last_used)).collect();
+    assert_eq!(got, [("default", false), ("Work stuff", true)]);
+    let only = ["aaa.default".to_string()];
+    let b = read_browser_profiles(&h.env(), BrowserKind::Firefox, Some(&only)).unwrap();
+    assert_eq!(b.profiles.len(), 1);
+    assert_eq!(b.profiles[0].id, "aaa.default");
+}
+
+#[test]
+fn arc_and_dia_list_their_profiles() {
+    let h = Home::new();
+    h.write("Arc/StorableSidebar.json", arc_sidebar().to_string());
+    h.write("Dia/StorableProfileContainers.json", dia_json());
+    let arc = list_profiles(&h.env(), BrowserKind::Arc).unwrap();
+    assert!(!arc.is_empty());
+    let all = read_browser(&h.env(), BrowserKind::Arc).unwrap();
+    let only = [arc[0].id.clone()];
+    let one = read_browser_profiles(&h.env(), BrowserKind::Arc, Some(&only)).unwrap();
+    assert_eq!(one.profiles.len(), 1);
+    assert!(one.profiles.len() <= all.profiles.len());
+    assert!(
+        !list_profiles(&h.env(), BrowserKind::Dia)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_profiles(&h.env(), BrowserKind::Safari)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn firefox_reads_the_live_session_not_a_stale_leftover() {
+    let h = Home::new();
+    let tab = |u: &str| json!({"windows": [{"tabs": [{"entries": [{"url": u}], "index": 1}]}]});
+    let d = "Firefox/Profiles/abc.default";
+    h.write(&format!("{d}/places.sqlite"), "");
+    h.write(
+        &format!("{d}/sessionstore.jsonlz4"),
+        mozlz4::encode(tab("https://example.com/stale").to_string().as_bytes()),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    h.write(
+        &format!("{d}/sessionstore-backups/recovery.jsonlz4"),
+        mozlz4::encode(tab("https://example.com/live").to_string().as_bytes()),
+    );
+    let b = firefox::read(&h.env(), BrowserKind::Firefox).unwrap();
+    assert_eq!(
+        b.profiles[0].spaces[0].tabs,
+        vec![Node::tab("https://example.com/live", "")]
+    );
+}
+
+#[test]
+fn firefox_missing_tables_are_skipped_with_a_note() {
+    let h = Home::new();
+    let p = h
+        .support()
+        .join("Firefox/Profiles/abc.default/places.sqlite");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    Connection::open(&p)
+        .unwrap()
+        .execute_batch("create table moz_places(id integer primary key, url text)")
+        .unwrap();
+    let b = firefox::read(&h.env(), BrowserKind::Firefox).unwrap();
+    assert_eq!(b.profiles[0].notes.len(), 2, "{:?}", b.profiles[0].notes);
+}
+
+#[test]
+fn chromium_bookmark_without_a_type_is_still_imported() {
+    let b = chromium::parse_bookmarks(
+        json!({"roots": {"bookmark_bar": {"type": "folder", "name": "Bar", "children": [
+            {"name": "No type", "url": "https://example.com/"}, {"name": "?", "future_field": 1}
+        ]}}})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(count_nodes(&b).0, 1);
+}
+
+#[test]
+fn only_the_import_scratch_folder_is_ever_cleared() {
+    let h = Home::new();
+    let scratch = h.path().join(guard::SCRATCH_NAME);
+    fs::create_dir_all(scratch.join("copy-1")).unwrap();
+    fs::write(scratch.join("copy-1/History"), "x").unwrap();
+    let other = h.path().join("Tabs");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("keep"), "x").unwrap();
+    guard::clear_dir(&other);
+    assert!(
+        other.join("keep").exists(),
+        "a folder with another name is refused"
+    );
+    guard::clear_dir(&scratch);
+    assert!(!scratch.exists());
+}
+
+fn zen_places_db(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE zen_workspaces(id INTEGER PRIMARY KEY, uuid TEXT, name TEXT, icon TEXT, container_id INTEGER, position INTEGER, theme_type TEXT, theme_colors TEXT, created_at INTEGER);
+             CREATE TABLE zen_pins(id INTEGER PRIMARY KEY, uuid TEXT, title TEXT, url TEXT, container_id INTEGER, workspace_uuid TEXT, position INTEGER, is_essential INTEGER, is_group INTEGER, folder_parent_uuid TEXT, extra_future_column TEXT);
+             INSERT INTO zen_workspaces(uuid,name,icon,theme_type,theme_colors,created_at) VALUES ('w1','Home','🏠','gradient','[{\"c\":[255,128,0]}]',1),('w2','Work','','',NULL,2);
+             INSERT INTO zen_pins(uuid,title,url,workspace_uuid,position,is_essential,is_group,folder_parent_uuid) VALUES
+               ('p1','Ess','https://example.com/ess','w1',0,1,0,NULL),
+               ('p2','Pin','https://example.com/pin','w1',1,0,0,NULL),
+               ('f1','Folder',NULL,'w1',2,0,1,NULL),
+               ('p3','In','https://example.com/in','w1',3,0,0,'f1'),
+               ('p4','WorkPin','https://example.com/work','w2',0,0,0,NULL),
+               ('p5','Bad','javascript:1','w2',1,0,0,NULL);",
+        )
+        .unwrap();
+}
+
+#[test]
+fn zen_workspaces_in_places_sqlite_become_spaces() {
+    let h = Home::new();
+    let d = "zen/Profiles/abc.Default (release)";
+    zen_places_db(&h.support().join(d).join("places.sqlite"));
+    let session = json!({"windows": [{"tabs": [
+        {"entries": [{"url": "https://example.com/open1", "title": "O1"}], "index": 1, "zenWorkspace": "w2"},
+        {"entries": [{"url": "https://example.com/open2"}], "index": 1},
+        {"entries": [{"url": "https://example.com/p"}], "index": 1, "pinned": true}
+    ]}]});
+    h.write(
+        &format!("{d}/sessionstore-backups/recovery.jsonlz4"),
+        mozlz4::encode(session.to_string().as_bytes()),
+    );
+    let b = firefox::read(&h.env(), BrowserKind::Zen).unwrap();
+    let sp = &b.profiles[0].spaces;
+    assert_eq!(
+        sp.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["Home", "Work"]
+    );
+    assert_eq!(sp[0].icon.as_deref(), Some("🏠"));
+    assert_eq!(sp[0].colour.as_deref(), Some("#FF8000"));
+    assert_eq!(
+        sp[0].favourites,
+        vec![Node::tab("https://example.com/ess", "Ess")]
+    );
+    assert_eq!(
+        sp[0].pinned,
+        vec![
+            Node::tab("https://example.com/pin", "Pin"),
+            Node::folder("Folder", vec![Node::tab("https://example.com/in", "In")])
+        ]
+    );
+    assert_eq!(sp[0].tabs, vec![Node::tab("https://example.com/open2", "")]);
+    assert_eq!(
+        sp[1].pinned,
+        vec![Node::tab("https://example.com/work", "WorkPin")]
+    );
+    assert_eq!(
+        sp[1].tabs,
+        vec![Node::tab("https://example.com/open1", "O1")]
+    );
+}
+
+#[test]
+fn zen_without_the_workspace_tables_or_with_odd_ones_is_not_an_error() {
+    let c = Connection::open_in_memory().unwrap();
+    assert!(firefox::zen_places_spaces(&c, "x").is_empty());
+    c.execute_batch(
+        "CREATE TABLE zen_workspaces(uuid TEXT); INSERT INTO zen_workspaces VALUES ('a');",
+    )
+    .unwrap();
+    let s = firefox::zen_places_spaces(&c, "Fallback");
+    assert_eq!(s[0].1.name, "Fallback");
+}
+
+#[test]
+fn zen_session_folders_key_is_read_like_groups() {
+    let mut v = zen_json();
+    let g = v["groups"].take();
+    v["folders"] = g;
+    let s = firefox::parse_zen_sessions(&v, "x");
+    assert!(
+        s[0].pinned
+            .iter()
+            .any(|n| matches!(n, Node::Folder { title, .. } if title == "Folder"))
+    );
+}
+
+fn safari_with_profiles(h: &Home) -> PathBuf {
+    let main = h.path().join("Library/Safari");
+    let container = h
+        .path()
+        .join("Library/Containers/com.apple.Safari/Data/Library/Safari");
+    fs::create_dir_all(&main).unwrap();
+    fs::write(main.join("Bookmarks.plist"), safari_plist()).unwrap();
+    safari_history(&main.join("History.db"));
+    // Work: history in a folder named by its server id; Play: by its external uuid.
+    let work = container.join("Profiles/srv-work");
+    fs::create_dir_all(&work).unwrap();
+    safari_history(&work.join("History.db"));
+    fs::create_dir_all(container.join("Profiles/uuid-play")).unwrap();
+    Connection::open(container.join("SafariTabs.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, parent INTEGER, type INTEGER, subtype INTEGER, title TEXT, url TEXT, external_uuid TEXT, server_id TEXT, order_index INTEGER, future TEXT);
+             INSERT INTO bookmarks(id,parent,type,subtype,title,external_uuid,server_id) VALUES (10,0,1,2,'Work','uuid-work','srv-work'),(11,0,1,2,'Play','uuid-play',NULL);
+             INSERT INTO bookmarks(id,parent,type,subtype,title) VALUES (20,0,1,0,'Default group'),(21,10,1,0,'Work group'),(22,10,1,0,'');
+             INSERT INTO bookmarks(id,parent,type,title,url,order_index) VALUES (30,20,0,'D','https://example.com/d',0),(31,21,0,'W','https://example.com/w',0),(32,21,0,'Bad','javascript:1',1);",
+        )
+        .unwrap();
+    container
+}
+
+#[test]
+fn safari_profiles_are_listed_and_read_with_their_own_history_and_tab_groups() {
+    let h = Home::new();
+    safari_with_profiles(&h);
+    let l = list_profiles(&h.env(), BrowserKind::Safari).unwrap();
+    let got: Vec<_> = l
+        .iter()
+        .map(|p| (p.name.as_str(), p.id.as_str(), p.last_used))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Personal", "DefaultProfile", true),
+            ("Work", "uuid-work", false),
+            ("Play", "uuid-play", false)
+        ]
+    );
+    let b = read_browser(&h.env(), BrowserKind::Safari).unwrap();
+    assert_eq!(b.profiles.len(), 3);
+    let (personal, work) = (&b.profiles[0], &b.profiles[1]);
+    assert_eq!(personal.bookmarks.len(), 1);
+    assert_eq!(personal.spaces[0].name, "Default group");
+    assert_eq!(
+        personal.spaces[0].tabs,
+        vec![Node::tab("https://example.com/d", "D")]
+    );
+    assert!(
+        !work.history.is_empty(),
+        "history found by the server id folder"
+    );
+    assert_eq!(
+        work.spaces[0].tabs,
+        vec![Node::tab("https://example.com/w", "W")]
+    );
+    assert!(b.profiles[2].history.is_empty() && b.profiles[2].notes.is_empty());
+    let only = ["uuid-work".to_string()];
+    let one = read_browser_profiles(&h.env(), BrowserKind::Safari, Some(&only)).unwrap();
+    assert_eq!(one.profiles.len(), 1);
+    assert_eq!(one.profiles[0].name, "Work");
+}
+
+#[test]
+fn safari_without_tab_database_is_one_profile() {
+    let h = Home::new();
+    let dir = h.path().join("Library/Safari");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Bookmarks.plist"), safari_plist()).unwrap();
+    assert!(
+        list_profiles(&h.env(), BrowserKind::Safari)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(safari::read(&h.env()).unwrap().profiles.len(), 1);
+}
+
+#[test]
+fn zen_pins_that_loop_or_name_themselves_do_not_hang_or_explode() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE zen_workspaces(uuid TEXT, name TEXT, created_at INTEGER);
+         INSERT INTO zen_workspaces VALUES ('w','Home',1);
+         CREATE TABLE zen_pins(uuid TEXT, title TEXT, url TEXT, workspace_uuid TEXT, position INTEGER, is_essential INTEGER, is_group INTEGER, folder_parent_uuid TEXT);
+         INSERT INTO zen_pins VALUES ('a','A',NULL,'w',0,0,1,'a'),('b','B',NULL,'w',1,0,1,'c'),('c','C',NULL,'w',2,0,1,'b'),
+           ('t','Tab','https://example.com/t','w',3,0,0,NULL),('x','InLoop','https://example.com/x','w',4,0,0,'b');",
+    )
+    .unwrap();
+    // Many folders all inside each other: still one pass.
+    for i in 0..40 {
+        c.execute(
+            "INSERT INTO zen_pins VALUES (?1,'F',NULL,'w',9,0,1,?2)",
+            rusqlite::params![format!("loop{i}"), format!("loop{}", (i + 1) % 40)],
+        )
+        .unwrap();
+    }
+    let s = firefox::zen_places_spaces(&c, "x");
+    assert_eq!(
+        s[0].1.pinned,
+        vec![Node::tab("https://example.com/t", "Tab")]
+    );
+}
+
+#[test]
+fn profile_ids_that_are_not_one_folder_name_are_never_joined_onto_a_path() {
+    for bad in ["../x", "..", ".", "a/b", "/etc", "", "a\\b", "a\0b"] {
+        assert!(!guard::safe_component(bad), "{bad:?}");
+    }
+    for ok in ["Default", "Profile 1", "abc.default-release", "3F2A-uuid"] {
+        assert!(guard::safe_component(ok), "{ok}");
+    }
+    let h = Home::new();
+    // A file one level up that a traversal would reach.
+    h.write("Arc/Outside/History", "x");
+    let mut side = arc_sidebar();
+    let text = side.to_string().replace("\"default\"", "\"../Outside\"");
+    side = serde_json::from_str(&text).unwrap();
+    h.write("Arc/StorableSidebar.json", side.to_string());
+    h.write(
+        "Dia/StorableProfileContainers.json",
+        dia_json().replace("Default", "../Outside"),
+    );
+    h.write("Dia/Outside/History", "x");
+    guard::take_log();
+    let _ = read_browser(&h.env(), BrowserKind::Arc);
+    let _ = read_browser(&h.env(), BrowserKind::Dia);
+    assert!(
+        guard::take_log()
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("Outside")),
+        "a traversing id was opened"
+    );
+    // Safari: a hostile profile folder key is dropped.
+    let c = safari_with_profiles(&h);
+    Connection::open(c.join("SafariTabs.db"))
+        .unwrap()
+        .execute_batch("INSERT INTO bookmarks(id,parent,type,subtype,title,external_uuid) VALUES (50,0,1,2,'Evil','../../..');")
+        .unwrap();
+    let l = list_profiles(&h.env(), BrowserKind::Safari).unwrap();
+    assert!(l.iter().all(|p| p.name != "Evil"));
+}
+
+#[test]
+fn copies_need_a_scratch_folder_and_a_failure_to_make_it_is_not_a_permission_error() {
+    assert!(
+        matches!(guard::scratch_in(None), Err(ImportError::Scratch(_))),
+        "no fallback to the system temp folder"
+    );
+    // A scratch "folder" that is really a file cannot be made.
+    let h = Home::new();
+    let file = h.path().join("not-a-folder");
+    fs::write(&file, "x").unwrap();
+    let e = guard::scratch_in(Some(&file.join("sub"))).err().unwrap();
+    assert!(matches!(e, ImportError::Scratch(_)));
+    assert!(!e.is_permission(), "never reported as Full Disk Access");
+    assert!(e.plain().contains("temporary folder"));
 }

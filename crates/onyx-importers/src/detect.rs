@@ -86,8 +86,9 @@ pub fn detect(env: &Env, default: &dyn DefaultBrowser) -> Vec<Detected> {
                 .iter()
                 .find_map(|n| env.app_dirs.iter().map(|d| d.join(n)).find(|p| p.exists()));
             let has_data = if kind == BrowserKind::Safari {
-                env.safari_dir().join("History.db").exists()
-                    || env.safari_dir().join("Bookmarks.plist").exists()
+                env.safari_dirs()
+                    .iter()
+                    .any(|d| d.join("History.db").exists() || d.join("Bookmarks.plist").exists())
             } else {
                 !env.data_dirs(kind).is_empty()
             };

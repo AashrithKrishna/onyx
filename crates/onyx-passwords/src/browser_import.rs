@@ -122,7 +122,8 @@ pub fn chromium_profiles(root: &Path) -> Vec<PathBuf> {
 const LOGIN_FILES: [&str; 2] = ["Login Data", "Login Data For Account"];
 
 /// Reads every login file of one profile folder. The browser may hold a lock, so each file is
-/// copied (with its journal) to `scratch` first and opened read-only; the copy is deleted.
+/// copied (with its journal) to a private folder inside `scratch` (never the system temp folder)
+/// and opened read-only; the copy is deleted. Decrypted values stay in memory.
 pub fn read_chromium_profile(profile: &Path, key: &[u8; 16], scratch: &Path) -> Result<Read> {
     let mut all: Read = (Vec::new(), 0);
     for name in LOGIN_FILES {
@@ -130,8 +131,13 @@ pub fn read_chromium_profile(profile: &Path, key: &[u8; 16], scratch: &Path) -> 
         if !src.is_file() {
             continue;
         }
-        let dir = scratch.join(format!("onyx-import-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).map_err(|_| Error::Storage)?;
+        // A private (0700) folder inside `scratch`, removed when it goes out of scope.
+        std::fs::create_dir_all(scratch).map_err(|_| Error::Storage)?;
+        let guard = tempfile::Builder::new()
+            .prefix("onyx-import-")
+            .tempdir_in(scratch)
+            .map_err(|_| Error::Storage)?;
+        let dir = guard.path().to_path_buf();
         let copy = dir.join("login-data");
         let result = std::fs::copy(&src, &copy)
             .map_err(|_| Error::Storage)
@@ -142,7 +148,7 @@ pub fn read_chromium_profile(profile: &Path, key: &[u8; 16], scratch: &Path) -> 
                 );
                 read_chromium_file(&copy, key)
             });
-        let _ = std::fs::remove_dir_all(&dir);
+        drop(guard);
         let (rows, skipped) = result?;
         all.0.extend(rows);
         all.1 += skipped;

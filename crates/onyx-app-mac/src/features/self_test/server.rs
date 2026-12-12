@@ -257,6 +257,17 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
             format!("Set-Cookie: qa={query}; Path=/; Max-Age=3600\r\n"),
             page("Cookie set", &format!("<p>qa={query}</p>")),
         ),
+        // Wake-from-disk-cache probe pages: how a site's cache headers meet a woken tab.
+        "/cache-nc" => (
+            html,
+            "Cache-Control: no-cache\r\nETag: \"v1\"\r\n".into(),
+            page("Cache NC", "<p>revalidate always</p>"),
+        ),
+        "/cache-60" => (
+            html,
+            "Cache-Control: max-age=60\r\n".into(),
+            page("Cache 60", "<p>fresh for a minute</p>"),
+        ),
         "/readck" => (html, String::new(), page("Cookie read", "<p>reading</p>")),
         "/p" => {
             let t = query.strip_prefix("t=").unwrap_or("Page");
@@ -312,6 +323,16 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
             page(
                 "Pictures",
                 "<script>for(let i=0;i<10;i++){const c=document.createElement('canvas');c.width=1600;c.height=1000;c.style.width='320px';const g=c.getContext('2d');for(let y=0;y<1000;y+=20)for(let x=0;x<1600;x+=20){g.fillStyle='hsl('+((x+y+i*40)%360)+',60%,50%)';g.fillRect(x,y,20,20)}const im=new Image();im.src=c.toDataURL('image/png');document.body.appendChild(im)}</script>",
+            ),
+        ),
+        // A page that grows on demand (`grow(mb)` keeps that many MB of touched memory): the
+        // invisible-restart test. Its fresh copy starts small.
+        "/leak" => (
+            html,
+            String::new(),
+            page(
+                "Leaky",
+                "<form id=f method=post action=\"/leak\"><input name=a value=1></form><input id=t value=\"\"><div style=\"height:9000px;background:linear-gradient(#cfc,#36c)\">leaky</div><script>window.keep=[new Uint8Array(8<<20).fill(1)];window.grow=mb=>{for(let i=0;i<mb;i++)keep.push(new Uint8Array(1<<20).fill(i%250+1));return keep.length};document.title='Leaky'</script>",
             ),
         ),
         "/heavy" => (

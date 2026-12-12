@@ -232,9 +232,13 @@ pub fn all() -> Vec<Step> {
     v.extend(super::coordinator::steps());
     v.extend(super::space_memory::steps());
     v.extend(super::picture_first::steps());
+    v.extend(super::wake_measure::steps());
     v.extend(super::wake::steps());
+    v.extend(super::bf_measure::steps());
+    v.extend(super::active_restart::steps());
     v.extend(super::lighter::steps());
     v.extend(super::intent::steps());
+    v.extend(super::impatience::steps());
     v.extend(super::dupes_ux::steps());
     // Last, so it covers every check before it.
     v.push(super::stream_c::focus_check());
