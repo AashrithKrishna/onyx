@@ -231,6 +231,8 @@ pub fn all() -> Vec<Step> {
     v.extend(super::space_memory::steps());
     v.extend(super::picture_first::steps());
     v.extend(super::wake::steps());
+    v.extend(super::bf_measure::steps());
+    v.extend(super::active_restart::steps());
     v.extend(super::lighter::steps());
     v.extend(super::intent::steps());
     v.extend(super::impatience::steps());

@@ -478,6 +478,16 @@ impl WebKitPage {
         };
     }
 
+    /// The page came from a POST: reloading it would send the form again.
+    pub fn loaded_by_post(&self) -> bool {
+        self.delegate.loaded_by_post().get()
+    }
+
+    /// A JavaScript alert, confirm or prompt is waiting for the owner.
+    pub fn dialog_pending(&self) -> bool {
+        self.delegate.dialogs_open().get() > 0
+    }
+
     pub fn web_process_id(&self) -> Option<i32> {
         private::web_process_identifier(&self.view)
     }

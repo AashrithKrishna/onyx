@@ -5,6 +5,7 @@ pub(crate) mod external;
 mod extras;
 pub(crate) use extras::{captures_in_flight, when_all};
 pub mod pages;
+pub(crate) mod restart;
 pub mod sheets;
 
 use std::rc::Rc;

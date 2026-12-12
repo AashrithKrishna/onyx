@@ -2,6 +2,7 @@
 //! shows its own prompt. No host means deny.
 
 use block2::DynBlock;
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2_foundation::{NSArray, NSString, NSURL};
 use objc2_web_kit::{
@@ -89,6 +90,13 @@ pub(crate) fn js_dialog(
     kind: JsDialogKind,
     answer: impl FnOnce(Option<String>) + 'static,
 ) {
+    let open = delegate.retain();
+    open.dialogs_open().set(open.dialogs_open().get() + 1);
+    let answer = move |a| {
+        open.dialogs_open()
+            .set(open.dialogs_open().get().saturating_sub(1));
+        answer(a)
+    };
     let reply = Reply::new(None, answer);
     let Some(host) = delegate.host() else {
         return reply.answer(None);
