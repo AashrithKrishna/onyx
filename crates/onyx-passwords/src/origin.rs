@@ -69,7 +69,8 @@ impl Origin {
     /// single-label hosts.
     /// The site a login belongs to: the registrable domain, or the host for IPs and "localhost".
     pub fn site_key(&self) -> String {
-        self.registrable_domain().unwrap_or_else(|| self.host.clone())
+        self.registrable_domain()
+            .unwrap_or_else(|| self.host.clone())
     }
 
     pub fn registrable_domain(&self) -> Option<String> {

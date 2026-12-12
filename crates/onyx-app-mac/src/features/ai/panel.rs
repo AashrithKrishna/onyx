@@ -23,7 +23,7 @@ use objc2::{
 };
 use objc2_app_kit::{
     NSAccessibility, NSAppearanceCustomization, NSBezierPath, NSButton, NSComboBox, NSControl,
-    NSControlSize, NSEvent, NSFont, NSFontManager, NSFontTraitMask, NSImage,
+    NSControlSize, NSEvent, NSFont, NSImage,
     NSImageSymbolConfiguration, NSLayoutAttribute, NSLayoutConstraintOrientation, NSLineBreakMode,
     NSMutableParagraphStyle, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle,
     NSScrollView, NSSecureTextField, NSStackView, NSTextAlignment, NSTextField, NSTrackingArea,

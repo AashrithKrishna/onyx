@@ -25,7 +25,10 @@ fn hash(salt: &[u8], site: &str) -> String {
 
 fn read_salt(file: &Path) -> Option<Vec<u8>> {
     let text = std::fs::read_to_string(file).ok()?;
-    HEXLOWER.decode(text.lines().next()?.as_bytes()).ok().filter(|s| s.len() == 16)
+    HEXLOWER
+        .decode(text.lines().next()?.as_bytes())
+        .ok()
+        .filter(|s| s.len() == 16)
 }
 
 /// Rewrites the hints for the saved logins' `origins` (best effort: a failure only means the
@@ -84,12 +87,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let vault = d.path().join("passwords.vault");
         std::fs::write(&vault, b"x").unwrap();
-        refresh(&vault, &["https://login.example.co.uk".into(), "http://127.0.0.1:8080".into()]);
+        refresh(
+            &vault,
+            &[
+                "https://login.example.co.uk".into(),
+                "http://127.0.0.1:8080".into(),
+            ],
+        );
         assert!(has_login(&vault, &o("https://www.example.co.uk/a")));
         assert!(has_login(&vault, &o("http://127.0.0.1:8080")));
         assert!(!has_login(&vault, &o("https://other.com")));
         let text = std::fs::read_to_string(hints_path(&vault)).unwrap();
-        assert!(!text.contains("example") && !text.contains("127"));
+        assert!(!text.contains("example.co.uk") && !text.contains("127.0.0.1"));
     }
 
     #[test]

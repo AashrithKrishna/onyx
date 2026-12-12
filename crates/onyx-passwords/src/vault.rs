@@ -364,6 +364,8 @@ pub struct Vault {
     path: PathBuf,
     key: Zeroizing<[u8; 32]>,
     header: VaultHeader,
+    /// Whether each change rewrites the site hints beside the vault (the app turns it on).
+    site_hints: bool,
 }
 
 /// Writes a new empty vault file at `path` (which must not exist).
@@ -508,6 +510,7 @@ impl Vault {
             path: path.to_owned(),
             key: Zeroizing::new(*key),
             header,
+            site_hints: false,
         })
     }
 
@@ -550,6 +553,7 @@ impl Vault {
                 key_check,
                 recovery_wrapped_key,
             },
+            site_hints: false,
         };
         if version < FORMAT_VERSION {
             v.migrate()?;
@@ -613,8 +617,16 @@ impl Vault {
         let r = f()?;
         self.sign()?;
         db(tx.commit())?;
-        self.refresh_site_hints();
+        if self.site_hints {
+            self.refresh_site_hints();
+        }
         Ok(r)
+    }
+
+    /// Makes every later change also rewrite the site hints (see `site_hints`).
+    pub fn keep_site_hints(mut self) -> Vault {
+        self.site_hints = true;
+        self
     }
 
     /// Rewrites the outside-the-vault hints of which sites have a login (see `site_hints`).
@@ -1066,6 +1078,21 @@ mod tests {
     }
 
     #[test]
+    fn site_hints_follow_each_change_once_asked() {
+        let d = tmp();
+        let v = Vault::create(&d.file(), &K1, b"r")
+            .unwrap()
+            .keep_site_hints();
+        let site = Origin::parse("https://shop.example.com").unwrap();
+        assert!(!crate::site_hints::has_login(&d.file(), &site));
+        let l = Login::new("https://shop.example.com", "u", "pw");
+        v.add_login(&l).unwrap();
+        assert!(crate::site_hints::has_login(&d.file(), &site));
+        v.delete_login(l.id).unwrap();
+        assert!(!crate::site_hints::has_login(&d.file(), &site));
+    }
+
+    #[test]
     fn create_refuses_existing_and_wrong_key_is_detected() {
         let d = tmp();
         Vault::create(&d.file(), &K1, b"r").unwrap();
@@ -1281,6 +1308,7 @@ mod tests {
                 key_check: vec![],
                 recovery_wrapped_key: rec,
             },
+            site_hints: false,
         };
         assert!(v.migrate_with(|_| Err(Error::Storage)).is_err());
         assert!(d.0.join("passwords.vault.bak-v0").exists());

@@ -129,9 +129,9 @@ impl Typography {
     /// when the family has no italic.
     pub fn italic(&self, text: Text) -> Retained<NSFont> {
         let f = self.font(text, Weight::Regular);
-        let d = f
-            .fontDescriptor()
-            .fontDescriptorWithSymbolicTraits(objc2_app_kit::NSFontDescriptorSymbolicTraits::TraitItalic);
+        let d = f.fontDescriptor().fontDescriptorWithSymbolicTraits(
+            objc2_app_kit::NSFontDescriptorSymbolicTraits::TraitItalic,
+        );
         NSFont::fontWithDescriptor_size(&d, f.pointSize()).unwrap_or(f)
     }
 

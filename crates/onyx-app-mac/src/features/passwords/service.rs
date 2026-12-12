@@ -152,7 +152,7 @@ pub fn with_vault<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
 }
 
 pub fn with_vault_at<R>(path: &Path, f: impl FnOnce(&Vault) -> R) -> Option<R> {
-    let vault = lock::with_key(|k| Vault::open(path, k))?.ok()?;
+    let vault = lock::with_key(|k| Vault::open(path, k))?.ok()?.keep_site_hints();
     Some(f(&vault))
 }
 
