@@ -204,6 +204,11 @@ fn read_one(
             }
         },
         Source::Browser(kind) => match read_browser_profiles(env, kind, only) {
+            Ok(bundle) if only.is_some() && bundle.profiles.is_empty() => failed_because(
+                source,
+                RowState::Failed,
+                Some("the profile you chose couldn't be found, so nothing was imported"),
+            ),
             Ok(mut bundle) => {
                 let found: usize = bundle.profiles.iter().map(|p| p.history.len()).sum();
                 trim_history(&mut bundle, now_unix);
@@ -252,6 +257,11 @@ fn read_one(
                 Some(
                     "macOS wouldn't let Onyx read its files. Allow Onyx in Full Disk Access, then try again",
                 ),
+            ),
+            Err(ImportError::NotFound(_)) if only.is_some() => failed_because(
+                source,
+                RowState::Failed,
+                Some("the profile you chose couldn't be found, so nothing was imported"),
             ),
             Err(ImportError::NotFound(_)) => failed(source, RowState::NotFound),
             Err(e) => {
@@ -604,6 +614,8 @@ mod tests {
 
     impl Home {
         fn new() -> Home {
+            // The app sets this when its import flow starts; the readers refuse to copy without it.
+            onyx_importers::guard::set_scratch_dir(std::env::temp_dir().join("Import scratch"));
             Home {
                 dir: tempfile::tempdir().unwrap(),
             }
@@ -1128,5 +1140,24 @@ mod tests {
         let all = read_selected(&h.env(), &h.nook(), &[src], NOW, &|_| {});
         assert_eq!(all[0].row.history, 2);
         assert_eq!(all[0].row.profiles.len(), 2);
+    }
+    #[test]
+    fn a_choice_that_matches_no_profile_imports_nothing_and_says_so() {
+        let h = Home::new();
+        chromium(
+            &h,
+            "Google/Chrome",
+            2,
+            "https://example.com/?q={searchTerms}",
+        );
+        let src = Source::Browser(BrowserKind::Chrome);
+        for picks in [vec![], vec!["Profile 9".to_string()]] {
+            let mut choice = ProfileChoice::new();
+            choice.insert(src, picks);
+            let p = read_selected_with(&h.env(), &h.nook(), &[src], &choice, NOW, &|_| {});
+            assert_eq!(p[0].row.state, RowState::Failed);
+            assert_eq!(p[0].row.history, 0);
+            assert!(summary_lines(&p, None)[0].contains("profile you chose couldn't be found"));
+        }
     }
 }
