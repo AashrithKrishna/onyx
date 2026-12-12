@@ -286,6 +286,7 @@ features! {
     usage_trace,
     intent,
     impatience,
+    active_restart,
     self_test,
 }
 

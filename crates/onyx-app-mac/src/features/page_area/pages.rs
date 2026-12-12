@@ -159,6 +159,12 @@ impl Pages {
         );
     }
 
+    /// Releases the shown tab's page (its state is saved already): the page-area sleeps the tab
+    /// on screen while the owner is away and keeps its picture up.
+    pub fn take_active(&mut self, id: Uuid) -> Option<Rc<WebKitPage>> {
+        Some(self.live.remove(&id)?.page)
+    }
+
     /// Moves the "shown" mark. The page going hidden gets the scheduling policy that keeps
     /// what the user still hears or shares running.
     pub fn set_shown(&mut self, id: Option<Uuid>) {
@@ -191,6 +197,10 @@ impl Pages {
         self.live.get(&id).is_some_and(|l| {
             let media = l.page.media();
             !self.visible_split.contains(&id)
+                // A POST result would send its form again, and an open JavaScript dialog is
+                // waiting for the owner.
+                && !l.page.loaded_by_post()
+                && !l.page.dialog_pending()
                 && !media.audio
                 && !media.capture
                 && !l.dirty
