@@ -99,6 +99,23 @@ pub fn set_scratch_dir(dir: PathBuf) {
     let _ = SCRATCH.set(dir);
 }
 
+/// Name of the only folder [`clear_scratch`] will ever remove.
+pub const SCRATCH_NAME: &str = "Import scratch";
+
+/// Deletes `base` (the folder of database copies), and only if it is named [`SCRATCH_NAME`].
+pub fn clear_dir(base: &Path) {
+    if base.file_name().is_some_and(|n| n == SCRATCH_NAME) && base.is_dir() {
+        let _ = std::fs::remove_dir_all(base);
+    }
+}
+
+/// Removes any copies left in the scratch folder (after an import, and at startup for a crash's leftovers).
+pub fn clear_scratch() {
+    if let Some(base) = SCRATCH.get() {
+        clear_dir(base);
+    }
+}
+
 fn scratch() -> std::io::Result<tempfile::TempDir> {
     match SCRATCH.get() {
         Some(base) => {

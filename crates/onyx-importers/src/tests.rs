@@ -1534,3 +1534,21 @@ fn chromium_bookmark_without_a_type_is_still_imported() {
     .unwrap();
     assert_eq!(count_nodes(&b).0, 1);
 }
+
+#[test]
+fn only_the_import_scratch_folder_is_ever_cleared() {
+    let h = Home::new();
+    let scratch = h.path().join(guard::SCRATCH_NAME);
+    fs::create_dir_all(scratch.join("copy-1")).unwrap();
+    fs::write(scratch.join("copy-1/History"), "x").unwrap();
+    let other = h.path().join("Tabs");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("keep"), "x").unwrap();
+    guard::clear_dir(&other);
+    assert!(
+        other.join("keep").exists(),
+        "a folder with another name is refused"
+    );
+    guard::clear_dir(&scratch);
+    assert!(!scratch.exists());
+}

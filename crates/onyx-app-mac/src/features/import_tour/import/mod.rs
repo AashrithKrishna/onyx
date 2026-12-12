@@ -87,7 +87,8 @@ pub struct ImportFlow {
 impl ImportFlow {
     pub fn new(cx: Rc<AppContext>, ui: Box<dyn ImportUi>) -> Rc<ImportFlow> {
         // Copies of other browsers' databases live inside Onyx's own folder, never elsewhere.
-        onyx_importers::guard::set_scratch_dir(cx.data_dir.join("Import scratch"));
+        onyx_importers::guard::set_scratch_dir(cx.data_dir.join(onyx_importers::guard::SCRATCH_NAME));
+        onyx_importers::guard::clear_scratch();
         Rc::new(ImportFlow {
             cx,
             home: import_home(),
@@ -299,6 +300,7 @@ impl ImportFlow {
         else {
             return;
         };
+        onyx_importers::guard::clear_scratch();
         sink(Outbound::ImportDone(view));
         // Only a written import offers its extensions: nothing found means no step.
         if report.is_some() {
