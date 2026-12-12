@@ -104,8 +104,8 @@ fn other_user_scripts_survive_the_swap() {
     .collect();
     assert_eq!(
         sources.len(),
-        2,
-        "Onyx's page script plus one cosmetic script"
+        3,
+        "Onyx's page script, its reading tracker plus one cosmetic script"
     );
     assert_eq!(
         sources
