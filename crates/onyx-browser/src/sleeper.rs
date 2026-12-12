@@ -335,6 +335,8 @@ pub struct SleeperKeys {
     /// How long a hidden tab keeps running before WebKit frees its caches and freezes it
     /// (read once at launch; 0 keeps WebKit's own 4 minutes).
     pub freeze_after_secs: Key<u64>,
+    /// "Put frozen tabs to sleep after": `default` (the level's), `5m` ... `4h` or `never`.
+    pub sleep_after: Key<String>,
 }
 
 pub fn register(r: &mut Registry) -> SleeperKeys {
@@ -364,6 +366,14 @@ pub fn register(r: &mut Registry) -> SleeperKeys {
             25,
             "Freeze hidden tabs after (seconds, from next launch)",
             &["freeze", "suspend", "memory", "battery", "background tab"],
+        ),
+        sleep_after: r.register(
+            "tabs.sleep_after",
+            "default".to_string(),
+            "Put frozen tabs to sleep after",
+            &[
+                "sleep", "unload", "timer", "frozen", "memory", "hours", "minutes",
+            ],
         ),
     }
 }

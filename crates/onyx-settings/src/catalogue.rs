@@ -121,6 +121,7 @@ pub static REQUIRED: &[Required] = &[
     r("Archive tabs after", "tabs.archive_after_hours", LIBRARY, "5c", true),
     // Tabs (step 3 sleeper)
     r("Memory saving", "memory.saving_level", SLEEPER, "3", true),
+    r("Put frozen tabs to sleep after", "tabs.sleep_after", SLEEPER, "3", true),
     r("Hover preview delay", "tabs.preview.delay_ms", SLEEPER, "3", true),
     r("Freeze hidden tabs after", "tabs.freeze_after_secs", SLEEPER, "3", true),
     // Search bar and switcher (step 6)

@@ -204,12 +204,12 @@ fn steps_toggles() -> Vec<Step> {
                     .find(|i| i.id == "youtube-tweaks")
                     .map(|i| i.source)
             };
+            set("tweaks.youtube.no_hover_preview", json!(true));
             set("tweaks.youtube.no_autoplay_next", json!(true));
             let on = src(&cx).unwrap_or_default();
             set("tweaks.youtube.no_hover_preview", json!(false));
             set("tweaks.youtube.no_autoplay_next", json!(false));
             let off = src(&cx);
-            set("tweaks.youtube.no_hover_preview", json!(true));
             set("tweaks.youtube.no_autoplay_next", json!(false));
             let ok = on.contains("\"noHoverPreview\":true") && on.contains("\"noAutoplayNext\":true") && off.is_none();
             expect(ok, "on: both set; off: no script", format!("on has both: {}, off: {off:?}", on.contains("\"noAutoplayNext\":true")))
