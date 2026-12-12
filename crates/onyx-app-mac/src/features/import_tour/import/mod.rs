@@ -18,7 +18,7 @@ use onyx_importers::detect::{DefaultBrowser, LaunchServicesPlist};
 use onyx_importers::dry_run::list_profiles;
 use onyx_importers::{BrowserKind, Env, ProfileInfo};
 use onyx_onboarding::fda::{self, FdaState};
-use onyx_onboarding::msg::{BrowserCard, Counts, DoneView, Outbound, ProgressView};
+use onyx_onboarding::msg::{BrowserCard, Counts, DoneView, Outbound, ProfileCard, ProgressView};
 use onyx_onboarding::service::{self, ApplyReport, Prepared, ProfileChoice, RowState};
 use onyx_onboarding::sources::{self, Source};
 use onyx_onboarding::state;
@@ -136,7 +136,23 @@ impl ImportFlow {
             .map(|r| {
                 let denied = r.source == Source::Browser(BrowserKind::Safari)
                     && fda::probe(&self.home) == FdaState::Denied;
+                let profiles = match r.source {
+                    Source::Browser(k) => self.profiles(k),
+                    Source::Nook => Vec::new(),
+                };
                 BrowserCard {
+                    profiles: if profiles.len() > 1 {
+                        profiles
+                            .into_iter()
+                            .map(|p| ProfileCard {
+                                id: p.id,
+                                name: p.name,
+                                last_used: p.last_used,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                     id: r.source.id(),
                     name: r.name.to_owned(),
                     is_default: r.is_default,

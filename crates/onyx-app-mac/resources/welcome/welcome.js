@@ -390,7 +390,33 @@ const imported = new Set();
 let detected = false;
 function enterImport() { if (!detected && !importing) send({ type: "detectBrowsers" }); }
 function ticked() { return $$("#browsers input:checked").map((i) => i.value); }
-function syncImportButton() { if (!importing && $("#importBtn").textContent !== "All in") $("#importBtn").disabled = ticked().length === 0; }
+/* A browser with several profiles needs at least one of them chosen. */
+function profilesMissing() {
+  return ticked().some((id) => { const f = $(`#profilePanel fieldset[data-source="${id}"]`); return f && !f.querySelector("input:checked"); });
+}
+function syncProfiles() { $$("#profilePanel fieldset").forEach((f) => { const c = $(`.bcard[data-id="${f.dataset.source}"] input`); f.disabled = importing || !(c && c.checked); }); }
+function syncImportButton() { syncProfiles(); if (!importing && $("#importBtn").textContent !== "All in") $("#importBtn").disabled = ticked().length === 0 || profilesMissing(); }
+function renderProfiles(browsers) {
+  const panel = $("#profilePanel"); panel.innerHTML = "";
+  browsers.filter((b) => (b.profiles || []).length > 1).forEach((b) => {
+    const f = document.createElement("fieldset"); f.dataset.source = b.id;
+    const lg = document.createElement("legend"); lg.textContent = `${b.name} profiles`; f.appendChild(lg);
+    const last = Math.max(0, b.profiles.findIndex((p) => p.lastUsed));
+    b.profiles.forEach((p, i) => {
+      const l = document.createElement("label"); const box = document.createElement("input");
+      box.type = "checkbox"; box.value = p.id; box.checked = i === last;
+      box.setAttribute("aria-label", `Import ${b.name} profile ${p.name}`);
+      box.addEventListener("change", syncImportButton);
+      l.appendChild(box); l.append(p.name); f.appendChild(l);
+    });
+    panel.appendChild(f);
+  });
+}
+function profilePicks(ids) {
+  const out = [];
+  ids.forEach((id) => $$(`#profilePanel fieldset[data-source="${id}"] input:checked`).forEach((i) => out.push({ source: id, profile: i.value })));
+  return out;
+}
 function card(b, k) {
   const el = document.createElement("label");
   el.className = "bcard" + (b.isDefault ? " def" : ""); el.dataset.id = b.id;
@@ -473,7 +499,9 @@ $("#importBtn").addEventListener("click", () => {
   importing = true; updateNext();
   const b = $("#importBtn"); b.disabled = true; b.textContent = "Importing…";
   $$("#browsers input").forEach((i) => (i.disabled = true));
-  send({ type: "startImport", sources: list });
+  const picks = profilePicks(list);
+  send(picks.length ? { type: "startImport", sources: list, profiles: picks } : { type: "startImport", sources: list });
+  syncProfiles();
 });
 $("#skipImport").addEventListener("click", () => { if (!importing) show(step(cur, 1)); });
 function setMeter(f) {
@@ -570,6 +598,7 @@ window.onyxNative = {
         detected = true;
         const box = $("#browsers"); box.innerHTML = "";
         m.browsers.forEach((b, k) => box.appendChild(card(b, k)));
+        renderProfiles(m.browsers);
         if (!m.browsers.length) {
           $("#importBtn").textContent = "Nothing to import";
           // A Mac with no other browser: the scene must not say it found some.
@@ -610,6 +639,7 @@ window.onyxNative = {
           if (box.checked && !(m.needsAccess || []).includes(id) && c.dataset.state === "ready") { imported.add(id); setCardState(c, "imported"); box.checked = false; }
           box.disabled = false;
         });
+        syncProfiles();
         const b = $("#importBtn");
         if ((m.needsAccess || []).length) { b.textContent = "Import everything"; syncImportButton(); }
         else { b.textContent = "All in"; b.disabled = true; }

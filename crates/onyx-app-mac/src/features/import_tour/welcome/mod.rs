@@ -193,10 +193,28 @@ impl Welcome {
             Inbound::DetectBrowsers => post(&Outbound::Browsers {
                 browsers: import::flow(&self.cx).cards(),
             }),
-            Inbound::StartImport(ids) => {
+            Inbound::StartImport(_) | Inbound::StartImportProfiles(..) => {
+                let (ids, picks): (&[String], &[(String, String)]) = match &m {
+                    Inbound::StartImportProfiles(ids, picks) => (ids, picks),
+                    Inbound::StartImport(ids) => (ids, &[]),
+                    _ => unreachable!(),
+                };
                 let sources: Vec<Source> = ids.iter().filter_map(|i| Source::from_id(i)).collect();
-                import::flow(&self.cx).start(
+                let flow = import::flow(&self.cx);
+                // Only profiles the app itself listed count; anything else is dropped.
+                let mut choice = onyx_onboarding::service::ProfileChoice::new();
+                for (src, profile) in picks {
+                    if let Some(source @ Source::Browser(kind)) = Source::from_id(src)
+                        && sources.contains(&source)
+                        && flow.profiles(kind).iter().any(|p| &p.id == profile)
+                    {
+                        choice.entry(source).or_default().push(profile.clone());
+                    }
+                }
+                flow.start_with(
                     sources,
+                    choice,
+                    false,
                     Rc::new(|m| {
                         if let Outbound::Extensions { items } = &m
                             && let Some(w) = current()
