@@ -66,6 +66,7 @@ pub fn steps() -> Vec<Step> {
     v.extend(look());
     v.extend(sizes());
     v.extend(no_browsers());
+    v.extend(profile_choice());
     v.extend(settings_window());
     v.extend(language());
     v
@@ -153,6 +154,11 @@ fn sizes() -> Vec<Step> {
 
 /// The text of the first element matching `css` in the welcome tour's page.
 fn tour_text(css: &str) -> Option<String> {
+    tour_eval(&format!("(document.querySelector('{css}')||{{}}).textContent||''"))
+}
+
+/// The string a script returns in the welcome tour's page.
+fn tour_eval(js: &str) -> Option<String> {
     use objc2_app_kit::NSView;
     fn find(v: &NSView, out: &mut Vec<objc2::rc::Retained<objc2_web_kit::WKWebView>>) {
         if let Some(w) = v.downcast_ref::<objc2_web_kit::WKWebView>() {
@@ -166,7 +172,7 @@ fn tour_text(css: &str) -> Option<String> {
     let root = b().window.contentView()?;
     find(&root, &mut views);
     for w in views {
-        let js = format!("(document.querySelector('{css}')||{{}}).textContent||''");
+        let js = js.to_owned();
         let slot = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
         let s2 = slot.clone();
         let block = block2::RcBlock::new(move |r: *mut objc2::runtime::AnyObject, _e: *mut objc2_foundation::NSError| {
@@ -208,6 +214,33 @@ fn no_browsers() -> Vec<Step> {
                 !lede.contains("We found") && lede.contains("no other browser") && button == "Nothing to import",
                 format!("{lede:?} / {button:?}"),
                 format!("lede {lede:?}, button {button:?}"),
+            )
+        }),
+    ]
+}
+
+fn profile_choice() -> Vec<Step> {
+    use crate::features::import_tour::welcome;
+    vec![
+        step("macs", "the tour's import scene offers a browser's profiles", 100, || {
+            welcome::show(cx(), false);
+            pass("tour shown")
+        }),
+        step("macs", "the import scene is opened", 3000, || {
+            tour_eval("show(ORDER.indexOf('import'), 1, false); ''");
+            pass("scene opened")
+        }),
+        step("macs", "the profile choice lists both profiles, the last used ticked", 800, || {
+            // A hidden window runs no animation frames: settle the scene so the picture shows it.
+            tour_eval("const st = document.createElement('style'); st.textContent = '*{transition:none!important;animation:none!important}.scene.on .rise,.scene.on h2,.scene.on .lede,.bcard{opacity:1!important;transform:none!important}'; document.head.appendChild(st); SC.forEach((s, k) => { s.classList.toggle('on', k === cur); s.inert = k !== cur; s.classList.remove('out'); }); ''");
+            shot("tour-import-profiles");
+            let panel = tour_text("#profilePanel").unwrap_or_default();
+            let ticked = tour_eval("[...document.querySelectorAll('#profilePanel input')].map(i => i.checked).join()").unwrap_or_default();
+            welcome::dismiss();
+            expect(
+                panel.contains("Chrome profiles") && panel.contains("Personal") && panel.contains("Work") && ticked == "false,true",
+                format!("{panel:?} ticked {ticked}"),
+                format!("panel {panel:?}, ticked {ticked}"),
             )
         }),
     ]

@@ -1,7 +1,7 @@
 //! The bridge between the tour page and the app. Page → app messages are a fixed set, parsed
 //! strictly: an unknown type, an extra or missing field, a wrong type or a body over
-//! [`MAX_BODY`] is refused. App → page messages carry fixed ids and counts only, never a title,
-//! URL or folder name.
+//! [`MAX_BODY`] is refused. App → page messages carry fixed ids and counts only, never a page
+//! title, URL or folder name (the import summary adds browser and profile names).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -11,6 +11,8 @@ pub const MAX_BODY: usize = 4096;
 /// The most sources one `startImport` may name.
 const MAX_SOURCES: usize = 16;
 const MAX_EXTENSIONS: usize = 40;
+/// The most profile choices one `startImport` may carry.
+const MAX_PROFILE_PICKS: usize = 48;
 
 /// An enum with a fixed string id per variant, used on the wire and in the state file.
 macro_rules! id_enum {
@@ -153,6 +155,9 @@ pub enum Inbound {
     InstallExtensions(Vec<String>),
     DetectBrowsers,
     StartImport(Vec<String>),
+    /// `StartImport` with the profiles chosen per browser: `(source id, profile id)`. A source
+    /// with no pick is read whole.
+    StartImportProfiles(Vec<String>, Vec<(String, String)>),
     MarkLesson(Lesson),
     Goto(Scene),
     InstallBitwarden,
@@ -207,7 +212,18 @@ pub fn parse(body: &str) -> Result<Inbound, ParseError> {
         ),
         "installExtensions" => (Inbound::InstallExtensions(extension_ids(&m)?), &["ids"]),
         "detectBrowsers" => (Inbound::DetectBrowsers, &[]),
-        "startImport" => (Inbound::StartImport(sources(&m)?), &["sources"]),
+        "startImport" => {
+            let picks = profile_picks(&m)?;
+            let list = sources(&m)?;
+            (
+                if picks.is_empty() {
+                    Inbound::StartImport(list)
+                } else {
+                    Inbound::StartImportProfiles(list, picks)
+                },
+                &["sources", "profiles"],
+            )
+        }
         "markLesson" => (
             Inbound::MarkLesson(id(&m, "lesson", Lesson::from_id)?),
             &["lesson"],
@@ -263,6 +279,38 @@ fn sources(m: &Map<String, Value>) -> Result<Vec<String>, ParseError> {
         .collect()
 }
 
+/// The optional `profiles` of `startImport`: `{source, profile}` pairs, at most
+/// [`MAX_PROFILE_PICKS`]. A profile id is a short printable string (a folder name or a UUID);
+/// the app checks it against the profiles it listed.
+fn profile_picks(m: &Map<String, Value>) -> Result<Vec<(String, String)>, ParseError> {
+    let bad = ParseError::BadField("profiles");
+    let Some(v) = m.get("profiles") else {
+        return Ok(Vec::new());
+    };
+    let list = v.as_array().ok_or(bad)?;
+    if list.len() > MAX_PROFILE_PICKS {
+        return Err(bad);
+    }
+    list.iter()
+        .map(|p| {
+            let o = p.as_object().filter(|o| o.len() == 2).ok_or(bad)?;
+            let source = o
+                .get("source")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    (1..=24).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_lowercase())
+                })
+                .ok_or(bad)?;
+            let profile = o
+                .get("profile")
+                .and_then(Value::as_str)
+                .filter(|s| (1..=64).contains(&s.len()) && !s.chars().any(char::is_control))
+                .ok_or(bad)?;
+            Ok((source.to_owned(), profile.to_owned()))
+        })
+        .collect()
+}
+
 /// Store ids: valid Chrome Web Store ids only, at most [`MAX_EXTENSIONS`].
 fn extension_ids(m: &Map<String, Value>) -> Result<Vec<String>, ParseError> {
     let bad = ParseError::BadField("ids");
@@ -302,6 +350,17 @@ pub struct BrowserCard {
     pub already_imported: bool,
     /// "ready", "needsFullDiskAccess", "notFound" or "failed".
     pub state: String,
+    /// The browser's profiles when it has several (the page asks which to bring over).
+    pub profiles: Vec<ProfileCard>,
+}
+
+/// One profile of a browser, named as the browser names it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileCard {
+    pub id: String,
+    pub name: String,
+    pub last_used: bool,
 }
 
 /// Counts read or written so far.
@@ -335,6 +394,11 @@ pub struct DoneView {
     pub failed: usize,
     /// Sources waiting for Full Disk Access.
     pub needs_access: Vec<String>,
+    /// A heading for `lines`.
+    pub title: String,
+    /// What came over per browser and what was left out and why, one sentence each. Counts,
+    /// browser names and profile names only.
+    pub lines: Vec<String>,
 }
 
 /// What the page needs on `ready`.
@@ -606,6 +670,34 @@ mod tests {
                 let c = Rgb::from_hex(hex).unwrap();
                 assert!(!is_excluded_hue(c), "{hex} in {}", t.id());
             }
+        }
+    }
+    #[test]
+    fn start_import_may_carry_profile_picks() {
+        assert_eq!(
+            parse(
+                r#"{"type":"startImport","sources":["chrome"],"profiles":[{"source":"chrome","profile":"Profile 1"}]}"#
+            ),
+            Ok(Inbound::StartImportProfiles(
+                vec!["chrome".into()],
+                vec![("chrome".into(), "Profile 1".into())]
+            ))
+        );
+        // No picks: the plain message, as before.
+        assert_eq!(
+            parse(r#"{"type":"startImport","sources":["chrome"],"profiles":[]}"#),
+            Ok(Inbound::StartImport(vec!["chrome".into()]))
+        );
+        for bad in [
+            r#""profiles":"x""#,
+            r#""profiles":[{"source":"chrome"}]"#,
+            r#""profiles":[{"source":"Chrome","profile":"a"}]"#,
+            r#""profiles":[{"source":"chrome","profile":""}]"#,
+            r#""profiles":[{"source":"chrome","profile":"a\nb"}]"#,
+            r#""profiles":[{"source":"chrome","profile":"a","extra":1}]"#,
+        ] {
+            let body = format!(r#"{{"type":"startImport","sources":["chrome"],{bad}}}"#);
+            assert_eq!(parse(&body), Err(ParseError::BadField("profiles")), "{bad}");
         }
     }
 }

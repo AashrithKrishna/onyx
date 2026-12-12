@@ -75,7 +75,7 @@ impl BrowserKind {
             Self::Brave => &["Brave Browser.app"],
             Self::Edge => &["Microsoft Edge.app"],
             Self::Vivaldi => &["Vivaldi.app"],
-            Self::Opera => &["Opera.app"],
+            Self::Opera => &["Opera.app", "Opera GX.app"],
             Self::Arc => &["Arc.app"],
             Self::Dia => &["Dia.app"],
             Self::Ardia => &["Ardia.app"],
@@ -93,7 +93,7 @@ impl BrowserKind {
             Self::Brave => &["BraveSoftware/Brave-Browser"],
             Self::Edge => &["Microsoft Edge"],
             Self::Vivaldi => &["Vivaldi"],
-            Self::Opera => &["com.operasoftware.Opera"],
+            Self::Opera => &["com.operasoftware.Opera", "com.operasoftware.OperaGX"],
             Self::Arc => &["Arc"],
             Self::Dia => &["Dia"],
             Self::Ardia => &["Ardia"],
@@ -135,6 +135,15 @@ impl Env {
 
     pub fn safari_dir(&self) -> PathBuf {
         self.home.join("Library/Safari")
+    }
+
+    /// Where Safari's files can be: its usual folder, then the same folder inside Safari's container.
+    pub fn safari_dirs(&self) -> [PathBuf; 2] {
+        [
+            self.safari_dir(),
+            self.home
+                .join("Library/Containers/com.apple.Safari/Data/Library/Safari"),
+        ]
     }
 
     /// The existing data folders of a browser.
@@ -245,6 +254,8 @@ pub struct RoutingRule {
 
 #[derive(Clone, Debug, Default)]
 pub struct ImportedProfile {
+    /// The browser's own key for the profile (a folder name like "Profile 1"); empty when it has one profile.
+    pub id: String,
     pub name: String,
     pub spaces: Vec<ImportedSpace>,
     /// Bookmarks become folders.
@@ -253,6 +264,16 @@ pub struct ImportedProfile {
     pub search_engine: Option<SearchEngine>,
     pub extension_ids: Vec<String>,
     pub routing_rules: Vec<RoutingRule>,
+    /// What could not be read in this profile and why, in plain words (no paths).
+    pub notes: Vec<String>,
+}
+
+/// A profile a person can choose to import, named as the browser names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileInfo {
+    pub id: String,
+    pub name: String,
+    pub last_used: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -261,6 +282,8 @@ pub struct ImportBundle {
     pub profiles: Vec<ImportedProfile>,
     /// Arc rules of a shape Onyx cannot hold.
     pub skipped_routing_rules: usize,
+    /// Problems that are not about one profile.
+    pub notes: Vec<String>,
 }
 
 impl ImportBundle {
@@ -269,6 +292,7 @@ impl ImportBundle {
             source,
             profiles: Vec::new(),
             skipped_routing_rules: 0,
+            notes: Vec::new(),
         }
     }
 }
@@ -286,10 +310,38 @@ pub enum ImportError {
         path: String,
         source: std::io::Error,
     },
+    #[error("could not make a temporary folder: {0}")]
+    Scratch(std::io::Error),
     #[error("malformed {what}: {detail}")]
     Malformed { what: &'static str, detail: String },
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+}
+
+impl ImportError {
+    /// macOS (or file modes) refused the read: Full Disk Access is the usual cure.
+    pub fn is_permission(&self) -> bool {
+        match self {
+            Self::NeedsFullDiskAccess => true,
+            Self::Io { source, .. } => source.kind() == std::io::ErrorKind::PermissionDenied,
+            _ => false,
+        }
+    }
+
+    /// What to tell the person, without paths or titles.
+    pub fn plain(&self) -> &'static str {
+        match self {
+            _ if self.is_permission() => "macOS wouldn't let Onyx read it (Full Disk Access)",
+            Self::Sqlite(_) | Self::Io { .. } => {
+                "its files were busy or unreadable (quit that browser and try again)"
+            }
+            Self::Malformed { .. } => "it is in a format Onyx doesn't understand yet",
+            Self::Scratch(_) => "Onyx couldn't make a temporary folder in its own data folder",
+            Self::Forbidden(_) => "Onyx never reads passwords this way",
+            Self::NotFound(_) => "nothing was found",
+            Self::NeedsFullDiskAccess => "macOS wouldn't let Onyx read it (Full Disk Access)",
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, ImportError>;

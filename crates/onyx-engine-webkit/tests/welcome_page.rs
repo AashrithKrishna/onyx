@@ -140,7 +140,11 @@ fn main() {
             js("onyxNative.receive({type:'browsers',browsers:[
                   {id:'chrome',name:'Chrome',isDefault:true,alreadyImported:false,state:'ready'},
                   {id:'safari',name:'Safari',isDefault:false,alreadyImported:false,state:'needsFullDiskAccess'},
-                  {id:'zen',name:'Zen',isDefault:false,alreadyImported:false,state:'ready'}]});
+                  {id:'zen',name:'Zen',isDefault:false,alreadyImported:false,state:'ready',profiles:[{id:'a.default',name:'Home',lastUsed:false},{id:'b.work',name:'Work',lastUsed:true}]}]});
+                T('profile-boxes=' + document.querySelectorAll('#profilePanel fieldset[data-source=zen] input').length);
+                T('picks=' + JSON.stringify(profilePicks(['zen'])));
+                document.querySelectorAll('#profilePanel input').forEach(i => { i.checked = false; i.dispatchEvent(new Event('change')); });
+                T('profile-needed=' + document.querySelector('#importBtn').disabled);
                 const access = document.querySelector('.bcard[data-id=safari] .access');
                 T('access=' + !!access);
                 access.click();
@@ -156,6 +160,12 @@ fn main() {
                 "needs_full_disk_access_card_shows_guide_button",
                 probes().contains(&"access=true".into())
                     && inbound().contains(&Inbound::StartImport(vec!["safari".into()])),
+            );
+            check(
+                "profile_choice_lists_profiles_defaults_to_last_used_and_needs_one",
+                probes().contains(&"profile-boxes=2".into())
+                    && probes().contains(&r#"picks=[{"source":"zen","profile":"b.work"}]"#.into())
+                    && probes().contains(&"profile-needed=true".into()),
             );
             check(
                 "import_button_disabled_with_nothing_ticked (after unticking)",

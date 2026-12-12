@@ -237,6 +237,9 @@ const HIDDEN_SPACE_FACTOR: f64 = 0.5;
 /// is restarted (slept, then woken lazily).
 const BLOAT_FACTOR: f64 = 2.0;
 const BLOAT_MIN_MB: f64 = 600.0;
+/// The tab on screen is put to sleep while the owner is away when over this many times its baseline and MB.
+const RESTART_FACTOR: f64 = 2.0;
+const RESTART_MIN_MB: f64 = 500.0;
 /// A tab is bloat-restarted at most this often (seconds).
 const BLOAT_COOLDOWN: f64 = 1800.0;
 
@@ -755,6 +758,27 @@ impl Coordinator {
         t.footprint_mb > BLOAT_MIN_MB
             && t.footprint_mb > BLOAT_FACTOR * t.base_mb
             && now - t.bloat_at >= BLOAT_COOLDOWN
+    }
+
+    /// The tab on screen has grown to over `RESTART_FACTOR` times its fresh baseline (and over
+    /// `RESTART_MIN_MB`) and was not restarted within the cooldown: its (footprint, baseline) in MB.
+    /// The caller still decides whether the owner is away and the page is safe to swap.
+    pub fn restart_wanted(&self, id: Uuid, now: f64) -> Option<(f64, f64)> {
+        let t = self.tabs.get(&id)?;
+        (t.rung != Rung::Asleep
+            && t.footprint_mb > RESTART_MIN_MB
+            && t.footprint_mb > RESTART_FACTOR * t.base_mb
+            && now - t.bloat_at >= BLOAT_COOLDOWN)
+            .then_some((t.footprint_mb, t.base_mb))
+    }
+
+    /// The tab `id` on screen was slept for its memory: the cooldown starts and the page it wakes
+    /// as gets a new baseline.
+    pub fn note_restart(&mut self, id: Uuid, now: f64) {
+        if let Some(t) = self.tabs.get_mut(&id) {
+            t.bloat_at = now;
+            t.base_mb = f64::INFINITY;
+        }
     }
 
     /// Website memory held now: every tab not asleep, summed in id order.
@@ -1776,6 +1800,22 @@ mod tests {
                 .iter()
                 .all(|x| x.id != id(1) || x.to != Rung::Asleep)
         );
+    }
+
+    #[test]
+    fn the_tab_on_screen_is_a_restart_candidate_past_2x_and_500_mb_once_per_cooldown() {
+        let mut c = setup(SaveLevel::Balanced, 1, 100.0);
+        c.set_footprint(id(1), 200.0, 1.0);
+        c.set_footprint(id(1), 450.0, 2.0); // over 2x, under 500 MB
+        assert_eq!(c.restart_wanted(id(1), 2.0), None);
+        c.set_footprint(id(1), 520.0, 3.0);
+        assert_eq!(c.restart_wanted(id(1), 3.0), Some((520.0, 200.0)));
+        c.note_restart(id(1), 3.0);
+        c.set_footprint(id(1), 900.0, 4.0); // new baseline is 900
+        assert_eq!(c.restart_wanted(id(1), 4.0), None);
+        c.set_footprint(id(1), 2000.0, 5.0);
+        assert_eq!(c.restart_wanted(id(1), 5.0), None); // cooldown
+        assert!(c.restart_wanted(id(1), 5.0 + BLOAT_COOLDOWN).is_some());
     }
 
     #[test]

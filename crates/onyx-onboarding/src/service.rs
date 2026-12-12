@@ -3,6 +3,7 @@
 //! password files; Nook's files are read from a temp copy. What is read stays in memory and is
 //! dropped when the flow ends. Logs carry categories and counts only.
 
+use std::collections::HashMap;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -12,7 +13,7 @@ use onyx_core::swift_codable::Date;
 use onyx_core::tree::TabTree;
 use onyx_history::{HistoryDb, ImportedVisit, SearchEngine};
 use onyx_importers::convert::{ConvertOptions, MergeReport, merge_into};
-use onyx_importers::dry_run::{read_browser, summarize};
+use onyx_importers::dry_run::{read_browser_profiles, summarize};
 use onyx_importers::{BrowserKind, Env, ImportBundle, ImportError};
 use onyx_store::backups;
 
@@ -59,10 +60,16 @@ pub struct CountRow {
     pub state: RowState,
     /// Why a source couldn't be read, in plain words for the person (no paths or titles).
     pub reason: Option<&'static str>,
+    /// Names of the profiles read (a browser with one profile lists none).
+    pub profiles: Vec<String>,
+    /// History entries dropped as older than Onyx keeps or beyond the cap.
+    pub history_trimmed: usize,
+    /// What could not be read and why, one sentence each (no paths or titles).
+    pub notes: Vec<String>,
 }
 
 impl CountRow {
-    pub(crate) fn empty(source: Source, state: RowState) -> Self {
+    pub fn empty(source: Source, state: RowState) -> Self {
         CountRow {
             source_id: source.id(),
             spaces: 0,
@@ -73,6 +80,9 @@ impl CountRow {
             extensions: 0,
             state,
             reason: None,
+            profiles: Vec::new(),
+            history_trimmed: 0,
+            notes: Vec::new(),
         }
     }
 
@@ -104,11 +114,28 @@ pub fn read_selected(
     now_unix: i64,
     progress: &dyn Fn(&CountRow),
 ) -> Vec<Prepared> {
+    read_selected_with(env, nook_dir, selected, &HashMap::new(), now_unix, progress)
+}
+
+/// The profile ids (from `onyx_importers::dry_run::list_profiles`) chosen per source. A source
+/// not in the map is read whole.
+pub type ProfileChoice = HashMap<Source, Vec<String>>;
+
+/// [`read_selected`] with a choice of profiles.
+pub fn read_selected_with(
+    env: &Env,
+    nook_dir: &Path,
+    selected: &[Source],
+    choice: &ProfileChoice,
+    now_unix: i64,
+    progress: &dyn Fn(&CountRow),
+) -> Vec<Prepared> {
     selected
         .iter()
         .map(|&source| {
+            let only = choice.get(&source).map(Vec::as_slice);
             let p = catch_unwind(AssertUnwindSafe(|| {
-                read_one(env, nook_dir, source, now_unix)
+                read_one(env, nook_dir, source, only, now_unix)
             }))
             .unwrap_or_else(|_| {
                 eprintln!("onyx: import reader panicked");
@@ -141,7 +168,13 @@ fn failed_because(source: Source, state: RowState, reason: Option<&'static str>)
     }
 }
 
-fn read_one(env: &Env, nook_dir: &Path, source: Source, now_unix: i64) -> Prepared {
+fn read_one(
+    env: &Env,
+    nook_dir: &Path,
+    source: Source,
+    only: Option<&[String]>,
+    now_unix: i64,
+) -> Prepared {
     match source {
         Source::Nook => match onyx_browser::import_nook::load_copy(nook_dir) {
             Ok(tree) => {
@@ -170,10 +203,31 @@ fn read_one(env: &Env, nook_dir: &Path, source: Source, now_unix: i64) -> Prepar
                 failed(source, RowState::Failed)
             }
         },
-        Source::Browser(kind) => match read_browser(env, kind) {
+        Source::Browser(kind) => match read_browser_profiles(env, kind, only) {
+            Ok(bundle) if only.is_some() && bundle.profiles.is_empty() => failed_because(
+                source,
+                RowState::Failed,
+                Some("the profile you chose couldn't be found, so nothing was imported"),
+            ),
             Ok(mut bundle) => {
+                let found: usize = bundle.profiles.iter().map(|p| p.history.len()).sum();
                 trim_history(&mut bundle, now_unix);
                 let s = summarize(&bundle);
+                let notes = bundle
+                    .profiles
+                    .iter()
+                    .flat_map(|p| {
+                        let name = p.name.clone();
+                        p.notes.iter().map(move |n| {
+                            if name.is_empty() {
+                                n.clone()
+                            } else {
+                                format!("{name}: {n}")
+                            }
+                        })
+                    })
+                    .chain(bundle.notes.iter().cloned())
+                    .collect();
                 let row = CountRow {
                     spaces: s.spaces,
                     tabs: s.tabs,
@@ -181,6 +235,13 @@ fn read_one(env: &Env, nook_dir: &Path, source: Source, now_unix: i64) -> Prepar
                     bookmarks: s.bookmarks,
                     history: s.history,
                     extensions: s.extensions,
+                    history_trimmed: found - s.history,
+                    profiles: if bundle.profiles.len() > 1 {
+                        bundle.profiles.iter().map(|p| p.name.clone()).collect()
+                    } else {
+                        Vec::new()
+                    },
+                    notes,
                     ..CountRow::empty(source, RowState::Ready)
                 };
                 Prepared {
@@ -190,7 +251,18 @@ fn read_one(env: &Env, nook_dir: &Path, source: Source, now_unix: i64) -> Prepar
                     row,
                 }
             }
-            Err(ImportError::NeedsFullDiskAccess) => failed(source, RowState::NeedsFullDiskAccess),
+            Err(e) if e.is_permission() => failed_because(
+                source,
+                RowState::NeedsFullDiskAccess,
+                Some(
+                    "macOS wouldn't let Onyx read its files. Allow Onyx in Full Disk Access, then try again",
+                ),
+            ),
+            Err(ImportError::NotFound(_)) if only.is_some() => failed_because(
+                source,
+                RowState::Failed,
+                Some("the profile you chose couldn't be found, so nothing was imported"),
+            ),
             Err(ImportError::NotFound(_)) => failed(source, RowState::NotFound),
             Err(e) => {
                 eprintln!("onyx: couldn't read {}: {}", kind.name(), category(&e));
@@ -209,6 +281,7 @@ fn category(e: &ImportError) -> &'static str {
         ImportError::Io { .. } => "read error",
         ImportError::Malformed { .. } => "unreadable data",
         ImportError::Sqlite(_) => "database error",
+        ImportError::Scratch(_) => "no scratch folder",
     }
 }
 
@@ -219,6 +292,10 @@ fn advice(e: &ImportError) -> &'static str {
             "its files were busy or unreadable. Quit that browser completely and try again"
         }
         ImportError::Malformed { .. } => "its data is in a format Onyx doesn't understand yet",
+        ImportError::Forbidden(_) => "Onyx never reads that file",
+        ImportError::Scratch(_) => {
+            "Onyx couldn't make a temporary folder in its own data folder. Check that your disk isn't full"
+        }
         _ => category(e),
     }
 }
@@ -387,6 +464,108 @@ pub fn apply(
     Ok(report)
 }
 
+fn plural(n: usize, one: &str, many: &str) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{out} {}", if n == 1 { one } else { many })
+}
+
+/// What an import did, one sentence per line: for each source what came over (bookmarks,
+/// history, tabs and spaces) and what was left behind and why. `report` is None when nothing
+/// could be written. Counts, browser names and profile names only: never a title or address.
+pub fn summary_lines(prepared: &[Prepared], report: Option<&ApplyReport>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut any_browser = false;
+    for p in prepared {
+        let r = &p.row;
+        let name = match (&p.source, r.profiles.is_empty()) {
+            (_, true) => p.source.name().to_owned(),
+            (_, false) => format!("{} ({})", p.source.name(), r.profiles.join(", ")),
+        };
+        any_browser |= matches!(p.source, Source::Browser(_));
+        match r.state {
+            RowState::Ready if report.is_none() => out.push(format!(
+                "{name}: nothing was added. Onyx can't change your tabs in this window. Try again from a normal window."
+            )),
+            RowState::Ready => {
+                let mut parts = Vec::new();
+                if r.bookmarks > 0 {
+                    parts.push(plural(r.bookmarks, "bookmark", "bookmarks"));
+                }
+                if r.history > 0 {
+                    parts.push(plural(r.history, "history entry", "history entries"));
+                }
+                if r.tabs > 0 {
+                    let mut t = plural(r.tabs, "tab", "tabs");
+                    if r.spaces > 0 {
+                        t = format!("{t} in {}", plural(r.spaces, "space", "spaces"));
+                    }
+                    parts.push(t);
+                }
+                out.push(match parts.len() {
+                    0 => format!("{name}: nothing to bring over. It has no bookmarks, history or open tabs."),
+                    1 => format!("{name}: {}.", parts[0]),
+                    n => format!("{name}: {} and {}.", parts[..n - 1].join(", "), parts[n - 1]),
+                });
+                if r.history_trimmed > 0 {
+                    out.push(format!(
+                        "{name}: {} weren't brought over (Onyx keeps the last {HISTORY_IMPORT_DAYS} days, up to {}).",
+                        plural(r.history_trimmed, "older history entry", "older history entries"),
+                        plural(HISTORY_IMPORT_CAP, "entry", "entries"),
+                    ));
+                }
+                out.extend(r.notes.iter().map(|n| format!("{name}: {n}")));
+            }
+            RowState::NeedsFullDiskAccess => out.push(format!(
+                "{name}: macOS blocked access. Allow Onyx in System Settings > Privacy & Security > Full Disk Access, then import again."
+            )),
+            RowState::NotFound => out.push(format!(
+                "{name}: nothing was found on this Mac. Open it once, then try again."
+            )),
+            RowState::Failed => out.push(format!(
+                "{name}: {}.",
+                r.reason.unwrap_or("its data couldn't be read")
+            )),
+        }
+    }
+    if let Some(rep) = report
+        && rep.merged.skipped > 0
+    {
+        out.push(format!(
+            "{} weren't added because they aren't web pages.",
+            plural(rep.merged.skipped, "item", "items")
+        ));
+    }
+    if any_browser {
+        out.push("Passwords aren't part of this import. To bring them over, open Passwords and choose Import from another browser.".into());
+    }
+    out
+}
+
+/// A heading for [`summary_lines`].
+pub fn summary_title(prepared: &[Prepared], report: Option<&ApplyReport>) -> &'static str {
+    let ready = |p: &&Prepared| p.row.state == RowState::Ready;
+    let brought = report.is_some()
+        && prepared.iter().filter(ready).any(|p| {
+            let r = &p.row;
+            r.bookmarks + r.history + r.tabs + r.spaces > 0
+        });
+    let problems = prepared
+        .iter()
+        .any(|p| p.row.state != RowState::Ready || !p.row.notes.is_empty());
+    match (brought, problems) {
+        (true, false) => "Import finished",
+        (true, true) => "Import finished, with a few things left out",
+        (false, _) => "Nothing was imported",
+    }
+}
+
 /// The search engine to carry over: the default browser's when Onyx knows it, else the first
 /// imported browser's that Onyx knows.
 pub fn pick_engine(prepared: &[Prepared], default: Option<BrowserKind>) -> Option<&'static str> {
@@ -435,6 +614,8 @@ mod tests {
 
     impl Home {
         fn new() -> Home {
+            // The app sets this when its import flow starts; the readers refuse to copy without it.
+            onyx_importers::guard::set_scratch_dir(std::env::temp_dir().join("Import scratch"));
             Home {
                 dir: tempfile::tempdir().unwrap(),
             }
@@ -831,5 +1012,152 @@ mod tests {
         let h = full_home();
         let p = read(&h, &[Source::Browser(BrowserKind::Ardia)]);
         assert_eq!(pick_engine(&p, Some(BrowserKind::Ardia)), None);
+    }
+    #[test]
+    fn summary_says_what_came_over_and_what_was_left_out() {
+        let h = full_home();
+        // A second Chrome profile, and a history older than Onyx keeps.
+        h.write(h.support("Google/Chrome/Profile 1/Bookmarks"), "{not json");
+        h.write(
+            h.support("Google/Chrome/Local State"),
+            json!({"profile": {"info_cache": {"Default": {"name": "Me"}, "Profile 1": {"name": "Work"}}}}).to_string(),
+        );
+        let p = read_selected(
+            &h.env(),
+            &h.nook(),
+            &[
+                Source::Browser(BrowserKind::Chrome),
+                Source::Browser(BrowserKind::Firefox),
+            ],
+            NOW + 400 * 86_400,
+            &|_| {},
+        );
+        let report = ApplyReport {
+            merged: MergeReport {
+                skipped: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let lines = summary_lines(&p, Some(&report));
+        let text = lines.join("\n");
+        assert!(
+            lines[0].starts_with("Chrome (Me, Work): 2 bookmarks"),
+            "{text}"
+        );
+        assert!(
+            text.contains("3 older history entries weren't brought over"),
+            "{text}"
+        );
+        assert!(text.contains("Work: Bookmarks were skipped"), "{text}");
+        assert!(
+            text.contains("Firefox: nothing was found on this Mac"),
+            "{text}"
+        );
+        assert!(
+            text.contains("2 items weren't added because they aren't web pages"),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("choose Import from another browser."),
+            "{text}"
+        );
+        assert_eq!(
+            summary_title(&p, Some(&report)),
+            "Import finished, with a few things left out"
+        );
+        assert_eq!(summary_title(&p, None), "Nothing was imported");
+    }
+
+    #[test]
+    fn an_empty_browser_says_so_instead_of_finishing_silently() {
+        let h = Home::new();
+        h.write(h.support("Google/Chrome/Default/Preferences"), "{}");
+        let p = read_selected(
+            &h.env(),
+            &h.nook(),
+            &[Source::Browser(BrowserKind::Chrome)],
+            NOW,
+            &|_| {},
+        );
+        let lines = summary_lines(&p, Some(&ApplyReport::default()));
+        assert!(
+            lines[0].starts_with("Chrome: nothing to bring over"),
+            "{lines:?}"
+        );
+        assert_eq!(
+            summary_title(&p, Some(&ApplyReport::default())),
+            "Nothing was imported"
+        );
+    }
+
+    #[test]
+    fn a_refused_browser_reads_as_needing_access_with_the_fix() {
+        use std::os::unix::fs::PermissionsExt;
+        let h = Home::new();
+        chromium(
+            &h,
+            "Google/Chrome",
+            1,
+            "https://example.com/?q={searchTerms}",
+        );
+        let hist = h.support("Google/Chrome/Default/History");
+        fs::set_permissions(&hist, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = fs::File::open(&hist).is_err();
+        let p = read_selected(
+            &h.env(),
+            &h.nook(),
+            &[Source::Browser(BrowserKind::Chrome)],
+            NOW,
+            &|_| {},
+        );
+        fs::set_permissions(&hist, fs::Permissions::from_mode(0o600)).unwrap();
+        if !denied {
+            return; // root reads anything
+        }
+        assert_eq!(p[0].row.state, RowState::NeedsFullDiskAccess);
+        assert!(summary_lines(&p, None)[0].contains("Full Disk Access"));
+    }
+
+    #[test]
+    fn only_the_chosen_profiles_are_read() {
+        let h = Home::new();
+        chromium(
+            &h,
+            "Google/Chrome",
+            2,
+            "https://example.com/?q={searchTerms}",
+        );
+        h.write(
+            h.support("Google/Chrome/Profile 1/Bookmarks"),
+            "{\"roots\":{}}",
+        );
+        let src = Source::Browser(BrowserKind::Chrome);
+        let mut choice = ProfileChoice::new();
+        choice.insert(src, vec!["Profile 1".into()]);
+        let p = read_selected_with(&h.env(), &h.nook(), &[src], &choice, NOW, &|_| {});
+        assert_eq!(p[0].row.history, 0);
+        let all = read_selected(&h.env(), &h.nook(), &[src], NOW, &|_| {});
+        assert_eq!(all[0].row.history, 2);
+        assert_eq!(all[0].row.profiles.len(), 2);
+    }
+    #[test]
+    fn a_choice_that_matches_no_profile_imports_nothing_and_says_so() {
+        let h = Home::new();
+        chromium(
+            &h,
+            "Google/Chrome",
+            2,
+            "https://example.com/?q={searchTerms}",
+        );
+        let src = Source::Browser(BrowserKind::Chrome);
+        for picks in [vec![], vec!["Profile 9".to_string()]] {
+            let mut choice = ProfileChoice::new();
+            choice.insert(src, picks);
+            let p = read_selected_with(&h.env(), &h.nook(), &[src], &choice, NOW, &|_| {});
+            assert_eq!(p[0].row.state, RowState::Failed);
+            assert_eq!(p[0].row.history, 0);
+            assert!(summary_lines(&p, None)[0].contains("profile you chose couldn't be found"));
+        }
     }
 }

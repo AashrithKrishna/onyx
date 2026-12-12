@@ -38,6 +38,29 @@ pub fn steps() -> Vec<Step> {
             guide::test_import_direct("com.google.Chrome");
             expect(has("https://direct-one.example", "ann", "direct-pw-1") && has("https://direct-two.example", "bob", "direct-pw-2"), "both rows imported", "missing")
         }),
+        step(F, "the login-file copies were made inside Onyx's Import scratch folder and removed", 100, || {
+            let scratch = onyx_importers::guard::scratch_dir();
+            let inside = scratch.as_ref().is_some_and(|d| d.ends_with(onyx_importers::guard::SCRATCH_NAME));
+            let left = scratch.as_ref().and_then(|d| std::fs::read_dir(d).ok()).map_or(0, |r| r.count());
+            let in_tmp = std::fs::read_dir(std::env::temp_dir())
+                .map(|r| r.flatten().filter(|e| e.file_name().to_string_lossy().starts_with("onyx-import-")).count())
+                .unwrap_or(0);
+            expect(
+                inside && left == 0 && in_tmp == 0,
+                "scratch set, no copies left, none in the system temp folder",
+                format!("scratch {scratch:?}, left {left}, in temp {in_tmp}"),
+            )
+        }),
+        step(F, "the Keychain explanation and the refusal messages read clearly", 100, || {
+            let mtm = objc2::MainThreadMarker::new().expect("main thread");
+            let (t, b) = direct_import::explain_text("Chrome", "Chrome Safe Storage");
+            let text = format!("{t}\n\n{b}\n\n{}\n\n{}", direct_import::denied_text("Chrome"), direct_import::missing_text("Chrome"));
+            let label = objc2_app_kit::NSTextField::wrappingLabelWithString(&objc2_foundation::NSString::from_str(&text), mtm);
+            label.setPreferredMaxLayoutWidth(340.0);
+            label.setFrameSize(label.fittingSize());
+            crate::features::self_test::shot_view("password-keychain-prompts", &label);
+            expect(b.contains("click Allow"), "explains Allow", "missing")
+        }),
         step(F, "a refused Keychain prompt imports nothing", 300, || {
             direct_import::test_fake(Some(root()), None);
             let before = service::saved_logins().map_or(0, |l| l.len());

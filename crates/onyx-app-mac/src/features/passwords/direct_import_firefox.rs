@@ -72,10 +72,10 @@ fn profile_paths(ini: &str, root: &Path) -> Vec<PathBuf> {
 
 /// Decrypts every profile of `found`. A profile that fails for a reason of its own is skipped,
 /// but a primary-password problem is returned so the sheet can ask for it.
-pub fn import_firefox(found: &FoundBrowser, primary_password: Option<&str>) -> Result<FirefoxImport, FirefoxError> {
+pub fn import_firefox(found: &FoundBrowser, primary_password: Option<&str>, scratch: &Path) -> Result<FirefoxImport, FirefoxError> {
     let (mut rows, mut skipped, mut last_err) = (Vec::new(), 0, None);
     for p in &found.profiles {
-        match onyx_passwords::firefox::read_profile(p, primary_password) {
+        match onyx_passwords::firefox::read_profile(p, primary_password, scratch) {
             Ok(i) => {
                 rows.extend(i.rows);
                 skipped += i.skipped;
@@ -96,7 +96,7 @@ pub fn import_firefox(found: &FoundBrowser, primary_password: Option<&str>) -> R
 pub(crate) fn test_fake_zen(support: &Path) -> (Vec<FoundBrowser>, Result<FirefoxImport, FirefoxError>) {
     write_fake_zen(support);
     let found = detect_in(support);
-    let r = found.iter().find(|b| b.name == "Zen").map_or(Err(FirefoxError::Io), |b| import_firefox(b, None));
+    let r = found.iter().find(|b| b.name == "Zen").map_or(Err(FirefoxError::Io), |b| import_firefox(b, None, support));
     (found, r)
 }
 
