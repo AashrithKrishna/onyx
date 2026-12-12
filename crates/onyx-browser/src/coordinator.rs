@@ -260,6 +260,8 @@ pub struct Coordinator {
     next_slot: f64,
     spaces: HashMap<Uuid, SpaceState>,
     hot_secs: f64,
+    /// `hot_secs` was set by a test: use it as is.
+    hot_fixed: bool,
     /// The user's "put frozen tabs to sleep after" (s; infinite = only when memory is needed).
     /// Replaces the level's `sleep_after` and the hot window; the budget is untouched.
     sleep_override: Option<f64>,
@@ -331,6 +333,7 @@ impl Coordinator {
             cap_dir: 0,
             spaces: HashMap::new(),
             hot_secs: HOT_SECS,
+            hot_fixed: false,
             sleep_override: None,
         }
     }
@@ -347,15 +350,21 @@ impl Coordinator {
             .map_or(p.sleep_after, |s| s.max(p.freeze_after))
     }
 
-    /// Seconds a space stays hot after the last visit.
+    /// Seconds a space stays hot after the last visit: at least as long as a hidden tab waits
+    /// to sleep (Balanced: 30 min), so leaving a space doesn't sleep it sooner than its tabs.
     pub fn hot_window(&self) -> f64 {
-        self.sleep_override.unwrap_or(self.hot_secs)
+        self.sleep_override.unwrap_or(if self.hot_fixed {
+            self.hot_secs // set by a test
+        } else {
+            self.hot_secs.max(self.cfg.preset.sleep_after)
+        })
     }
 
     /// The self-test hook: shorten the hot window (the busy window scales with it).
     pub fn set_hot_secs(&mut self, secs: f64) {
         if secs.is_finite() && secs >= 0.0 {
             self.hot_secs = secs;
+            self.hot_fixed = true;
         }
     }
 
@@ -1476,6 +1485,7 @@ mod tests {
     /// Space A holds tabs 1 (front), 2, 3; space B (shown) holds the visible tab 100.
     fn spaces_setup() -> Coordinator {
         let mut c = setup(SaveLevel::Balanced, 3, 50.0);
+        c.set_hot_secs(HOT_SECS); // these tests use the 10-minute window, not Balanced's 30
         c.set_space_shown(id(SP_A), true, -1000.0);
         c.set_space_shown(id(SP_B), false, 0.0);
         c.set_tab_space(id(FRONT), id(SP_B), true);
@@ -1572,6 +1582,8 @@ mod tests {
         c.set_sleep_override(sleep_choice_secs("default"));
         assert_eq!(c.sleep_after(), 60.0);
         assert_eq!(c.hot_window(), HOT_SECS);
+        c.set_level(SaveLevel::Balanced);
+        assert_eq!(c.hot_window(), 1800.0); // a left space keeps its tabs as long as they wait to sleep
     }
 
     #[test]

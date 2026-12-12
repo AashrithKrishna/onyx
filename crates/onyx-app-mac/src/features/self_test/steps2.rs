@@ -1285,7 +1285,7 @@ pub fn settings() -> Vec<Step> {
                 let reset = set("default");
                 let after = crate::features::sleeper::coord(|c| (c.sleep_after(), c.hot_window()));
                 expect(
-                    ok && reset && got.iter().all(|g| *g == Some((7200.0, 7200.0))) && after == Some((1800.0, 600.0)),
+                    ok && reset && got.iter().all(|g| *g == Some((7200.0, 7200.0))) && after == Some((1800.0, 1800.0)),
                     "7200 s at every level, back to the level's default after reset",
                     format!("ok={ok} reset={reset} got {got:?} after {after:?}"),
                 )

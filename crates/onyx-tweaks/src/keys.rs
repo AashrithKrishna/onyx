@@ -161,7 +161,7 @@ pub fn register(r: &mut Registry) -> TweakKeys {
         ),
         no_hover_preview: r.register(
             "tweaks.youtube.no_hover_preview",
-            true,
+            false,
             "YouTube: no video previews when hovering",
             &["autoplay", "preview", "thumbnail", "hover", "lighter"],
         ),
