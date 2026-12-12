@@ -32,6 +32,7 @@ pub use ranker::{
 };
 pub use site_search::{SiteSearchEntry, SiteSearchRegistry};
 pub use suggest::{Fetch, FetchError, UreqFetch};
+pub use url_utils::{allow_local_hosts_for_test, is_public_host};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

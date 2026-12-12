@@ -23,6 +23,11 @@ pub const HEADING_MAX_CHARS: usize = 200;
 pub const PAGE_PASSAGE_CAP: usize = 100 * 1024;
 /// Passages taken from one call; the page script sends at most this many at a time.
 pub const PASSAGES_PER_CALL: usize = 40;
+/// Distinct pages of one site that may get passages in a day; more is a page script lying or a
+/// crawler-like site, and what is read there stops being kept.
+pub const SITE_URLS_PER_DAY: i64 = 200;
+/// Passage text kept in all, in bytes; the least recently read go first.
+pub const PASSAGES_MAX_BYTES: i64 = 50 * 1024 * 1024;
 /// Candidate rows read per search before grouping by page.
 const CANDIDATES: i64 = 200;
 const DAY: i64 = 86_400;
@@ -135,6 +140,35 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// Deletes the least recently read passages until what is kept fits in `max_bytes`.
+pub(crate) fn prune_passages(tx: &Connection, profile: &str, max_bytes: i64) -> Result<()> {
+    let total: i64 = tx.query_row(
+        "SELECT COALESCE(SUM(length(CAST(body AS BLOB))),0) FROM passages WHERE profile=?1",
+        params![profile],
+        |r| r.get(0),
+    )?;
+    if total <= max_bytes {
+        return Ok(());
+    }
+    let mut over = total - max_bytes;
+    let mut st = tx.prepare(
+        "SELECT id, length(CAST(body AS BLOB)) FROM passages WHERE profile=?1 ORDER BY last_read, id",
+    )?;
+    let mut ids = Vec::new();
+    let mut rows = st.query(params![profile])?;
+    while over > 0 {
+        let Some(r) = rows.next()? else { break };
+        ids.push(r.get::<_, i64>(0)?);
+        over -= r.get::<_, i64>(1)?;
+    }
+    drop(rows);
+    drop(st);
+    for id in ids {
+        tx.execute("DELETE FROM passages WHERE id=?1", params![id])?;
+    }
+    Ok(())
+}
+
 // MARK: - Text helpers
 
 /// Collapses runs of whitespace (and drops control characters) and trims.
@@ -227,7 +261,10 @@ impl HistoryDb {
         at: i64,
         private: bool,
     ) -> Result<usize> {
-        let web = url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        let web = url::Url::parse(url).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some_and(crate::url_utils::is_public_host)
+        });
         if private || !web || passages.is_empty() {
             return Ok(0);
         }
@@ -249,6 +286,16 @@ impl HistoryDb {
             |r| r.get(0),
         )?;
         let site = host_of(url);
+        if used == 0 {
+            let urls: i64 = tx.query_row(
+                "SELECT COUNT(DISTINCT url) FROM passages WHERE profile=?1 AND site=?2 AND last_read >= ?3",
+                params![self.profile, site, at - DAY],
+                |r| r.get(0),
+            )?;
+            if urls >= SITE_URLS_PER_DAY {
+                return Ok(0);
+            }
+        }
         let title = cut_chars(&tidy(title), HEADING_MAX_CHARS).to_owned();
         let mut stored = 0;
         {
@@ -292,8 +339,19 @@ impl HistoryDb {
                 stored += 1;
             }
         }
+        if stored > 0 {
+            prune_passages(&tx, &self.profile, PASSAGES_MAX_BYTES)?;
+        }
         tx.commit()?;
         Ok(stored)
+    }
+
+    /// Forgets every passage that was read (history rows and page text stay). Returns how many.
+    pub fn clear_passages(&mut self) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM passages WHERE profile=?1",
+            params![self.profile],
+        )?)
     }
 
     /// Whether `url` has a history row in this profile.
@@ -985,6 +1043,100 @@ mod tests {
     const ENZYME: &str = "The engineered enzyme breaks the carbon fluorine bond in PFAS at room temperature, \
         which no natural enzyme was known to do.";
     const BREAD: &str = "Let the sourdough rest overnight in the fridge so the crumb opens up and the crust browns well.";
+
+    #[test]
+    fn non_public_hosts_are_never_recorded() {
+        for u in [
+            "http://localhost/a",
+            "http://192.168.1.1/",
+            "http://nas.local/",
+            "http://wiki/",
+            "http://[::1]/",
+        ] {
+            let mut d = db_with(&[(u, NOW)]);
+            assert_eq!(
+                d.record_passages(u, "t", &[p(ENZYME, 1000)], NOW, false)
+                    .unwrap(),
+                0,
+                "{u}"
+            );
+            assert!(
+                !d.record_page_text(u, "t", "words", NOW, false).unwrap(),
+                "{u}"
+            );
+        }
+    }
+
+    #[test]
+    fn one_site_gets_a_daily_cap_of_distinct_pages() {
+        let urls: Vec<String> = (0..=SITE_URLS_PER_DAY)
+            .map(|i| format!("https://busy.example/{i}"))
+            .collect();
+        let mut d = db_with(&urls.iter().map(|u| (u.as_str(), NOW)).collect::<Vec<_>>());
+        for u in &urls[..SITE_URLS_PER_DAY as usize] {
+            assert_eq!(
+                d.record_passages(u, "t", &[p(ENZYME, 1000)], NOW, false)
+                    .unwrap(),
+                1
+            );
+        }
+        let over = &urls[SITE_URLS_PER_DAY as usize];
+        assert_eq!(
+            d.record_passages(over, "t", &[p(ENZYME, 1000)], NOW, false)
+                .unwrap(),
+            0
+        );
+        // A page already kept still updates, and the next day starts over.
+        assert_eq!(
+            d.record_passages(&urls[0], "t", &[p(ENZYME, 2000)], NOW, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            d.record_passages(over, "t", &[p(ENZYME, 1000)], NOW + 2 * DAY, false)
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn the_oldest_passages_go_when_all_of_them_outgrow_the_cap() {
+        let mut d = db_with(&[
+            ("https://a.example/1", NOW),
+            ("https://a.example/2", NOW),
+            ("https://a.example/3", NOW),
+        ]);
+        for (i, u) in [
+            "https://a.example/1",
+            "https://a.example/2",
+            "https://a.example/3",
+        ]
+        .iter()
+        .enumerate()
+        {
+            d.record_passages(u, "t", &[p(ENZYME, 1000)], NOW + i as i64, false)
+                .unwrap();
+        }
+        let tx = d.conn.transaction().unwrap();
+        prune_passages(&tx, "p", 2 * ENZYME.len() as i64).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(d.count("passages"), 2);
+        assert!(!d.has_passages("https://a.example/1"));
+        assert!(d.has_passages("https://a.example/3"));
+    }
+
+    #[test]
+    fn clearing_passages_keeps_history_and_page_text() {
+        let u = "https://a.example/x";
+        let mut d = db_with(&[(u, NOW)]);
+        d.record_passages(u, "t", &[p(ENZYME, 1000)], NOW, false)
+            .unwrap();
+        d.record_page_text(u, "t", "words", NOW, false).unwrap();
+        assert_eq!(d.clear_passages().unwrap(), 1);
+        assert_eq!(d.count("passages"), 0);
+        assert_eq!((d.count("history"), d.count("pages")), (1, 1));
+        assert!(d.search_read("enzyme", NOW, 0, 5).unwrap().is_empty());
+    }
 
     #[test]
     fn now_constant_is_the_sunday_it_claims() {

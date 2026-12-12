@@ -93,6 +93,66 @@ pub fn is_likely_url(text: &str) -> bool {
     has_scheme(t) || looks_like_host(t)
 }
 
+static ALLOW_LOCAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Lets `is_public_host` accept every host (the app's self-test serves pages from 127.0.0.1).
+pub fn allow_local_hosts_for_test(on: bool) {
+    ALLOW_LOCAL.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether `host` (as a URL gives it) is a name on the public internet. False for localhost,
+/// single-label names, `.local`/`.internal`/`.corp`/`.lan`-style names, and loopback, private,
+/// link-local, shared-address and unspecified IPs. What the person reads on such hosts is never
+/// kept: they are home routers, company tools and development servers.
+pub fn is_public_host(host: &str) -> bool {
+    use std::net::{IpAddr, Ipv4Addr};
+    if ALLOW_LOCAL.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let bare = h.trim_start_matches('[').trim_end_matches(']');
+    let public_v4 = |a: Ipv4Addr| {
+        let o = a.octets();
+        !(a.is_loopback()
+            || a.is_private()
+            || a.is_link_local()
+            || a.is_unspecified()
+            || a.is_broadcast()
+            || a.is_documentation()
+            || o[0] == 0
+            || (o[0] == 100 && (64..128).contains(&o[1])))
+    };
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(a) => public_v4(a),
+            IpAddr::V6(a) => {
+                let seg = a.segments();
+                !(a.is_loopback()
+                    || a.is_unspecified()
+                    || seg[0] & 0xfe00 == 0xfc00
+                    || seg[0] & 0xffc0 == 0xfe80)
+                    && a.to_ipv4_mapped().is_none_or(public_v4)
+            }
+        };
+    }
+    const PRIVATE_SUFFIXES: &[&str] = &[
+        "local",
+        "localhost",
+        "internal",
+        "corp",
+        "lan",
+        "home",
+        "intranet",
+        "private",
+        "localdomain",
+        "home.arpa",
+    ];
+    h.contains('.')
+        && !PRIVATE_SUFFIXES
+            .iter()
+            .any(|s| h == *s || h.ends_with(&format!(".{s}")))
+}
+
 /// Lowercase host without `www.`. None when the URL has no host.
 pub fn host_of(url: &str) -> Option<String> {
     let h = url::Url::parse(url).ok()?.host_str()?.to_lowercase();
@@ -189,5 +249,49 @@ mod tests {
         ));
         assert!(!typed_starts_tab("", "t", "https://z.test"));
         assert!(!typed_starts_tab("oogle", "t", "https://google.test"));
+    }
+}
+
+#[cfg(test)]
+mod public_host_tests {
+    use super::is_public_host;
+
+    #[test]
+    fn only_public_names_and_addresses_count() {
+        for ok in [
+            "example.com",
+            "www.example.co.uk",
+            "8.8.8.8",
+            "[2001:4860:4860::8888]",
+            "a.test",
+        ] {
+            assert!(is_public_host(ok), "{ok}");
+        }
+        for no in [
+            "localhost",
+            "app.localhost",
+            "printer",
+            "nas.local",
+            "wiki.internal",
+            "git.corp",
+            "router.lan",
+            "x.home.arpa",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.9",
+            "172.31.255.1",
+            "192.168.1.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "0.0.0.0",
+            "[::1]",
+            "[fe80::1]",
+            "[fd12:3456::1]",
+            "[::ffff:192.168.1.1]",
+            "",
+        ] {
+            assert!(!is_public_host(no), "{no}");
+        }
+        assert!(is_public_host("172.32.0.1") && is_public_host("100.128.0.1"));
     }
 }

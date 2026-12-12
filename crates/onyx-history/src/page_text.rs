@@ -47,7 +47,10 @@ impl HistoryDb {
         at: i64,
         private: bool,
     ) -> Result<bool> {
-        let web = url::Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "http" | "https"));
+        let web = url::Url::parse(url).is_ok_and(|u| {
+            matches!(u.scheme(), "http" | "https")
+                && u.host_str().is_some_and(crate::url_utils::is_public_host)
+        });
         if private || !web {
             return Ok(false);
         }

@@ -282,6 +282,16 @@ impl HistoryDb {
     }
 
     #[cfg(test)]
+    pub(crate) fn has_passages(&self, url: &str) -> bool {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM passages WHERE url=?1", [url], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            > 0
+    }
+
+    #[cfg(test)]
     pub(crate) fn count(&self, table: &str) -> i64 {
         self.conn
             .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
