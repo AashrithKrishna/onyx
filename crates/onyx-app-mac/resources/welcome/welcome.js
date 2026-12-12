@@ -603,6 +603,8 @@ window.onyxNative = {
         importing = false;
         for (const k in total) total[k] = m.counts[k];
         rollCounts(); setMeter(1);
+        const ul = $("#importLines"); ul.textContent = "";
+        (m.lines || []).forEach((t) => { const li = document.createElement("li"); li.textContent = t; ul.appendChild(li); });
         $$(".bcard").forEach((c) => {
           const id = c.dataset.id, box = c.querySelector("input");
           if (box.checked && !(m.needsAccess || []).includes(id) && c.dataset.state === "ready") { imported.add(id); setCardState(c, "imported"); box.checked = false; }

@@ -15,10 +15,11 @@ use objc2::MainThreadMarker;
 use onyx_browser::import_nook::nook_tabs_dir;
 use onyx_core::swift_codable::{now, to_unix};
 use onyx_importers::detect::{DefaultBrowser, LaunchServicesPlist};
-use onyx_importers::{BrowserKind, Env};
+use onyx_importers::dry_run::list_profiles;
+use onyx_importers::{BrowserKind, Env, ProfileInfo};
 use onyx_onboarding::fda::{self, FdaState};
 use onyx_onboarding::msg::{BrowserCard, Counts, DoneView, Outbound, ProgressView};
-use onyx_onboarding::service::{self, ApplyReport, Prepared, RowState};
+use onyx_onboarding::service::{self, ApplyReport, Prepared, ProfileChoice, RowState};
 use onyx_onboarding::sources::{self, Source};
 use onyx_onboarding::state;
 
@@ -70,6 +71,9 @@ pub type Sink = Rc<dyn Fn(Outbound)>;
 struct Running {
     sink: Sink,
     seen: usize,
+    /// Hold the Full Disk Access guide until the caller calls [`ImportFlow::resume_guide`]
+    /// (the File menu shows its summary first).
+    defer_guide: bool,
 }
 
 pub struct ImportFlow {
@@ -77,15 +81,19 @@ pub struct ImportFlow {
     home: PathBuf,
     ui: Box<dyn ImportUi>,
     running: RefCell<Option<Running>>,
+    pending_guide: RefCell<Option<Sink>>,
 }
 
 impl ImportFlow {
     pub fn new(cx: Rc<AppContext>, ui: Box<dyn ImportUi>) -> Rc<ImportFlow> {
+        // Copies of other browsers' databases live inside Onyx's own folder, never elsewhere.
+        onyx_importers::guard::set_scratch_dir(cx.data_dir.join("Import scratch"));
         Rc::new(ImportFlow {
             cx,
             home: import_home(),
             ui,
             running: RefCell::new(None),
+            pending_guide: RefCell::new(None),
         })
     }
 
@@ -144,6 +152,11 @@ impl ImportFlow {
             .collect()
     }
 
+    /// The profiles of a browser to choose from, the last used flagged (empty: nothing to choose).
+    pub fn profiles(&self, kind: BrowserKind) -> Vec<ProfileInfo> {
+        list_profiles(&self.env(), kind).unwrap_or_default()
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.borrow().is_some()
     }
@@ -151,21 +164,41 @@ impl ImportFlow {
     /// Reads `selected` on a worker, sending each source's counts to `sink`, then writes and
     /// sends the totals. Ignored while another import runs.
     pub fn start(self: &Rc<Self>, selected: Vec<Source>, sink: Sink) {
+        self.start_with(selected, ProfileChoice::new(), false, sink);
+    }
+
+    /// [`start`](Self::start) reading only the chosen profiles of a source (a source not in
+    /// `choice` is read whole). `defer_guide`: see [`Running`].
+    pub fn start_with(
+        self: &Rc<Self>,
+        selected: Vec<Source>,
+        choice: ProfileChoice,
+        defer_guide: bool,
+        sink: Sink,
+    ) {
         if self.is_running() || selected.is_empty() {
             return;
         }
         if !self.cx.controller.borrow().can_import() {
             return sink(Outbound::ImportDone(DoneView {
                 failed: selected.len(),
+                title: "Nothing was imported".into(),
+                lines: vec![
+                    "Onyx can't change your tabs in this window. Try again from a normal window.".into(),
+                ],
                 ..Default::default()
             }));
         }
-        *self.running.borrow_mut() = Some(Running { sink, seen: 0 });
+        *self.running.borrow_mut() = Some(Running {
+            sink,
+            seen: 0,
+            defer_guide,
+        });
         let (env, nook, total) = (self.env(), self.nook_dir(), selected.len());
         let now_unix = to_unix(now()) as i64;
         let me = MainOnly::new(Rc::clone(self));
         std::thread::spawn(move || {
-            let prepared = service::read_selected(&env, &nook, &selected, now_unix, &|row| {
+            let prepared = service::read_selected_with(&env, &nook, &selected, &choice, now_unix, &|row| {
                 let view = ProgressView {
                     source: row.source_id.clone(),
                     state: row.state.id().to_owned(),
@@ -257,28 +290,13 @@ impl ImportFlow {
     }
 
     fn finish(self: Rc<Self>, prepared: &[Prepared], report: Option<ApplyReport>) {
-        // Say why any chosen browser brought nothing over, instead of finishing silently.
-        let problems: Vec<String> = prepared
-            .iter()
-            .filter_map(|p| {
-                let reason = p.row.reason?;
-                let name = match p.source {
-                    Source::Browser(k) => k.name(),
-                    Source::Nook => "Nook",
-                };
-                Some(format!("{name}: {reason}."))
-            })
-            .collect();
-        if !problems.is_empty() {
-            crate::features::window::sheet::notice(
-                self.cx.mtm,
-                "Some browsers couldn't be imported",
-                Some(&problems.join("\n")),
-            );
-        }
-        let view = done_view(prepared, report.is_some());
-        let needs_access = !view.needs_access.is_empty();
-        let Some(Running { sink, .. }) = self.running.borrow_mut().take() else {
+        let view = done_view(prepared, report.as_ref());
+        // Only Safari's files are behind Full Disk Access (the guide covers its four steps).
+        let needs_access = view.needs_access.iter().any(|id| id == "safari");
+        let Some(Running {
+            sink, defer_guide, ..
+        }) = self.running.borrow_mut().take()
+        else {
             return;
         };
         sink(Outbound::ImportDone(view));
@@ -290,7 +308,19 @@ impl ImportFlow {
             }
         }
         if needs_access {
-            self.guide(sink);
+            if defer_guide {
+                *self.pending_guide.borrow_mut() = Some(sink);
+            } else {
+                self.guide(sink);
+            }
+        }
+    }
+
+    /// Shows the Full Disk Access guide that [`Running::defer_guide`] held back.
+    pub fn resume_guide(self: &Rc<Self>) {
+        let sink = self.pending_guide.borrow_mut().take();
+        if let Some(sink) = sink {
+            Rc::clone(self).guide(sink);
         }
     }
 
@@ -339,8 +369,10 @@ fn apply_error(e: &service::ApplyError) -> &'static str {
     }
 }
 
-/// Totals of what was read and written: counts and fixed ids only.
-pub fn done_view(prepared: &[Prepared], written: bool) -> DoneView {
+/// Totals of what was read and written, and the summary lines. `report` is None when nothing
+/// was written.
+pub fn done_view(prepared: &[Prepared], report: Option<&ApplyReport>) -> DoneView {
+    let written = report.is_some();
     let mut counts = Counts::default();
     let mut view = DoneView::default();
     for p in prepared {
@@ -358,24 +390,9 @@ pub fn done_view(prepared: &[Prepared], written: bool) -> DoneView {
         }
     }
     view.counts = counts;
+    view.title = service::summary_title(prepared, report).into();
+    view.lines = service::summary_lines(prepared, report);
     view
-}
-
-/// "Brought over 2 spaces, 40 tabs and 300 bookmarks".
-pub fn toast_text(c: &Counts) -> String {
-    let n = |k: usize, noun: &str| {
-        if k == 1 {
-            format!("1 {noun}")
-        } else {
-            format!("{k} {noun}s")
-        }
-    };
-    format!(
-        "Brought over {}, {} and {}",
-        n(c.spaces, "space"),
-        n(c.tabs, "tab"),
-        n(c.bookmarks, "bookmark")
-    )
 }
 
 #[cfg(test)]
@@ -397,7 +414,7 @@ mod tests {
                 history: 9,
                 extensions: 0,
                 state,
-                reason: None,
+                ..CountRow::empty(Source::from_id(id).unwrap(), state)
             },
         }
     }
@@ -409,7 +426,7 @@ mod tests {
             prepared("nook", RowState::Ready, 3),
             prepared("firefox", RowState::Failed, 0),
         ];
-        let v = done_view(&p, true);
+        let v = done_view(&p, Some(&ApplyReport::default()));
         assert_eq!(
             v.counts,
             Counts {
@@ -421,15 +438,18 @@ mod tests {
         );
         assert_eq!(v.failed, 1);
         // Nothing but numbers and fixed ids crosses to the page.
-        let json = serde_json::to_string(&Outbound::ImportDone(v)).unwrap();
+        let json = serde_json::to_string(&Outbound::ImportDone(v.clone())).unwrap();
         assert!(!json.contains("http") && !json.contains("example"));
-        assert_eq!(toast_text(&done_view(&p, true).counts), "Brought over 2 spaces, 7 tabs and 4 bookmarks");
+        // The sheet says what came over per browser, and that one browser failed.
+        assert!(v.lines[0].starts_with("Chrome: 2 bookmarks"), "{:?}", v.lines);
+        assert!(v.lines.iter().any(|l| l.starts_with("Firefox: ")), "{:?}", v.lines);
+        assert_eq!(v.title, "Import finished, with a few things left out");
     }
 
     #[test]
     fn import_flow_skips_when_controller_cannot_import() {
         // Nothing written: the counts stay zero even for ready rows.
-        let v = done_view(&[prepared("chrome", RowState::Ready, 4)], false);
+        let v = done_view(&[prepared("chrome", RowState::Ready, 4)], None);
         assert_eq!(v.counts, Counts::default());
     }
 
@@ -439,7 +459,7 @@ mod tests {
             prepared("safari", RowState::NeedsFullDiskAccess, 0),
             prepared("chrome", RowState::Ready, 1),
         ];
-        let v = done_view(&p, true);
+        let v = done_view(&p, Some(&ApplyReport::default()));
         assert_eq!(v.needs_access, ["safari"]);
         assert_eq!(v.counts.tabs, 1);
         assert_eq!(v.failed, 0);

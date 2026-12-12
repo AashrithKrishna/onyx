@@ -1,7 +1,7 @@
 //! The bridge between the tour page and the app. Page → app messages are a fixed set, parsed
 //! strictly: an unknown type, an extra or missing field, a wrong type or a body over
-//! [`MAX_BODY`] is refused. App → page messages carry fixed ids and counts only, never a title,
-//! URL or folder name.
+//! [`MAX_BODY`] is refused. App → page messages carry fixed ids and counts only, never a page
+//! title, URL or folder name (the import summary adds browser and profile names).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -335,6 +335,11 @@ pub struct DoneView {
     pub failed: usize,
     /// Sources waiting for Full Disk Access.
     pub needs_access: Vec<String>,
+    /// A heading for `lines`.
+    pub title: String,
+    /// What came over per browser and what was left out and why, one sentence each. Counts,
+    /// browser names and profile names only.
+    pub lines: Vec<String>,
 }
 
 /// What the page needs on `ready`.

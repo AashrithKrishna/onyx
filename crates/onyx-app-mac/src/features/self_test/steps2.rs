@@ -2457,6 +2457,67 @@ pub fn extras() -> Vec<Step> {
                 )
             },
         ),
+        step(
+            "import",
+            "the import sheet offers each profile by name with the last used ticked",
+            100,
+            || {
+                use crate::features::import_tour::import::sheet;
+                let mtm = objc2::MainThreadMarker::new().expect("main thread");
+                let flow = crate::features::import_tour::import::flow(&cx());
+                // As on a Mac that has not imported yet (the earlier step did).
+                let mut cards = flow.cards();
+                cards.iter_mut().for_each(|c| c.already_imported = false);
+                let rows = sheet::rows(&flow, &cards);
+                let titles: Vec<(String, bool)> =
+                    rows.iter().map(|r| (r.title.clone(), r.ticked)).collect();
+                let (alert, _) = sheet::build_sheet(mtm, &rows);
+                // An alert draws nothing until it is shown, so its checkbox list is pictured alone.
+                if let Some(v) = alert.accessoryView() {
+                    shot_view("import-sheet", &v);
+                }
+                let ok = titles.iter().any(|(t, on)| t == "Chrome: Work" && *on)
+                    && titles.iter().any(|(t, on)| t == "Chrome: Personal" && !*on);
+                expect(ok, format!("rows {titles:?}"), format!("rows {titles:?}"))
+            },
+        ),
+        step(
+            "import",
+            "the summary says what came over and what was left out",
+            100,
+            || {
+                use crate::features::import_tour::import::sheet;
+                use onyx_onboarding::{service, sources::Source};
+                let mtm = objc2::MainThreadMarker::new().expect("main thread");
+                let home = std::path::PathBuf::from(std::env::var_os("ONYX_IMPORT_HOME").unwrap_or_default());
+                let env = onyx_importers::Env::new(&home, vec![]);
+                let p = service::read_selected(
+                    &env,
+                    &home,
+                    &[
+                        Source::Browser(onyx_importers::BrowserKind::Chrome),
+                        Source::Browser(onyx_importers::BrowserKind::Firefox),
+                    ],
+                    0,
+                    &|_| {},
+                );
+                let v = crate::features::import_tour::import::done_view(&p, Some(&service::ApplyReport::default()));
+                let alert = sheet::build_summary(mtm, &v.title, &v.lines);
+                let label = objc2_app_kit::NSTextField::wrappingLabelWithString(
+                    &objc2_foundation::NSString::from_str(&format!("{}\n\n{}", v.title, alert.informativeText())),
+                    mtm,
+                );
+                label.setPreferredMaxLayoutWidth(320.0);
+                label.setFrameSize(label.fittingSize());
+                shot_view("import-summary", &label);
+                let text = v.lines.join(" | ");
+                expect(
+                    text.contains("Chrome (Personal, Work)") && text.contains("Firefox: nothing was found"),
+                    text.clone(),
+                    text,
+                )
+            },
+        ),
     ]
 }
 
