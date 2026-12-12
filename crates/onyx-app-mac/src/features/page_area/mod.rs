@@ -955,6 +955,28 @@ impl Browser {
         };
         let me = self.id;
         trace("first paint: input goes to the page");
+        // Scrolling done on the picture meanwhile: the page goes to where it was, moved by that
+        // much, and the picture comes off (the owner is already reading from there).
+        let wheel = self.cover.take_wheel();
+        if wheel != 0.0 {
+            let from = self.snap_geom.borrow().get(&id).map_or(-1.0, |g| g.0);
+            let js = if from >= 0.0 {
+                format!("scrollTo(0, Math.max(0, {from} + {}))", -wheel)
+            } else {
+                format!("scrollBy(0, {})", -wheel)
+            };
+            trace(format!(
+                "scrolling done on the picture ({wheel:.0} pt) applied"
+            ));
+            page.run_async_script(
+                &js,
+                Box::new(move |_| {
+                    if let Some(b) = crate::features::window::find(me) {
+                        b.cover_off_fade(Some(id));
+                    }
+                }),
+            );
+        }
         self.cover.arm_forward(
             Some(&page.ns_view()),
             Rc::new(move || {

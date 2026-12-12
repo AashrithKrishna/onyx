@@ -32,6 +32,9 @@ pub(crate) struct PictureIvars {
     /// While a waking page has painted: the page's view, and what to run on the first click,
     /// key or scroll (take the picture off). Events that reach the picture go on to the page.
     forward: RefCell<Option<Forward>>,
+    /// Scrolling asked of the picture while the page under it had not painted (points, as the
+    /// wheel reports them); the page is scrolled by it at its first paint.
+    wheel: Cell<f64>,
 }
 
 define_class!(
@@ -93,7 +96,9 @@ define_class!(
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &objc2_app_kit::NSEvent) {
-            if !self.forward(event, true, |t, e| t.scrollWheel(e)) {
+            if self.ivars().blocking.get() && self.ivars().forward.borrow().is_none() {
+                self.ivars().wheel.set(self.ivars().wheel.get() + event.scrollingDeltaY());
+            } else if !self.forward(event, true, |t, e| t.scrollWheel(e)) {
                 // SAFETY: the superclass's own handler, passing the event on as before.
                 unsafe { let _: () = msg_send![super(self), scrollWheel: event]; }
             }
@@ -135,6 +140,7 @@ impl PictureView {
             blocking: Cell::new(false),
             waiting: Cell::new(false),
             forward: RefCell::new(None),
+            wheel: Cell::new(0.0),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -208,6 +214,9 @@ impl PictureView {
     /// after `first` has run for a click, key or scroll that starts something (it takes the
     /// picture off). `None` stops forwarding.
     pub(crate) fn arm_forward(&self, to: Option<&NSView>, first: std::rc::Rc<dyn Fn()>) {
+        if to.is_none() {
+            self.ivars().wheel.set(0.0);
+        }
         *self.ivars().forward.borrow_mut() =
             to.map(|view| (objc2::rc::Weak::new(view), first));
     }
@@ -224,6 +233,11 @@ impl PictureView {
         }
         send(&view, event);
         true
+    }
+
+    /// The scrolling the picture was asked for since it went up (taken: it starts again at 0).
+    pub(crate) fn take_wheel(&self) -> f64 {
+        self.ivars().wheel.replace(0.0)
     }
 
     pub(crate) fn is_blocking(&self) -> bool {
