@@ -15,13 +15,12 @@ pub fn read_browser_profiles(
     only: Option<&[String]>,
 ) -> Result<ImportBundle> {
     match kind {
-        BrowserKind::Safari => safari::read(env),
         BrowserKind::Orion => orion::read(env),
-        BrowserKind::Arc | BrowserKind::Dia => {
-            let mut b = if kind == BrowserKind::Arc {
-                arc::read(env)?
-            } else {
-                dia::read(env)?
+        BrowserKind::Safari | BrowserKind::Arc | BrowserKind::Dia => {
+            let mut b = match kind {
+                BrowserKind::Safari => safari::read(env)?,
+                BrowserKind::Arc => arc::read(env)?,
+                _ => dia::read(env)?,
             };
             if let Some(only) = only {
                 b.profiles.retain(|p| only.contains(&p.id));
@@ -33,11 +32,12 @@ pub fn read_browser_profiles(
     }
 }
 
-/// The profiles of a browser to choose from, the last used one flagged. Safari and Orion have
-/// one profile each, so they list none (nothing to choose).
+/// The profiles of a browser to choose from, the last used one flagged. Orion, and Safari without
+/// profiles, list none (nothing to choose).
 pub fn list_profiles(env: &Env, kind: BrowserKind) -> Result<Vec<ProfileInfo>> {
     match kind {
-        BrowserKind::Safari | BrowserKind::Orion => Ok(Vec::new()),
+        BrowserKind::Orion => Ok(Vec::new()),
+        BrowserKind::Safari => safari::list_profiles(env),
         BrowserKind::Arc => arc::list_profiles(env),
         BrowserKind::Dia => dia::list_profiles(env),
         BrowserKind::Firefox | BrowserKind::Zen => firefox::list_profiles(env, kind),

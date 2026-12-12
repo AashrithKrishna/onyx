@@ -1640,3 +1640,83 @@ fn zen_session_folders_key_is_read_like_groups() {
             .any(|n| matches!(n, Node::Folder { title, .. } if title == "Folder"))
     );
 }
+
+fn safari_with_profiles(h: &Home) -> PathBuf {
+    let main = h.path().join("Library/Safari");
+    let container = h
+        .path()
+        .join("Library/Containers/com.apple.Safari/Data/Library/Safari");
+    fs::create_dir_all(&main).unwrap();
+    fs::write(main.join("Bookmarks.plist"), safari_plist()).unwrap();
+    safari_history(&main.join("History.db"));
+    // Work: history in a folder named by its server id; Play: by its external uuid.
+    let work = container.join("Profiles/srv-work");
+    fs::create_dir_all(&work).unwrap();
+    safari_history(&work.join("History.db"));
+    fs::create_dir_all(container.join("Profiles/uuid-play")).unwrap();
+    Connection::open(container.join("SafariTabs.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, parent INTEGER, type INTEGER, subtype INTEGER, title TEXT, url TEXT, external_uuid TEXT, server_id TEXT, order_index INTEGER, future TEXT);
+             INSERT INTO bookmarks(id,parent,type,subtype,title,external_uuid,server_id) VALUES (10,0,1,2,'Work','uuid-work','srv-work'),(11,0,1,2,'Play','uuid-play',NULL);
+             INSERT INTO bookmarks(id,parent,type,subtype,title) VALUES (20,0,1,0,'Default group'),(21,10,1,0,'Work group'),(22,10,1,0,'');
+             INSERT INTO bookmarks(id,parent,type,title,url,order_index) VALUES (30,20,0,'D','https://example.com/d',0),(31,21,0,'W','https://example.com/w',0),(32,21,0,'Bad','javascript:1',1);",
+        )
+        .unwrap();
+    container
+}
+
+#[test]
+fn safari_profiles_are_listed_and_read_with_their_own_history_and_tab_groups() {
+    let h = Home::new();
+    safari_with_profiles(&h);
+    let l = list_profiles(&h.env(), BrowserKind::Safari).unwrap();
+    let got: Vec<_> = l
+        .iter()
+        .map(|p| (p.name.as_str(), p.id.as_str(), p.last_used))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Personal", "DefaultProfile", true),
+            ("Work", "uuid-work", false),
+            ("Play", "uuid-play", false)
+        ]
+    );
+    let b = read_browser(&h.env(), BrowserKind::Safari).unwrap();
+    assert_eq!(b.profiles.len(), 3);
+    let (personal, work) = (&b.profiles[0], &b.profiles[1]);
+    assert_eq!(personal.bookmarks.len(), 1);
+    assert_eq!(personal.spaces[0].name, "Default group");
+    assert_eq!(
+        personal.spaces[0].tabs,
+        vec![Node::tab("https://example.com/d", "D")]
+    );
+    assert!(
+        !work.history.is_empty(),
+        "history found by the server id folder"
+    );
+    assert_eq!(
+        work.spaces[0].tabs,
+        vec![Node::tab("https://example.com/w", "W")]
+    );
+    assert!(b.profiles[2].history.is_empty() && b.profiles[2].notes.is_empty());
+    let only = ["uuid-work".to_string()];
+    let one = read_browser_profiles(&h.env(), BrowserKind::Safari, Some(&only)).unwrap();
+    assert_eq!(one.profiles.len(), 1);
+    assert_eq!(one.profiles[0].name, "Work");
+}
+
+#[test]
+fn safari_without_tab_database_is_one_profile() {
+    let h = Home::new();
+    let dir = h.path().join("Library/Safari");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Bookmarks.plist"), safari_plist()).unwrap();
+    assert!(
+        list_profiles(&h.env(), BrowserKind::Safari)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(safari::read(&h.env()).unwrap().profiles.len(), 1);
+}
