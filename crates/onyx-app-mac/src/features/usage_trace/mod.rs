@@ -67,6 +67,7 @@ pub fn delete_history_in(dir: &std::path::Path) {
     TRACE.with(|t| t.borrow_mut().get_or_insert_with(|| UsageTrace::open(dir)).delete());
     let _ = std::fs::remove_file(dir.join(onyx_browser::habits::FILE));
     crate::features::sleeper::reset_habits();
+    crate::features::impatience::delete(dir);
 }
 
 /// A split pane or other tab that was shown while asleep: a tab fault with no selection.

@@ -113,6 +113,9 @@ pub struct Config {
     pub shrink: f64,
     /// Use-frequency half-life (s).
     pub half_life: f64,
+    /// Balanced only: a hot space (left lately) keeps its other tabs frozen instead of
+    /// sleeping them at once; the budget and memory pressure still evict them.
+    pub hot_frozen: bool,
 }
 
 impl Config {
@@ -130,6 +133,7 @@ impl Config {
             grow: 0.10,
             shrink: 0.05,
             half_life: 86_400.0,
+            hot_frozen: true,
         }
     }
 
@@ -171,7 +175,7 @@ pub struct Action {
     pub at: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Tab {
     rung: Rung,
     visible: bool,
@@ -432,7 +436,7 @@ impl Coordinator {
     fn space_forces_sleep(&self, t: &Tab, now: f64) -> bool {
         match t.space.map(|s| self.temperature(s, now)) {
             Some(Temp::Cold) => true,
-            Some(Temp::Hot) => !t.front,
+            Some(Temp::Hot) => !t.front && !(self.cfg.hot_frozen && !self.cfg.preset.front_only),
             _ => false,
         }
     }
@@ -1486,6 +1490,7 @@ mod tests {
     fn spaces_setup() -> Coordinator {
         let mut c = setup(SaveLevel::Balanced, 3, 50.0);
         c.set_hot_secs(HOT_SECS); // these tests use the 10-minute window, not Balanced's 30
+        c.cfg.hot_frozen = false; // and the older rule: a hot space sleeps all but its front tab
         c.set_space_shown(id(SP_A), true, -1000.0);
         c.set_space_shown(id(SP_B), false, 0.0);
         c.set_tab_space(id(FRONT), id(SP_B), true);
@@ -1525,6 +1530,41 @@ mod tests {
         assert_eq!(c.temperature(id(999), 1.0), Temp::Cold); // never reported
         c.set_space_shown(id(998), false, 1.0); // first seen hidden: starts hot
         assert_eq!(c.temperature(id(998), 2.0), Temp::Hot);
+    }
+
+    #[test]
+    fn balanced_hot_space_keeps_its_tabs_frozen_but_a_cold_one_sleeps_them() {
+        let mut c = spaces_setup();
+        c.cfg.hot_frozen = true;
+        // hot (left a moment ago): nothing sleeps, the other tabs only freeze after 25 s
+        assert!(sleeps(&c.plan(11.0)).is_empty());
+        let a = c.plan(40.0);
+        assert!(a.iter().all(|x| x.to == Rung::Frozen), "{a:?}");
+        // cold: everything sleeps
+        let mut d = spaces_setup();
+        d.cfg.hot_frozen = true;
+        assert_eq!(
+            sleeps(&d.plan(10.0 + d.hot_window() + 1.0)),
+            vec![id(1), id(2), id(3)]
+        );
+        // the budget still evicts from a hot space
+        let mut e = setup(SaveLevel::Balanced, 3, 900.0);
+        e.cfg.hot_frozen = true;
+        e.set_space_shown(id(SP_A), true, -1000.0);
+        e.set_space_shown(id(SP_A), false, 10.0);
+        for n in 1..=3 {
+            e.set_tab_space(id(n), id(SP_A), n == 1);
+        }
+        assert!(!sleeps(&e.plan(11.0)).is_empty());
+        // Maximum keeps the old rule
+        let mut m = setup(SaveLevel::Maximum, 3, 10.0);
+        m.cfg.hot_frozen = true;
+        m.set_space_shown(id(SP_A), true, -1000.0);
+        m.set_space_shown(id(SP_A), false, 10.0);
+        for n in 1..=3 {
+            m.set_tab_space(id(n), id(SP_A), n == 1);
+        }
+        assert_eq!(sleeps(&m.plan(11.0)), vec![id(2), id(3)]);
     }
 
     #[test]

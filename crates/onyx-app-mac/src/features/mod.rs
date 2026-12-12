@@ -285,6 +285,7 @@ features! {
     passwords,
     usage_trace,
     intent,
+    impatience,
     self_test,
 }
 
