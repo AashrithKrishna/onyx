@@ -68,8 +68,12 @@ pub enum Outcome {
     NothingFound,
     /// The browser has no key in the Keychain (it never saved passwords, or isn't signed in).
     NoKey,
-    /// The person (or macOS) refused to hand over the key.
+    /// The person refused (Don't Allow, or cancelled) to hand over the key.
     Denied,
+    /// The login Keychain is locked, or macOS couldn't show its prompt.
+    Locked,
+    /// Any other Keychain failure (the code is shown).
+    KeyError(i32),
     /// Firefox family: a primary password is set and none (`wrong: false`) or a wrong one was given.
     PrimaryNeeded { wrong: bool },
     Failed,
@@ -103,12 +107,20 @@ fn secret(service: &str, account: &str) -> Result<Zeroizing<Vec<u8>>, KeyFail> {
 pub enum KeyFail {
     Missing,
     Denied,
+    Locked,
+    Other(i32),
 }
 
-/// errSecItemNotFound (-25300) means no such Keychain item; any other refusal (Don't Allow,
-/// cancelled, wrong password, no interaction) means the key was not handed over.
+/// errSecItemNotFound (-25300): no such item. errSecUserCanceled (-128) and errSecAuthFailed
+/// (-25293): the person said no or gave a wrong password. errSecInteractionNotAllowed (-25308):
+/// the Keychain is locked or no prompt could be shown. Anything else is reported with its code.
 pub fn key_fail(code: i32) -> KeyFail {
-    if code == -25300 { KeyFail::Missing } else { KeyFail::Denied }
+    match code {
+        -25300 => KeyFail::Missing,
+        -128 | -25293 => KeyFail::Denied,
+        -25308 => KeyFail::Locked,
+        c => KeyFail::Other(c),
+    }
 }
 
 /// Reads a browser's saved passwords. Pure of UI.
@@ -127,6 +139,8 @@ pub fn read_with(d: &Direct, primary: Option<&str>) -> Outcome {
                 Ok(s) => s,
                 Err(KeyFail::Missing) => return Outcome::NoKey,
                 Err(KeyFail::Denied) => return Outcome::Denied,
+                Err(KeyFail::Locked) => return Outcome::Locked,
+                Err(KeyFail::Other(c)) => return Outcome::KeyError(c),
             };
             let key = bi::chromium_key(&secret);
             let scratch = std::env::temp_dir();
@@ -207,6 +221,8 @@ fn attempt_with(mtm: MainThreadMarker, d: &'static Direct, primary: Option<&str>
         Outcome::Rows(rows, skipped) => import_guide::import_direct(rows, skipped),
         Outcome::NothingFound => page::notice(mtm, &format!("No passwords found in {}", d.name), &format!("{} has no saved passwords Onyx can use.", d.name)),
         Outcome::Denied => page::notice(mtm, "macOS didn't allow it", &denied_text(d.name)),
+        Outcome::Locked => page::notice(mtm, "Your Keychain is locked", &locked_text(d.name)),
+        Outcome::KeyError(c) => page::notice(mtm, "macOS couldn't open the key", &key_error_text(d.name, c)),
         Outcome::NoKey => page::notice(mtm, &format!("No saved-password key for {}", d.name), &missing_text(d.name)),
         Outcome::Failed => page::notice(mtm, &format!("Couldn't read {}'s passwords", d.name), "Close the browser and try again, or export a CSV file instead."),
     }
@@ -214,6 +230,14 @@ fn attempt_with(mtm: MainThreadMarker, d: &'static Direct, primary: Option<&str>
 
 pub fn denied_text(name: &str) -> String {
     format!("You didn't allow Onyx to use {name}'s saved-password key, so nothing was imported. Click Import again and choose Allow, or export a CSV file from {name} instead.")
+}
+
+pub fn locked_text(name: &str) -> String {
+    format!("macOS couldn't ask for {name}'s saved-password key because your login Keychain is locked or couldn't show its prompt. Unlock it in Keychain Access (or log out and back in), then click Import again. You can also export a CSV file from {name}.")
+}
+
+pub fn key_error_text(name: &str, code: i32) -> String {
+    format!("macOS couldn't give Onyx {name}'s saved-password key (Keychain error {code}). Try again, or export a CSV file from {name} instead.")
 }
 
 pub fn missing_text(name: &str) -> String {
@@ -266,9 +290,14 @@ mod tests {
     #[test]
     fn keychain_refusals_are_told_apart_from_a_missing_key() {
         assert_eq!(key_fail(-25300), KeyFail::Missing);
-        for code in [-128, -25293, -25308, -60008] {
+        for code in [-128, -25293] {
             assert_eq!(key_fail(code), KeyFail::Denied);
         }
+        assert_eq!(key_fail(-25308), KeyFail::Locked);
+        assert_eq!(key_fail(-60008), KeyFail::Other(-60008));
+        assert!(locked_text("Chrome").contains("Keychain is locked"));
+        assert!(key_error_text("Chrome", -60008).contains("-60008"));
+        assert!(!key_error_text("Chrome", -60008).contains("didn't allow"));
         assert!(denied_text("Chrome").contains("didn't allow"));
         assert!(missing_text("Chrome").contains("no saved-password key"));
     }

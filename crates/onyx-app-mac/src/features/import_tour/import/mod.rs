@@ -7,6 +7,7 @@ pub mod relaunch;
 pub mod sheet;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -82,6 +83,8 @@ pub struct ImportFlow {
     ui: Box<dyn ImportUi>,
     running: RefCell<Option<Running>>,
     pending_guide: RefCell<Option<Sink>>,
+    /// Profile lists of this run's browsers, made on a worker by [`load_cards`](Self::load_cards).
+    profile_cache: RefCell<HashMap<BrowserKind, Vec<ProfileInfo>>>,
 }
 
 impl ImportFlow {
@@ -95,6 +98,7 @@ impl ImportFlow {
             ui,
             running: RefCell::new(None),
             pending_guide: RefCell::new(None),
+            profile_cache: RefCell::new(HashMap::new()),
         })
     }
 
@@ -169,9 +173,38 @@ impl ImportFlow {
             .collect()
     }
 
-    /// The profiles of a browser to choose from, the last used flagged (empty: nothing to choose).
+    /// The profiles of a browser to choose from, the last used flagged (empty: nothing to choose,
+    /// or not loaded). Only reads the cache: listing can copy databases, which never happens on
+    /// the main thread (see [`load_cards`](Self::load_cards)).
     pub fn profiles(&self, kind: BrowserKind) -> Vec<ProfileInfo> {
-        list_profiles(&self.env(), kind).unwrap_or_default()
+        self.profile_cache.borrow().get(&kind).cloned().unwrap_or_default()
+    }
+
+    /// Lists every found browser's profiles on a worker, keeps them for this run, then calls
+    /// `done` on the main thread with the cards (profiles filled in).
+    pub fn load_cards(self: &Rc<Self>, done: Box<dyn FnOnce(Vec<BrowserCard>)>) {
+        self.profile_cache.borrow_mut().clear();
+        let kinds: Vec<BrowserKind> = self
+            .cards()
+            .iter()
+            .filter_map(|c| match Source::from_id(&c.id) {
+                Some(Source::Browser(k)) => Some(k),
+                _ => None,
+            })
+            .collect();
+        let env = self.env();
+        let me = MainOnly::new((Rc::clone(self), done));
+        std::thread::spawn(move || {
+            let lists: Vec<(BrowserKind, Vec<ProfileInfo>)> = kinds
+                .into_iter()
+                .map(|k| (k, list_profiles(&env, k).unwrap_or_default()))
+                .collect();
+            DispatchQueue::main().exec_async(move || {
+                let (flow, done) = me.take();
+                flow.profile_cache.borrow_mut().extend(lists);
+                done(flow.cards());
+            });
+        });
     }
 
     pub fn is_running(&self) -> bool {
@@ -196,6 +229,8 @@ impl ImportFlow {
         if self.is_running() || selected.is_empty() {
             return;
         }
+        // A guide held back by an earlier import is stale now.
+        self.pending_guide.borrow_mut().take();
         if !self.cx.controller.borrow().can_import() {
             return sink(Outbound::ImportDone(DoneView {
                 failed: selected.len(),
@@ -317,20 +352,18 @@ impl ImportFlow {
             return;
         };
         onyx_importers::guard::clear_scratch();
-        sink(Outbound::ImportDone(view));
-        // Only a written import offers its extensions: nothing found means no step.
-        if report.is_some() {
-            let items = onyx_onboarding::extensions::suggest(prepared);
-            if !items.is_empty() {
-                sink(Outbound::Extensions { items });
+        let guide_now = deliver_done(needs_access, defer_guide, &self.pending_guide, sink, |sink| {
+            sink(Outbound::ImportDone(view));
+            // Only a written import offers its extensions: nothing found means no step.
+            if report.is_some() {
+                let items = onyx_onboarding::extensions::suggest(prepared);
+                if !items.is_empty() {
+                    sink(Outbound::Extensions { items });
+                }
             }
-        }
-        if needs_access {
-            if defer_guide {
-                *self.pending_guide.borrow_mut() = Some(sink);
-            } else {
-                self.guide(sink);
-            }
+        });
+        if let Some(sink) = guide_now {
+            self.guide(sink);
         }
     }
 
@@ -352,6 +385,23 @@ impl ImportFlow {
                 FdaOutcome::Skipped => {}
             }));
     }
+}
+
+/// Sends the finished import through `send`. A guide that must wait for the caller's summary is
+/// parked in `pending` BEFORE `send` runs: with no window to carry the summary it runs modally
+/// and asks for the guide before `send` returns. Returns the sink when the guide is due now.
+fn deliver_done(
+    needs_access: bool,
+    defer_guide: bool,
+    pending: &RefCell<Option<Sink>>,
+    sink: Sink,
+    send: impl FnOnce(&Sink),
+) -> Option<Sink> {
+    if needs_access && defer_guide {
+        *pending.borrow_mut() = Some(Rc::clone(&sink));
+    }
+    send(&sink);
+    (needs_access && !defer_guide).then_some(sink)
 }
 
 thread_local! {
@@ -490,4 +540,23 @@ mod tests {
             assert_eq!(Some(import_home()), std::env::home_dir());
         }
     }
+    #[test]
+    fn a_deferred_guide_is_parked_before_the_summary_is_sent() {
+        let pending = RefCell::new(None);
+        let sink: Sink = Rc::new(|_| {});
+        let mut seen = None;
+        let now = deliver_done(true, true, &pending, sink, |_| {
+            seen = Some(pending.borrow().is_some());
+        });
+        assert_eq!(seen, Some(true), "already parked when the summary runs");
+        assert!(now.is_none() && pending.borrow().is_some());
+        // Not deferred: the guide is due at once. No access needed: never.
+        let sink: Sink = Rc::new(|_| {});
+        let p2 = RefCell::new(None);
+        assert!(deliver_done(true, false, &p2, Rc::clone(&sink), |_| {}).is_some());
+        assert!(p2.borrow().is_none());
+        assert!(deliver_done(false, true, &p2, sink, |_| {}).is_none());
+        assert!(p2.borrow().is_none());
+    }
+
 }

@@ -19,7 +19,7 @@ use onyx_onboarding::sources::Source;
 
 use crate::context::AppContext;
 
-use super::{ImportFlow, flow};
+use super::flow;
 
 /// One checkbox: a whole source, or one profile of it.
 pub struct Row {
@@ -31,7 +31,7 @@ pub struct Row {
 
 /// The rows for what was found. A browser with several profiles gets a row per profile, named
 /// as the browser names it, with only the last used one ticked.
-pub fn rows(f: &ImportFlow, cards: &[BrowserCard]) -> Vec<Row> {
+pub fn rows(cards: &[BrowserCard]) -> Vec<Row> {
     let mut out = Vec::new();
     for c in cards {
         let Some(source) = Source::from_id(&c.id) else {
@@ -46,10 +46,7 @@ pub fn rows(f: &ImportFlow, cards: &[BrowserCard]) -> Vec<Row> {
         if c.state == "needsFullDiskAccess" {
             tag.push_str(" (needs Full Disk Access)");
         }
-        let profiles = match source {
-            Source::Browser(k) => f.profiles(k),
-            Source::Nook => Vec::new(),
-        };
+        let profiles = &c.profiles;
         if profiles.len() > 1 {
             let last = profiles.iter().position(|p| p.last_used).unwrap_or(0);
             for (i, p) in profiles.iter().enumerate() {
@@ -152,12 +149,20 @@ pub fn build_summary(mtm: MainThreadMarker, title: &str, lines: &[String]) -> Re
 }
 
 pub fn show_sheet(cx: &Rc<AppContext>) {
-    let mtm = cx.mtm;
     let f = flow(cx);
     if f.is_running() {
         return;
     }
-    let rows = rows(&f, &f.cards());
+    // Profile lists are made off the main thread; the sheet opens when they are ready.
+    let cx = Rc::clone(cx);
+    f.load_cards(Box::new(move |cards| show_rows(&cx, rows(&cards))));
+}
+
+fn show_rows(cx: &Rc<AppContext>, rows: Vec<Row>) {
+    let mtm = cx.mtm;
+    if flow(cx).is_running() {
+        return;
+    }
     let (alert, boxes) = build_sheet(mtm, &rows);
     let window = cx.window.clone();
     let cx = Rc::clone(cx);
@@ -165,7 +170,10 @@ pub fn show_sheet(cx: &Rc<AppContext>) {
         if response != NSAlertFirstButtonReturn {
             return;
         }
-        let ticked: Vec<bool> = boxes.iter().map(|b| b.state() == NSControlStateValueOn).collect();
+        let ticked: Vec<bool> = boxes
+            .iter()
+            .map(|b| b.state() == NSControlStateValueOn)
+            .collect();
         let (sources, choice) = selection(&rows, &ticked);
         let cx2 = Rc::clone(&cx);
         flow(&cx).start_with(

@@ -2459,6 +2459,21 @@ pub fn extras() -> Vec<Step> {
         ),
         step(
             "import",
+            "profile lists are made off the main thread",
+            600,
+            || {
+                let flow = crate::features::import_tour::import::flow(&cx());
+                flow.load_cards(Box::new(|_| {}));
+                // Nothing is cached until the worker answers.
+                expect(
+                    flow.profiles(onyx_importers::BrowserKind::Chrome).is_empty(),
+                    "listing started on a worker",
+                    "the list was already there: it was made on the main thread",
+                )
+            },
+        ),
+        step(
+            "import",
             "the import sheet offers each profile by name with the last used ticked",
             100,
             || {
@@ -2468,7 +2483,7 @@ pub fn extras() -> Vec<Step> {
                 // As on a Mac that has not imported yet (the earlier step did).
                 let mut cards = flow.cards();
                 cards.iter_mut().for_each(|c| c.already_imported = false);
-                let rows = sheet::rows(&flow, &cards);
+                let rows = sheet::rows(&cards);
                 let titles: Vec<(String, bool)> =
                     rows.iter().map(|r| (r.title.clone(), r.ticked)).collect();
                 let (alert, _) = sheet::build_sheet(mtm, &rows);
