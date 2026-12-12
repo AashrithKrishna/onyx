@@ -376,6 +376,14 @@ pub struct Browser {
     /// picture is still current and a hide doesn't take another.
     pub(crate) snap_events: RefCell<HashMap<Uuid, u64>>,
     pub(crate) snap_marks: RefCell<HashMap<Uuid, crate::features::page_area::SnapMark>>,
+    /// Per tab, the scroll place and page height its saved picture shows, so a woken page is
+    /// revealed only once it has the same (kept while the app runs).
+    pub(crate) snap_geom: RefCell<HashMap<Uuid, (f64, f64)>>,
+    /// The picture of the sleeping tab the pointer is on, decoded before the click (one only,
+    /// dropped after 5 s).
+    /// Bumped by each predecode, so only the newest one's 5 s timer drops the picture.
+    pub(crate) predecode_gen: Cell<u64>,
+    pub(crate) predecoded: RefCell<Option<(Uuid, Retained<objc2_app_kit::NSImage>)>>,
     pub(crate) actions: Retained<Actions>,
     pub(crate) field: Retained<AddressField>,
     pub(crate) back: Retained<NSButton>,
@@ -737,6 +745,9 @@ impl Browser {
             hides: RefCell::default(),
             snap_events: RefCell::default(),
             snap_marks: RefCell::default(),
+            snap_geom: RefCell::default(),
+            predecode_gen: Cell::new(0),
+            predecoded: RefCell::default(),
             actions,
             field,
             back,
@@ -1108,7 +1119,37 @@ impl Browser {
                 });
             }
             Event::SelectionChanged(_) => {
-                self.reload_sidebar();
+                crate::features::page_area::pre_pieces_clear();
+                let t = std::time::Instant::now();
+                // Within one space only the old and new tab's rows change: those are redrawn now,
+                // the rest of the sidebar in a later turn (the click's turn stays short).
+                let (old, new) = (self.shown(), self.controller.borrow().selected());
+                let same_space = old.zip(new).is_some_and(|(o, n)| {
+                    let c = self.controller.borrow();
+                    c.tree().space_id_of(o) == c.tree().space_id_of(n)
+                });
+                let fast = same_space && new.is_some_and(|n| self.sidebar.move_selection(n));
+                if fast {
+                    crate::features::page_area::pre_piece("select row", t);
+                    let me = self.id;
+                    // The two rows (a sleeping tab is drawn faded, an awake one has its moon
+                    // button) a frame later, the rest of the sidebar after them.
+                    crate::later(20, move || {
+                        if let Some(b) = find(me) {
+                            for id in [old, new].into_iter().flatten() {
+                                b.sidebar.reload_row(id);
+                            }
+                        }
+                    });
+                    crate::later(80, move || {
+                        if let Some(b) = find(me) {
+                            b.reload_sidebar();
+                        }
+                    });
+                } else {
+                    self.reload_sidebar();
+                }
+                crate::features::page_area::pre_piece("reload_sidebar", t);
                 self.show_selected_gated(false);
             }
             // The save check hides the banner again once a write succeeds.

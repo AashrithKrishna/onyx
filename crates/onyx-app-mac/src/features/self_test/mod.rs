@@ -53,6 +53,7 @@ mod settings_search;
 mod stream_b;
 mod memory;
 mod picture_first;
+mod wake_measure;
 mod active_restart;
 mod bf_measure;
 mod wake;
