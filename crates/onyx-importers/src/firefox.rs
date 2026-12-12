@@ -9,30 +9,143 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 pub fn read(env: &Env, kind: BrowserKind) -> Result<ImportBundle> {
-    let mut bundle = ImportBundle::new(kind);
+    read_filtered(env, kind, None)
+}
+
+fn has_data(dir: &Path) -> bool {
+    dir.join("places.sqlite").is_file()
+        || dir.join("sessionstore.jsonlz4").is_file()
+        || dir.join("sessionstore-backups").is_dir()
+        || dir.join("zen-sessions.jsonlz4").is_file()
+}
+
+/// What `profiles.ini` says: folder name -> the name the person sees, and the profile in use.
+#[derive(Default)]
+struct Ini {
+    names: HashMap<String, String>,
+    last_used: Option<String>,
+}
+
+fn parse_profiles_ini(root: &Path) -> Ini {
+    let Some(text) = guard::read_opt(&root.join("profiles.ini"))
+        .ok()
+        .flatten()
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+    else {
+        return Ini::default();
+    };
+    let folder = |p: &str| p.rsplit('/').next().unwrap_or(p).to_owned();
+    // Sections in file order, each a list of key=value pairs.
+    let mut sections: Vec<(String, Vec<(&str, &str)>)> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(sec) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            sections.push((sec.to_owned(), Vec::new()));
+        } else if let (Some((k, v)), Some(last)) = (line.split_once('='), sections.last_mut()) {
+            last.1.push((k, v));
+        }
+    }
+    fn get<'a>(kv: &[(&'a str, &'a str)], key: &str) -> Option<&'a str> {
+        kv.iter().find(|(k, _)| *k == key).map(|(_, v)| *v)
+    }
+    let mut ini = Ini::default();
+    let mut flagged = None;
+    let mut install_default = None;
+    for (sec, kv) in &sections {
+        if sec.starts_with("Profile") {
+            let Some(path) = get(kv, "Path") else {
+                continue;
+            };
+            if let Some(n) = get(kv, "Name") {
+                ini.names.insert(folder(path), n.to_owned());
+            }
+            if get(kv, "Default") == Some("1") {
+                flagged = flagged.or(Some(folder(path)));
+            }
+        } else if sec.starts_with("Install") {
+            install_default = install_default.or(get(kv, "Default").map(folder));
+        }
+    }
+    ini.last_used = install_default.or(flagged);
+    ini
+}
+
+fn profile_folders(root: &Path) -> Result<Vec<PathBuf>> {
+    Ok(guard::list_dir(&root.join("Profiles"))?
+        .into_iter()
+        .filter(|p| p.is_dir() && has_data(p))
+        .collect())
+}
+
+fn display_name(ini: &Ini, dir_name: &str) -> String {
+    ini.names.get(dir_name).cloned().unwrap_or_else(|| {
+        dir_name
+            .split_once('.')
+            .map_or(dir_name, |(_, n)| n)
+            .to_owned()
+    })
+}
+
+/// The profiles a person can pick from; the one the browser opens by default is flagged.
+pub fn list_profiles(env: &Env, kind: BrowserKind) -> Result<Vec<ProfileInfo>> {
+    let mut out = Vec::new();
     for root in env.data_dirs(kind) {
-        for dir in guard::list_dir(&root.join("Profiles"))?
-            .into_iter()
-            .filter(|p| p.is_dir())
-        {
-            if !(dir.join("places.sqlite").is_file()
-                || dir.join("sessionstore.jsonlz4").is_file()
-                || dir.join("zen-sessions.jsonlz4").is_file())
-            {
+        let ini = parse_profiles_ini(&root);
+        for dir in profile_folders(&root)? {
+            let id = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_owned();
+            out.push(ProfileInfo {
+                name: display_name(&ini, &id),
+                last_used: ini.last_used.as_deref() == Some(id.as_str()),
+                id,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// `only`: the profile folder names to read (None: all).
+pub fn read_filtered(
+    env: &Env,
+    kind: BrowserKind,
+    only: Option<&[String]>,
+) -> Result<ImportBundle> {
+    let mut bundle = ImportBundle::new(kind);
+    let mut first_error = None;
+    for root in env.data_dirs(kind) {
+        let ini = parse_profiles_ini(&root);
+        let dirs = match profile_folders(&root) {
+            Ok(d) => d,
+            Err(e) => {
+                first_error = first_error.or(Some(e));
                 continue;
             }
+        };
+        for dir in dirs {
             let dir_name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            let name = dir_name
-                .split_once('.')
-                .map_or(dir_name, |(_, n)| n)
-                .to_owned();
-            bundle
-                .profiles
-                .push(read_profile(&dir, &name, kind == BrowserKind::Zen)?);
+            if only.is_some_and(|o| !o.iter().any(|x| x == dir_name)) {
+                continue;
+            }
+            let name = display_name(&ini, dir_name);
+            match read_profile(&dir, &name, kind == BrowserKind::Zen) {
+                Ok(mut p) => {
+                    p.id = dir_name.to_owned();
+                    bundle.profiles.push(p)
+                }
+                Err(e) => {
+                    bundle.notes.push(format!(
+                        "Profile \u{201c}{name}\u{201d} was skipped: {}.",
+                        e.plain()
+                    ));
+                    first_error = first_error.or(Some(e));
+                }
+            }
         }
     }
     if bundle.profiles.is_empty() {
-        return Err(ImportError::NotFound(kind.name()));
+        return Err(first_error.unwrap_or(ImportError::NotFound(kind.name())));
     }
     Ok(bundle)
 }
@@ -42,15 +155,35 @@ pub fn read_profile(dir: &Path, name: &str, zen: bool) -> Result<ImportedProfile
         name: name.to_owned(),
         ..Default::default()
     };
-    if let Some(db) = guard::open_sqlite_copy(&dir.join("places.sqlite"))? {
-        p.bookmarks = bookmarks(&db.conn).unwrap_or_default();
-        p.history = history(&db.conn).unwrap_or_default();
+    match guard::open_sqlite_copy(&dir.join("places.sqlite")) {
+        Ok(Some(db)) => {
+            match bookmarks(&db.conn) {
+                Ok(b) => p.bookmarks = b,
+                Err(e) => p
+                    .notes
+                    .push(format!("Bookmarks were skipped: {}.", e.plain())),
+            }
+            match history(&db.conn) {
+                Ok(h) => p.history = h,
+                Err(e) => p.notes.push(format!("History was skipped: {}.", e.plain())),
+            }
+        }
+        Ok(None) => {}
+        Err(e) if e.is_permission() => return Err(e),
+        Err(e) => p.notes.push(format!(
+            "Bookmarks and history were skipped: {}.",
+            e.plain()
+        )),
     }
-    p.extension_ids = guard::read_opt(&dir.join("extensions.json"))?
+    p.extension_ids = guard::read_opt(&dir.join("extensions.json"))
+        .ok()
+        .flatten()
         .map(|b| extension_ids(&b))
         .unwrap_or_default();
-    p.search_engine =
-        guard::read_opt(&dir.join("search.json.mozlz4"))?.and_then(|b| search_engine(&b));
+    p.search_engine = guard::read_opt(&dir.join("search.json.mozlz4"))
+        .ok()
+        .flatten()
+        .and_then(|b| search_engine(&b));
     if zen {
         let candidates = [
             dir.join("zen-sessions.jsonlz4"),
@@ -81,14 +214,19 @@ pub fn read_profile(dir: &Path, name: &str, zen: bool) -> Result<ImportedProfile
     Ok(p)
 }
 
+/// Session files, newest first. While Firefox runs `recovery.jsonlz4` is the live one; after a
+/// clean quit it is `previous.jsonlz4`; `sessionstore.jsonlz4` is only an old leftover.
 fn session_files(dir: &Path) -> Vec<PathBuf> {
     let b = dir.join("sessionstore-backups");
-    vec![
-        dir.join("sessionstore.jsonlz4"),
+    let mut v = vec![
         b.join("recovery.jsonlz4"),
         b.join("previous.jsonlz4"),
+        dir.join("sessionstore.jsonlz4"),
         b.join("recovery.baklz4"),
-    ]
+    ];
+    // Stable sort: ties and missing files keep the order above.
+    v.sort_by_key(|f| std::cmp::Reverse(std::fs::metadata(f).and_then(|m| m.modified()).ok()));
+    v
 }
 
 fn read_json_lz4(path: &Path) -> Option<Value> {

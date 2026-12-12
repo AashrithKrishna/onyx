@@ -20,28 +20,49 @@ pub fn read(env: &Env) -> Result<ImportBundle> {
         name: "Orion".to_owned(),
         ..Default::default()
     };
-    if let Ok(Some(db)) = guard::open_sqlite_copy(&dir.join("history")) {
-        p.history = safari::history(&db.conn)
-            .ok()
-            .or_else(|| crate::chromium::history_from(&db.conn).ok())
-            .unwrap_or_default();
+    match guard::open_sqlite_copy(&dir.join("history")) {
+        Ok(Some(db)) => {
+            match safari::history(&db.conn).or_else(|_| crate::chromium::history_from(&db.conn)) {
+                Ok(h) => p.history = h,
+                Err(e) => p.notes.push(format!("History was skipped: {}.", e.plain())),
+            }
+        }
+        Ok(None) => {}
+        Err(e) if e.is_permission() => return Err(e),
+        Err(e) => p.notes.push(format!("History was skipped: {}.", e.plain())),
     }
-    if let Ok(Some(b)) = guard::read_opt(&dir.join("favourites.plist"))
-        && let Ok(v) = plist::from_bytes::<plist::Value>(&b)
-    {
-        let mut found = Vec::new();
-        collect_urls(&v, &mut found, 0);
-        if !found.is_empty() {
-            p.spaces.push(ImportedSpace {
-                name: "Orion".to_owned(),
-                favourites: found,
-                ..Default::default()
-            });
+    let favourites = match guard::read_opt(&dir.join("favourites.plist")) {
+        Ok(b) => b,
+        Err(e) if e.is_permission() => return Err(e),
+        Err(e) => {
+            p.notes
+                .push(format!("Favourites were skipped: {}.", e.plain()));
+            None
+        }
+    };
+    if let Some(b) = favourites {
+        match plist::from_bytes::<plist::Value>(&b) {
+            Ok(v) => import_favourites(&v, &mut p),
+            Err(_) => p.notes.push(
+                "Favourites were skipped: it is in a format Onyx doesn't understand yet.".into(),
+            ),
         }
     }
     let mut bundle = ImportBundle::new(BrowserKind::Orion);
     bundle.profiles.push(p);
     Ok(bundle)
+}
+
+fn import_favourites(v: &plist::Value, p: &mut ImportedProfile) {
+    let mut found = Vec::new();
+    collect_urls(v, &mut found, 0);
+    if !found.is_empty() {
+        p.spaces.push(ImportedSpace {
+            name: "Orion".to_owned(),
+            favourites: found,
+            ..Default::default()
+        });
+    }
 }
 
 /// Any dictionary with a web `url`/`URL` string, wherever it sits.

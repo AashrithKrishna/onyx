@@ -423,10 +423,10 @@ fn missing_dir_is_not_installed_error() {
 fn malformed_input_is_an_error_not_a_panic() {
     let h = Home::new();
     h.write("Google/Chrome/Default/Bookmarks", "{ not json");
-    assert!(matches!(
-        chromium::read(&h.env(), BrowserKind::Chrome),
-        Err(ImportError::Malformed { .. })
-    ));
+    // The rest of the profile is still read; the bad file is reported, not silently dropped.
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert!(b.profiles[0].bookmarks.is_empty());
+    assert!(b.profiles[0].notes[0].starts_with("Bookmarks were skipped"));
     h.write("Google/Chrome/Default/History", "this is not a database");
     assert!(chromium::read_history(&h.support().join("Google/Chrome/Default/History")).is_err());
     assert!(arc::parse_sidebar(b"[1,2").is_err());
@@ -1059,6 +1059,7 @@ mod convert_tests {
             source: BrowserKind::Arc,
             profiles: vec![profile],
             skipped_routing_rules: 0,
+            notes: vec![],
         }
     }
 
@@ -1261,7 +1262,10 @@ fn bad_profile_does_not_hide_readable_ones() {
     let h = chrome_home();
     h.write("Google/Chrome/Profile 1/Bookmarks", "{not json");
     let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
-    assert_eq!(b.profiles.len(), 1);
+    assert_eq!(b.profiles.len(), 2);
+    assert!(b.profiles[0].notes.is_empty());
+    assert!(b.profiles[1].bookmarks.is_empty());
+    assert!(b.profiles[1].notes[0].contains("format Onyx doesn't understand"));
 }
 
 #[test]
@@ -1274,4 +1278,259 @@ fn safari_history_with_wrong_schema_is_an_error() {
         .execute_batch("create table other(x)")
         .unwrap();
     assert!(safari::read(&h.env()).is_err());
+}
+
+// MARK: - permissions, running browsers, profiles, schema drift
+
+/// (path, length, mtime) of every file and folder under `root`.
+fn snapshot(root: &Path) -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, std::time::SystemTime)>) {
+        for e in fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let m = fs::metadata(&p).unwrap();
+            out.push((p.clone(), m.len(), m.modified().unwrap()));
+            if m.is_dir() {
+                walk(&p, out);
+            }
+        }
+    }
+    let mut v = Vec::new();
+    walk(root, &mut v);
+    v.sort();
+    v
+}
+
+#[test]
+fn reading_never_changes_the_source_browsers_files() {
+    let h = chrome_home();
+    // A running Chrome: History open with its rows still in the -wal, and a write lock held.
+    let live = chromium_history(
+        &h.support().join("Google/Chrome/Default/History"),
+        &[("https://example.com/a", "A", 3, 1_700_000_000)],
+    );
+    live.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    h.write(
+        "Firefox/Profiles/abc.default/sessionstore.jsonlz4",
+        mozlz4::encode(b"{}"),
+    );
+    places(
+        &h.support()
+            .join("Firefox/Profiles/abc.default/places.sqlite"),
+    );
+    h.write("Arc/StorableSidebar.json", arc_sidebar().to_string());
+    h.write("Dia/StorableProfileContainers.json", dia_json());
+    let safari = h.path().join("Library/Safari");
+    fs::create_dir_all(&safari).unwrap();
+    fs::write(safari.join("Bookmarks.plist"), safari_plist()).unwrap();
+    safari_history(&safari.join("History.db"));
+    let before = snapshot(h.path());
+    for kind in BrowserKind::ALL {
+        let _ = read_browser(&h.env(), kind);
+        let _ = list_profiles(&h.env(), kind);
+    }
+    let b = chromium::read(&h.env(), BrowserKind::Chrome).unwrap();
+    assert_eq!(
+        b.profiles[0].history.len(),
+        1,
+        "read while the browser holds a write lock"
+    );
+    live.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(
+        snapshot(h.path()),
+        before,
+        "no file changed, none was added"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_refused_read_is_a_permission_error_never_nothing_found() {
+    use std::os::unix::fs::PermissionsExt;
+    let h = Home::new();
+    let safari = h.path().join("Library/Safari");
+    fs::create_dir_all(&safari).unwrap();
+    safari_history(&safari.join("History.db"));
+    fs::set_permissions(&safari, fs::Permissions::from_mode(0o000)).unwrap();
+    let probe = fs::read_dir(&safari).is_err();
+    let r = safari::read(&h.env());
+    let copy = guard::open_sqlite_copy(&safari.join("History.db"));
+    fs::set_permissions(&safari, fs::Permissions::from_mode(0o700)).unwrap();
+    if !probe {
+        return; // running as root: nothing to deny
+    }
+    assert!(matches!(r, Err(ImportError::NeedsFullDiskAccess)));
+    assert!(copy.err().is_some_and(|e| e.is_permission()));
+
+    // The same for another browser: a profile macOS refuses is reported, not dropped quietly.
+    let c = chrome_home();
+    let hist = c.support().join("Google/Chrome/Default/History");
+    chromium_history(&hist, &[("https://example.com/", "E", 1, 1)]);
+    fs::set_permissions(&hist, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = chromium::read(&c.env(), BrowserKind::Chrome);
+    fs::set_permissions(&hist, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(r.err().is_some_and(|e| e.is_permission()));
+}
+
+#[test]
+fn safari_inside_its_container_is_found() {
+    let h = Home::new();
+    let dir = h
+        .path()
+        .join("Library/Containers/com.apple.Safari/Data/Library/Safari");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Bookmarks.plist"), safari_plist()).unwrap();
+    assert!(detect(&h.env(), &NoDefault)[0].has_data);
+    assert_eq!(
+        safari::read(&h.env()).unwrap().profiles[0].bookmarks.len(),
+        1
+    );
+}
+
+#[test]
+fn safari_bookmarks_survive_a_history_schema_change_with_a_note() {
+    let h = Home::new();
+    let dir = h.path().join("Library/Safari");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("Bookmarks.plist"), safari_plist()).unwrap();
+    Connection::open(dir.join("History.db"))
+        .unwrap()
+        .execute_batch("create table other(x)")
+        .unwrap();
+    let p = &safari::read(&h.env()).unwrap().profiles[0];
+    assert_eq!(p.bookmarks.len(), 1);
+    assert!(p.history.is_empty());
+    assert!(p.notes[0].starts_with("History was skipped"));
+}
+
+#[test]
+fn chromium_profiles_are_listed_by_name_with_the_last_used_flagged() {
+    let h = chrome_home();
+    h.write(
+        "Google/Chrome/Profile 2/Bookmarks",
+        sample_bookmarks().to_string(),
+    );
+    h.write("Google/Chrome/Person 7/Preferences", "{}");
+    h.write(
+        "Google/Chrome/Local State",
+        json!({"profile": {
+            "last_used": "Profile 2",
+            "info_cache": {"Default": {"name": "Me"}, "Profile 2": {"name": "Work"}, "Person 7": {"name": "Kids"}}
+        }})
+        .to_string(),
+    );
+    let l = list_profiles(&h.env(), BrowserKind::Chrome).unwrap();
+    let got: Vec<_> = l
+        .iter()
+        .map(|p| (p.id.as_str(), p.name.as_str(), p.last_used))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            ("Default", "Me", false),
+            ("Person 7", "Kids", false),
+            ("Profile 2", "Work", true)
+        ]
+    );
+    let only = ["Profile 2".to_string()];
+    let b = read_browser_profiles(&h.env(), BrowserKind::Chrome, Some(&only)).unwrap();
+    assert_eq!(b.profiles.len(), 1);
+    assert_eq!(
+        (b.profiles[0].id.as_str(), b.profiles[0].name.as_str()),
+        ("Profile 2", "Work")
+    );
+}
+
+#[test]
+fn firefox_profiles_use_profiles_ini_names_and_default() {
+    let h = Home::new();
+    for d in ["aaa.default", "bbb.work"] {
+        h.write(&format!("Firefox/Profiles/{d}/places.sqlite"), "");
+    }
+    h.write(
+        "Firefox/profiles.ini",
+        "[Profile1]\nName=Work stuff\nIsRelative=1\nPath=Profiles/bbb.work\n\n\
+         [Profile0]\nName=default\nIsRelative=1\nPath=Profiles/aaa.default\nDefault=1\n\n\
+         [Install4F96D1932A9F858E]\nDefault=Profiles/bbb.work\nLocked=1\n",
+    );
+    let l = list_profiles(&h.env(), BrowserKind::Firefox).unwrap();
+    let got: Vec<_> = l.iter().map(|p| (p.name.as_str(), p.last_used)).collect();
+    assert_eq!(got, [("default", false), ("Work stuff", true)]);
+    let only = ["aaa.default".to_string()];
+    let b = read_browser_profiles(&h.env(), BrowserKind::Firefox, Some(&only)).unwrap();
+    assert_eq!(b.profiles.len(), 1);
+    assert_eq!(b.profiles[0].id, "aaa.default");
+}
+
+#[test]
+fn arc_and_dia_list_their_profiles() {
+    let h = Home::new();
+    h.write("Arc/StorableSidebar.json", arc_sidebar().to_string());
+    h.write("Dia/StorableProfileContainers.json", dia_json());
+    let arc = list_profiles(&h.env(), BrowserKind::Arc).unwrap();
+    assert!(!arc.is_empty());
+    let all = read_browser(&h.env(), BrowserKind::Arc).unwrap();
+    let only = [arc[0].id.clone()];
+    let one = read_browser_profiles(&h.env(), BrowserKind::Arc, Some(&only)).unwrap();
+    assert_eq!(one.profiles.len(), 1);
+    assert!(one.profiles.len() <= all.profiles.len());
+    assert!(
+        !list_profiles(&h.env(), BrowserKind::Dia)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        list_profiles(&h.env(), BrowserKind::Safari)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn firefox_reads_the_live_session_not_a_stale_leftover() {
+    let h = Home::new();
+    let tab = |u: &str| json!({"windows": [{"tabs": [{"entries": [{"url": u}], "index": 1}]}]});
+    let d = "Firefox/Profiles/abc.default";
+    h.write(&format!("{d}/places.sqlite"), "");
+    h.write(
+        &format!("{d}/sessionstore.jsonlz4"),
+        mozlz4::encode(tab("https://example.com/stale").to_string().as_bytes()),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    h.write(
+        &format!("{d}/sessionstore-backups/recovery.jsonlz4"),
+        mozlz4::encode(tab("https://example.com/live").to_string().as_bytes()),
+    );
+    let b = firefox::read(&h.env(), BrowserKind::Firefox).unwrap();
+    assert_eq!(
+        b.profiles[0].spaces[0].tabs,
+        vec![Node::tab("https://example.com/live", "")]
+    );
+}
+
+#[test]
+fn firefox_missing_tables_are_skipped_with_a_note() {
+    let h = Home::new();
+    let p = h
+        .support()
+        .join("Firefox/Profiles/abc.default/places.sqlite");
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    Connection::open(&p)
+        .unwrap()
+        .execute_batch("create table moz_places(id integer primary key, url text)")
+        .unwrap();
+    let b = firefox::read(&h.env(), BrowserKind::Firefox).unwrap();
+    assert_eq!(b.profiles[0].notes.len(), 2, "{:?}", b.profiles[0].notes);
+}
+
+#[test]
+fn chromium_bookmark_without_a_type_is_still_imported() {
+    let b = chromium::parse_bookmarks(
+        json!({"roots": {"bookmark_bar": {"type": "folder", "name": "Bar", "children": [
+            {"name": "No type", "url": "https://example.com/"}, {"name": "?", "future_field": 1}
+        ]}}})
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(count_nodes(&b).0, 1);
 }

@@ -92,33 +92,79 @@ pub fn list_dir(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(v)
 }
 
+static SCRATCH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Where database copies are made (inside Onyx's data folder). Unset: the system temp folder.
+pub fn set_scratch_dir(dir: PathBuf) {
+    let _ = SCRATCH.set(dir);
+}
+
+fn scratch() -> std::io::Result<tempfile::TempDir> {
+    match SCRATCH.get() {
+        Some(base) => {
+            std::fs::create_dir_all(base)?;
+            tempfile::Builder::new().prefix("copy-").tempdir_in(base)
+        }
+        None => tempfile::tempdir(),
+    }
+}
+
 /// A private copy of a SQLite database (with its WAL) opened for reading. The copy is deleted on drop.
+/// The source is only read: never opened by SQLite, so it keeps its mtime and gets no `-shm`.
 pub struct SqliteCopy {
     _dir: tempfile::TempDir,
     pub conn: Connection,
 }
 
+/// `Ok(None)` when the file does not exist. A refusal (macOS privacy, file modes) is an error,
+/// never "nothing found". A browser that is running may checkpoint between the copies, so a copy
+/// that does not open cleanly is made again.
 pub fn open_sqlite_copy(path: &Path) -> Result<Option<SqliteCopy>> {
     check(path)?;
-    if !path.is_file() {
-        return Ok(None);
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(path, e)),
     }
-    let dir = tempfile::tempdir().map_err(|e| io(path, e))?;
+    let mut last = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        match copy_once(path) {
+            Ok(Some(c)) => return Ok(Some(c)),
+            Ok(None) => return Ok(None),
+            Err(e @ ImportError::Sqlite(_)) => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.expect("three attempts were made"))
+}
+
+fn copy_once(path: &Path) -> Result<Option<SqliteCopy>> {
+    let dir = scratch().map_err(|e| io(path, e))?;
     let name = path.file_name().expect("a file has a name");
     let target = dir.path().join(name);
-    std::fs::copy(path, &target).map_err(|e| io(path, e))?;
+    match std::fs::copy(path, &target) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io(path, e)),
+    }
     let mut wal_name = name.to_os_string();
     wal_name.push("-wal");
     let wal = path.with_file_name(&wal_name);
-    if wal.is_file() {
-        check(&wal)?;
-        match std::fs::copy(&wal, dir.path().join(&wal_name)) {
-            Ok(_) => {}
-            // The browser checkpointed and removed it after the main file was copied.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io(&wal, e)),
-        }
+    check(&wal)?;
+    match std::fs::copy(&wal, dir.path().join(&wal_name)) {
+        Ok(_) => {}
+        // No WAL, or the browser checkpointed and removed it after the main file was copied.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(io(&wal, e)),
     }
     let conn = Connection::open(&target)?;
+    // Forces the header and WAL to be read now, so a torn copy fails here and is retried.
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    })?;
     Ok(Some(SqliteCopy { _dir: dir, conn }))
 }

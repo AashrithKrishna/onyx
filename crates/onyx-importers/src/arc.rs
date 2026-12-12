@@ -287,6 +287,56 @@ pub fn site_rules(
     (rules, skipped)
 }
 
+/// The Chromium profile keys the sidebar refers to, in first-seen order ("default" is `Default`).
+fn profile_keys(sidebar: &ArcSidebar) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for k in sidebar
+        .spaces
+        .iter()
+        .map(|s| &s.profile)
+        .chain(sidebar.favourites.keys())
+    {
+        if !keys.contains(k) {
+            keys.push(k.clone());
+        }
+    }
+    keys
+}
+
+/// Arc's profiles (each holds its own spaces), named as the person named them.
+pub fn list_profiles(env: &Env) -> Result<Vec<ProfileInfo>> {
+    let root = env
+        .data_dirs(BrowserKind::Arc)
+        .into_iter()
+        .next()
+        .ok_or(ImportError::NotFound("Arc"))?;
+    let bytes =
+        guard::read_opt(&root.join("StorableSidebar.json"))?.ok_or(ImportError::NotFound("Arc"))?;
+    let sidebar = parse_sidebar(&bytes)?;
+    let state = chromium::local_state(&chromium::user_data_dir(&root));
+    Ok(profile_keys(&sidebar)
+        .into_iter()
+        .map(|k| {
+            let dir = if k == "default" {
+                "Default"
+            } else {
+                k.as_str()
+            };
+            ProfileInfo {
+                name: state.names.get(dir).cloned().unwrap_or_else(|| {
+                    if k == "default" {
+                        "Arc".to_owned()
+                    } else {
+                        k.clone()
+                    }
+                }),
+                last_used: state.last_used.as_deref() == Some(dir),
+                id: k,
+            }
+        })
+        .collect())
+}
+
 pub fn read(env: &Env) -> Result<ImportBundle> {
     let root = env
         .data_dirs(BrowserKind::Arc)
@@ -302,17 +352,7 @@ pub fn read(env: &Env) -> Result<ImportBundle> {
     let base = chromium::user_data_dir(&root);
     let names = chromium::profile_names(&base);
 
-    let mut keys: Vec<String> = Vec::new();
-    for k in sidebar
-        .spaces
-        .iter()
-        .map(|s| &s.profile)
-        .chain(sidebar.favourites.keys())
-    {
-        if !keys.contains(k) {
-            keys.push(k.clone());
-        }
-    }
+    let keys = profile_keys(&sidebar);
     let mut bundle = ImportBundle::new(BrowserKind::Arc);
     let mut space_names: HashMap<String, String> = HashMap::new();
     let mut by_key: Vec<(String, ImportedProfile)> = Vec::new();
@@ -329,12 +369,16 @@ pub fn read(env: &Env) -> Result<ImportBundle> {
                 k.clone()
             }
         });
-        let mut p = chromium::read_profile(&base.join(dir_name), &name).unwrap_or_else(|_| {
-            ImportedProfile {
+        let mut p = match chromium::read_profile(&base.join(dir_name), &name) {
+            Ok(p) => p,
+            Err(e) if e.is_permission() => return Err(e),
+            Err(e) => ImportedProfile {
                 name: name.clone(),
+                notes: vec![format!("History was skipped: {}.", e.plain())],
                 ..Default::default()
-            }
-        });
+            },
+        };
+        p.id = k.clone();
         // Arc has no bookmarks or Chromium session of its own; the sidebar replaces them.
         p.bookmarks.clear();
         p.spaces.clear();

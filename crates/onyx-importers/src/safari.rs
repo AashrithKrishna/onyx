@@ -16,23 +16,55 @@ fn fda(e: ImportError) -> ImportError {
     }
 }
 
-pub fn read(env: &Env) -> Result<ImportBundle> {
-    let dir = env.safari_dir();
-    let bookmarks_bytes = guard::read_opt(&dir.join("Bookmarks.plist")).map_err(fda)?;
-    let history = match guard::open_sqlite_copy(&dir.join("History.db")).map_err(fda)? {
-        Some(db) => history(&db.conn)?,
-        None => Vec::new(),
-    };
-    if bookmarks_bytes.is_none() && history.is_empty() && !dir.join("History.db").exists() {
-        return Err(ImportError::NotFound("Safari"));
+/// The folder holding Safari's files: `~/Library/Safari`, or the same folder inside Safari's container.
+/// A refusal by macOS is `NeedsFullDiskAccess`, never "no Safari data".
+fn data_dir(env: &Env) -> Result<std::path::PathBuf> {
+    let mut denied = false;
+    for dir in env.safari_dirs() {
+        for f in ["Bookmarks.plist", "History.db"] {
+            match std::fs::metadata(dir.join(f)) {
+                Ok(_) => return Ok(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => denied = true,
+                Err(_) => {}
+            }
+        }
     }
+    Err(if denied {
+        ImportError::NeedsFullDiskAccess
+    } else {
+        ImportError::NotFound("Safari")
+    })
+}
+
+pub fn read(env: &Env) -> Result<ImportBundle> {
+    let dir = data_dir(env)?;
     let mut p = ImportedProfile {
         name: "Safari".to_owned(),
-        history,
         ..Default::default()
     };
-    if let Some(b) = bookmarks_bytes {
-        p.bookmarks = parse_bookmarks(&b)?;
+    let mut first_error = None;
+    let mut readable = false;
+    if let Some(b) = guard::read_opt(&dir.join("Bookmarks.plist")).map_err(fda)? {
+        match parse_bookmarks(&b) {
+            Ok(n) => (p.bookmarks, readable) = (n, true),
+            Err(e) => {
+                p.notes
+                    .push(format!("Bookmarks were skipped: {}.", e.plain()));
+                first_error = Some(e);
+            }
+        }
+    }
+    if let Some(db) = guard::open_sqlite_copy(&dir.join("History.db")).map_err(fda)? {
+        match history(&db.conn) {
+            Ok(h) => (p.history, readable) = (h, true),
+            Err(e) => {
+                p.notes.push(format!("History was skipped: {}.", e.plain()));
+                first_error = first_error.or(Some(e));
+            }
+        }
+    }
+    if !readable {
+        return Err(first_error.unwrap_or(ImportError::NotFound("Safari")));
     }
     let mut bundle = ImportBundle::new(BrowserKind::Safari);
     bundle.profiles.push(p);
