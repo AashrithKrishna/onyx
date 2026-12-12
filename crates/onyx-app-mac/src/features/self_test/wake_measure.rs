@@ -49,8 +49,20 @@ fn monitor(last: Instant) {
 fn site(i: usize) {
     let limit = std::env::var("ONYX_WAKE_SITES").ok().and_then(|v| v.parse().ok()).unwrap_or(SITES.len());
     if i >= limit.min(SITES.len()) {
-        DONE.set(true);
-        return;
+        return cache_probe(0);
+    }
+    if i == 0 {
+        // A spare web view is always waiting: what it costs.
+        crate::later(3000, || {
+            let b = super::steps::b();
+            let mb: Vec<String> = b
+                .spare_process_ids()
+                .into_iter()
+                .filter_map(onyx_engine_webkit::memory::footprint)
+                .map(|f| format!("{:.1}", f as f64 / 1048576.0))
+                .collect();
+            eprintln!("WM spare web views: {} footprint MB [{}]", mb.len(), mb.join(", "));
+        });
     }
     let url = url::Url::parse(SITES[i]).expect("url");
     let _ = ctl().borrow_mut().new_tab(url, "wm", SidebarSection::Tabs);
@@ -150,4 +162,36 @@ pub fn steps() -> Vec<Step> {
         step("wake measure", "finished", 3000, || expect(DONE.get(), "done", "running"))
             .retry(200),
     ]
+}
+
+/// Does a woken tab ask the server for its page again? Three local pages (no cache headers,
+/// `no-cache` with an ETag, `max-age=60`) are opened, put to sleep and woken; the server counts
+/// the requests for each.
+fn cache_probe(k: usize) {
+    const PATHS: [&str; 3] = ["/p?t=CacheDefault", "/cache-nc", "/cache-60"];
+    let Some(path) = PATHS.get(k) else {
+        DONE.set(true);
+        return;
+    };
+    super::clear_hits();
+    let tab = {
+        let _ = ctl().borrow_mut().new_tab(super::url(path), "cp", SidebarSection::Tabs);
+        ctl().borrow().selected().expect("tab")
+    };
+    crate::later(2500, move || {
+        let first = super::hits_for(path).len();
+        let _ = ctl().borrow_mut().select(OTHER.get().expect("other"));
+        crate::later(1500, move || {
+            b().sleep(vec![tab]);
+            crate::later(800, move || {
+                let _ = ctl().borrow_mut().select(tab);
+                crate::later(3500, move || {
+                    let after = super::hits_for(path).len();
+                    eprintln!("WM cache {path}: server requests before sleep {first}, after wake {after}");
+                    let _ = ctl().borrow_mut().close(tab);
+                    crate::later(300, move || cache_probe(k + 1));
+                });
+            });
+        });
+    });
 }

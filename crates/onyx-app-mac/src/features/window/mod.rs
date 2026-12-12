@@ -1118,7 +1118,34 @@ impl Browser {
             Event::SelectionChanged(_) => {
                 crate::features::page_area::pre_pieces_clear();
                 let t = std::time::Instant::now();
-                self.reload_sidebar();
+                // Within one space only the old and new tab's rows change: those are redrawn now,
+                // the rest of the sidebar in a later turn (the click's turn stays short).
+                let (old, new) = (self.shown(), self.controller.borrow().selected());
+                let same_space = old.zip(new).is_some_and(|(o, n)| {
+                    let c = self.controller.borrow();
+                    c.tree().space_id_of(o) == c.tree().space_id_of(n)
+                });
+                let fast = same_space && new.is_some_and(|n| self.sidebar.move_selection(n));
+                if fast {
+                    crate::features::page_area::pre_piece("select row", t);
+                    let me = self.id;
+                    // The two rows (a sleeping tab is drawn faded, an awake one has its moon
+                    // button) a frame later, the rest of the sidebar after them.
+                    crate::later(20, move || {
+                        if let Some(b) = find(me) {
+                            for id in [old, new].into_iter().flatten() {
+                                b.sidebar.reload_row(id);
+                            }
+                        }
+                    });
+                    crate::later(80, move || {
+                        if let Some(b) = find(me) {
+                            b.reload_sidebar();
+                        }
+                    });
+                } else {
+                    self.reload_sidebar();
+                }
                 crate::features::page_area::pre_piece("reload_sidebar", t);
                 self.show_selected_gated(false);
             }

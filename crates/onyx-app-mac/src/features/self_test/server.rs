@@ -257,6 +257,17 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
             format!("Set-Cookie: qa={query}; Path=/; Max-Age=3600\r\n"),
             page("Cookie set", &format!("<p>qa={query}</p>")),
         ),
+        // Wake-from-disk-cache probe pages: how a site's cache headers meet a woken tab.
+        "/cache-nc" => (
+            html,
+            "Cache-Control: no-cache\r\nETag: \"v1\"\r\n".into(),
+            page("Cache NC", "<p>revalidate always</p>"),
+        ),
+        "/cache-60" => (
+            html,
+            "Cache-Control: max-age=60\r\n".into(),
+            page("Cache 60", "<p>fresh for a minute</p>"),
+        ),
         "/readck" => (html, String::new(), page("Cookie read", "<p>reading</p>")),
         "/p" => {
             let t = query.strip_prefix("t=").unwrap_or("Page");
