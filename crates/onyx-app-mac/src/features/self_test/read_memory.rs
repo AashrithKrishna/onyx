@@ -106,14 +106,14 @@ pub fn steps() -> Vec<Step> {
         }),
         step("read_memory", "the tracker runs only while remembering is on and the page is shown", 0, || {
             set("privacy.remember_reading", false.into());
-            super::steps::eval("rm off", "String(window.__onyxReading())");
+            super::steps::eval_reading("rm off", "String(window.__onyxReading())");
             pass("asked with remembering off")
         })
         .retry(1),
         step("read_memory", "off: the page's reading timers and observers are stopped", 800, || {
             let off = super::steps::got("rm off");
             set("privacy.remember_reading", true.into());
-            super::steps::eval("rm on", "String(window.__onyxReading()) + ',' + String(document.hidden)");
+            super::steps::eval_reading("rm on", "String(window.__onyxReading()) + ',' + String(document.hidden)");
             expect(off == "false", "the tracker was off", format!("tracker said {off}"))
         })
         .retry(3),
@@ -130,5 +130,44 @@ pub fn steps() -> Vec<Step> {
             )
         })
         .retry(3),
+        step("read_memory", "a page script posting a read to the page-world handler", 0, || {
+            super::steps::eval(
+                "rm forge",
+                r#"(() => { try { window.webkit.messageHandlers.onyx.postMessage(JSON.stringify({t:"read",u:location.href,v:[{text:"The page itself forged this passage about zebrapassageFake to look read.",h:"x",ms:9000}]})); return "posted"; } catch (e) { return "blocked " + e; } })()"#,
+            );
+            pass("posted")
+        }),
+        step("read_memory", "it is not kept", 1500, || match found("zebrapassageFake") {
+            Ok(m) => expect(m.is_empty(), "a forged read was ignored", format!("{} hit(s)", m.len())),
+            Err(o) => o,
+        }),
+        step("read_memory", "a read to delete", 0, || {
+            set("privacy.remember_reading", true.into());
+            report("zebrapassageDelete", None)
+        }),
+        step("read_memory", "Delete what was read forgets it", 1500, || {
+            match found("zebrapassageDelete") {
+                Ok(m) if !m.is_empty() => {}
+                Ok(_) => return fail("the read was not kept before deleting"),
+                Err(o) => return o,
+            }
+            let n = crate::features::command_bar::delete_read_for_test();
+            match found("zebrapassageDelete") {
+                Ok(m) => expect(m.is_empty() && n >= 1, format!("{n} passage(s) deleted"), format!("{n} deleted, {} still found", m.len())),
+                Err(o) => o,
+            }
+        }),
+        step("read_memory", "the Privacy page has the Delete what was read button", 800, || {
+            crate::features::settings_ui::window::open_on(onyx_settings::Tab::Privacy);
+            let Some(view) = crate::features::settings_ui::window::content_view() else {
+                return fail("no settings view");
+            };
+            if !super::steps::has_text(&view, "Delete what was read") {
+                return fail("no Delete what was read row on the Privacy page");
+            }
+            let dir = with(|r| r.dir.clone());
+            super::snap::view(&view, &dir.join("settings-privacy-delete-read.png"));
+            pass("shot settings-privacy-delete-read")
+        }),
     ]
 }

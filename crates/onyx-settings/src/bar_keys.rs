@@ -130,7 +130,7 @@ pub fn register(r: &mut Registry) -> BarKeys {
                 Info {
                     tab: Tab::Privacy,
                     widget: Widget::Switch,
-                    help: "Keeps the paragraphs you read on this Mac so the search bar can find them. Skips pages you\u{2019}re signed in to, private windows and password pages.",
+                    help: "Keeps the paragraphs you read on this Mac so the search bar can find them. Skips pages you\u{2019}re signed in to that Onyx knows about, private windows and password pages; other signed-in pages may still be remembered. Never keeps pages on your own network or computer.",
                     applied: true,
                 },
             );

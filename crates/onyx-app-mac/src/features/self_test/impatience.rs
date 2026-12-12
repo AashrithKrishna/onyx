@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::steps::{b, cmd, cx, open};
+use super::steps::{b, cmd, cx, has_text, open};
 use super::*;
 
 thread_local! {
@@ -34,21 +34,6 @@ pub fn steps() -> Vec<Step> {
     }
     v.extend(impatience());
     v
-}
-
-/// Whether any label under `v` holds `needle`.
-fn has_text(v: &objc2_app_kit::NSView, needle: &str) -> bool {
-    if let Some(f) = v.downcast_ref::<objc2_app_kit::NSTextField>()
-        && f.stringValue().to_string().contains(needle)
-    {
-        // Scroll the card into view for the picture.
-        v.scrollRectToVisible(objc2_foundation::NSRect::new(
-            objc2_foundation::NSPoint::new(0.0, -400.0),
-            objc2_foundation::NSSize::new(v.bounds().size.width, v.bounds().size.height + 800.0),
-        ));
-        return true;
-    }
-    v.subviews().iter().any(|s| has_text(&s, needle))
 }
 
 fn counters() -> onyx_browser::impatience::Counters {

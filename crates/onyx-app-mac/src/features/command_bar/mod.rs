@@ -6,6 +6,7 @@
 //! `onyx_browser::{bar, commands, recorder, switcher, tint, memory}`; this folder draws it.
 
 mod card;
+mod forget_reading;
 mod glue;
 mod keys;
 mod login;
@@ -246,6 +247,11 @@ pub(crate) fn note_signed_in(origin: &onyx_passwords::origin::Origin) {
     SIGNED_IN.with(|s| s.borrow_mut().insert(origin.site_key()));
 }
 
+/// Deletes every read passage (self-test).
+pub(crate) fn delete_read_for_test() -> usize {
+    forget_reading::delete_all()
+}
+
 /// Forgets this session's sign-ins (self-test).
 pub(crate) fn forget_signed_in_for_test() {
     SIGNED_IN.with(|s| s.borrow_mut().clear());
@@ -270,12 +276,17 @@ fn signed_in_to(url: &Url) -> bool {
     })
 }
 
+/// Whether what is read on `url` may be kept: a public site the person is not signed in to.
+fn reads_here(url: &Url) -> bool {
+    url.host_str().is_some_and(onyx_history::is_public_host) && !signed_in_to(url)
+}
+
 /// Lets `tab`'s page track what is read only in a normal window with Remember what you read on,
 /// on a site the person is not signed in to (the page script does nothing until told, and stops
 /// its timers and observers when told no).
 fn apply_reading(b: &Browser, tab: Uuid) {
     let url = b.pages.borrow().page_info(tab).and_then(|(u, _)| u);
-    let on = !is_private(b) && remembering() && url.is_some_and(|u| !signed_in_to(&u));
+    let on = !is_private(b) && remembering() && url.is_some_and(|u| reads_here(&u));
     let page = b.pages.borrow().get(tab);
     if let Some(page) = page {
         page.set_reading(on);
@@ -293,7 +304,7 @@ fn on_read(b: &Browser, tab: Uuid, url: &Url, passages: &[onyx_engine::ReadPassa
     let Some((Some(current), title)) = b.pages.borrow().page_info(tab) else {
         return;
     };
-    if current.origin() != url.origin() || signed_in_to(url) {
+    if current.origin() != url.origin() || !reads_here(url) {
         return;
     }
     // The tab's title belongs to its current address; an older address gets its host instead.
@@ -1819,6 +1830,9 @@ impl Feature for CommandBar {
     }
 
     fn install(&self, _cx: &AppContext) {
+        forget_reading::contribute_once();
+        // The self-test serves its pages from 127.0.0.1, which is otherwise never recorded.
+        onyx_history::allow_local_hosts_for_test(crate::features::self_test::instant());
         if let Some(rc) = context() {
             let leaked: &'static Rc<AppContext> = Box::leak(Box::new(rc));
             CX.with(|c| {
@@ -1857,6 +1871,9 @@ impl Feature for CommandBar {
             offer_to_delete_page_text(cx);
         }
         if action == "settings.changed:privacy.remember_reading" {
+            if !remembering() {
+                forget_reading::offer_to_delete(cx);
+            }
             for b in crate::features::window::windows() {
                 let ids = b.pages.borrow().ids();
                 for id in ids {
@@ -1968,7 +1985,7 @@ pub(crate) fn offer_to_delete_page_text(cx: &AppContext) {
     let alert = NSAlert::new(cx.mtm);
     alert.setMessageText(ns_string!("Delete the page text already saved?"));
     alert.setInformativeText(ns_string!(
-        "Onyx no longer saves the words of pages you visit. The text it saved earlier still lets the address bar find pages by what they say. Your history list is not touched."
+        "Onyx no longer saves the words of pages you visit. The text it saved earlier still lets the address bar find pages by what they say. Your history list is not touched. The paragraphs kept by Remember what you read are separate: delete them in Settings, under Privacy."
     ));
     alert.addButtonWithTitle(ns_string!("Delete page text"));
     alert.addButtonWithTitle(ns_string!("Keep it"));

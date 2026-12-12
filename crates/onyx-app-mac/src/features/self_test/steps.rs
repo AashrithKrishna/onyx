@@ -63,6 +63,22 @@ pub(super) fn eval(key: &'static str, js: &str) {
             .evaluateJavaScript_completionHandler(&NSString::from_str(js), Some(&block))
     };
 }
+/// Like `eval`, but in the reading tracker's own content world (its state is not visible to the page).
+pub(super) fn eval_reading(key: &'static str, js: &str) {
+    with(|r| r.strs.remove(key));
+    let Some(p) = b().shown_page() else {
+        with(|r| r.strs.insert(key, "<no page>".into()));
+        return;
+    };
+    let block = RcBlock::new(move |res: *mut AnyObject, _e: *mut NSError| {
+        // SAFETY: WebKit passes the result object or nil.
+        let text = unsafe { res.as_ref() }
+            .and_then(|o| o.downcast_ref::<NSString>().map(|s| s.to_string()).or_else(|| Some(format!("{o:?}"))))
+            .unwrap_or_default();
+        with(|r| r.strs.insert(key, text));
+    });
+    p.eval_in_reading_world(js, Some(&block));
+}
 pub(super) fn got(key: &'static str) -> String {
     with(|r| {
         r.strs
@@ -2190,4 +2206,19 @@ fn new_tab_row_checks() -> Vec<Step> {
             pass("removed")
         }),
     ]
+}
+
+/// Whether any label under `v` holds `needle`.
+pub(super) fn has_text(v: &objc2_app_kit::NSView, needle: &str) -> bool {
+    if let Some(f) = v.downcast_ref::<objc2_app_kit::NSTextField>()
+        && f.stringValue().to_string().contains(needle)
+    {
+        // Scroll the card into view for the picture.
+        v.scrollRectToVisible(objc2_foundation::NSRect::new(
+            objc2_foundation::NSPoint::new(0.0, -400.0),
+            objc2_foundation::NSSize::new(v.bounds().size.width, v.bounds().size.height + 800.0),
+        ));
+        return true;
+    }
+    v.subviews().iter().any(|s| has_text(&s, needle))
 }
