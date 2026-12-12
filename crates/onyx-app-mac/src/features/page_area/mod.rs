@@ -44,8 +44,9 @@ pub(crate) struct Spare {
     page: Rc<WebKitPage>,
 }
 
-/// The most spares kept at once: one empty web content process each (memory matters more than
-/// a reserve for a third place).
+/// The most spares kept at once: one empty web content process (memory matters more than a
+/// reserve for a third place). A neighbour space's first visit has the first claim, else the
+/// next wake in the space on screen.
 const MAX_SPARES: usize = 1;
 
 /// The longest a waking tab's cover stays up, in milliseconds.
@@ -99,6 +100,28 @@ fn picture_current(
             .is_some_and(|(m, at)| m == mark && now.saturating_duration_since(at) < PICTURE_MAX_AGE)
 }
 
+thread_local! {
+    /// Main-thread pieces of the click's turn that ran before the cover went up (the sidebar,
+    /// the old page's snapshot...), moved into the wake trace when it starts.
+    static PRE_PIECES: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Notes how long a piece of a tab switch took, for the wake trace of the cover that follows.
+pub(crate) fn pre_piece(name: &'static str, started: std::time::Instant) {
+    PRE_PIECES.with(|p| p.borrow_mut().push((name, started.elapsed().as_secs_f64() * 1000.0)));
+}
+
+/// Forgets the pieces noted so far (a new switch begins).
+pub(crate) fn pre_pieces_clear() {
+    PRE_PIECES.with(|p| p.borrow_mut().clear());
+}
+
+/// Whether a woken page is where its picture was taken: scrolled to the same place (within a
+/// few pixels) and at least as tall (a shorter page could not hold that scroll place).
+fn geometry_matches(saved: (f64, f64), live: (f64, f64)) -> bool {
+    (live.0 - saved.0).abs() <= 4.0 && live.1 >= saved.1 - 6.0
+}
+
 /// Notes a phase of the wake in progress (nothing is kept unless a cover is up).
 pub(crate) fn trace(label: impl Into<String>) {
     WAKE_TRACE.with(|t| {
@@ -132,10 +155,16 @@ impl Browser {
         }
         let old = previous.and_then(|id| Some((id, self.pages.borrow().get(id)?)));
         self.pages.borrow_mut().set_shown(selected);
+        let t = std::time::Instant::now();
         self.note_selection(previous, selected);
+        pre_piece("note_selection", t);
+        let t = std::time::Instant::now();
         self.sync_reload();
+        pre_piece("sync_reload", t);
         if let Some((id, page)) = old {
+            let t = std::time::Instant::now();
             self.snapshot_then_detach(id, &page);
+            pre_piece("snapshot_then_detach", t);
         }
         self.notice.setHidden(true);
         self.error.setHidden(true);
@@ -179,7 +208,9 @@ impl Browser {
                     // stand-in) stays up and the page is made when the swipe has landed and all
                     // is still, never inside the landing frame.
                     self.create_when_quiet(id, url, 80);
-                } else if defer {
+                } else if defer || !crate::features::pager::is_moving() {
+                    // The click's turn ends with the picture up; the web view is made (and its
+                    // history restored, 20 to 30 ms) in the next turn.
                     let me = self.id;
                     DispatchQueue::main().exec_async(move || {
                         if let Some(b) = crate::features::window::find(me) {
@@ -191,7 +222,9 @@ impl Browser {
                 }
             }
         }
+        let t = std::time::Instant::now();
         self.run_sleeper();
+        trace(format!("run_sleeper {:.1} ms", t.elapsed().as_secs_f64() * 1000.0));
     }
 
     /// Whether a spare is waiting for tab `id`'s profile.
@@ -397,6 +430,14 @@ impl Browser {
                 stores.push(store);
             }
         }
+        // No neighbour needs one: keep one ready for the next wake in this space (a click, a
+        // search result or a hint that finds its tab asleep never builds a web view itself).
+        if stores.is_empty() {
+            let selected = self.controller.borrow().selected();
+            if let Some(tab) = selected {
+                stores.push(crate::features::spaces::store_for(self, tab));
+            }
+        }
         stores
     }
 
@@ -562,16 +603,23 @@ impl Browser {
         let (me, held) = (self.id, page.clone());
         page.eval_in_world(
             // The count, then `p` if audio or video is playing now.
-            "window.__onyxTouches + ([...document.querySelectorAll('video,audio')].some(m => !m.paused && !m.ended) ? 'p' : '')",
+            "window.__onyxTouches + '|' + Math.round(window.scrollY) + '|' + Math.round(document.documentElement.scrollHeight) + ([...document.querySelectorAll('video,audio')].some(m => !m.paused && !m.ended) ? 'p' : '')",
             None,
             Box::new(move |answer| {
                 let Some(b) = crate::features::window::find(me) else {
                     return then();
                 };
                 let playing = answer.as_deref().is_some_and(|a| a.ends_with('p'));
-                let touches = answer
-                    .and_then(|a| a.trim_end_matches('p').parse::<i64>().ok())
-                    .unwrap_or(-1);
+                let mut parts = answer
+                    .as_deref()
+                    .map(|a| a.trim_end_matches('p'))
+                    .unwrap_or_default()
+                    .split('|');
+                let touches = parts.next().and_then(|t| t.parse::<i64>().ok()).unwrap_or(-1);
+                let geom = parts
+                    .next()
+                    .and_then(|y| y.parse::<f64>().ok())
+                    .zip(parts.next().and_then(|h| h.parse::<f64>().ok()));
                 let mark = (events, touches);
                 let old = b.snap_marks.borrow().get(&id).copied();
                 if picture_current(has, mark, old, playing, std::time::Instant::now()) {
@@ -587,6 +635,10 @@ impl Browser {
                     Box::new(move |taken| {
                         if taken && let Some(b) = crate::features::window::find(me) {
                             b.snap_marks.borrow_mut().insert(id, (mark, std::time::Instant::now()));
+                            match geom {
+                                Some(g) => b.snap_geom.borrow_mut().insert(id, g),
+                                None => b.snap_geom.borrow_mut().remove(&id),
+                            };
                             SNAPS_TAKEN.with(|n| n.set(n.get() + 1));
                         }
                         then();
@@ -618,6 +670,37 @@ impl Browser {
     /// pixel size (a private tab's RAM copy from its bytes). Nothing else holds the image: it
     /// goes with the cover.
     pub(crate) fn snapshot_picture(&self, id: Uuid) -> Option<objc2::rc::Retained<NSImage>> {
+        let ready = self.predecoded.borrow_mut().take();
+        if let Some((tab, image)) = ready
+            && tab == id
+        {
+            return Some(image);
+        }
+        self.decode_snapshot(id)
+    }
+
+    /// Decodes tab `id`'s picture ahead of its click (the pointer is on its row), so the click's
+    /// turn only shows it. Held for 5 s at most.
+    pub(crate) fn predecode_snapshot(&self, id: Uuid) {
+        if self.predecoded.borrow().as_ref().is_some_and(|(t, _)| *t == id) {
+            return;
+        }
+        let Some(image) = self.decode_snapshot(id) else {
+            return;
+        };
+        *self.predecoded.borrow_mut() = Some((id, image));
+        let me = self.id;
+        crate::later(5000, move || {
+            if let Some(b) = crate::features::window::find(me) {
+                let mut held = b.predecoded.borrow_mut();
+                if held.as_ref().is_some_and(|(t, _)| *t == id) {
+                    *held = None;
+                }
+            }
+        });
+    }
+
+    fn decode_snapshot(&self, id: Uuid) -> Option<objc2::rc::Retained<NSImage>> {
         use crate::features::spaces::icons::{thumbnail, thumbnail_path};
         let size = self.content.bounds().size;
         let max_px = size.width.max(size.height).max(1.0) * self.window.backingScaleFactor();
@@ -650,10 +733,16 @@ impl Browser {
             return;
         }
         self.cover.set_blocking(true, false);
+        let pre: String = PRE_PIECES.with(|p| {
+            p.borrow()
+                .iter()
+                .map(|(n, ms)| format!(" {n} {ms:.1};"))
+                .collect()
+        });
         WAKE_TRACE.with(|t| {
             *t.borrow_mut() = vec![(
                 format!(
-                    "cover shown (decode+show took {:.1} ms)",
+                    "cover shown (decode+show took {:.1} ms; before it:{pre})",
                     started.elapsed().as_secs_f64() * 1000.0
                 ),
                 std::time::Instant::now(),
@@ -755,34 +844,63 @@ impl Browser {
         NSAnimationContext::runAnimationGroup_completionHandler(&changes, Some(&done));
     }
 
-    /// The woken page finished loading: its saved scroll place is applied by now, so wait for
-    /// two animation frames (it has painted at that place), then fade the cover. A hidden page (an
-    /// occluded window draws no frames) is not waited for; one that stalls is, 300 ms at most.
-    fn reveal_when_settled(&self, id: Uuid) {
+    /// The woken page may be ready: wait for two animation frames (it has painted), then, if
+    /// the live page has the saved scroll place and is as tall as the picture's page was (else
+    /// the cover and the page would jump at the swap; looked at again every 100 ms, and the
+    /// cover's own 4 s limit ends it), fade the cover. `early` is the first paint: only tabs
+    /// whose picture's place is known may come off then, the rest wait for the load to finish.
+    /// A hidden page (an occluded window draws no frames) is not waited for; a stalled one is,
+    /// 300 ms at most.
+    fn reveal_when_settled(&self, id: Uuid, early: bool) {
         if self.covering.get() != Some(id) {
+            return;
+        }
+        let saved = self.snap_geom.borrow().get(&id).copied();
+        if early && saved.is_none() {
             return;
         }
         let Some(page) = self.pages.borrow().get(id) else {
             return;
         };
-        let me = self.id;
-        trace("load finished, asking for 2 frames");
+        let (me, generation) = (self.id, self.cover_gen.get());
+        trace(if early { "first paint, asking for 2 frames" } else { "load finished, asking for 2 frames" });
         page.run_async_script(
-            "const t0 = performance.now(); \
-             if (document.hidden) return [window.scrollY, 0, 0]; \
+            "const h = () => Math.round(document.documentElement.scrollHeight); const t0 = performance.now(); \
+             if (document.hidden) return [window.scrollY, 0, 0, h()]; \
              return await new Promise(r => { let n = 0; \
-             const f = () => ++n >= 2 ? r([window.scrollY, n, performance.now() - t0]) : requestAnimationFrame(f); \
-             requestAnimationFrame(f); setTimeout(() => r([window.scrollY, n, performance.now() - t0]), 300); });",
+             const f = () => ++n >= 2 ? r([window.scrollY, n, performance.now() - t0, h()]) : requestAnimationFrame(f); \
+             requestAnimationFrame(f); setTimeout(() => r([window.scrollY, n, performance.now() - t0, h()]), 300); });",
             Box::new(move |answer| {
                 let Some(b) = crate::features::window::find(me) else {
                     return;
                 };
+                if b.cover_gen.get() != generation || b.covering.get() != Some(id) {
+                    return;
+                }
                 let v: Vec<f64> = answer
                     .and_then(|a| serde_json::from_str(&a).ok())
                     .unwrap_or_default();
                 let scroll = v.first().copied();
-                if let [y, frames, ms] = v[..] {
-                    trace(format!("script answered: scrollY {y}, {frames} frames, {ms:.0} ms in page"));
+                if let [y, frames, ms, height] = v[..] {
+                    trace(format!(
+                        "script answered: scrollY {y}, height {height}, {frames} frames, {ms:.0} ms in page"
+                    ));
+                    if let Some(saved) = saved
+                        && !geometry_matches(saved, (y, height))
+                    {
+                        trace(format!(
+                            "page is not at the picture's place yet (picture: scrollY {}, height {})",
+                            saved.0, saved.1
+                        ));
+                        crate::later(100, move || {
+                            if let Some(b) = crate::features::window::find(me)
+                                && b.cover_gen.get() == generation
+                            {
+                                b.reveal_when_settled(id, early);
+                            }
+                        });
+                        return;
+                    }
                 }
                 LAST_REVEAL.with(|l| {
                     l.set(Some((
@@ -925,7 +1043,7 @@ impl Browser {
             PageEvent::LoadFinished => {
                 crate::features::sleeper::load_finished(id);
                 *self.snap_events.borrow_mut().entry(id).or_default() += 1;
-                self.reveal_when_settled(id);
+                self.reveal_when_settled(id, false);
                 self.restore_extras(id);
                 if !self.warmed.replace(true)
                     && let Some(page) = self.pages.borrow().get(id)
@@ -946,7 +1064,7 @@ impl Browser {
             PageEvent::CanGoBackChanged(b) if shown => self.back.setEnabled(b),
             PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
             // The cover waits for the saved place too (see `reveal_when_settled`).
-            PageEvent::FirstPaint => {}
+            PageEvent::FirstPaint => self.reveal_when_settled(id, true),
             // The pdf feature takes the tab over (its `on_page_event` ran first).
             PageEvent::OpenPdf { .. } => {}
             // The docs feature opens it (its `on_page_event` ran first).
@@ -1058,5 +1176,15 @@ mod picture_tests {
             !picture_current(true, m, old, false, late),
             "older than 5 minutes"
         );
+    }
+
+    #[test]
+    fn a_woken_page_matches_its_picture_only_at_the_same_place_and_height() {
+        // YouTube: the live page was 786 px tall at scroll 0, the picture 1290 px at 427.
+        assert!(!geometry_matches((427.0, 1290.0), (0.0, 786.0)));
+        assert!(!geometry_matches((427.0, 1290.0), (427.0, 786.0)));
+        assert!(geometry_matches((427.0, 1290.0), (427.0, 1290.0)));
+        assert!(geometry_matches((1200.0, 5000.0), (1198.0, 5400.0)));
+        assert!(!geometry_matches((1200.0, 5000.0), (1190.0, 5000.0)));
     }
 }

@@ -115,6 +115,7 @@ pub fn hint(b: &Browser, tab: Uuid, kind: Kind) {
         if swiping() {
             return;
         }
+        b.predecode_snapshot(tab);
         let ago = b.pages.try_borrow().ok().and_then(|p| p.hand_slept_ago(tab));
         if !onyx_browser::sleeper::wakes_on_hover(false, ago) {
             return;
@@ -139,6 +140,7 @@ pub fn hint(b: &Browser, tab: Uuid, kind: Kind) {
     }
     match was {
         Was::Asleep => {
+            b.predecoded.borrow_mut().take();
             b.page_for(tab); // loads in the background, not attached
             coord(|c| c.set_rung(tab, Rung::Live, now()));
             b.run_sleeper();
