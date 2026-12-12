@@ -66,8 +66,10 @@ pub fn for_bundle(bundle: &str) -> Option<&'static Direct> {
 pub enum Outcome {
     Rows(Vec<ImportRow>, usize),
     NothingFound,
-    /// The person refused, or the browser has no key in the Keychain.
+    /// The browser has no key in the Keychain (it never saved passwords, or isn't signed in).
     NoKey,
+    /// The person (or macOS) refused to hand over the key.
+    Denied,
     /// Firefox family: a primary password is set and none (`wrong: false`) or a wrong one was given.
     PrimaryNeeded { wrong: bool },
     Failed,
@@ -88,11 +90,25 @@ fn support_dir() -> PathBuf {
 
 /// The Safe Storage secret. macOS shows its own "Onyx wants to use your confidential
 /// information" prompt here; the self-test never reaches the Keychain.
-fn secret(service: &str, account: &str) -> Option<Zeroizing<Vec<u8>>> {
+fn secret(service: &str, account: &str) -> Result<Zeroizing<Vec<u8>>, KeyFail> {
     if testing() {
-        return FAKE_SECRET.with(|f| f.borrow().clone()).map(Zeroizing::new);
+        return FAKE_SECRET.with(|f| f.borrow().clone()).map(Zeroizing::new).ok_or(KeyFail::Missing);
     }
-    security_framework::passwords::get_generic_password(service, account).ok().map(Zeroizing::new)
+    security_framework::passwords::get_generic_password(service, account)
+        .map(Zeroizing::new)
+        .map_err(|e| key_fail(e.code()))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyFail {
+    Missing,
+    Denied,
+}
+
+/// errSecItemNotFound (-25300) means no such Keychain item; any other refusal (Don't Allow,
+/// cancelled, wrong password, no interaction) means the key was not handed over.
+pub fn key_fail(code: i32) -> KeyFail {
+    if code == -25300 { KeyFail::Missing } else { KeyFail::Denied }
 }
 
 /// Reads a browser's saved passwords. Pure of UI.
@@ -107,7 +123,11 @@ pub fn read_with(d: &Direct, primary: Option<&str>) -> Outcome {
             if profiles.is_empty() {
                 return Outcome::NothingFound;
             }
-            let Some(secret) = secret(service, account) else { return Outcome::NoKey };
+            let secret = match secret(service, account) {
+                Ok(s) => s,
+                Err(KeyFail::Missing) => return Outcome::NoKey,
+                Err(KeyFail::Denied) => return Outcome::Denied,
+            };
             let key = bi::chromium_key(&secret);
             let scratch = std::env::temp_dir();
             for p in profiles {
@@ -151,7 +171,34 @@ pub fn run(bundle: &str) {
 }
 
 fn attempt(mtm: MainThreadMarker, d: &'static Direct) {
-    attempt_with(mtm, d, None);
+    match &d.kind {
+        Kind::Chromium { service, .. } if !testing() => explain_keychain(mtm, d, service),
+        _ => attempt_with(mtm, d, None),
+    }
+}
+
+pub fn explain_text(name: &str, service: &str) -> (String, String) {
+    (
+        format!("macOS will ask about {name}'s passwords"),
+        format!("To read the passwords saved in {name}, macOS will ask whether Onyx may use \"{service}\" from your Keychain. Enter your Mac password if it asks, then click Allow. Choose Always Allow so it doesn't ask again. Onyx uses the key once, to read the passwords, and doesn't keep it."),
+    )
+}
+
+/// Says beforehand that macOS is about to ask for the browser's key, and what to click.
+fn explain_keychain(mtm: MainThreadMarker, d: &'static Direct, service: &str) {
+    let alert = NSAlert::new(mtm);
+    let (title, body) = explain_text(d.name, service);
+    alert.setMessageText(&NSString::from_str(&title));
+    alert.setInformativeText(&NSString::from_str(&body));
+    for t in ["Continue", "Cancel"] {
+        let b = alert.addButtonWithTitle(&NSString::from_str(t));
+        b.setAccessibilityLabel(Some(&NSString::from_str(t)));
+    }
+    crate::features::window::sheet::alert(&alert, mtm, move |r| {
+        if r == NSAlertFirstButtonReturn {
+            attempt_with(mtm, d, None);
+        }
+    });
 }
 
 fn attempt_with(mtm: MainThreadMarker, d: &'static Direct, primary: Option<&str>) {
@@ -159,13 +206,18 @@ fn attempt_with(mtm: MainThreadMarker, d: &'static Direct, primary: Option<&str>
         Outcome::PrimaryNeeded { wrong } => ask_primary(mtm, d, wrong),
         Outcome::Rows(rows, skipped) => import_guide::import_direct(rows, skipped),
         Outcome::NothingFound => page::notice(mtm, &format!("No passwords found in {}", d.name), &format!("{} has no saved passwords Onyx can use.", d.name)),
-        Outcome::NoKey => page::notice(
-            mtm,
-            &format!("Couldn't open {}'s passwords", d.name),
-            &format!("macOS didn't let Onyx use {}'s saved-password key. Click Import again and choose Allow, or export a CSV file instead.", d.name),
-        ),
+        Outcome::Denied => page::notice(mtm, "macOS didn't allow it", &denied_text(d.name)),
+        Outcome::NoKey => page::notice(mtm, &format!("No saved-password key for {}", d.name), &missing_text(d.name)),
         Outcome::Failed => page::notice(mtm, &format!("Couldn't read {}'s passwords", d.name), "Close the browser and try again, or export a CSV file instead."),
     }
+}
+
+pub fn denied_text(name: &str) -> String {
+    format!("You didn't allow Onyx to use {name}'s saved-password key, so nothing was imported. Click Import again and choose Allow, or export a CSV file from {name} instead.")
+}
+
+pub fn missing_text(name: &str) -> String {
+    format!("{name} has no saved-password key on this Mac, so it has no passwords Onyx can read. If you do use {name}'s passwords, export a CSV file from it instead.")
 }
 
 /// Asks for the browser's primary password in a sheet, then reads again.
@@ -210,6 +262,16 @@ pub fn test_fake(root: Option<PathBuf>, secret: Option<&[u8]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keychain_refusals_are_told_apart_from_a_missing_key() {
+        assert_eq!(key_fail(-25300), KeyFail::Missing);
+        for code in [-128, -25293, -25308, -60008] {
+            assert_eq!(key_fail(code), KeyFail::Denied);
+        }
+        assert!(denied_text("Chrome").contains("didn't allow"));
+        assert!(missing_text("Chrome").contains("no saved-password key"));
+    }
 
     #[test]
     fn every_browser_has_a_unique_bundle_and_a_keychain_name_in_the_safe_storage_pattern() {
