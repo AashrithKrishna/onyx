@@ -155,8 +155,13 @@ pub fn read_profile(dir: &Path, name: &str, zen: bool) -> Result<ImportedProfile
         name: name.to_owned(),
         ..Default::default()
     };
+    let mut zen_db_spaces = Vec::new();
     match guard::open_sqlite_copy(&dir.join("places.sqlite")) {
         Ok(Some(db)) => {
+            if zen {
+                // Older Zen keeps its spaces and pinned tabs in places.sqlite; missing tables are fine.
+                zen_db_spaces = zen_places_spaces(&db.conn, name);
+            }
             match bookmarks(&db.conn) {
                 Ok(b) => p.bookmarks = b,
                 Err(e) => p
@@ -196,6 +201,14 @@ pub fn read_profile(dir: &Path, name: &str, zen: bool) -> Result<ImportedProfile
                     return Ok(p);
                 }
             }
+        }
+        if !zen_db_spaces.is_empty() {
+            let live = session_files(dir).iter().find_map(|f| read_json_lz4(f));
+            if let Some(v) = live {
+                add_zen_open_tabs(&mut zen_db_spaces, &v);
+            }
+            p.spaces = zen_db_spaces.into_iter().map(|(_, s)| s).collect();
+            return Ok(p);
         }
     }
     let tabs = session_files(dir)
@@ -411,7 +424,11 @@ pub fn parse_zen_sessions(v: &Value, fallback_name: &str) -> Vec<ImportedSpace> 
     let uuid_of = |s: &Value| s["uuid"].as_str().unwrap_or("").to_owned();
     let first_uuid = uuid_of(&spaces[0]);
     let tabs = v["tabs"].as_array().cloned().unwrap_or_default();
-    let groups = v["groups"].as_array().cloned().unwrap_or_default();
+    // Zen keeps folders as tab groups; some versions also list them under `folders`.
+    let groups: Vec<Value> = ["groups", "folders"]
+        .iter()
+        .flat_map(|k| v[*k].as_array().cloned().unwrap_or_default())
+        .collect();
     let mut out: Vec<ImportedSpace> = Vec::new();
     for (i, s) in spaces.iter().enumerate() {
         let uuid = uuid_of(s);
@@ -499,4 +516,171 @@ pub fn parse_zen_sessions(v: &Value, fallback_name: &str) -> Vec<ImportedSpace> 
         });
     }
     out
+}
+
+/// Zen before its own session file: `zen_workspaces` and `zen_pins` in places.sqlite. Pins become
+/// pinned tabs and folders (`is_group`, nested by `folder_parent_uuid`); essentials go to the
+/// first space. Unknown or missing tables and columns give fewer spaces, never an error.
+pub fn zen_places_spaces(
+    conn: &rusqlite::Connection,
+    fallback_name: &str,
+) -> Vec<(String, ImportedSpace)> {
+    struct Pin {
+        uuid: String,
+        title: String,
+        url: Option<String>,
+        space: Option<String>,
+        essential: bool,
+        group: bool,
+        parent: Option<String>,
+    }
+    let spaces: Vec<(String, ImportedSpace)> = (|| -> rusqlite::Result<_> {
+        let mut st = conn
+            .prepare("SELECT * FROM zen_workspaces ORDER BY created_at ASC")
+            .or_else(|_| conn.prepare("SELECT * FROM zen_workspaces"))?;
+        let cols: Vec<String> = st.column_names().map(|c| c.to_string()).collect();
+        let col = |r: &rusqlite::Row, n: &str| -> Option<String> {
+            let i = cols.iter().position(|c| c == n)?;
+            r.get::<_, Option<String>>(i).ok().flatten()
+        };
+        let rows = st.query_map([], |r| {
+            let theme = col(r, "theme_type").filter(|t| !t.is_empty()).map(|t| {
+                serde_json::json!({
+                    "type": t,
+                    "gradientColors": col(r, "theme_colors")
+                        .and_then(|c| serde_json::from_str::<Value>(&c).ok())
+                        .unwrap_or(Value::Null),
+                })
+            });
+            let name = col(r, "name").filter(|n| !n.is_empty());
+            Ok((
+                col(r, "uuid").unwrap_or_default(),
+                ImportedSpace {
+                    name: name.unwrap_or_else(|| fallback_name.to_owned()),
+                    icon: col(r, "icon").filter(|i| !i.is_empty()),
+                    colour: theme.as_ref().and_then(zen_colour),
+                    theme,
+                    ..Default::default()
+                },
+            ))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })()
+    .unwrap_or_default();
+    if spaces.is_empty() {
+        return Vec::new();
+    }
+    let pins: Vec<Pin> = (|| -> rusqlite::Result<_> {
+        let mut st = conn
+            .prepare("SELECT * FROM zen_pins ORDER BY position ASC")
+            .or_else(|_| conn.prepare("SELECT * FROM zen_pins"))?;
+        let cols: Vec<String> = st.column_names().map(|c| c.to_string()).collect();
+        let text = |r: &rusqlite::Row, n: &str| -> Option<String> {
+            let i = cols.iter().position(|c| c == n)?;
+            r.get::<_, Option<String>>(i)
+                .ok()
+                .flatten()
+                .filter(|s| !s.is_empty())
+        };
+        let flag = |r: &rusqlite::Row, n: &str| -> bool {
+            cols.iter()
+                .position(|c| c == n)
+                .and_then(|i| r.get::<_, Option<i64>>(i).ok().flatten())
+                .is_some_and(|v| v != 0)
+        };
+        let rows = st.query_map([], |r| {
+            Ok(Pin {
+                uuid: text(r, "uuid").unwrap_or_default(),
+                title: text(r, "title").unwrap_or_default(),
+                url: text(r, "url"),
+                space: text(r, "workspace_uuid"),
+                essential: flag(r, "is_essential"),
+                group: flag(r, "is_group"),
+                parent: text(r, "folder_parent_uuid"),
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    })()
+    .unwrap_or_default();
+    fn build(parent: Option<&str>, pins: &[Pin], depth: usize) -> Vec<Node> {
+        if depth > 16 {
+            return Vec::new();
+        }
+        pins.iter()
+            .filter(|p| !p.essential && p.parent.as_deref() == parent)
+            .filter_map(|p| {
+                if p.group {
+                    Some(Node::folder(
+                        &p.title,
+                        build(Some(&p.uuid), pins, depth + 1),
+                    ))
+                } else {
+                    p.url
+                        .as_deref()
+                        .filter(|u| is_web_url(u))
+                        .map(|u| Node::tab(u, &p.title))
+                }
+            })
+            .collect()
+    }
+    let first = spaces[0].0.clone();
+    spaces
+        .into_iter()
+        .map(|(uuid, mut sp)| {
+            let id = uuid.clone();
+            let mine: Vec<&Pin> = pins
+                .iter()
+                .filter(|p| p.space.as_deref().unwrap_or(&first) == uuid)
+                .collect();
+            let owned: Vec<Pin> = mine
+                .iter()
+                .map(|p| Pin {
+                    uuid: p.uuid.clone(),
+                    title: p.title.clone(),
+                    url: p.url.clone(),
+                    space: p.space.clone(),
+                    essential: p.essential,
+                    group: p.group,
+                    parent: p.parent.clone(),
+                })
+                .collect();
+            sp.pinned = build(None, &owned, 0);
+            if uuid == first {
+                sp.favourites = pins
+                    .iter()
+                    .filter(|p| p.essential && !p.group)
+                    .filter_map(|p| {
+                        p.url
+                            .as_deref()
+                            .filter(|u| is_web_url(u))
+                            .map(|u| Node::tab(u, &p.title))
+                    })
+                    .collect();
+            }
+            (id, sp)
+        })
+        .collect()
+}
+
+/// Open (unpinned) tabs from a Firefox session, by the `zenWorkspace` each carries (a tab with
+/// none goes to the first space).
+fn add_zen_open_tabs(spaces: &mut [(String, ImportedSpace)], session: &Value) {
+    for w in session["windows"].as_array().into_iter().flatten() {
+        for t in w["tabs"].as_array().into_iter().flatten() {
+            if t["pinned"] == true || t["zenEssential"] == true {
+                continue;
+            }
+            let ws = t["zenWorkspace"].as_str();
+            let Some(n) = tab_page(t) else { continue };
+            if let Some((_, sp)) = spaces
+                .iter_mut()
+                .find(|(u, _)| Some(u.as_str()) == ws)
+                .or(None)
+            {
+                sp.tabs.push(n);
+            } else if let Some((_, sp)) = spaces.first_mut() {
+                sp.tabs.push(n);
+            }
+        }
+    }
 }

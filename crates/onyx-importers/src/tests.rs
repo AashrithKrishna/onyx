@@ -1552,3 +1552,91 @@ fn only_the_import_scratch_folder_is_ever_cleared() {
     guard::clear_dir(&scratch);
     assert!(!scratch.exists());
 }
+
+fn zen_places_db(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    Connection::open(path)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE zen_workspaces(id INTEGER PRIMARY KEY, uuid TEXT, name TEXT, icon TEXT, container_id INTEGER, position INTEGER, theme_type TEXT, theme_colors TEXT, created_at INTEGER);
+             CREATE TABLE zen_pins(id INTEGER PRIMARY KEY, uuid TEXT, title TEXT, url TEXT, container_id INTEGER, workspace_uuid TEXT, position INTEGER, is_essential INTEGER, is_group INTEGER, folder_parent_uuid TEXT, extra_future_column TEXT);
+             INSERT INTO zen_workspaces(uuid,name,icon,theme_type,theme_colors,created_at) VALUES ('w1','Home','🏠','gradient','[{\"c\":[255,128,0]}]',1),('w2','Work','','',NULL,2);
+             INSERT INTO zen_pins(uuid,title,url,workspace_uuid,position,is_essential,is_group,folder_parent_uuid) VALUES
+               ('p1','Ess','https://example.com/ess','w1',0,1,0,NULL),
+               ('p2','Pin','https://example.com/pin','w1',1,0,0,NULL),
+               ('f1','Folder',NULL,'w1',2,0,1,NULL),
+               ('p3','In','https://example.com/in','w1',3,0,0,'f1'),
+               ('p4','WorkPin','https://example.com/work','w2',0,0,0,NULL),
+               ('p5','Bad','javascript:1','w2',1,0,0,NULL);",
+        )
+        .unwrap();
+}
+
+#[test]
+fn zen_workspaces_in_places_sqlite_become_spaces() {
+    let h = Home::new();
+    let d = "zen/Profiles/abc.Default (release)";
+    zen_places_db(&h.support().join(d).join("places.sqlite"));
+    let session = json!({"windows": [{"tabs": [
+        {"entries": [{"url": "https://example.com/open1", "title": "O1"}], "index": 1, "zenWorkspace": "w2"},
+        {"entries": [{"url": "https://example.com/open2"}], "index": 1},
+        {"entries": [{"url": "https://example.com/p"}], "index": 1, "pinned": true}
+    ]}]});
+    h.write(
+        &format!("{d}/sessionstore-backups/recovery.jsonlz4"),
+        mozlz4::encode(session.to_string().as_bytes()),
+    );
+    let b = firefox::read(&h.env(), BrowserKind::Zen).unwrap();
+    let sp = &b.profiles[0].spaces;
+    assert_eq!(
+        sp.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+        ["Home", "Work"]
+    );
+    assert_eq!(sp[0].icon.as_deref(), Some("🏠"));
+    assert_eq!(sp[0].colour.as_deref(), Some("#FF8000"));
+    assert_eq!(
+        sp[0].favourites,
+        vec![Node::tab("https://example.com/ess", "Ess")]
+    );
+    assert_eq!(
+        sp[0].pinned,
+        vec![
+            Node::tab("https://example.com/pin", "Pin"),
+            Node::folder("Folder", vec![Node::tab("https://example.com/in", "In")])
+        ]
+    );
+    assert_eq!(sp[0].tabs, vec![Node::tab("https://example.com/open2", "")]);
+    assert_eq!(
+        sp[1].pinned,
+        vec![Node::tab("https://example.com/work", "WorkPin")]
+    );
+    assert_eq!(
+        sp[1].tabs,
+        vec![Node::tab("https://example.com/open1", "O1")]
+    );
+}
+
+#[test]
+fn zen_without_the_workspace_tables_or_with_odd_ones_is_not_an_error() {
+    let c = Connection::open_in_memory().unwrap();
+    assert!(firefox::zen_places_spaces(&c, "x").is_empty());
+    c.execute_batch(
+        "CREATE TABLE zen_workspaces(uuid TEXT); INSERT INTO zen_workspaces VALUES ('a');",
+    )
+    .unwrap();
+    let s = firefox::zen_places_spaces(&c, "Fallback");
+    assert_eq!(s[0].1.name, "Fallback");
+}
+
+#[test]
+fn zen_session_folders_key_is_read_like_groups() {
+    let mut v = zen_json();
+    let g = v["groups"].take();
+    v["folders"] = g;
+    let s = firefox::parse_zen_sessions(&v, "x");
+    assert!(
+        s[0].pinned
+            .iter()
+            .any(|n| matches!(n, Node::Folder { title, .. } if title == "Folder"))
+    );
+}
