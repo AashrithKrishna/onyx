@@ -136,6 +136,23 @@ impl WebKitPage {
                 ProtocolObject::from_ref(&*delegate),
                 &NSString::from_str(script::HANDLER),
             );
+            // The reading tracker lives in a named content world with its own handler, so a
+            // page's scripts cannot post reads.
+            let world = WKContentWorld::worldWithName(&NSString::from_str(script::READ_WORLD), mtm);
+            let read_script =
+                WKUserScript::initWithSource_injectionTime_forMainFrameOnly_inContentWorld(
+                    WKUserScript::alloc(mtm),
+                    &NSString::from_str(script::READ_SOURCE),
+                    WKUserScriptInjectionTime::AtDocumentStart,
+                    true,
+                    &world,
+                );
+            content.addUserScript(&read_script);
+            content.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*delegate),
+                &world,
+                &NSString::from_str(script::READ_HANDLER),
+            );
             let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(800.0, 600.0));
             Retained::into_super(OnyxWebView::new(mtm, frame, config))
         };
@@ -620,11 +637,29 @@ impl WebKitPage {
     /// setting changes.
     pub fn set_reading(&self, on: bool) {
         let js = format!("window.__onyxReading && window.__onyxReading({on})");
-        // SAFETY: evaluates a constant script on the main thread; no completion handler needed.
+        self.eval_in_reading_world(&js, None);
+    }
+
+    /// Runs `js` in the reading tracker's content world (the self-test asks it its state).
+    pub fn eval_in_reading_world(
+        &self,
+        js: &str,
+        block: Option<&RcBlock<dyn Fn(*mut AnyObject, *mut NSError)>>,
+    ) {
+        // SAFETY: main thread; WebKit keeps the block until it runs.
         unsafe {
+            let world = WKContentWorld::worldWithName(
+                &NSString::from_str(script::READ_WORLD),
+                MainThreadMarker::from(&*self.view),
+            );
             self.view
-                .evaluateJavaScript_completionHandler(&NSString::from_str(&js), None)
-        };
+                .evaluateJavaScript_inFrame_inContentWorld_completionHandler(
+                    &NSString::from_str(js),
+                    None,
+                    &world,
+                    block.map(|b| &**b),
+                );
+        }
     }
 }
 
@@ -644,6 +679,16 @@ impl Drop for WebKitPage {
                 .configuration()
                 .userContentController()
                 .removeScriptMessageHandlerForName(&NSString::from_str(script::HANDLER));
+            self.view
+                .configuration()
+                .userContentController()
+                .removeScriptMessageHandlerForName_contentWorld(
+                    &NSString::from_str(script::READ_HANDLER),
+                    &WKContentWorld::worldWithName(
+                        &NSString::from_str(script::READ_WORLD),
+                        MainThreadMarker::from(&*self.view),
+                    ),
+                );
         }
     }
 }

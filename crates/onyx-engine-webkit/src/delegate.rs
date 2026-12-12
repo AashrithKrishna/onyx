@@ -168,6 +168,14 @@ define_class!(
             // SAFETY: as above.
             let body = unsafe { message.body() };
             let Ok(text) = body.downcast::<NSString>() else { return };
+            // Reads come only from the reading tracker's own world; a page cannot reach that handler.
+            // SAFETY: property getter on a message delivered on the main thread.
+            if unsafe { message.name() }.to_string() == crate::script::READ_HANDLER {
+                if let Some(event) = read_event(&text.to_string()) {
+                    self.emit(event);
+                }
+                return;
+            }
             if let Some(target) = file_link(&text.to_string()) {
                 // Only the main frame of a page that is itself a local file, judged by the frame
                 // that sent the message (the web view's URL changes as soon as a load starts).
@@ -524,9 +532,17 @@ fn script_event(text: &str) -> Option<PageEvent> {
             });
             Some(PageEvent::LinkHover(text.filter(|s| !s.is_empty())))
         }
-        "read" => read_passages(&v),
+        // Reads are accepted only from the tracker's own handler (`read_event`).
         _ => None,
     }
+}
+
+/// A message from the reading tracker's world: only passages are understood.
+fn read_event(text: &str) -> Option<PageEvent> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    (v.get("t")?.as_str()? == "read")
+        .then(|| read_passages(&v))
+        .flatten()
 }
 
 /// Passages a page says were read: at most 40, text and headings bounded, control characters
@@ -620,8 +636,14 @@ mod tests {
             Some(PageEvent::LinkHover(None))
         );
         assert_eq!(script_event("not json"), None);
+        // A page-world message can never be a read.
         assert_eq!(
-            script_event(
+            script_event(r#"{"t":"read","u":"https://a.test/p","v":[{"text":"hello world"}]}"#),
+            None
+        );
+        assert_eq!(read_event(r#"{"t":"paint"}"#), None);
+        assert_eq!(
+            read_event(
                 r#"{"t":"read","u":"https://a.test/p","v":[{"text":"Hello\u0007 world","h":"Intro","ms":4200},{"text":""}]}"#
             ),
             Some(PageEvent::ReadPassages {
@@ -634,11 +656,11 @@ mod tests {
             })
         );
         assert_eq!(
-            script_event(r#"{"t":"read","u":"file:///etc/passwd","v":[{"text":"x"}]}"#),
+            read_event(r#"{"t":"read","u":"file:///etc/passwd","v":[{"text":"x"}]}"#),
             None
         );
         assert_eq!(
-            script_event(r#"{"t":"read","u":"https://a.test/","v":[]}"#),
+            read_event(r#"{"t":"read","u":"https://a.test/","v":[]}"#),
             None
         );
         let flood = format!(
@@ -653,7 +675,7 @@ mod tests {
             ]
             .join(",")
         );
-        let Some(PageEvent::ReadPassages { passages, .. }) = script_event(&flood) else {
+        let Some(PageEvent::ReadPassages { passages, .. }) = read_event(&flood) else {
             panic!()
         };
         assert_eq!(passages.len(), 40);

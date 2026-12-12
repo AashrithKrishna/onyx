@@ -1,4 +1,4 @@
-// Runs the page script's reading tracker (src/script.rs, SOURCE) against a fake page.
+// Runs the page script's reading tracker (src/script.rs, READ_SOURCE) against a fake page.
 // `node crates/onyx-engine-webkit/tests/read_tracker.mjs` — exits non-zero on a failure.
 // WebKit isn't needed: the tracker only uses the small DOM surface faked below.
 import { readFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const rust = readFileSync(here + "../src/script.rs", "utf8");
-const SOURCE = rust.split('pub(crate) const SOURCE: &str = r#"')[1].split('"#;')[0];
+const SOURCE = rust.split('pub(crate) const READ_SOURCE: &str = r#"')[1].split('"#;')[0];
 
 // MARK: - A tiny DOM
 
@@ -104,7 +104,7 @@ function page(build, { url = "https://a.test/article", gate = true } = {}) {
     document: doc,
     location: { href: url },
     innerHeight: 800,
-    window: { webkit: { messageHandlers: { onyx: { postMessage: (m) => posts.push(JSON.parse(m)) } } } },
+    window: { webkit: { messageHandlers: { onyxread: { postMessage: (m) => posts.push(JSON.parse(m)) } } } },
     addEventListener: (type, f) => { (listeners[type] ||= []).push(f); },
     requestAnimationFrame: () => 0,
     setInterval: (f, ms) => { const t = { f, ms, at: now + ms, every: true }; timers.push(t); return t; },

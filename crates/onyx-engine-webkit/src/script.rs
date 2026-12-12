@@ -1,5 +1,5 @@
 //! The page script: reports first paint, whether a form has unsent input, the page's icon
-//! links and what the user read, through the `onyx` message handler. Main frame only. Typed
+//! links and what the user read, through the `onyx` message handler (the reading tracker has its own script, `READ_SOURCE`, in its own content world). Main frame only. Typed
 //! input marks the page dirty until it navigates away: a submit may be cancelled or cover
 //! another form, so it doesn't count as sent.
 //!
@@ -65,7 +65,18 @@ pub(crate) const SOURCE: &str = r#"(() => {
   })) });
   // A hidden page gets no animation frames, so it counts as painted at load.
   addEventListener("load", () => { if (document.hidden) paint(); else requestAnimationFrame(paint); icons(); });
-  // What the user read (see the module comment).
+})();"#;
+
+/// The reading tracker, run in its own named content world: the page's scripts can neither
+/// call `onyxread` (it is registered only in that world) nor see `__onyxReading`, so a page
+/// cannot post reads it never had. Main frame only.
+pub(crate) const READ_HANDLER: &str = "onyxread";
+
+/// The name of that content world.
+pub(crate) const READ_WORLD: &str = "onyx-reading";
+
+pub(crate) const READ_SOURCE: &str = r#"(() => {
+  const post = (m) => { try { window.webkit.messageHandlers.onyxread.postMessage(JSON.stringify(m)); } catch (_) {} };
   try {
     const BLOCKS = "p,li,blockquote,pre,dd,dt,figcaption,td,th,div";
     const INNER = "p,li,blockquote,pre,dd,dt,figcaption,td,th";
@@ -226,18 +237,24 @@ mod tests {
     #[test]
     fn read_tracker_guards_are_in_the_script() {
         // Never from a password page, never from forms or navigation, batches of 40, text of 2000.
-        assert!(SOURCE.contains(
+        // The reading tracker is not in the page-world script, and only posts to its own handler.
+        assert!(!SOURCE.contains("__onyxReading") && !SOURCE.contains(r#"t: "read""#));
+        assert!(
+            READ_SOURCE.contains("messageHandlers.onyxread")
+                && !READ_SOURCE.contains("messageHandlers.onyx.")
+        );
+        assert!(READ_SOURCE.contains(
             r#"if (document.querySelector("input[type=password i]")) { reading.clear(); return; }"#
         ));
-        assert!(SOURCE.contains("nav,header,footer,aside,form,"));
-        assert!(SOURCE.contains("v.length >= 40"));
-        assert!(SOURCE.contains("slice(0, 2000)"));
-        assert!(SOURCE.contains(r#"post({ t: "read", u: url, v })"#));
-        assert!(SOURCE.contains("Date.now() - active > 60000"));
+        assert!(READ_SOURCE.contains("nav,header,footer,aside,form,"));
+        assert!(READ_SOURCE.contains("v.length >= 40"));
+        assert!(READ_SOURCE.contains("slice(0, 2000)"));
+        assert!(READ_SOURCE.contains(r#"post({ t: "read", u: url, v })"#));
+        assert!(READ_SOURCE.contains("Date.now() - active > 60000"));
         // Off until the host turns it on; no observers or timers while off or hidden.
-        assert!(SOURCE.contains("let gate = false"));
-        assert!(SOURCE.contains(r#""__onyxReading""#));
-        assert!(SOURCE.contains("if (gate && !document.hidden) start(); else stop();"));
+        assert!(READ_SOURCE.contains("let gate = false"));
+        assert!(READ_SOURCE.contains(r#""__onyxReading""#));
+        assert!(READ_SOURCE.contains("if (gate && !document.hidden) start(); else stop();"));
     }
 
     #[test]
