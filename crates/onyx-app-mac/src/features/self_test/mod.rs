@@ -62,6 +62,7 @@ mod space_memory;
 mod swipe;
 mod tab_strip;
 mod usage_trace;
+mod impatience;
 mod typography;
 mod theme_editor;
 mod themes_store;

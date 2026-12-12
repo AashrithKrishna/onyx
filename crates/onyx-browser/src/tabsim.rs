@@ -692,6 +692,177 @@ pub fn run(tr: &Trace, kind: PolicyKind, budget_mb: f64) -> Outcome {
     }
 }
 
+// ---- the real coordinator, with and without the 1.3.6 wake changes ----------------------
+
+/// Which of the "fewer and earlier wakes" changes `run_coord` switches on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoordSim {
+    /// A hot space keeps its other tabs frozen instead of asleep (Balanced).
+    pub hot_frozen: bool,
+}
+
+impl CoordSim {
+    pub const BEFORE: CoordSim = CoordSim { hot_frozen: false };
+    pub const AFTER: CoordSim = CoordSim { hot_frozen: true };
+}
+
+/// Replays `tr` through the real `Coordinator` (Balanced level, `budget_mb` to start; the fault
+/// loop moves it between half and double), driven like the app: a 10 s planning tick, the
+/// space rules, Habits for the predicted and likely tabs.
+pub fn run_coord(tr: &Trace, budget_mb: f64, o: CoordSim) -> Outcome {
+    use crate::coordinator::{Action, Config, Coordinator, Rung, SaveLevel};
+    let mut cfg = Config::new(SaveLevel::Balanced);
+    cfg.preset.budget_mb = budget_mb;
+    cfg.preset.min_mb = budget_mb * 0.5;
+    cfg.preset.max_mb = budget_mb * 2.0;
+    cfg.hot_frozen = o.hot_frozen;
+    let mut c = Coordinator::with_config(cfg);
+    let Some(start) = tr.accesses.first().map(|a| a.t) else {
+        return Outcome::default();
+    };
+    let sp = |s: usize| Uuid::from_u128(1_000_000 + s as u128);
+    let mut habits = crate::habits::Habits::<usize>::new(crate::habits::Weights::default());
+    let (mut seen, mut space_of): (HashSet<usize>, HashMap<usize, usize>) =
+        (HashSet::new(), HashMap::new());
+    let mut front: HashMap<usize, usize> = HashMap::new();
+    let mut queue: Vec<Action> = Vec::new();
+    let mut selected: Option<usize> = None;
+    let mut shown_space: Option<usize> = None;
+    let (mut faults, mut wait) = (0.0, 0.0);
+    let (mut sum, mut ticks, mut peak) = (0.0, 0.0, 0.0f64);
+    let held = |c: &Coordinator, tab: usize, sel: Option<usize>| {
+        let mb = tr.mb[tab];
+        if sel == Some(tab) || c.rung(uid(tab)) == Some(Rung::Live) {
+            mb
+        } else {
+            mb * FROZEN_FACTOR
+        }
+    };
+    // Plans, then runs every action that is due.
+    let service = |c: &mut Coordinator,
+                   queue: &mut Vec<Action>,
+                   space_of: &HashMap<usize, usize>,
+                   front: &HashMap<usize, usize>,
+                   sel: Option<usize>,
+                   now: f64| {
+        for (tab, space) in space_of {
+            c.set_tab_space(uid(*tab), sp(*space), front.get(space) == Some(tab));
+            let mb = {
+                let m = tr.mb[*tab];
+                if sel == Some(*tab) || c.rung(uid(*tab)) == Some(Rung::Live) {
+                    m
+                } else {
+                    m * FROZEN_FACTOR
+                }
+            };
+            c.set_footprint(uid(*tab), mb, now);
+        }
+        queue.extend(c.plan(now));
+        queue.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let due = queue.iter().take_while(|a| a.at <= now).count();
+        for a in queue.drain(..due) {
+            let _ = c.confirm(a.id, a.to, now);
+        }
+    };
+    let total = |c: &Coordinator, seen: &HashSet<usize>, sel: Option<usize>| -> f64 {
+        seen.iter()
+            .filter(|t| c.rung(uid(**t)) != Some(Rung::Asleep))
+            .map(|t| held(c, *t, sel))
+            .sum()
+    };
+    let mut now = start;
+    let top = |habits: &crate::habits::Habits<usize>,
+               t: f64,
+               space: Option<usize>,
+               sp_of: &HashMap<usize, usize>| {
+        let (hour, wd) = (
+            ((t / 3600.0) % 24.0) as u8,
+            (((t / 86400.0) as u64 + 4) % 7) as u8,
+        );
+        habits
+            .predict(t, hour, wd)
+            .into_iter()
+            .filter(|(k, _)| space.is_none_or(|s| sp_of.get(k) == Some(&s)))
+            .collect::<Vec<_>>()
+    };
+    for a in &tr.accesses {
+        while now + TICK < a.t {
+            now += TICK;
+            service(&mut c, &mut queue, &space_of, &front, selected, now);
+            let m = total(&c, &seen, selected);
+            sum += m;
+            ticks += 1.0;
+            peak = peak.max(m);
+        }
+        now = a.t;
+        let id = uid(a.tab);
+        let first = seen.insert(a.tab);
+        space_of.insert(a.tab, a.space);
+        if first {
+            c.track(id, tr.mb[a.tab] * FROZEN_FACTOR, Rung::Asleep, now);
+            c.set_restore_cost(id, restore_cost(tr.mb[a.tab]), now);
+        }
+        if selected != Some(a.tab) {
+            if let Some(p) = selected {
+                c.hidden(uid(p), now);
+            }
+            let fault = c.rung(id) == Some(Rung::Asleep);
+            if fault && !first {
+                faults += 1.0;
+                wait += restore_cost(tr.mb[a.tab]);
+            }
+            if shown_space != Some(a.space) {
+                if let Some(old) = shown_space {
+                    c.set_space_shown(sp(old), false, now);
+                }
+                c.set_space_shown(sp(a.space), true, now);
+            }
+            c.set_visible(id, true, now);
+            shown_space = Some(a.space);
+            front.insert(a.space, a.tab);
+            let (hour, wd) = (
+                ((a.t / 3600.0) % 24.0) as u8,
+                (((a.t / 86400.0) as u64 + 4) % 7) as u8,
+            );
+            habits.select(a.tab, a.space, a.t, hour, wd);
+            selected = Some(a.tab);
+            let ranked = top(&habits, a.t, None, &space_of);
+            let trained = habits.trained();
+            c.set_predicted_next(
+                ranked
+                    .first()
+                    .filter(|p| trained && p.1 >= 0.5)
+                    .map(|p| uid(p.0)),
+            );
+        }
+        service(&mut c, &mut queue, &space_of, &front, selected, now);
+        peak = peak.max(total(&c, &seen, selected));
+    }
+    let hours = tr.hours();
+    Outcome {
+        faults_per_hour: faults / hours,
+        wait_secs_per_hour: wait / hours,
+        avg_mb: if ticks > 0.0 { sum / ticks } else { peak },
+        peak_mb: peak,
+        caught: 0.0,
+    }
+}
+
+/// Mean of `run_coord` over several seeds of a profile.
+pub fn average_coord(p: Profile, budget: f64, o: CoordSim, seeds: &[u64]) -> Outcome {
+    let n = seeds.len() as f64;
+    let mut acc = Outcome::default();
+    for s in seeds {
+        let t = Trace::from_records(&synthetic_records(p, *s));
+        let r = run_coord(&t, budget, o);
+        acc.faults_per_hour += r.faults_per_hour / n;
+        acc.wait_secs_per_hour += r.wait_secs_per_hour / n;
+        acc.avg_mb += r.avg_mb / n;
+        acc.peak_mb = acc.peak_mb.max(r.peak_mb);
+    }
+    acc
+}
+
 // ---- synthetic traces -----------------------------------------------------------------
 
 /// A small deterministic generator (splitmix64), so results are repeatable without a crate.
