@@ -14,6 +14,9 @@ use objc2_app_kit::{NSImage, NSView};
 use objc2_core_graphics::CGImage;
 use objc2_quartz_core::kCAGravityResize;
 
+/// The armed page's view (weak) and what to run when input starts.
+type Forward = (objc2::rc::Weak<NSView>, std::rc::Rc<dyn Fn()>);
+
 pub(crate) struct PictureIvars {
     image: RefCell<Option<Retained<NSImage>>>,
     /// The picture's `CGImage`, taken once: asked for again it may be a new object, which the
@@ -26,6 +29,9 @@ pub(crate) struct PictureIvars {
     blocking: Cell<bool>,
     /// Set after a second of waiting: the pointer shows the system busy cursor over the picture.
     waiting: Cell<bool>,
+    /// While a waking page has painted: the page's view, and what to run on the first click,
+    /// key or scroll (take the picture off). Events that reach the picture go on to the page.
+    forward: RefCell<Option<Forward>>,
 }
 
 define_class!(
@@ -48,12 +54,50 @@ define_class!(
             self.ivars().blocking.get() && !self.isHidden()
         }
 
-        // Typing and clicking on the stand-in are dropped, never buffered into the page.
+        // Typing and clicking on the stand-in are dropped until the page under it has painted;
+        // from then on they go to the page and take the picture off (see `arm_forward`).
         #[unsafe(method(keyDown:))]
-        fn key_down(&self, _event: &objc2_app_kit::NSEvent) {}
+        fn key_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.forward(event, true, |t, e| t.keyDown(e));
+        }
+
+        #[unsafe(method(keyUp:))]
+        fn key_up(&self, event: &objc2_app_kit::NSEvent) {
+            self.forward(event, false, |t, e| t.keyUp(e));
+        }
 
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, _event: &objc2_app_kit::NSEvent) {}
+        fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.forward(event, true, |t, e| t.mouseDown(e));
+        }
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, event: &objc2_app_kit::NSEvent) {
+            self.forward(event, false, |t, e| t.mouseUp(e));
+        }
+
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, event: &objc2_app_kit::NSEvent) {
+            self.forward(event, false, |t, e| t.mouseDragged(e));
+        }
+
+        #[unsafe(method(rightMouseDown:))]
+        fn right_mouse_down(&self, event: &objc2_app_kit::NSEvent) {
+            self.forward(event, true, |t, e| t.rightMouseDown(e));
+        }
+
+        #[unsafe(method(rightMouseUp:))]
+        fn right_mouse_up(&self, event: &objc2_app_kit::NSEvent) {
+            self.forward(event, false, |t, e| t.rightMouseUp(e));
+        }
+
+        #[unsafe(method(scrollWheel:))]
+        fn scroll_wheel(&self, event: &objc2_app_kit::NSEvent) {
+            if !self.forward(event, true, |t, e| t.scrollWheel(e)) {
+                // SAFETY: the superclass's own handler, passing the event on as before.
+                unsafe { let _: () = msg_send![super(self), scrollWheel: event]; }
+            }
+        }
 
         #[unsafe(method(resetCursorRects))]
         fn reset_cursor_rects(&self) {
@@ -90,6 +134,7 @@ impl PictureView {
             applied: Cell::new(0),
             blocking: Cell::new(false),
             waiting: Cell::new(false),
+            forward: RefCell::new(None),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -157,6 +202,28 @@ impl PictureView {
         if let Some(w) = self.window() {
             w.invalidateCursorRectsForView(self);
         }
+    }
+
+    /// From now on clicks, keys and scrolling that reach the picture go to `page` (its view),
+    /// after `first` has run for a click, key or scroll that starts something (it takes the
+    /// picture off). `None` stops forwarding.
+    pub(crate) fn arm_forward(&self, to: Option<&NSView>, first: std::rc::Rc<dyn Fn()>) {
+        *self.ivars().forward.borrow_mut() =
+            to.map(|view| (objc2::rc::Weak::new(view), first));
+    }
+
+    /// Hands `event` to the armed page; false when nothing is armed (the event is dropped or
+    /// handled as before). `start` marks events that begin an action.
+    fn forward(&self, event: &objc2_app_kit::NSEvent, start: bool, send: impl Fn(&NSView, &objc2_app_kit::NSEvent)) -> bool {
+        let armed = self.ivars().forward.borrow().as_ref().map(|(v, f)| (v.load(), f.clone()));
+        let Some((Some(view), first)) = armed else {
+            return false;
+        };
+        if start {
+            first();
+        }
+        send(&view, event);
+        true
     }
 
     pub(crate) fn is_blocking(&self) -> bool {

@@ -108,7 +108,10 @@ thread_local! {
 
 /// Notes how long a piece of a tab switch took, for the wake trace of the cover that follows.
 pub(crate) fn pre_piece(name: &'static str, started: std::time::Instant) {
-    PRE_PIECES.with(|p| p.borrow_mut().push((name, started.elapsed().as_secs_f64() * 1000.0)));
+    PRE_PIECES.with(|p| {
+        p.borrow_mut()
+            .push((name, started.elapsed().as_secs_f64() * 1000.0))
+    });
 }
 
 /// Forgets the pieces noted so far (a new switch begins).
@@ -116,10 +119,10 @@ pub(crate) fn pre_pieces_clear() {
     PRE_PIECES.with(|p| p.borrow_mut().clear());
 }
 
-/// Whether a woken page is where its picture was taken: scrolled to the same place (within a
-/// few pixels) and at least as tall (a shorter page could not hold that scroll place).
+/// Whether a woken page is scrolled to the place its picture shows (within a few pixels). The
+/// page's height does not matter: the same top of the viewport is on screen either way.
 fn geometry_matches(saved: (f64, f64), live: (f64, f64)) -> bool {
-    (live.0 - saved.0).abs() <= 4.0 && live.1 >= saved.1 - 6.0
+    (live.0 - saved.0).abs() <= 4.0
 }
 
 /// Notes a phase of the wake in progress (nothing is kept unless a cover is up).
@@ -224,7 +227,10 @@ impl Browser {
         }
         let t = std::time::Instant::now();
         self.run_sleeper();
-        trace(format!("run_sleeper {:.1} ms", t.elapsed().as_secs_f64() * 1000.0));
+        trace(format!(
+            "run_sleeper {:.1} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        ));
     }
 
     /// Whether a spare is waiting for tab `id`'s profile.
@@ -682,7 +688,12 @@ impl Browser {
     /// Decodes tab `id`'s picture ahead of its click (the pointer is on its row), so the click's
     /// turn only shows it. Held for 5 s at most.
     pub(crate) fn predecode_snapshot(&self, id: Uuid) {
-        if self.predecoded.borrow().as_ref().is_some_and(|(t, _)| *t == id) {
+        if self
+            .predecoded
+            .borrow()
+            .as_ref()
+            .is_some_and(|(t, _)| *t == id)
+        {
             return;
         }
         let Some(image) = self.decode_snapshot(id) else {
@@ -717,6 +728,7 @@ impl Browser {
             return false;
         };
         self.cover_gen.set(self.cover_gen.get() + 1);
+        self.cover.arm_forward(None, Rc::new(|| {}));
         self.cover.set_picture(Some(&image));
         self.cover.setAlphaValue(1.0);
         self.cover.setHidden(false);
@@ -845,7 +857,7 @@ impl Browser {
     }
 
     /// The woken page may be ready: wait for two animation frames (it has painted), then, if
-    /// the live page has the saved scroll place and is as tall as the picture's page was (else
+    /// the live page has the saved scroll place (else
     /// the cover and the page would jump at the swap; looked at again every 100 ms, and the
     /// cover's own 4 s limit ends it), fade the cover. `early` is the first paint: only tabs
     /// whose picture's place is known may come off then, the rest wait for the load to finish.
@@ -863,13 +875,25 @@ impl Browser {
             return;
         };
         let (me, generation) = (self.id, self.cover_gen.get());
-        trace(if early { "first paint, asking for 2 frames" } else { "load finished, asking for 2 frames" });
-        page.run_async_script(
+        trace(if early {
+            "first paint, asking for 2 frames"
+        } else {
+            "load finished, asking for 2 frames"
+        });
+        // A page that laid out late could not hold the saved place when WebKit restored it:
+        // once it is tall enough, put it there (nothing has been typed or clicked: input would
+        // have taken the picture off).
+        let want = saved.map_or(-1.0, |s| s.0);
+        let script = format!(
             "const h = () => Math.round(document.documentElement.scrollHeight); const t0 = performance.now(); \
+             if ({want} > 0 && Math.abs(window.scrollY - {want}) > 4 && h() >= {want} + innerHeight) scrollTo(0, {want}); \
              if (document.hidden) return [window.scrollY, 0, 0, h()]; \
-             return await new Promise(r => { let n = 0; \
+             return await new Promise(r => {{ let n = 0; \
              const f = () => ++n >= 2 ? r([window.scrollY, n, performance.now() - t0, h()]) : requestAnimationFrame(f); \
-             requestAnimationFrame(f); setTimeout(() => r([window.scrollY, n, performance.now() - t0, h()]), 300); });",
+             requestAnimationFrame(f); setTimeout(() => r([window.scrollY, n, performance.now() - t0, h()]), 300); }});"
+        );
+        page.run_async_script(
+            &script,
             Box::new(move |answer| {
                 let Some(b) = crate::features::window::find(me) else {
                     return;
@@ -915,6 +939,29 @@ impl Browser {
                     }
                 });
                 b.cover_off_fade(Some(id));
+            }),
+        );
+    }
+
+    /// The woken page has painted: a click, key or scroll on its picture now goes to the page
+    /// and takes the picture off at once, so a wake never swallows input (before the first paint
+    /// the page is blank and there is nothing to click).
+    fn let_input_through(&self, id: Uuid) {
+        if self.covering.get() != Some(id) {
+            return;
+        }
+        let Some(page) = self.pages.borrow().get(id) else {
+            return;
+        };
+        let me = self.id;
+        trace("first paint: input goes to the page");
+        self.cover.arm_forward(
+            Some(&page.ns_view()),
+            Rc::new(move || {
+                if let Some(b) = crate::features::window::find(me) {
+                    trace("input on the picture: cover off");
+                    b.cover_off(Some(id));
+                }
             }),
         );
     }
@@ -1064,7 +1111,10 @@ impl Browser {
             PageEvent::CanGoBackChanged(b) if shown => self.back.setEnabled(b),
             PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
             // The cover waits for the saved place too (see `reveal_when_settled`).
-            PageEvent::FirstPaint => self.reveal_when_settled(id, true),
+            PageEvent::FirstPaint => {
+                self.let_input_through(id);
+                self.reveal_when_settled(id, true)
+            }
             // The pdf feature takes the tab over (its `on_page_event` ran first).
             PageEvent::OpenPdf { .. } => {}
             // The docs feature opens it (its `on_page_event` ran first).
@@ -1179,11 +1229,11 @@ mod picture_tests {
     }
 
     #[test]
-    fn a_woken_page_matches_its_picture_only_at_the_same_place_and_height() {
-        // YouTube: the live page was 786 px tall at scroll 0, the picture 1290 px at 427.
+    fn a_woken_page_matches_its_picture_only_at_the_same_scroll_place() {
+        // YouTube: the live page was short and at scroll 0, the picture at 427.
         assert!(!geometry_matches((427.0, 1290.0), (0.0, 786.0)));
-        assert!(!geometry_matches((427.0, 1290.0), (427.0, 786.0)));
-        assert!(geometry_matches((427.0, 1290.0), (427.0, 1290.0)));
+        assert!(geometry_matches((427.0, 1290.0), (427.0, 786.0)));
+        assert!(geometry_matches((0.0, 1139.0), (0.0, 784.0)));
         assert!(geometry_matches((1200.0, 5000.0), (1198.0, 5400.0)));
         assert!(!geometry_matches((1200.0, 5000.0), (1190.0, 5000.0)));
     }
