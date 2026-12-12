@@ -178,6 +178,19 @@ pub fn steps() -> Vec<Step> {
         let (before, after) = (PID.with(|p| p.get()), b().shown_page().and_then(|p| p.web_process_id()));
         expect(before.is_some() && before != after, "process changed", format!("before {before:?}, after {after:?}"))
     }));
+    v.push(step(F, "its test logins are removed again", 100, || {
+        unlock();
+        crate::features::command_bar::forget_signed_in_for_test();
+        let left = service::with_vault(|v| {
+            for l in v.logins().unwrap_or_default() {
+                if l.origin.starts_with("http://127.0.0.1") {
+                    let _ = v.delete_login(l.id);
+                }
+            }
+            v.logins().unwrap_or_default().iter().filter(|l| l.origin.starts_with("http://127.0.0.1")).count()
+        });
+        expect(left == Some(0), "no test logins left", format!("{left:?}"))
+    }));
     v
 }
 

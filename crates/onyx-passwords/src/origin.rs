@@ -67,6 +67,11 @@ impl Origin {
 
     /// The registrable domain ("example.co.uk"), or None for IP hosts, public suffixes and
     /// single-label hosts.
+    /// The site a login belongs to: the registrable domain, or the host for IPs and "localhost".
+    pub fn site_key(&self) -> String {
+        self.registrable_domain().unwrap_or_else(|| self.host.clone())
+    }
+
     pub fn registrable_domain(&self) -> Option<String> {
         if self.host.parse::<std::net::IpAddr>().is_ok() || self.host.starts_with('[') {
             return None;

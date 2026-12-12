@@ -613,7 +613,20 @@ impl Vault {
         let r = f()?;
         self.sign()?;
         db(tx.commit())?;
+        self.refresh_site_hints();
         Ok(r)
+    }
+
+    /// Rewrites the outside-the-vault hints of which sites have a login (see `site_hints`).
+    pub fn refresh_site_hints(&self) {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let keep = |o: &str| {
+            seen.borrow_mut().push(o.to_owned());
+            false
+        };
+        if read_logins(&self.conn, &self.key, &self.vid(), &keep).is_ok() {
+            crate::site_hints::refresh(&self.path, &seen.borrow());
+        }
     }
 
     fn vid(&self) -> uuid::Uuid {

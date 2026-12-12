@@ -111,7 +111,7 @@ pub fn create_vault(path: &Path, store: &dyn VaultKeyStore) -> Result<String> {
 pub fn unlock_vault(path: &Path, store: &dyn VaultKeyStore) -> Result<()> {
     detect(path, store)?;
     let mut key = store.load()?.ok_or(Error::KeyMissing)?;
-    let opened = Vault::open(path, &key).map(drop);
+    let opened = Vault::open(path, &key).map(|v| v.refresh_site_hints());
     if opened.is_ok() {
         lock::unlock(&key);
     }
@@ -126,7 +126,7 @@ pub fn recover(path: &Path, store: &dyn VaultKeyStore, code: &str) -> Result<()>
     let wrapped = Vault::read_recovery_wrapped_key(path)?;
     let mut key = recovery::unwrap(&wrapped, code)?;
     let result = (|| {
-        Vault::open(path, &key)?;
+        Vault::open(path, &key)?.refresh_site_hints();
         match store.load()? {
             None => store.create_new_add_only(&key)?,
             Some(k) if k == key => {}

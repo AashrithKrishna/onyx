@@ -11,6 +11,7 @@ pub mod generator;
 pub mod keystore;
 pub mod origin;
 pub mod recovery;
+pub mod site_hints;
 pub mod strength;
 pub mod totp;
 pub mod vault;

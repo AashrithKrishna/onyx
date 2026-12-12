@@ -241,14 +241,9 @@ thread_local! {
     static SIGNED_IN: RefCell<std::collections::HashSet<String>> = RefCell::default();
 }
 
-/// The site a sign-in belongs to: its registrable domain, or the host for IPs and "localhost".
-fn site_key(origin: &onyx_passwords::origin::Origin) -> String {
-    origin.registrable_domain().unwrap_or_else(|| origin.host.clone())
-}
-
 /// A sign-in form was submitted on `origin`: Remember what you read skips that site from now on.
 pub(crate) fn note_signed_in(origin: &onyx_passwords::origin::Origin) {
-    SIGNED_IN.with(|s| s.borrow_mut().insert(site_key(origin)));
+    SIGNED_IN.with(|s| s.borrow_mut().insert(origin.site_key()));
 }
 
 /// Forgets this session's sign-ins (self-test).
@@ -257,20 +252,20 @@ pub(crate) fn forget_signed_in_for_test() {
 }
 
 /// Whether the person is signed in to `url`'s site as far as Onyx can tell: a built-in signed-in
-/// app, a sign-in submitted this session, or a login saved in the vault (when it is unlocked).
+/// app, a sign-in submitted this session, or a login saved in the vault (from hashes kept beside it).
 fn signed_in_to(url: &Url) -> bool {
     let Some(host) = url.host_str() else { return false };
     if onyx_privacy::signed_in::is_signed_in_app(host) {
         return true;
     }
     let Some(origin) = onyx_passwords::origin::Origin::parse(url.as_str()).ok() else { return false };
-    if SIGNED_IN.with(|s| s.borrow().contains(&site_key(&origin))) {
+    if SIGNED_IN.with(|s| s.borrow().contains(&origin.site_key())) {
         return true;
     }
-    crate::features::passwords::service::with_vault(|v| {
-        v.find_by_origin(&origin).is_ok_and(|found| !found.is_empty())
+    // Hashes kept outside the vault answer even before it is first unlocked.
+    crate::context::context().is_some_and(|cx| {
+        onyx_passwords::site_hints::has_login(&crate::features::passwords::service::vault_path(&cx.data_dir), &origin)
     })
-    .unwrap_or(false)
 }
 
 /// Lets `tab`'s page track what is read only in a normal window with Remember what you read on,
