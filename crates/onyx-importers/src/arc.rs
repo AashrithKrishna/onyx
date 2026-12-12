@@ -369,7 +369,19 @@ pub fn read(env: &Env) -> Result<ImportBundle> {
                 k.clone()
             }
         });
-        let mut p = match chromium::read_profile(&base.join(dir_name), &name) {
+        let unsafe_key = !guard::safe_component(dir_name);
+        let read = if unsafe_key {
+            Ok(ImportedProfile {
+                name: name.clone(),
+                notes: vec![
+                    "Its history was skipped: the profile's folder name isn't valid.".into(),
+                ],
+                ..Default::default()
+            })
+        } else {
+            chromium::read_profile(&base.join(dir_name), &name)
+        };
+        let mut p = match read {
             Ok(p) => p,
             Err(e) if e.is_permission() => return Err(e),
             Err(e) => ImportedProfile {

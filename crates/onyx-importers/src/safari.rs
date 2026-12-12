@@ -68,12 +68,18 @@ fn named_profiles(conn: &Connection) -> Vec<SafariProfile> {
             let title: Option<String> = r.get(1)?;
             let ext: Option<String> = r.get(2)?;
             let srv: Option<String> = r.get(3)?;
+            // Joined onto a path below, so only ordinary folder names are kept.
+            let keys: Vec<String> = [ext, srv]
+                .into_iter()
+                .flatten()
+                .filter(|k| guard::safe_component(k))
+                .collect();
             Ok(SafariProfile {
-                id: ext.clone().or(srv.clone()).unwrap_or_default(),
+                id: keys.first().cloned().unwrap_or_default(),
                 name: title
                     .filter(|t| !t.is_empty())
                     .unwrap_or_else(|| "Profile".into()),
-                keys: [ext, srv].into_iter().flatten().collect(),
+                keys,
                 row: r.get(0)?,
             })
         })?;

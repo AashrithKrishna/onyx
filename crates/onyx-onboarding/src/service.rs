@@ -271,6 +271,7 @@ fn category(e: &ImportError) -> &'static str {
         ImportError::Io { .. } => "read error",
         ImportError::Malformed { .. } => "unreadable data",
         ImportError::Sqlite(_) => "database error",
+        ImportError::Scratch(_) => "no scratch folder",
     }
 }
 
@@ -282,6 +283,9 @@ fn advice(e: &ImportError) -> &'static str {
         }
         ImportError::Malformed { .. } => "its data is in a format Onyx doesn't understand yet",
         ImportError::Forbidden(_) => "Onyx never reads that file",
+        ImportError::Scratch(_) => {
+            "Onyx couldn't make a temporary folder in its own data folder. Check that your disk isn't full"
+        }
         _ => category(e),
     }
 }

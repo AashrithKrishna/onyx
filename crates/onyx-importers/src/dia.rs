@@ -98,7 +98,12 @@ pub fn read(env: &Env) -> Result<ImportBundle> {
             .cloned()
             .unwrap_or_else(|| "Dia".to_owned());
         let dir = base.join(&d.profile_id);
-        let mut p = if dir.is_dir() {
+        let mut p = if !guard::safe_component(&d.profile_id) {
+            ImportedProfile {
+                notes: vec!["Its history and bookmarks were skipped: the profile's folder name isn't valid.".into()],
+                ..Default::default()
+            }
+        } else if dir.is_dir() {
             match chromium::read_profile(&dir, &name) {
                 Ok(p) => p,
                 Err(e) if e.is_permission() => return Err(e),

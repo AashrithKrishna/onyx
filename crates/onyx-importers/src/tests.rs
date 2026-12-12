@@ -1720,3 +1720,84 @@ fn safari_without_tab_database_is_one_profile() {
     );
     assert_eq!(safari::read(&h.env()).unwrap().profiles.len(), 1);
 }
+
+#[test]
+fn zen_pins_that_loop_or_name_themselves_do_not_hang_or_explode() {
+    let c = Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "CREATE TABLE zen_workspaces(uuid TEXT, name TEXT, created_at INTEGER);
+         INSERT INTO zen_workspaces VALUES ('w','Home',1);
+         CREATE TABLE zen_pins(uuid TEXT, title TEXT, url TEXT, workspace_uuid TEXT, position INTEGER, is_essential INTEGER, is_group INTEGER, folder_parent_uuid TEXT);
+         INSERT INTO zen_pins VALUES ('a','A',NULL,'w',0,0,1,'a'),('b','B',NULL,'w',1,0,1,'c'),('c','C',NULL,'w',2,0,1,'b'),
+           ('t','Tab','https://example.com/t','w',3,0,0,NULL),('x','InLoop','https://example.com/x','w',4,0,0,'b');",
+    )
+    .unwrap();
+    // Many folders all inside each other: still one pass.
+    for i in 0..40 {
+        c.execute(
+            "INSERT INTO zen_pins VALUES (?1,'F',NULL,'w',9,0,1,?2)",
+            rusqlite::params![format!("loop{i}"), format!("loop{}", (i + 1) % 40)],
+        )
+        .unwrap();
+    }
+    let s = firefox::zen_places_spaces(&c, "x");
+    assert_eq!(
+        s[0].1.pinned,
+        vec![Node::tab("https://example.com/t", "Tab")]
+    );
+}
+
+#[test]
+fn profile_ids_that_are_not_one_folder_name_are_never_joined_onto_a_path() {
+    for bad in ["../x", "..", ".", "a/b", "/etc", "", "a\\b", "a\0b"] {
+        assert!(!guard::safe_component(bad), "{bad:?}");
+    }
+    for ok in ["Default", "Profile 1", "abc.default-release", "3F2A-uuid"] {
+        assert!(guard::safe_component(ok), "{ok}");
+    }
+    let h = Home::new();
+    // A file one level up that a traversal would reach.
+    h.write("Arc/Outside/History", "x");
+    let mut side = arc_sidebar();
+    let text = side.to_string().replace("\"default\"", "\"../Outside\"");
+    side = serde_json::from_str(&text).unwrap();
+    h.write("Arc/StorableSidebar.json", side.to_string());
+    h.write(
+        "Dia/StorableProfileContainers.json",
+        dia_json().replace("Default", "../Outside"),
+    );
+    h.write("Dia/Outside/History", "x");
+    guard::take_log();
+    let _ = read_browser(&h.env(), BrowserKind::Arc);
+    let _ = read_browser(&h.env(), BrowserKind::Dia);
+    assert!(
+        guard::take_log()
+            .iter()
+            .all(|p| !p.to_string_lossy().contains("Outside")),
+        "a traversing id was opened"
+    );
+    // Safari: a hostile profile folder key is dropped.
+    let c = safari_with_profiles(&h);
+    Connection::open(c.join("SafariTabs.db"))
+        .unwrap()
+        .execute_batch("INSERT INTO bookmarks(id,parent,type,subtype,title,external_uuid) VALUES (50,0,1,2,'Evil','../../..');")
+        .unwrap();
+    let l = list_profiles(&h.env(), BrowserKind::Safari).unwrap();
+    assert!(l.iter().all(|p| p.name != "Evil"));
+}
+
+#[test]
+fn copies_need_a_scratch_folder_and_a_failure_to_make_it_is_not_a_permission_error() {
+    assert!(
+        matches!(guard::scratch_in(None), Err(ImportError::Scratch(_))),
+        "no fallback to the system temp folder"
+    );
+    // A scratch "folder" that is really a file cannot be made.
+    let h = Home::new();
+    let file = h.path().join("not-a-folder");
+    fs::write(&file, "x").unwrap();
+    let e = guard::scratch_in(Some(&file.join("sub"))).err().unwrap();
+    assert!(matches!(e, ImportError::Scratch(_)));
+    assert!(!e.is_permission(), "never reported as Full Disk Access");
+    assert!(e.plain().contains("temporary folder"));
+}

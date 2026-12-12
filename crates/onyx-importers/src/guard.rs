@@ -116,14 +116,28 @@ pub fn clear_scratch() {
     }
 }
 
-fn scratch() -> std::io::Result<tempfile::TempDir> {
-    match SCRATCH.get() {
-        Some(base) => {
-            std::fs::create_dir_all(base)?;
-            tempfile::Builder::new().prefix("copy-").tempdir_in(base)
-        }
-        None => tempfile::tempdir(),
-    }
+/// A fresh folder for one copy, inside `base`. There is no fallback: copies of another browser's
+/// data never go to the system temp folder, so an unset scratch folder is an error.
+pub fn scratch_in(base: Option<&Path>) -> Result<tempfile::TempDir> {
+    let base = base
+        .ok_or_else(|| ImportError::Scratch(std::io::Error::other("no scratch folder was set")))?;
+    std::fs::create_dir_all(base).map_err(ImportError::Scratch)?;
+    tempfile::Builder::new()
+        .prefix("copy-")
+        .tempdir_in(base)
+        .map_err(ImportError::Scratch)
+}
+
+/// True when `name` is one ordinary folder or file name: no separators, no `.`/`..`, not absolute.
+/// Profile ids come from other browsers' files and are joined onto paths, so they must pass this.
+pub fn safe_component(name: &str) -> bool {
+    use std::path::Component;
+    let mut it = Path::new(name).components();
+    !name.contains(['/', '\\', '\0'])
+        && matches!(
+            (it.next(), it.next()),
+            (Some(Component::Normal(n)), None) if n == name
+        )
 }
 
 /// A private copy of a SQLite database (with its WAL) opened for reading. The copy is deleted on drop.
@@ -160,7 +174,14 @@ pub fn open_sqlite_copy(path: &Path) -> Result<Option<SqliteCopy>> {
 }
 
 fn copy_once(path: &Path) -> Result<Option<SqliteCopy>> {
-    let dir = scratch().map_err(|e| io(path, e))?;
+    // Unit tests of the readers run without an app, so they use the system temp folder.
+    #[cfg(test)]
+    let tmp = std::env::temp_dir();
+    #[cfg(test)]
+    let base = Some(SCRATCH.get().map_or(tmp.as_path(), PathBuf::as_path));
+    #[cfg(not(test))]
+    let base = SCRATCH.get().map(PathBuf::as_path);
+    let dir = scratch_in(base)?;
     let name = path.file_name().expect("a file has a name");
     let target = dir.path().join(name);
     match std::fs::copy(path, &target) {

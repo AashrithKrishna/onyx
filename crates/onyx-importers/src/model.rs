@@ -310,6 +310,8 @@ pub enum ImportError {
         path: String,
         source: std::io::Error,
     },
+    #[error("could not make a temporary folder: {0}")]
+    Scratch(std::io::Error),
     #[error("malformed {what}: {detail}")]
     Malformed { what: &'static str, detail: String },
     #[error("database error: {0}")]
@@ -334,6 +336,7 @@ impl ImportError {
                 "its files were busy or unreadable (quit that browser and try again)"
             }
             Self::Malformed { .. } => "it is in a format Onyx doesn't understand yet",
+            Self::Scratch(_) => "Onyx couldn't make a temporary folder in its own data folder",
             Self::Forbidden(_) => "Onyx never reads passwords this way",
             Self::NotFound(_) => "nothing was found",
             Self::NeedsFullDiskAccess => "macOS wouldn't let Onyx read it (Full Disk Access)",

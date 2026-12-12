@@ -602,26 +602,35 @@ pub fn zen_places_spaces(
         Ok(rows.filter_map(|r| r.ok()).collect())
     })()
     .unwrap_or_default();
-    fn build(parent: Option<&str>, pins: &[Pin], depth: usize) -> Vec<Node> {
-        if depth > 16 {
-            return Vec::new();
-        }
-        pins.iter()
+    /// Folders nest by `folder_parent_uuid`. A folder is built once (so a pin that names itself or a
+    /// loop of folders can't recurse for ever) and the whole space is capped.
+    fn build(
+        parent: Option<&str>,
+        pins: &[Pin],
+        seen: &mut std::collections::HashSet<String>,
+        budget: &mut usize,
+    ) -> Vec<Node> {
+        let mut out = Vec::new();
+        for p in pins
+            .iter()
             .filter(|p| !p.essential && p.parent.as_deref() == parent)
-            .filter_map(|p| {
-                if p.group {
-                    Some(Node::folder(
+        {
+            if *budget == 0 {
+                break;
+            }
+            *budget -= 1;
+            if p.group {
+                if seen.insert(p.uuid.clone()) {
+                    out.push(Node::folder(
                         &p.title,
-                        build(Some(&p.uuid), pins, depth + 1),
-                    ))
-                } else {
-                    p.url
-                        .as_deref()
-                        .filter(|u| is_web_url(u))
-                        .map(|u| Node::tab(u, &p.title))
+                        build(Some(&p.uuid), pins, seen, budget),
+                    ));
                 }
-            })
-            .collect()
+            } else if let Some(u) = p.url.as_deref().filter(|u| is_web_url(u)) {
+                out.push(Node::tab(u, &p.title));
+            }
+        }
+        out
     }
     let first = spaces[0].0.clone();
     spaces
@@ -644,7 +653,7 @@ pub fn zen_places_spaces(
                     parent: p.parent.clone(),
                 })
                 .collect();
-            sp.pinned = build(None, &owned, 0);
+            sp.pinned = build(None, &owned, &mut Default::default(), &mut 50_000);
             if uuid == first {
                 sp.favourites = pins
                     .iter()
