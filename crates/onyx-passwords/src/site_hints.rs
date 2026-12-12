@@ -59,6 +59,12 @@ pub fn refresh(vault: &Path, origins: &[String]) {
     }
 }
 
+/// A vault exists but its hints do not yet (made before hints, or not unlocked since): nothing
+/// is known about which sites have logins, so callers that must skip those sites skip all.
+pub fn missing(vault: &Path) -> bool {
+    vault.exists() && read_salt(&hints_path(vault)).is_none()
+}
+
 /// Whether `origin`'s site has a saved login. False once the vault file is gone (and the
 /// leftover hints are deleted).
 pub fn has_login(vault: &Path, origin: &Origin) -> bool {
@@ -99,6 +105,19 @@ mod tests {
         assert!(!has_login(&vault, &o("https://other.com")));
         let text = std::fs::read_to_string(hints_path(&vault)).unwrap();
         assert!(!text.contains("example.co.uk") && !text.contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn hints_are_missing_only_for_a_vault_without_them() {
+        let d = tempfile::tempdir().unwrap();
+        let vault = d.path().join("passwords.vault");
+        assert!(!missing(&vault));
+        std::fs::write(&vault, b"x").unwrap();
+        assert!(missing(&vault));
+        refresh(&vault, &[]);
+        assert!(!missing(&vault));
+        std::fs::remove_file(&vault).unwrap();
+        assert!(!missing(&vault));
     }
 
     #[test]

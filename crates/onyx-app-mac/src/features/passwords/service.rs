@@ -96,7 +96,9 @@ pub fn create_vault(path: &Path, store: &dyn VaultKeyStore) -> Result<String> {
         let code = recovery::generate()?;
         let wrapped = recovery::wrap(&key, &code)?;
         // The code is kept in the vault, sealed with the vault key, so Settings can show it again.
-        Vault::create(path, &key, &wrapped)?.set_recovery_code(&code)?;
+        let v = Vault::create(path, &key, &wrapped)?;
+        v.set_recovery_code(&code)?;
+        v.refresh_site_hints();
         Ok(code)
     })();
     if result.is_ok() {

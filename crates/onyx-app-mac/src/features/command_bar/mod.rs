@@ -263,8 +263,10 @@ fn signed_in_to(url: &Url) -> bool {
         return true;
     }
     // Hashes kept outside the vault answer even before it is first unlocked.
+    // A vault whose hints do not exist yet: nothing is known, so no site is recorded.
     crate::context::context().is_some_and(|cx| {
-        onyx_passwords::site_hints::has_login(&crate::features::passwords::service::vault_path(&cx.data_dir), &origin)
+        let vault = crate::features::passwords::service::vault_path(&cx.data_dir);
+        onyx_passwords::site_hints::missing(&vault) || onyx_passwords::site_hints::has_login(&vault, &origin)
     })
 }
 
