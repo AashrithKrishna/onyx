@@ -248,6 +248,15 @@ pub fn clear_hits() {
     hits.lock().unwrap().clear();
 }
 
+/// A picture of one view (an alert's content, built but never shown) named `name`.
+pub fn shot_view(name: &str, v: &objc2_app_kit::NSView) {
+    let dir = with(|r| r.dir.clone());
+    // No window gives the view a colour scheme, so draw it as the light appearance.
+    let aqua = objc2_app_kit::NSAppearance::appearanceNamed(unsafe { objc2_app_kit::NSAppearanceNameAqua });
+    objc2_app_kit::NSAppearanceCustomization::setAppearance(v, aqua.as_deref());
+    snap::view(v, &dir.join(format!("{name}.png")));
+}
+
 /// Takes pictures of the front window (and its shown page) named `name`; the next result
 /// records the path.
 pub fn shot(name: &str) {
@@ -390,6 +399,14 @@ fn start(out: PathBuf) {
     let _ = std::fs::write(
         chrome.join("Bookmarks"),
         r#"{"roots":{"bookmark_bar":{"type":"folder","name":"Bookmarks bar","children":[{"type":"url","name":"Example","url":"https://example.com/"},{"type":"folder","name":"Reading","children":[{"type":"url","name":"Wiki","url":"https://en.wikipedia.org/wiki/Rust"}]}]},"other":{"type":"folder","name":"Other bookmarks","children":[]},"synced":{"type":"folder","name":"Mobile bookmarks","children":[]}}}"#,
+    );
+    // A second profile, so the import sheet offers a choice (Work is the one last used).
+    let work = home.join("Library/Application Support/Google/Chrome/Profile 1");
+    let _ = std::fs::create_dir_all(&work);
+    let _ = std::fs::write(work.join("Preferences"), "{}");
+    let _ = std::fs::write(
+        home.join("Library/Application Support/Google/Chrome/Local State"),
+        r#"{"profile":{"last_used":"Profile 1","info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Work"}}}}"#,
     );
     let _ = std::fs::write(chrome.join("Login Data"), "SECRET-PASSWORD-DB");
     let _ = std::fs::write(chrome.join("Cookies"), "SECRET-COOKIE-DB");

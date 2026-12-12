@@ -5,13 +5,43 @@ use crate::model::*;
 use crate::{arc, chromium, dia, firefox, orion, safari};
 
 pub fn read_browser(env: &Env, kind: BrowserKind) -> Result<ImportBundle> {
+    read_browser_profiles(env, kind, None)
+}
+
+/// `only`: the ids of the profiles to read (from [`list_profiles`]); None reads all of them.
+pub fn read_browser_profiles(
+    env: &Env,
+    kind: BrowserKind,
+    only: Option<&[String]>,
+) -> Result<ImportBundle> {
     match kind {
-        BrowserKind::Safari => safari::read(env),
         BrowserKind::Orion => orion::read(env),
-        BrowserKind::Arc => arc::read(env),
-        BrowserKind::Dia => dia::read(env),
-        BrowserKind::Firefox | BrowserKind::Zen => firefox::read(env, kind),
-        _ => chromium::read(env, kind),
+        BrowserKind::Safari | BrowserKind::Arc | BrowserKind::Dia => {
+            let mut b = match kind {
+                BrowserKind::Safari => safari::read(env)?,
+                BrowserKind::Arc => arc::read(env)?,
+                _ => dia::read(env)?,
+            };
+            if let Some(only) = only {
+                b.profiles.retain(|p| only.contains(&p.id));
+            }
+            Ok(b)
+        }
+        BrowserKind::Firefox | BrowserKind::Zen => firefox::read_filtered(env, kind, only),
+        _ => chromium::read_filtered(env, kind, only),
+    }
+}
+
+/// The profiles of a browser to choose from, the last used one flagged. Orion, and Safari without
+/// profiles, list none (nothing to choose).
+pub fn list_profiles(env: &Env, kind: BrowserKind) -> Result<Vec<ProfileInfo>> {
+    match kind {
+        BrowserKind::Orion => Ok(Vec::new()),
+        BrowserKind::Safari => safari::list_profiles(env),
+        BrowserKind::Arc => arc::list_profiles(env),
+        BrowserKind::Dia => dia::list_profiles(env),
+        BrowserKind::Firefox | BrowserKind::Zen => firefox::list_profiles(env, kind),
+        _ => chromium::list_profiles(env, kind),
     }
 }
 
