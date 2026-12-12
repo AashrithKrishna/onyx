@@ -395,6 +395,11 @@ fn top_button_steps() -> Vec<Step> {
             super::steps::open("/p?t=Reload", "Reload");
             pass("opened")
         }),
+        step("window buttons", "it has finished loading", 300, || {
+            let done = !crate::features::window::load_cue::stopping(&b());
+            expect(done, "loaded", "still loading")
+        })
+        .retry(10),
         step("window buttons", "while the shown page loads the reload button is a stop button and a progress line runs along the page top; both go when it ends", 200, || {
             use crate::features::window::load_cue::{line_state, stopping};
             let Some(tab) = b().shown() else { return fail("no shown tab") };
