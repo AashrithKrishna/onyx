@@ -123,9 +123,21 @@ pub fn key_fail(code: i32) -> KeyFail {
     }
 }
 
+/// Where copies of another browser's login files are made: Onyx's own `Import scratch` folder,
+/// never the system temp folder. None before the import feature has set it.
+fn scratch_dir() -> Option<PathBuf> {
+    onyx_importers::guard::scratch_dir()
+}
+
 /// Reads a browser's saved passwords. Pure of UI.
 /// `primary` is the Firefox primary password, if the person typed one.
 pub fn read_with(d: &Direct, primary: Option<&str>) -> Outcome {
+    // Each copy sits in its own private folder that is removed when the read ends; the
+    // folder itself is swept at startup (not here: a browser import may be using it).
+    read_inner(d, primary)
+}
+
+fn read_inner(d: &Direct, primary: Option<&str>) -> Outcome {
     let base = support_dir();
     let mut rows: Vec<ImportRow> = Vec::new();
     let (mut skipped, mut found) = (0, false);
@@ -143,7 +155,7 @@ pub fn read_with(d: &Direct, primary: Option<&str>) -> Outcome {
                 Err(KeyFail::Other(c)) => return Outcome::KeyError(c),
             };
             let key = bi::chromium_key(&secret);
-            let scratch = std::env::temp_dir();
+            let Some(scratch) = scratch_dir() else { return Outcome::Failed };
             for p in profiles {
                 match bi::read_chromium_profile(&p, &key, &scratch) {
                     Ok((r, s)) => {
@@ -160,7 +172,8 @@ pub fn read_with(d: &Direct, primary: Option<&str>) -> Outcome {
             if profiles.is_empty() {
                 return Outcome::NothingFound;
             }
-            match ff::import_firefox(&ff::FoundBrowser { name: d.name, profiles }, primary) {
+            let Some(scratch) = scratch_dir() else { return Outcome::Failed };
+            match ff::import_firefox(&ff::FoundBrowser { name: d.name, profiles }, primary, &scratch) {
                 Ok(i) => {
                     (rows, skipped, found) = (i.rows, i.skipped, true);
                 }

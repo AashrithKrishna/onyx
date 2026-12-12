@@ -288,12 +288,21 @@ fn decrypt_field(b64: &str, keys: &[(Vec<u8>, Zeroizing<Vec<u8>>)]) -> Option<Ze
 }
 
 /// Reads every login of one profile folder (`key4.db` and `logins.json` inside it). The folder
-/// is only read: `key4.db` is copied to a temp file first because Firefox may have it open.
-pub fn read_profile(dir: &Path, primary: Option<&str>) -> Result<Imported, FirefoxError> {
+/// is only read: `key4.db` is copied to a private folder inside `scratch` first because Firefox
+/// may have it open. The copy still holds only encrypted keys and is deleted on return.
+pub fn read_profile(
+    dir: &Path,
+    primary: Option<&str>,
+    scratch: &Path,
+) -> Result<Imported, FirefoxError> {
     let json = std::fs::read(dir.join("logins.json")).map_err(|_| FirefoxError::Io)?;
     let json: serde_json::Value =
         serde_json::from_slice(&json).map_err(|_| FirefoxError::Unsupported)?;
-    let tmp = tempfile::tempdir().map_err(|_| FirefoxError::Io)?;
+    std::fs::create_dir_all(scratch).map_err(|_| FirefoxError::Io)?;
+    let tmp = tempfile::Builder::new()
+        .prefix("copy-")
+        .tempdir_in(scratch)
+        .map_err(|_| FirefoxError::Io)?;
     let copy = tmp.path().join("key4.db");
     std::fs::copy(dir.join("key4.db"), &copy).map_err(|_| FirefoxError::Io)?;
     let db =
@@ -485,7 +494,7 @@ mod tests {
     fn check(legacy: bool) {
         let d = tempfile::tempdir().unwrap();
         fixture::write_profile(d.path(), legacy, "", LOGINS);
-        let got = read_profile(d.path(), None).unwrap();
+        let got = read_profile(d.path(), None, d.path()).unwrap();
         assert_eq!(got.skipped, 1);
         assert_eq!(got.rows.len(), 2);
         assert_eq!(got.rows[0].origin, "https://example.com");
@@ -509,15 +518,18 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         fixture::write_profile(d.path(), legacy, "hunter2", LOGINS);
         assert!(matches!(
-            read_profile(d.path(), None),
+            read_profile(d.path(), None, d.path()),
             Err(FirefoxError::PrimaryPasswordNeeded)
         ));
         assert!(matches!(
-            read_profile(d.path(), Some("nope")),
+            read_profile(d.path(), Some("nope"), d.path()),
             Err(FirefoxError::WrongPrimaryPassword)
         ));
         assert_eq!(
-            read_profile(d.path(), Some("hunter2")).unwrap().rows.len(),
+            read_profile(d.path(), Some("hunter2"), d.path())
+                .unwrap()
+                .rows
+                .len(),
             2
         );
     }
@@ -532,7 +544,7 @@ mod tests {
     fn missing_files_are_io_errors() {
         let d = tempfile::tempdir().unwrap();
         assert!(matches!(
-            read_profile(d.path(), None),
+            read_profile(d.path(), None, d.path()),
             Err(FirefoxError::Io)
         ));
     }
@@ -577,5 +589,18 @@ mod tests {
             .step_by(2)
             .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
             .collect()
+    }
+    #[test]
+    fn key_copy_is_made_in_the_given_scratch_folder_and_removed() {
+        let d = tempfile::tempdir().unwrap();
+        fixture::write_profile(d.path(), false, "", &[("https://a.example", "u", "p")]);
+        let scratch = tempfile::tempdir().unwrap();
+        let got = read_profile(d.path(), None, scratch.path()).unwrap();
+        assert_eq!(got.rows.len(), 1);
+        assert_eq!(
+            std::fs::read_dir(scratch.path()).unwrap().count(),
+            0,
+            "no copy left"
+        );
     }
 }

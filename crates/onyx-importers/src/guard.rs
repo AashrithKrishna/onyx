@@ -99,6 +99,11 @@ pub fn set_scratch_dir(dir: PathBuf) {
     let _ = SCRATCH.set(dir);
 }
 
+/// The folder database copies are made in (None until the app sets it).
+pub fn scratch_dir() -> Option<PathBuf> {
+    SCRATCH.get().cloned()
+}
+
 /// Name of the only folder [`clear_scratch`] will ever remove.
 pub const SCRATCH_NAME: &str = "Import scratch";
 

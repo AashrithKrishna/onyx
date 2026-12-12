@@ -30,6 +30,10 @@ fn normal_cx() -> Option<Rc<AppContext>> {
 impl Feature for ImportTour {
     /// First launch: the tour, once the window is up and any Nook toast is showing.
     fn install(&self, cx: &AppContext) {
+        // Copies of other browsers' files (databases, password files) live only in this folder;
+        // anything a crash left there is cleared now.
+        onyx_importers::guard::set_scratch_dir(cx.data_dir.join(onyx_importers::guard::SCRATCH_NAME));
+        onyx_importers::guard::clear_scratch();
         // Settings → General: an Import card, so import is easy to find after the welcome tour.
         crate::features::settings_ui::contribute(onyx_settings::Tab::General, Box::new(import_card));
         // The hidden frame test never shows the tour (or anything else) to the user.
