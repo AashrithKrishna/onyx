@@ -125,6 +125,16 @@ impl Typography {
         view.setFont(Some(&self.font_for(role, text, weight)));
     }
 
+    /// The interface font for a scale entry in italics (emphasis in answers); the regular font
+    /// when the family has no italic.
+    pub fn italic(&self, text: Text) -> Retained<NSFont> {
+        let f = self.font(text, Weight::Regular);
+        let d = f
+            .fontDescriptor()
+            .fontDescriptorWithSymbolicTraits(objc2_app_kit::NSFontDescriptorSymbolicTraits::TraitItalic);
+        NSFont::fontWithDescriptor_size(&d, f.pointSize()).unwrap_or(f)
+    }
+
     /// A fixed-width font for code and file contents, at a scale entry's (scaled) size. It does
     /// not follow the interface family: code stays monospaced.
     pub fn code(&self, text: Text) -> Retained<NSFont> {

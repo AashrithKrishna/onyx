@@ -749,11 +749,6 @@ fn append(out: &NSMutableAttributedString, text: &str, attrs: &NSDictionary<NSSt
     out.appendAttributedString(&piece);
 }
 
-fn italic(f: &NSFont) -> Retained<NSFont> {
-    let mtm = MainThreadMarker::new().expect("main thread");
-    NSFontManager::sharedFontManager(mtm).convertFont_toHaveTrait(f, NSFontTraitMask::ItalicFontMask)
-}
-
 fn plain(text: &str, size: Text, weight: Weight, tone: Tone) -> Retained<NSAttributedString> {
     let out = NSMutableAttributedString::new();
     let para = paragraph(0.0, NSTextAlignment::Natural);
@@ -771,7 +766,7 @@ fn styled(text: &str) -> Retained<NSAttributedString> {
         let f = match style {
             Style::Plain => body.clone(),
             Style::Bold => font(Text::Body, Weight::Semibold),
-            Style::Italic => italic(&body),
+            Style::Italic => Typography.italic(Text::Body),
             Style::Code => Typography.code(Text::Label),
             Style::Heading => font(Text::Title, Weight::Semibold),
         };
@@ -850,7 +845,7 @@ fn rebuild(p: &mut Panel, blocks: &[Block], width: f64) {
                 // SAFETY: starts the spinner's own animation on the main thread.
                 unsafe { spinner.startAnimation(None) };
                 let thinking = label(mtm, "Thinking\u{2026}", Text::Body, Tone::Ink3);
-                thinking.setFont(Some(&italic(&font(Text::Body, Weight::Regular))));
+                thinking.setFont(Some(&Typography.italic(Text::Body)));
                 add_full(&p.thread, &hstack(mtm, &[&spinner, &thinking, &spacer(mtm)], 8.0));
             }
             Block::Thinking(partial) => {
