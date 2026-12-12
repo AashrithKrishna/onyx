@@ -205,13 +205,13 @@ impl Browser {
                 self.show_display();
                 self.back.setEnabled(false);
                 self.forward.setEnabled(false);
-                self.cover_with_snapshot(id);
+                let covered = self.cover_with_snapshot(id);
                 if !defer && crate::features::pager::is_moving() && !self.has_spare_for(id) {
                     // A swipe's switch with no spare web view: the snapshot (or the strip's
                     // stand-in) stays up and the page is made when the swipe has landed and all
                     // is still, never inside the landing frame.
                     self.create_when_quiet(id, url, 80);
-                } else if defer || !crate::features::pager::is_moving() {
+                } else if defer || (covered && !crate::features::pager::is_moving()) {
                     // The click's turn ends with the picture up; the web view is made (and its
                     // history restored, 20 to 30 ms) in the next turn.
                     let me = self.id;
@@ -688,25 +688,25 @@ impl Browser {
     /// Decodes tab `id`'s picture ahead of its click (the pointer is on its row), so the click's
     /// turn only shows it. Held for 5 s at most.
     pub(crate) fn predecode_snapshot(&self, id: Uuid) {
-        if self
+        let held = self
             .predecoded
             .borrow()
             .as_ref()
-            .is_some_and(|(t, _)| *t == id)
-        {
-            return;
+            .is_some_and(|(t, _)| *t == id);
+        if !held {
+            let Some(image) = self.decode_snapshot(id) else {
+                return;
+            };
+            *self.predecoded.borrow_mut() = Some((id, image));
         }
-        let Some(image) = self.decode_snapshot(id) else {
-            return;
-        };
-        *self.predecoded.borrow_mut() = Some((id, image));
-        let me = self.id;
+        // Held 5 s from the latest rest on the row.
+        self.predecode_gen.set(self.predecode_gen.get() + 1);
+        let (me, generation) = (self.id, self.predecode_gen.get());
         crate::later(5000, move || {
-            if let Some(b) = crate::features::window::find(me) {
-                let mut held = b.predecoded.borrow_mut();
-                if held.as_ref().is_some_and(|(t, _)| *t == id) {
-                    *held = None;
-                }
+            if let Some(b) = crate::features::window::find(me)
+                && b.predecode_gen.get() == generation
+            {
+                *b.predecoded.borrow_mut() = None;
             }
         });
     }
@@ -728,7 +728,7 @@ impl Browser {
             return false;
         };
         self.cover_gen.set(self.cover_gen.get() + 1);
-        self.cover.arm_forward(None, Rc::new(|| {}));
+        self.cover.arm_forward(None, Rc::new(|| {}), false);
         self.cover.set_picture(Some(&image));
         self.cover.setAlphaValue(1.0);
         self.cover.setHidden(false);
@@ -739,10 +739,10 @@ impl Browser {
 
     /// The cover of a waking tab: it takes clicks and keys (dropped, not queued), shows no
     /// loading sign at all, and comes off by itself after 4 s even if the page never settles.
-    fn cover_with_snapshot(&self, id: Uuid) {
+    fn cover_with_snapshot(&self, id: Uuid) -> bool {
         let started = std::time::Instant::now();
         if !self.show_cover_picture(id) {
-            return;
+            return false;
         }
         self.cover.set_blocking(true, false);
         let pre: String = PRE_PIECES.with(|p| {
@@ -762,6 +762,7 @@ impl Browser {
         });
         self.window.makeFirstResponder(Some(&self.cover));
         self.arm_cover_timeout(id);
+        true
     }
 
     /// The cover comes off by itself `COVER_MAX_MS` after the page exists (not after the click:
@@ -800,6 +801,7 @@ impl Browser {
     pub(crate) fn cover_off(&self, id: Option<Uuid>) {
         if id.is_none() || self.covering.get() == id {
             trace("cover removed");
+            self.cover.arm_forward(None, Rc::new(|| {}), false);
             self.cover_gen.set(self.cover_gen.get() + 1);
             self.cover.setHidden(true);
             self.cover.setAlphaValue(1.0);
@@ -926,6 +928,7 @@ impl Browser {
                         return;
                     }
                 }
+                b.cover.allow_clicks();
                 LAST_REVEAL.with(|l| {
                     l.set(Some((
                         id,
@@ -943,10 +946,12 @@ impl Browser {
         );
     }
 
-    /// The woken page has painted: a click, key or scroll on its picture now goes to the page
-    /// and takes the picture off at once, so a wake never swallows input (before the first paint
-    /// the page is blank and there is nothing to click).
-    fn let_input_through(&self, id: Uuid) {
+    /// The woken page has painted (or finished loading): scrolling on its picture now goes to the
+    /// page and takes the picture off at once, so a wake never swallows input (before the
+    /// first paint the page is blank). A click or key goes to the page only when `clicks`, which
+    /// is once the page shows what the picture shows; before that it takes the picture off and
+    /// is dropped, so nothing lands on a page the owner has not seen.
+    fn let_input_through(&self, id: Uuid, clicks: bool) {
         if self.covering.get() != Some(id) {
             return;
         }
@@ -954,16 +959,26 @@ impl Browser {
             return;
         };
         let me = self.id;
-        trace("first paint: input goes to the page");
-        // Scrolling done on the picture meanwhile: the page goes to where it was, moved by that
-        // much, and the picture comes off (the owner is already reading from there).
+        trace("input goes to the page");
+        // Scrolling done on the picture meanwhile: the place the picture shows moves by that
+        // much (the reveal then looks for, and puts the page at, that place, not the old one),
+        // the page is taken there, and the picture comes off (the owner is reading from there).
         let wheel = self.cover.take_wheel();
         if wheel != 0.0 {
-            let from = self.snap_geom.borrow().get(&id).map_or(-1.0, |g| g.0);
-            let js = if from >= 0.0 {
-                format!("scrollTo(0, Math.max(0, {from} + {}))", -wheel)
-            } else {
-                format!("scrollBy(0, {})", -wheel)
+            let moved = self
+                .snap_geom
+                .borrow()
+                .get(&id)
+                .map(|g| (g.0 - wheel).max(0.0));
+            if let Some(y) = moved {
+                self.snap_geom
+                    .borrow_mut()
+                    .entry(id)
+                    .and_modify(|g| g.0 = y);
+            }
+            let js = match moved {
+                Some(y) => format!("scrollTo(0, {y})"),
+                None => format!("scrollBy(0, {})", -wheel),
             };
             trace(format!(
                 "scrolling done on the picture ({wheel:.0} pt) applied"
@@ -985,6 +1000,7 @@ impl Browser {
                     b.cover_off(Some(id));
                 }
             }),
+            clicks,
         );
     }
 
@@ -1112,6 +1128,7 @@ impl Browser {
             PageEvent::LoadFinished => {
                 crate::features::sleeper::load_finished(id);
                 *self.snap_events.borrow_mut().entry(id).or_default() += 1;
+                self.let_input_through(id, false);
                 self.reveal_when_settled(id, false);
                 self.restore_extras(id);
                 if !self.warmed.replace(true)
@@ -1134,7 +1151,7 @@ impl Browser {
             PageEvent::CanGoForwardChanged(b) if shown => self.forward.setEnabled(b),
             // The cover waits for the saved place too (see `reveal_when_settled`).
             PageEvent::FirstPaint => {
-                self.let_input_through(id);
+                self.let_input_through(id, false);
                 self.reveal_when_settled(id, true)
             }
             // The pdf feature takes the tab over (its `on_page_event` ran first).

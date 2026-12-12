@@ -94,6 +94,30 @@ pub fn likely_next(cx: &crate::context::AppContext, candidates: &[Uuid]) -> Opti
         .or_else(|| candidates.first().copied())
 }
 
+thread_local! {
+    /// Counts the sleeping rows the pointer has rested on (only the latest may predecode).
+    static PREDECODE_SEQ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The pointer is on a sleeping tab's row and policy will not warm it, so a click would wake it
+/// behind its picture: decode that picture once the pointer has rested 150 ms (a pass over
+/// the rows decodes nothing).
+fn predecode_later(b: &Browser, tab: Uuid) {
+    let seq = PREDECODE_SEQ.with(|s| {
+        s.set(s.get() + 1);
+        s.get()
+    });
+    let me = b.id;
+    crate::later(150, move || {
+        let Some(b) = crate::features::window::find(me) else {
+            return;
+        };
+        if PREDECODE_SEQ.with(|s| s.get()) == seq && !b.is_awake(tab) && b.shown() != Some(tab) && !swiping() {
+            b.predecode_snapshot(tab);
+        }
+    });
+}
+
 /// A hint names `tab`: warms it when policy allows.
 pub fn hint(b: &Browser, tab: Uuid, kind: Kind) {
     if b.controller.try_borrow().map_or(true, |c| c.is_private()) {
@@ -115,10 +139,9 @@ pub fn hint(b: &Browser, tab: Uuid, kind: Kind) {
         if swiping() {
             return;
         }
-        b.predecode_snapshot(tab);
         let ago = b.pages.try_borrow().ok().and_then(|p| p.hand_slept_ago(tab));
         if !onyx_browser::sleeper::wakes_on_hover(false, ago) {
-            return;
+            return predecode_later(b, tab);
         }
         Was::Asleep
     } else if sleeper::status(tab, true) == Some(sleeper::Status::Frozen) {
@@ -129,10 +152,10 @@ pub fn hint(b: &Browser, tab: Uuid, kind: Kind) {
     let t = now();
     let room = coord(|c| c.room_for(tab, t)).unwrap_or(false);
     let Some(decision) = with(|s| s.ledger.request(t, tab, kind, was, room)) else {
-        return;
+        return if was == Was::Asleep { predecode_later(b, tab) };
     };
     let Decision::Warm { replace } = decision else {
-        return;
+        return if was == Was::Asleep { predecode_later(b, tab) };
     };
     if let Some(old) = replace {
         record_outcome(b, old, false, 0.0);

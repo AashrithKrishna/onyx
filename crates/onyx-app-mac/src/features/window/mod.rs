@@ -381,6 +381,8 @@ pub struct Browser {
     pub(crate) snap_geom: RefCell<HashMap<Uuid, (f64, f64)>>,
     /// The picture of the sleeping tab the pointer is on, decoded before the click (one only,
     /// dropped after 5 s).
+    /// Bumped by each predecode, so only the newest one's 5 s timer drops the picture.
+    pub(crate) predecode_gen: Cell<u64>,
     pub(crate) predecoded: RefCell<Option<(Uuid, Retained<objc2_app_kit::NSImage>)>>,
     pub(crate) actions: Retained<Actions>,
     pub(crate) field: Retained<AddressField>,
@@ -744,6 +746,7 @@ impl Browser {
             snap_events: RefCell::default(),
             snap_marks: RefCell::default(),
             snap_geom: RefCell::default(),
+            predecode_gen: Cell::new(0),
             predecoded: RefCell::default(),
             actions,
             field,

@@ -14,8 +14,19 @@ use objc2_app_kit::{NSImage, NSView};
 use objc2_core_graphics::CGImage;
 use objc2_quartz_core::kCAGravityResize;
 
-/// The armed page's view (weak) and what to run when input starts.
-type Forward = (objc2::rc::Weak<NSView>, std::rc::Rc<dyn Fn()>);
+/// What a forwarded event is: a click or key down, the rest of a click or key, or scrolling.
+#[derive(Clone, Copy, PartialEq)]
+enum Ev {
+    Down,
+    Drag,
+    Up,
+    KeyUp,
+    Wheel,
+}
+
+/// The armed page's view (weak), what to run when input starts, and whether clicks and keys
+/// may reach the page (not before it matches the picture: only scrolling does).
+type Forward = (objc2::rc::Weak<NSView>, std::rc::Rc<dyn Fn()>, bool);
 
 pub(crate) struct PictureIvars {
     image: RefCell<Option<Retained<NSImage>>>,
@@ -35,6 +46,9 @@ pub(crate) struct PictureIvars {
     /// Scrolling asked of the picture while the page under it had not painted (points, as the
     /// wheel reports them); the page is scrolled by it at its first paint.
     wheel: Cell<f64>,
+    /// The page view a forwarded mouse-down went to, so the rest of that click reaches it even
+    /// after the picture is gone.
+    grab: RefCell<Option<objc2::rc::Weak<NSView>>>,
 }
 
 define_class!(
@@ -61,44 +75,47 @@ define_class!(
         // from then on they go to the page and take the picture off (see `arm_forward`).
         #[unsafe(method(keyDown:))]
         fn key_down(&self, event: &objc2_app_kit::NSEvent) {
-            self.forward(event, true, |t, e| t.keyDown(e));
+            self.forward(event, Ev::Down, |t, e| t.keyDown(e));
         }
 
         #[unsafe(method(keyUp:))]
         fn key_up(&self, event: &objc2_app_kit::NSEvent) {
-            self.forward(event, false, |t, e| t.keyUp(e));
+            self.forward(event, Ev::KeyUp, |t, e| t.keyUp(e));
         }
 
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &objc2_app_kit::NSEvent) {
-            self.forward(event, true, |t, e| t.mouseDown(e));
+            self.forward(event, Ev::Down, |t, e| t.mouseDown(e));
         }
 
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, event: &objc2_app_kit::NSEvent) {
-            self.forward(event, false, |t, e| t.mouseUp(e));
+            self.forward(event, Ev::Up, |t, e| t.mouseUp(e));
         }
 
         #[unsafe(method(mouseDragged:))]
         fn mouse_dragged(&self, event: &objc2_app_kit::NSEvent) {
-            self.forward(event, false, |t, e| t.mouseDragged(e));
+            self.forward(event, Ev::Drag, |t, e| t.mouseDragged(e));
         }
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, event: &objc2_app_kit::NSEvent) {
-            self.forward(event, true, |t, e| t.rightMouseDown(e));
+            self.forward(event, Ev::Down, |t, e| t.rightMouseDown(e));
         }
 
         #[unsafe(method(rightMouseUp:))]
         fn right_mouse_up(&self, event: &objc2_app_kit::NSEvent) {
-            self.forward(event, false, |t, e| t.rightMouseUp(e));
+            self.forward(event, Ev::Up, |t, e| t.rightMouseUp(e));
         }
 
         #[unsafe(method(scrollWheel:))]
         fn scroll_wheel(&self, event: &objc2_app_kit::NSEvent) {
             if self.ivars().blocking.get() && self.ivars().forward.borrow().is_none() {
-                self.ivars().wheel.set(self.ivars().wheel.get() + event.scrollingDeltaY());
-            } else if !self.forward(event, true, |t, e| t.scrollWheel(e)) {
+                // Points: a mouse wheel reports lines.
+                let d = event.scrollingDeltaY();
+                let d = if event.hasPreciseScrollingDeltas() { d } else { d * 40.0 };
+                self.ivars().wheel.set(self.ivars().wheel.get() + d);
+            } else if !self.forward(event, Ev::Wheel, |t, e| t.scrollWheel(e)) {
                 // SAFETY: the superclass's own handler, passing the event on as before.
                 unsafe { let _: () = msg_send![super(self), scrollWheel: event]; }
             }
@@ -141,6 +158,7 @@ impl PictureView {
             waiting: Cell::new(false),
             forward: RefCell::new(None),
             wheel: Cell::new(0.0),
+            grab: RefCell::new(None),
         });
         // SAFETY: NSView's designated initialiser.
         let this: Retained<Self> = unsafe { msg_send![super(this), init] };
@@ -205,33 +223,72 @@ impl PictureView {
     pub(crate) fn set_blocking(&self, blocking: bool, waiting: bool) {
         self.ivars().blocking.set(blocking);
         self.ivars().waiting.set(blocking && waiting);
+        // A waking page's cover is announced as such; any other picture is decorative.
+        let me: &NSView = self;
+        objc2_app_kit::NSAccessibility::setAccessibilityElement(me, blocking);
+        if blocking {
+            objc2_app_kit::NSAccessibility::setAccessibilityLabel(me, Some(objc2_foundation::ns_string!("Loading page")));
+        }
         if let Some(w) = self.window() {
             w.invalidateCursorRectsForView(self);
         }
     }
 
-    /// From now on clicks, keys and scrolling that reach the picture go to `page` (its view),
-    /// after `first` has run for a click, key or scroll that starts something (it takes the
-    /// picture off). `None` stops forwarding.
-    pub(crate) fn arm_forward(&self, to: Option<&NSView>, first: std::rc::Rc<dyn Fn()>) {
+    /// From now on events that reach the picture go to `page` (its view), after `first` has run
+    /// for one that starts something (it takes the picture off). Scrolling goes to the page
+    /// at once; clicks and keys only when `clicks` (the page is where the picture shows), else
+    /// they only run `first` and are dropped: the owner then sees the real page and acts on it.
+    /// `None` stops forwarding.
+    pub(crate) fn arm_forward(&self, to: Option<&NSView>, first: std::rc::Rc<dyn Fn()>, clicks: bool) {
         if to.is_none() {
             self.ivars().wheel.set(0.0);
         }
+        let before = self.ivars().forward.borrow().as_ref().is_some_and(|f| f.2);
         *self.ivars().forward.borrow_mut() =
-            to.map(|view| (objc2::rc::Weak::new(view), first));
+            to.map(|view| (objc2::rc::Weak::new(view), first, clicks || before));
+    }
+
+    /// Lets clicks and keys through too (the page now shows what the picture shows).
+    pub(crate) fn allow_clicks(&self) {
+        if let Some(f) = self.ivars().forward.borrow_mut().as_mut() {
+            f.2 = true;
+        }
     }
 
     /// Hands `event` to the armed page; false when nothing is armed (the event is dropped or
-    /// handled as before). `start` marks events that begin an action.
-    fn forward(&self, event: &objc2_app_kit::NSEvent, start: bool, send: impl Fn(&NSView, &objc2_app_kit::NSEvent)) -> bool {
-        let armed = self.ivars().forward.borrow().as_ref().map(|(v, f)| (v.load(), f.clone()));
-        let Some((Some(view), first)) = armed else {
+    /// handled as before).
+    fn forward(&self, event: &objc2_app_kit::NSEvent, ev: Ev, send: impl Fn(&NSView, &objc2_app_kit::NSEvent)) -> bool {
+        if matches!(ev, Ev::Up | Ev::Drag) {
+            // The rest of a click that began on the page.
+            let held = self.ivars().grab.borrow().as_ref().and_then(|g| g.load());
+            if ev == Ev::Up {
+                *self.ivars().grab.borrow_mut() = None;
+            }
+            return held.is_some_and(|v| {
+                send(&v, event);
+                true
+            });
+        }
+        let armed = self.ivars().forward.borrow().as_ref().map(|(v, f, c)| (v.load(), f.clone(), *c));
+        let Some((Some(view), first, clicks)) = armed else {
             return false;
         };
-        if start {
-            first();
+        if ev == Ev::KeyUp {
+            if clicks {
+                send(&view, event);
+            }
+            return true;
         }
+        if ev != Ev::Wheel && !clicks {
+            // Not the page the picture shows yet: take the picture off and drop the click or key.
+            first();
+            return true;
+        }
+        first();
         send(&view, event);
+        if ev == Ev::Down {
+            *self.ivars().grab.borrow_mut() = Some(objc2::rc::Weak::new(&view));
+        }
         true
     }
 
