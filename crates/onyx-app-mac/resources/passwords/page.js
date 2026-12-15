@@ -214,8 +214,14 @@
     // Two boxes with different text: the current password and the new one.
     if (g.kind === "new_password" && g.nwAll.length === 2) {
       const [a, b] = g.nwAll;
-      if (a.value && b.value && a.value !== b.value && !/new-password/.test(ac(a))) return { u: cap(g.user && g.user.value), p: cap(b.value), op: cap(a.value), el: b };
+      const says = (e, re) => re.test(ac(e) + " " + e.name + " " + e.id);
+      // (A new password and its mistyped repeat look the same: their names tell them apart.)
+      const repeat = says(b, /confirm|verify|repeat|again|retype|re-?enter/i) || says(a, /new/i);
+      if (a.value && b.value && a.value !== b.value && !repeat) return { u: cap(g.user && g.user.value), p: cap(b.value), op: cap(a.value), el: b };
     }
+    // The new password and its repeat differ: one of them is a typing mistake.
+    const typed = g.kind === "login" ? [] : g.nwAll.map((e) => e.value).filter(Boolean);
+    if (typed.some((v) => v !== typed[0])) return null;
     const target = g.kind === "login" ? g.cur : g.nw;
     const p = cap(target && target.value);
     if (!p) return null;

@@ -125,7 +125,23 @@ pub fn keep_table(tab: Uuid, table: TweakScripts) {
     TABLES.with(|t| t.borrow_mut().insert(tab, table));
 }
 
+/// `tab` went to another page or out of sight: a menu over it goes.
+pub fn close_for(tab: Uuid) {
+    if OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.tab == tab)) {
+        close();
+    }
+}
+
+/// Another tab may be on screen now: a menu over a tab out of sight goes.
+pub fn close_if_hidden() {
+    let Some(tab) = OPEN.with(|o| o.borrow().as_ref().map(|o| o.tab)) else { return };
+    if browser_of(tab).is_none_or(|(b, _)| b.controller.try_borrow().is_ok_and(|c| c.selected() != Some(tab))) {
+        close();
+    }
+}
+
 pub fn forget_tab(tab: Uuid) {
+    close_for(tab);
     TABLES.with(|t| t.borrow_mut().remove(&tab));
     TABS.with(|t| t.borrow_mut().remove(&tab));
 }
@@ -192,6 +208,10 @@ fn suggest(tab: Uuid, frame: Frame, field: FieldKind, rect: Rect) {
 }
 
 fn open_with(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, auto: bool) {
+    // One that comes up by itself never takes the place of one in use.
+    if auto && OPEN.with(|o| o.borrow().is_some()) {
+        return;
+    }
     let Some(cx) = crate::context::context() else { return };
     if !super::active(&cx) {
         return;

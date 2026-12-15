@@ -58,7 +58,8 @@
     // The frame stays where the site put it (frameworks that remove or look it up still find it),
     // hidden and without its address until the placeholder after it is clicked.
     function faceFrame(f) {
-        if (f.__onyx || !f.isConnected || asked()) return;
+        if (f.__onyx) return follow(f); // back where the site took it from
+        if (!f.isConnected || asked()) return;
         const src = f.getAttribute('src');
         const u = src && parse(src);
         if (!u || u.origin === location.origin || !/^https?:$/.test(u.protocol)) return;
@@ -103,7 +104,7 @@
     const setAttr = Element.prototype.setAttribute;
     const desc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
     function showPill() {
-        if (pill || !document.documentElement) return;
+        if (pill || !held.length || !document.documentElement) return;
         const names = [...new Set(held.map(h => h.name))].join(', ');
         pill = placeholder(names + ' chat', null, () => {
             released = true;

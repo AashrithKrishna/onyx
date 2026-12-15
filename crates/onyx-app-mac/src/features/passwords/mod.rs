@@ -233,6 +233,16 @@ impl Feature for Passwords {
         if let onyx_engine::PageEvent::UrlChanged(u) = event {
             save_bar::tab_left(tab, u.host_str());
         }
+        if matches!(event, onyx_engine::PageEvent::LoadStarted) {
+            fill_menu::close_for(tab);
+        }
+    }
+
+    fn on_controller_event(&self, _cx: &AppContext, event: &onyx_browser::Event) {
+        if matches!(event, onyx_browser::Event::SelectionChanged { .. }) {
+            // Once the controller is done with the change.
+            dispatch2::DispatchQueue::main().exec_async(fill_menu::close_if_hidden);
+        }
     }
 
     fn on_action(&self, cx: &AppContext, action: &str) -> bool {
