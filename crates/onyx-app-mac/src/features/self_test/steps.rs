@@ -208,6 +208,7 @@ pub fn all() -> Vec<Step> {
     v.extend(super::pw_direct::steps());
     v.extend(super::pw_firefox::steps());
     v.extend(super::page_keys::steps());
+    v.extend(super::typing::steps());
     v.extend(super::d_tools::steps());
     v.extend(super::mem::steps());
     v.extend(super::pdf::steps());

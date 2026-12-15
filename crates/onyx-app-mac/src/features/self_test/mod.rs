@@ -45,6 +45,7 @@ mod pw_firefox;
 mod pw_import;
 mod pw_skeleton;
 mod page_keys;
+mod typing;
 mod stream_r1;
 mod r2_sidebar;
 mod r2_system;

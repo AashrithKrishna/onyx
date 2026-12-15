@@ -291,11 +291,24 @@ define_class!(
                     }
                 }
                 53 => close(),
-                _ => {}
+                // Any other key is typing: the menu goes and the field gets the key.
+                _ => {
+                    close();
+                    type_in_page(e);
+                }
             }
         }
     }
 );
+
+/// Hands a key typed on the menu to the page it was opened over.
+fn type_in_page(e: &NSEvent) {
+    let Some(b) = crate::features::window::browser() else { return };
+    let Some(page) = b.shown_page() else { return };
+    b.window.makeKeyWindow();
+    b.focus_page();
+    page.ns_view().keyDown(e);
+}
 
 impl FillMenu {
     fn select(&self, i: Option<usize>) {

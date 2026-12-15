@@ -354,6 +354,17 @@ fn respond(route: &str, query: &str, post: &[u8]) -> (&'static str, String, Stri
                  <script>addEventListener('message',e=>{document.title='got:'+e.data})</script>",
             ),
         ),
+        // Text boxes as chat widgets build them: plain, in an open and in a closed shadow tree.
+        "/typing" => (
+            html,
+            String::new(),
+            page(
+                "Typing",
+                "<textarea id=plain></textarea><chat-open></chat-open><chat-closed></chat-closed><script>\
+                 window.boxes={plain:document.getElementById('plain')};\
+                 for(const m of ['open','closed']){const r=document.querySelector('chat-'+m).attachShadow({mode:m});r.innerHTML='<textarea></textarea>';boxes[m]=r.firstChild}</script>",
+            ),
+        ),
         "/keys" => (
             html,
             String::new(),

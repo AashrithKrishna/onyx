@@ -26,17 +26,37 @@ const TYPEAHEAD_HANDLER: &str = "onyxTypeahead";
 const TYPEAHEAD_WORLD: &str = "onyx-typeahead";
 
 /// Reports a plain printable key pressed on the page itself (not in a field), so the find bar
-/// can open with it. Space is left to scroll the page.
+/// can open with it. Space is left to scroll the page. It does nothing, and cancels nothing,
+/// unless `__onyxTypeahead` is set (the setting is on). A field inside a shadow tree shows up
+/// here as its host element, so only keys with nothing but the page, a link or a button focused
+/// count as "not in a field".
 const TYPEAHEAD_SCRIPT: &str = r#"(() => {
   addEventListener("keydown", (e) => {
+    if (!window.__onyxTypeahead) return;
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
     if (e.key.length !== 1 || e.key === " ") return;
-    const t = e.target;
-    if (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName))) return;
+    const t = e.composedPath()[0] || e.target, a = document.activeElement;
+    if (document.designMode === "on" || (t && t.isContentEditable)) return;
+    if (a && a !== document.body && a !== document.documentElement && !/^(A|BUTTON)$/.test(a.tagName)) return;
     window.webkit.messageHandlers.onyxTypeahead.postMessage(e.key);
     e.preventDefault();
   }, true);
 })();"#;
+
+/// What sets whether the script acts, in its own world.
+fn typeahead_switch(on: bool) -> String {
+    format!("window.__onyxTypeahead = {on};")
+}
+
+fn typeahead_spec(on: bool) -> UserScriptSpec {
+    UserScriptSpec {
+        id: "typeahead".into(),
+        source: typeahead_switch(on) + TYPEAHEAD_SCRIPT,
+        world: ScriptWorld::Isolated(TYPEAHEAD_WORLD.into()),
+        at_start: true,
+        main_frame_only: true,
+    }
+}
 
 pub struct ToolKeys {
     pub swipe: Key<bool>,
@@ -157,13 +177,7 @@ pub fn page_created(cx: &AppContext, tab: Uuid, page: &WebKitPage) {
         }),
     );
     let scripts = page.tweak_scripts();
-    scripts.set(&[UserScriptSpec {
-        id: "typeahead".into(),
-        source: TYPEAHEAD_SCRIPT.into(),
-        world: ScriptWorld::Isolated(TYPEAHEAD_WORLD.into()),
-        at_start: true,
-        main_frame_only: true,
-    }]);
+    scripts.set(&[typeahead_spec(cx.settings.borrow().get(&keys().typeahead))]);
     SCRIPTS.with(|s| {
         let mut s = s.borrow_mut();
         s.insert(tab, scripts);
@@ -198,6 +212,14 @@ pub fn apply_everywhere(cx: &AppContext) {
         for id in pages.ids() {
             if let Some(p) = pages.get(id) {
                 apply_page(&b.cx, &p);
+                // Now for the page that is loaded, and for what the tab loads next.
+                let on = cx.settings.borrow().get(&keys().typeahead);
+                p.eval_in_world(&typeahead_switch(on), Some(TYPEAHEAD_WORLD), Box::new(|_| {}));
+                SCRIPTS.with(|s| {
+                    if let Some(table) = s.borrow().get(&id) {
+                        table.set(&[typeahead_spec(on)]);
+                    }
+                });
             }
         }
     }

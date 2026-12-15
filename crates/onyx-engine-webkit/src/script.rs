@@ -23,7 +23,12 @@ pub(crate) const SOURCE: &str = r#"(() => {
   post({ t: "dirty", v: false });
   const typed = (el) => el && (el.isContentEditable ||
     (/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && !/^(search|button|submit|reset|hidden)$/i.test(el.type || "")));
-  addEventListener("input", (e) => { if (typed(e.target)) setDirty(true); }, true);
+  // A field in a shadow tree (chat widgets) shows up as its host, which is no field itself: the
+  // path names the real one, or for a closed tree the person's own input on a host counts.
+  addEventListener("input", (e) => {
+    const el = e.composedPath()[0] || e.target;
+    if (typed(el) || (e.isTrusted && el && el.tagName && !/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) setDirty(true);
+  }, true);
   // A field whose type changes away from password (a show-password button) stays marked, so
   // the sleeping-tab record never keeps its text.
   try {
