@@ -69,14 +69,17 @@ pub(crate) fn display(url: &str, max: usize) -> String {
     format!("{a}…{b}")
 }
 
+/// An empty view whose contents take no clicks or scrolling.
+pub(crate) fn see_through(mtm: MainThreadMarker) -> Retained<Layer> {
+    let this = Layer::alloc(mtm);
+    // SAFETY: NSView's designated initialiser.
+    unsafe { msg_send![this, initWithFrame: NSRect::ZERO] }
+}
+
 pub(crate) fn overlay(cx: &AppContext) -> Option<Retained<NSView>> {
     let b = for_context(cx)?;
     let mtm: MainThreadMarker = cx.mtm;
-    let layer: Retained<Layer> = {
-        let this = Layer::alloc(mtm);
-        // SAFETY: NSView's designated initialiser.
-        unsafe { msg_send![this, initWithFrame: NSRect::ZERO] }
-    };
+    let layer = see_through(mtm);
     layer.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );

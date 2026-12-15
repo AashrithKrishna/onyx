@@ -52,6 +52,7 @@ Repo: https://github.com/AashrithKrishna/onyx. Releases: GitHub Releases. Update
 - Never disable `isFraudulentWebsiteWarningEnabled`. UI copy is in sentence case, and every control has a VoiceOver label. No pink in the UI.
 - Fonts and sizes: every native label takes its font from the typography roles and the one type scale in `context.rs` and `onyx-core::fonts`. Never hard-code `systemFontOfSize`, `fontWithName` or a literal size in a view. A fresh install uses the system font everywhere.
 - Window chrome: lay out anything near the window buttons from the real `standardWindowButton` frames, never from fixed offsets.
+- Page scripts never take the person's input away. A script may call `preventDefault` or stop an event only while a setting that is off by default is on, and it must check `e.composedPath()[0]` and `document.activeElement`, never `e.target` alone: a text box inside a shadow tree shows up as its host. The self-test section "typing" sends every kind of input to every kind of element and fails if anything is cancelled; it must pass before a release.
 - Private windows never write to disk: no history, no site choices in `settings.json`, no downloads list.
 - Before a task is done: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, the relevant self-test sections, and a review of your own diff. No CodeRabbit (the owner's decision).
 

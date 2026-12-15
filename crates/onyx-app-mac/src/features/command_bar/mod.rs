@@ -1470,8 +1470,24 @@ fn space_switch(event: &NSEvent, b: &Browser) -> bool {
     else {
         return false;
     };
+    // On many keyboards Option and a digit type text: [ ] | { } in German, # in British.
+    let typed = event.characters().map(|s| s.to_string()).unwrap_or_default();
+    let in_text = b.typing_in_page()
+        || b.window
+            .firstResponder()
+            .is_some_and(|r| r.downcast_ref::<objc2_app_kit::NSText>().is_some());
+    if in_text && types_text(&typed) {
+        return false;
+    }
     let _ = b.controller.borrow_mut().switch_space(spaces[i]);
     true
+}
+
+/// Whether what Option and a digit typed is a character people write with (the US layout's
+/// symbols, such as the trademark sign, are not: there the keys switch spaces).
+fn types_text(s: &str) -> bool {
+    let mut c = s.chars();
+    matches!((c.next(), c.next()), (Some(c), None) if c == '€' || (c.is_ascii_graphic() && !c.is_ascii_digit()))
 }
 
 /// Every event, before AppKit. `true` swallows it.

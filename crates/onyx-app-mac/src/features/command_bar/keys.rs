@@ -293,8 +293,31 @@ pub fn on_key(cx: &AppContext, event: &NSEvent) -> bool {
     let (Some((action, _)), Some(b)) = (hit, window_of(event, cx)) else {
         return false;
     };
+    if b.typing_in_page() {
+        // Cmd-Shift-V while writing pastes without formatting, as in other browsers: going to
+        // the clipboard's address would throw the writing away.
+        if action == Action::PasteAndGo {
+            // SAFETY: a standard action with no sender, sent to the first responder.
+            unsafe {
+                objc2_app_kit::NSApplication::sharedApplication(cx.mtm).sendAction_to_from(
+                    objc2::sel!(pasteAsPlainText:),
+                    None,
+                    None,
+                )
+            };
+            return true;
+        }
+        if text_key(m, &base) {
+            return false;
+        }
+    }
     perform(&b, action);
     true
+}
+
+/// Control with one of the letters macOS text fields use to move and edit (Ctrl-P: line up).
+fn text_key(m: onyx_core::shortcuts::Mods, base: &str) -> bool {
+    m.ctrl && !m.cmd && !m.opt && !m.shift && base.len() == 1 && "abdefhklnoptvy".contains(base)
 }
 
 #[cfg(test)]
@@ -308,6 +331,15 @@ mod tests {
             "[A \\[b\\] c](https://x.test/a%20b%281%29)"
         );
         assert_eq!(markdown_link("T", "https://x.test/"), "[T](https://x.test/)");
+    }
+
+    #[test]
+    fn control_letters_of_text_fields_are_text_keys() {
+        let ctrl = onyx_core::shortcuts::Mods { ctrl: true, ..Default::default() };
+        assert!(text_key(ctrl, "p"));
+        assert!(!text_key(ctrl, "m"));
+        assert!(!text_key(ctrl, "1"));
+        assert!(!text_key(onyx_core::shortcuts::Mods { cmd: true, ..ctrl }, "p"));
     }
 
     #[test]

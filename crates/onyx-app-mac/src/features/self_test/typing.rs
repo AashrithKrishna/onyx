@@ -75,6 +75,43 @@ fn into(which: &'static str, setting: bool) -> Vec<Step> {
     ]
 }
 
+/// Everything a person can do to a page, sent to everything a page can be made of: with the
+/// settings Onyx ships, nothing Onyx adds may cancel any of it. Names what was cancelled.
+const CANCELLED: &str = r##"(() => {
+  const host = document.createElement('div');
+  host.innerHTML = '<div id=d>text</div><a id=a href="#x">link</a><button id=b type=button>b</button><input id=i><input id=s type=search><input id=p type=password><textarea id=t></textarea><select id=l><option>1</option></select><div id=c contenteditable>edit</div><canvas id=v></canvas><video id=m></video>';
+  document.body.append(host);
+  const at = { body: document.body, html: document.documentElement };
+  for (const e of host.querySelectorAll('[id]')) at[e.tagName.toLowerCase() + '#' + e.id] = e;
+  for (const mode of ['open', 'closed']) {
+    const h = document.createElement('x-' + mode);
+    host.append(h);
+    const r = h.attachShadow({ mode });
+    r.innerHTML = '<input><textarea></textarea><div contenteditable>edit</div><button type=button>b</button>';
+    for (const e of r.children) at[mode + ' shadow ' + e.tagName.toLowerCase()] = e;
+  }
+  const o = { bubbles: true, cancelable: true, composed: true };
+  const keys = ['a', 'Z', '5', '/', "'", ' ', 'Enter', 'Tab', 'Backspace', 'ArrowDown', 'Escape', 'é'];
+  const out = [];
+  for (const [name, e] of Object.entries(at)) {
+    try { e.focus({ preventScroll: true }); } catch (_) {}
+    const go = (what, ev) => { if (!e.dispatchEvent(ev)) out.push(what + ' on ' + name); };
+    for (const key of keys)
+      for (const t of ['keydown', 'keypress', 'keyup']) go(t + ' ' + key, new KeyboardEvent(t, { ...o, key }));
+    for (const m of ['metaKey', 'ctrlKey', 'altKey', 'shiftKey']) go('keydown b+' + m, new KeyboardEvent('keydown', { ...o, key: 'b', [m]: true }));
+    go('beforeinput', new InputEvent('beforeinput', { ...o, data: 'a', inputType: 'insertText' }));
+    for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'dblclick', 'contextmenu', 'auxclick'])
+      go(t, new MouseEvent(t, { ...o, view: window }));
+    if (e.tagName !== 'A') go('click', new MouseEvent('click', { ...o, view: window }));
+    go('wheel', new WheelEvent('wheel', { ...o, deltaY: 10 }));
+    for (const t of ['copy', 'cut', 'paste']) go(t, new ClipboardEvent(t, o));
+    for (const t of ['dragstart', 'dragover', 'drop']) go(t, new DragEvent(t, o));
+    for (const t of ['touchstart', 'touchmove', 'selectstart', 'submit']) go(t, new Event(t, o));
+  }
+  host.remove();
+  return out.length ? out.slice(0, 12).join('; ') + ' (' + out.length + ')' : 'none of ' + Object.keys(at).length;
+})()"##;
+
 pub fn steps() -> Vec<Step> {
     let mut v = vec![step(F, "no welcome tour in the way", 100, || {
         if crate::features::import_tour::welcome::is_showing() {
@@ -82,6 +119,29 @@ pub fn steps() -> Vec<Step> {
         }
         pass("clear")
     })];
+    v.extend([
+        step(F, "a page for every kind of input", 900, || {
+            set_id("typing", open("/typing", "Typing"));
+            pass("opened")
+        }),
+        step(F, "it has loaded", 300, || {
+            let ready = got("ty") == "complete";
+            eval("ty", "document.readyState");
+            expect(ready, "loaded", "still loading")
+        })
+        .retry(15),
+        step(F, "ask which input Onyx cancels", 800, || {
+            eval("ty", CANCELLED);
+            pass("sent")
+        }),
+        step(F, "Onyx cancels no key, click, scroll, paste or drag on a page", 300, || {
+            let said = got("ty");
+            if let Some(id) = with(|r| r.ids.get("typing").copied()) {
+                let _ = ctl().borrow_mut().close(id);
+            }
+            expect(said.starts_with("none of"), said.clone(), format!("cancelled: {said}"))
+        }),
+    ]);
     for setting in [false, true] {
         for which in ["plain", "open", "closed"] {
             v.extend(into(which, setting));

@@ -90,7 +90,12 @@ pub(super) fn install(cx: &AppContext) {
     shade.setFrame(cx.content.bounds());
     shade.setAutoresizingMask(fill);
     shade.setHidden(true);
-    cx.content.addSubview(&shade);
+    // Only ever looked at: clicks and scrolling go to the page under it, also while it fades.
+    let glass = crate::features::layout::link_status::see_through(mtm);
+    glass.setFrame(cx.content.bounds());
+    glass.setAutoresizingMask(fill);
+    glass.addSubview(&shade);
+    cx.content.addSubview(&glass);
     let backdrop = |_| {
         let v = Backdrop::new(mtm, b.backdrop.frame());
         v.setAutoresizingMask(fill);

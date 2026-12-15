@@ -160,7 +160,7 @@ impl Browser {
                     && view.window().is_some()
                     && !view.isHidden()
                 {
-                    self.save_snapshot(id, &page, Box::new(|| {}));
+                    self.save_snapshot(id, &page, Box::new(|_| {}));
                 }
                 self.capture_extras(id, page, false, done)
             }

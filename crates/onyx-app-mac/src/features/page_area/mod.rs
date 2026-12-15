@@ -550,6 +550,22 @@ impl Browser {
         }
     }
 
+    /// Whether the keyboard is in an editable part of the shown page (any frame or shadow tree):
+    /// WebKit offers an input context only then.
+    pub(crate) fn typing_in_page(&self) -> bool {
+        let (Some(page), Some(fr)) = (self.shown_page(), self.window.firstResponder()) else {
+            return false;
+        };
+        let view = page.ns_view();
+        let in_page = fr
+            .downcast_ref::<NSView>()
+            .is_some_and(|v| v.isDescendantOf(&view));
+        // SAFETY: a property getter of NSView, on the main thread; nil or an object.
+        let context: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
+            unsafe { objc2::msg_send![&*view, inputContext] };
+        in_page && context.is_some()
+    }
+
     fn attach(&self, page: &WebKitPage) {
         let view = page.ns_view();
         view.setHidden(false);
@@ -584,7 +600,7 @@ impl Browser {
         self.save_snapshot(
             id,
             page,
-            Box::new(move || {
+            Box::new(move |_| {
                 if let Some(b) = crate::features::window::find(me) {
                     b.detach_if_hidden(id, token);
                 }
@@ -604,7 +620,12 @@ impl Browser {
     /// scroll, wheel, key or click). The JPEG is encoded and written on a thread of its own;
     /// `then` runs on the main thread once the bitmap is taken (or when nothing is to be taken).
     /// Take it while the view is in the window: a detached view can draw blank.
-    pub(crate) fn save_snapshot(&self, id: Uuid, page: &Rc<WebKitPage>, then: Box<dyn FnOnce()>) {
+    pub(crate) fn save_snapshot(
+        &self,
+        id: Uuid,
+        page: &Rc<WebKitPage>,
+        then: Box<dyn FnOnce(bool)>,
+    ) {
         let events = self.snap_events.borrow().get(&id).copied().unwrap_or(0);
         let has = self.pages.borrow().cache().has_snapshot(id);
         let (me, held) = (self.id, page.clone());
@@ -614,7 +635,7 @@ impl Browser {
             None,
             Box::new(move |answer| {
                 let Some(b) = crate::features::window::find(me) else {
-                    return then();
+                    return then(false);
                 };
                 let playing = answer.as_deref().is_some_and(|a| a.ends_with('p'));
                 let mut parts = answer
@@ -630,10 +651,10 @@ impl Browser {
                 let mark = (events, touches);
                 let old = b.snap_marks.borrow().get(&id).copied();
                 if picture_current(has, mark, old, playing, std::time::Instant::now()) {
-                    return then();
+                    return then(true);
                 }
                 if held.ns_view().window().is_none() {
-                    return then();
+                    return then(false);
                 }
                 let cache = b.pages.borrow().cache().clone();
                 // Device pixels: the cover draws it at the screen's scale, so 1x would be upscaled.
@@ -648,7 +669,7 @@ impl Browser {
                             };
                             SNAPS_TAKEN.with(|n| n.set(n.get() + 1));
                         }
-                        then();
+                        then(taken);
                     }),
                     Box::new(move |jpeg| {
                         if let Err(e) = cache.put_snapshot(id, &jpeg) {
@@ -840,6 +861,7 @@ impl Browser {
         self.cover_gen.set(self.cover_gen.get() + 1);
         let (me, generation, covered) = (self.id, self.cover_gen.get(), self.covering.get());
         // The page is live under it: keys and clicks go to the page from now on.
+        self.cover.leave();
         self.cover.set_blocking(false, false);
         self.cover_gives_focus_back();
         let cover = self.cover.clone();
@@ -1055,6 +1077,7 @@ impl Browser {
             self.pages.borrow_mut().drop_extras(id);
             self.snap_events.borrow_mut().remove(&id);
             self.snap_marks.borrow_mut().remove(&id);
+            self.snap_geom.borrow_mut().remove(&id);
             if let Some(page) = page {
                 page.ns_view().removeFromSuperview();
                 private::clear_web_process_cache(page.web_view());

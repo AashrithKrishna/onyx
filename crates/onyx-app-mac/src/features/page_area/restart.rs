@@ -158,7 +158,12 @@ impl Browser {
                 id,
                 &held,
                 // The new picture's file is written on another thread: it lands within this.
-                Box::new(move || {
+                // Without a picture of the page as it is now, waking would show an old one and
+                // scroll to its place: the tab stays as it is.
+                Box::new(move |current| {
+                    if !current {
+                        return;
+                    }
                     crate::later(200, move || {
                         if let Some(b) = crate::features::window::find(me) {
                             b.sleep_active_commit(id, PICTURE_TRIES);
@@ -221,7 +226,7 @@ impl Browser {
                 .filter(|(w, _)| *w == self.id)
                 .map(|(_, t)| *t)
                 .collect();
-            s.retain(|(w, _)| *w != self.id);
+            s.retain(|(w, _)| *w != self.id && crate::features::window::find(*w).is_some());
             mine
         });
         for id in ids {

@@ -30,8 +30,9 @@ thread_local! {
     static FLAGS: Cell<(bool, bool)> = const { Cell::new((false, false)) };
     /// Whether the last `update` saw the owner away.
     static WAS_AWAY: Cell<bool> = const { Cell::new(false) };
-    /// How long after the screen locks the sleep begins (the owner may unlock again at once).
-    static DELAY_MS: Cell<u64> = const { Cell::new(3000) };
+    /// How long after the screen locks the sleep begins: a short look away changes nothing, and
+    /// a web app has time to save what it keeps only in memory.
+    static DELAY_MS: Cell<u64> = const { Cell::new(120_000) };
     /// Bumped whenever the owner goes away or comes back: a pending begin checks it.
     static GEN: Cell<u64> = const { Cell::new(0) };
     static OBSERVER: RefCell<Option<Retained<Observer>>> = const { RefCell::new(None) };
