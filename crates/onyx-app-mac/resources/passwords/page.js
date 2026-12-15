@@ -75,7 +75,12 @@
         cur = pw.filter((e) => ac(e).includes("current-password"));
         nw = pw.filter((e) => ac(e).includes("new-password"));
         if (nw.length) kind = cur.length || pw.length > nw.length ? "change" : "new_password";
-        else kind = pw.length >= 2 ? "new_password" : "login";
+        else if (pw.length === 3) {
+          // Current, new, new again: a change form that doesn't say so.
+          kind = "change";
+          cur = [pw[0]];
+          nw = pw.slice(1);
+        } else kind = pw.length >= 2 ? "new_password" : "login";
         if (kind === "login") cur = [pw[0]];
         if (kind === "new_password" && !nw.length) nw = pw;
         if (kind === "change" && !cur.length) cur = pw.filter((e) => !nw.includes(e)).slice(0, 1);
@@ -129,8 +134,31 @@
 
   // Form presence, deduplicated; sent again only when it changes.
   let lastSig = "[]";
+  // A sign-in form the person has not been offered their saved login for yet (once per field).
+  const offered = new WeakSet();
+  const suggest = (groups) => {
+    // (The self-test's window is always hidden: it sets `state.evenHidden` in this world.)
+    if ((document.hidden && !state.evenHidden) || window !== top) return;
+    for (const g of groups) {
+      if (g.kind !== "login" && !(g.kind === "username_only" && g.user && /\busername\b/.test(ac(g.user)))) continue;
+      const el = g.user && !g.user.value ? g.user : g.cur;
+      if (!el || el.value || (g.cur && g.cur.value) || offered.has(el) || !visible(el)) continue;
+      offered.add(el);
+      return menuAt(el, el === g.user ? "user" : "pass", true);
+    }
+  };
+  const menuAt = (el, f, auto) => {
+    const r = el.getBoundingClientRect();
+    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return;
+    const m = { t: "menu", f, x: r.left, y: r.top, w: r.width, h: r.height };
+    if (auto) m.auto = true;
+    post(m);
+  };
+  state.report = () => report();
   const report = () => {
-    const forms = analyze().slice(0, 8).map((g) => ({
+    const groups = analyze();
+    suggest(groups);
+    const forms = groups.slice(0, 8).map((g) => ({
       k: g.kind, u: !!g.user, a: actionHost(g.form),
     }));
     const sig = JSON.stringify(forms);
@@ -147,6 +175,7 @@
   addEventListener("DOMContentLoaded", later);
   addEventListener("load", later);
   addEventListener("resize", later);
+  document.addEventListener("visibilitychange", later);
 
   // A fill-menu request needs a person: a trusted pointer or key event just before, so a page's
   // own focus() (whose focus event the browser also marks trusted) does nothing.
@@ -165,16 +194,14 @@
     return null;
   };
   const wantMenu = (e) => {
-    const el = e.target;
+    const el = e.composedPath()[0];
     if (!e.isTrusted || !(el instanceof HTMLInputElement)) return;
     if (e.type === "focusin" && !recent()) return;
     if (lastMenu[0] === el && performance.now() - lastMenu[1] < 400) return;
     const f = fieldKind(el);
     if (!f || !visible(el)) return;
     lastMenu = [el, performance.now()];
-    const r = el.getBoundingClientRect();
-    if (r.left < 0 || r.top < 0 || r.right > innerWidth || r.bottom > innerHeight) return;
-    post({ t: "menu", f, x: r.left, y: r.top, w: r.width, h: r.height });
+    menuAt(el, f);
   };
   addEventListener("focusin", wantMenu, true);
   addEventListener("click", wantMenu, true);
@@ -184,6 +211,11 @@
   const collect = (g) => {
     const cap = (s) => (s && s.length <= 1024 ? s : "");
     if (g.kind === "username_only") return g.user && g.user.value ? { step: cap(g.user.value) } : null;
+    // Two boxes with different text: the current password and the new one.
+    if (g.kind === "new_password" && g.nwAll.length === 2) {
+      const [a, b] = g.nwAll;
+      if (a.value && b.value && a.value !== b.value && !/new-password/.test(ac(a))) return { u: cap(g.user && g.user.value), p: cap(b.value), op: cap(a.value), el: b };
+    }
     const target = g.kind === "login" ? g.cur : g.nw;
     const p = cap(target && target.value);
     if (!p) return null;
@@ -254,9 +286,11 @@
   // Formless logins: a trusted click on a button, or Enter in the password field.
   const formless = (e) => {
     if (!e.isTrusted) return;
+    // The cheap check first: looking for forms walks the whole page, and this sees every key.
+    if (e.type === "keydown" ? e.key !== "Enter" : !(e.target.closest && e.target.closest("button,[type=submit],[role=button]"))) return;
     const g = analyze().find((x) => !x.form && x.kind !== "new_password" && x.pw.length);
     if (!g) return;
-    if (e.type === "keydown" ? e.key === "Enter" && e.target === g.cur : e.target.closest && e.target.closest("button,[type=submit],[role=button]")) {
+    if (e.type !== "keydown" || e.target === g.cur) {
       const c = collect(g);
       if (c) watch(c, null);
     }

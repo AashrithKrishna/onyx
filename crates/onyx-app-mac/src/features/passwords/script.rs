@@ -105,8 +105,9 @@ impl Frame {
 pub trait Callbacks {
     /// The frame has these login-ish forms (sent again when they change).
     fn form_present(&self, tab: Uuid, frame: &Frame, forms: &[FormInfo]) {}
-    /// A person clicked or tabbed into a visible login field.
-    fn fill_menu_wanted(&self, tab: Uuid, frame: &Frame, field: FieldKind, rect: Rect) {}
+    /// A person clicked or tabbed into a visible login field, or (`auto`) a sign-in form just
+    /// appeared.
+    fn fill_menu_wanted(&self, tab: Uuid, frame: &Frame, field: FieldKind, rect: Rect, auto: bool) {}
     /// A login form was submitted (once per submit).
     fn save_candidate(&self, tab: Uuid, frame: &Frame, candidate: SaveCandidate) {}
     /// The username of a two-step login's first step was submitted.
@@ -117,7 +118,7 @@ pub trait Callbacks {
 #[derive(Debug)]
 pub enum Event {
     Forms(Vec<FormInfo>),
-    Menu(FieldKind, Rect),
+    Menu(FieldKind, Rect, bool),
     Save(SaveCandidate),
     Step(SecretString),
 }
@@ -136,7 +137,7 @@ enum Msg {
     #[serde(rename = "forms")]
     Forms { o: String, n: String, forms: Vec<FormMsg> },
     #[serde(rename = "menu")]
-    Menu { o: String, n: String, f: String, x: f64, y: f64, w: f64, h: f64 },
+    Menu { o: String, n: String, f: String, x: f64, y: f64, w: f64, h: f64, #[serde(default)] auto: bool },
     #[serde(rename = "save")]
     Save { o: String, n: String, u: String, p: String, op: Option<String> },
     #[serde(rename = "step")]
@@ -202,7 +203,7 @@ pub fn parse(body: &str, origin: &FrameOrigin) -> Result<(Event, String), Refuse
             }
             (o, n, Event::Forms(out))
         }
-        Msg::Menu { o, n, f, x, y, w, h } => {
+        Msg::Menu { o, n, f, x, y, w, h, auto } => {
             let field = match f.as_str() {
                 "user" => FieldKind::Username,
                 "pass" => FieldKind::Password,
@@ -212,7 +213,7 @@ pub fn parse(body: &str, origin: &FrameOrigin) -> Result<(Event, String), Refuse
             if ![x, y, w, h].iter().all(|v| v.is_finite() && v.abs() < 1.0e6) || w < 0.0 || h < 0.0 {
                 return Err(Refused::Schema);
             }
-            (o, n, Event::Menu(field, Rect { x, y, w, h }))
+            (o, n, Event::Menu(field, Rect { x, y, w, h }, auto))
         }
         Msg::Save { o, n, u, p, op } => {
             let old = op.filter(|s| !s.is_empty());
@@ -288,7 +289,7 @@ pub fn install(page: &WebKitPage, tab: Uuid, callbacks: Rc<dyn Callbacks>) -> Tw
             let frame = Frame { info: m.frame, origin, nonce };
             match event {
                 Event::Forms(f) => callbacks.form_present(tab, &frame, &f),
-                Event::Menu(field, rect) => callbacks.fill_menu_wanted(tab, &frame, field, rect),
+                Event::Menu(field, rect, auto) => callbacks.fill_menu_wanted(tab, &frame, field, rect, auto),
                 Event::Save(c) => callbacks.save_candidate(tab, &frame, c),
                 Event::Step(u) => callbacks.username_step(tab, &frame, u),
             }
