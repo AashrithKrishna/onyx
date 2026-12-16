@@ -214,6 +214,15 @@ fn history() -> Option<&'static HistoryService> {
             let service: &'static Rc<HistoryService> = Box::leak(Box::new(Rc::new(service)));
             let recorder = PageRecorder::new(service.clone());
             recorder.prune_if_due(unix_now());
+            // A vault from before the site hints: without them every site counts as signed in.
+            after(Duration::from_secs(5), || {
+                let missing = crate::context::context().is_some_and(|cx| {
+                    onyx_passwords::site_hints::missing(&crate::features::passwords::service::vault_path(&cx.data_dir))
+                });
+                if missing {
+                    crate::features::passwords::service::peek(|v| v.refresh_site_hints());
+                }
+            });
             (&**service, recorder)
         })
         .0
@@ -281,6 +290,12 @@ fn reads_here(url: &Url) -> bool {
     url.host_str().is_some_and(onyx_history::is_public_host) && !signed_in_to(url)
 }
 
+/// Whether words kept from the page at `url` may be found: not on a site the person is signed
+/// in to. (Docs and other local matches are not web pages, so they pass.)
+pub(crate) fn may_show(url: &str) -> bool {
+    Url::parse(url).map_or(true, |u| !matches!(u.scheme(), "http" | "https") || reads_here(&u))
+}
+
 /// Lets `tab`'s page track what is read only in a normal window with Remember what you read on,
 /// on a site the person is not signed in to (the page script does nothing until told, and stops
 /// its timers and observers when told no).
@@ -333,8 +348,9 @@ fn on_load_finished(b: &Browser, tab: Uuid) {
         return;
     };
     let private = is_private(b);
-    // The visit is history; the page's words are kept only while Remember what you read is on.
-    let text_private = private || !remembering();
+    // The visit is history; the page's words are kept only while Remember what you read is on,
+    // and never from a site the person is signed in to.
+    let text_private = private || !remembering() || !reads_here(&url);
     let index_text = b.cx.settings.borrow().value_json("privacy.index_page_text").and_then(|v| v.as_bool()) != Some(false);
     let timer = HISTORY.with(|h| {
         let (_, recorder) = h.get()?;
@@ -596,7 +612,11 @@ impl Bar {
                     if let Some(dir) = &docs_dir {
                         matches.extend(crate::features::docs::search::page_matches(dir, &docs_query));
                     }
-                    DispatchQueue::main().exec_async(move || on_text_matches(token, matches));
+                    DispatchQueue::main().exec_async(move || {
+                        // Onyx 1.3 kept the words of pages this version would skip.
+                        matches.retain(|m| may_show(&m.url));
+                        on_text_matches(token, matches)
+                    });
                 }),
             );
         }

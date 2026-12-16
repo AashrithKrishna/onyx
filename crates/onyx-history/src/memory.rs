@@ -130,7 +130,8 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<()> {
          CREATE TRIGGER IF NOT EXISTS passages_ad AFTER DELETE ON passages BEGIN
            INSERT INTO passage_fts(passage_fts,rowid,title,heading,body,site)
              VALUES('delete',old.id,old.title,old.heading,old.body,old.site); END;
-         CREATE TRIGGER IF NOT EXISTS passages_au AFTER UPDATE OF title,heading,body,site ON passages BEGIN
+         CREATE TRIGGER IF NOT EXISTS passages_au AFTER UPDATE OF title,heading,body,site ON passages
+           WHEN old.title IS NOT new.title OR old.heading IS NOT new.heading OR old.body IS NOT new.body OR old.site IS NOT new.site BEGIN
            INSERT INTO passage_fts(passage_fts,rowid,title,heading,body,site)
              VALUES('delete',old.id,old.title,old.heading,old.body,old.site);
            INSERT INTO passage_fts(rowid,title,heading,body,site)
@@ -138,6 +139,47 @@ pub(crate) fn ensure_tables(conn: &Connection) -> Result<()> {
          COMMIT;",
     )?;
     Ok(())
+}
+
+/// Deletes at most `limit` passages whose page is no longer in the history, and returns how many.
+/// Wiping a passage's words from the index takes milliseconds, so large amounts go in batches;
+/// meanwhile no search finds them. When none would be left, all of them go at once.
+pub(crate) fn drop_orphan_passages(
+    conn: &Connection,
+    profile: &str,
+    limit: usize,
+) -> Result<usize> {
+    let kept: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM passages p WHERE p.profile<>?1
+           OR EXISTS(SELECT 1 FROM history h WHERE h.profile=p.profile AND h.url=p.url))",
+        params![profile],
+        |r| r.get(0),
+    )?;
+    if !kept {
+        return wipe_passages(conn);
+    }
+    Ok(conn.execute(
+        "DELETE FROM passages WHERE id IN (SELECT p.id FROM passages p WHERE p.profile=?1
+           AND NOT EXISTS(SELECT 1 FROM history h WHERE h.profile=p.profile AND h.url=p.url) LIMIT ?2)",
+        params![profile, limit as i64],
+    )?)
+}
+
+/// Deletes every passage and its index in one go, without the per-row trigger. Run it inside a
+/// transaction.
+fn wipe_passages(conn: &Connection) -> Result<usize> {
+    let n = conn.query_row("SELECT COUNT(*) FROM passages", [], |r| r.get::<_, i64>(0))?;
+    if n > 0 {
+        conn.execute_batch(
+            "DROP TRIGGER IF EXISTS passages_ad;
+             DELETE FROM passages;
+             INSERT INTO passage_fts(passage_fts) VALUES('delete-all');
+             CREATE TRIGGER passages_ad AFTER DELETE ON passages BEGIN
+               INSERT INTO passage_fts(passage_fts,rowid,title,heading,body,site)
+                 VALUES('delete',old.id,old.title,old.heading,old.body,old.site); END;",
+        )?;
+    }
+    Ok(n as usize)
 }
 
 /// Deletes the least recently read passages until what is kept fits in `max_bytes`.
@@ -224,6 +266,13 @@ pub fn site_matches(host: &str, site: &str) -> bool {
         || host.contains(&format!(".{site}."))
 }
 
+/// The query's site as SQL narrows by it before its row limit, or empty. `site_matches` decides.
+fn site_filter(q: &MemoryQuery) -> &str {
+    q.site
+        .as_deref()
+        .map_or("", |s| s.trim_start_matches("www."))
+}
+
 fn quoted(term: &str) -> String {
     format!("\"{}\"", term.replace('"', "\"\""))
 }
@@ -247,6 +296,9 @@ fn match_expression(q: &MemoryQuery, joiner: &str) -> Option<String> {
 }
 
 // MARK: - Recording
+
+// Searches say CROSS JOIN so SQLite starts from the word index. Left to choose, it can start from
+// the table and search the index again for every row: minutes once a lot is kept.
 
 impl HistoryDb {
     /// Stores passages the user read on a page that has a history row. A passage read again keeps
@@ -298,6 +350,8 @@ impl HistoryDb {
         }
         let title = cut_chars(&tidy(title), HEADING_MAX_CHARS).to_owned();
         let mut stored = 0;
+        // Adding up everything kept is slow once it is large, so it happens once in 64 passages.
+        let mut prune = false;
         {
             let mut bump = tx.prepare_cached(
                 "UPDATE passages SET dwell_ms = MAX(dwell_ms, ?4), last_read = MAX(last_read, ?5),
@@ -337,9 +391,10 @@ impl HistoryDb {
                 ])?;
                 used += text.len() as i64;
                 stored += 1;
+                prune |= hash % 64 == 0;
             }
         }
-        if stored > 0 {
+        if prune {
             prune_passages(&tx, &self.profile, PASSAGES_MAX_BYTES)?;
         }
         tx.commit()?;
@@ -348,10 +403,23 @@ impl HistoryDb {
 
     /// Forgets every passage that was read (history rows and page text stay). Returns how many.
     pub fn clear_passages(&mut self) -> Result<usize> {
-        Ok(self.conn.execute(
-            "DELETE FROM passages WHERE profile=?1",
+        let tx = self.conn.transaction()?;
+        let others: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM passages WHERE profile<>?1)",
             params![self.profile],
-        )?)
+            |r| r.get(0),
+        )?;
+        let n = if others {
+            tx.execute(
+                "DELETE FROM passages WHERE profile=?1",
+                params![self.profile],
+            )?
+        } else {
+            wipe_passages(&tx)?
+        };
+        tx.commit()?;
+        self.scrub_log();
+        Ok(n)
     }
 
     /// Whether `url` has a history row in this profile.
@@ -423,30 +491,35 @@ impl HistoryDb {
         let mut st = self.conn.prepare_cached(
             "SELECT p.url, p.title, p.heading, p.body, snippet(passage_fts,2,'','','…',16),
                     p.last_read, p.dwell_ms, bm25(passage_fts, 3.0, 2.0, 1.0, 2.0), p.site
-             FROM passage_fts JOIN passages p ON p.id = passage_fts.rowid
+             FROM passage_fts CROSS JOIN passages p ON p.id = passage_fts.rowid
              WHERE passage_fts MATCH ?1 AND p.profile = ?2 AND p.last_read >= ?3 AND p.last_read < ?4
                AND EXISTS(SELECT 1 FROM history h WHERE h.profile = p.profile AND h.url = p.url)
+               AND (?6 = '' OR instr('.' || p.site || '.', '.' || ?6 || '.') > 0)
              ORDER BY bm25(passage_fts, 3.0, 2.0, 1.0, 2.0) LIMIT ?5",
         )?;
-        let rows = st.query_map(params![expr, self.profile, from, to, CANDIDATES], |r| {
-            let bm25: f64 = r.get(7)?;
-            let read_at: i64 = r.get(5)?;
-            let dwell_ms: u32 = r.get(6)?;
-            let site: String = r.get(8)?;
-            Ok((
-                site,
-                MemoryHit {
-                    url: r.get(0)?,
-                    title: r.get(1)?,
-                    heading: r.get(2)?,
-                    passage: Some(r.get(3)?),
-                    snippet: r.get(4)?,
-                    read_at,
-                    dwell_ms,
-                    score: score(-bm25, dwell_ms, read_at, now),
-                },
-            ))
-        })?;
+        let site = site_filter(q);
+        let rows = st.query_map(
+            params![expr, self.profile, from, to, CANDIDATES, site],
+            |r| {
+                let bm25: f64 = r.get(7)?;
+                let read_at: i64 = r.get(5)?;
+                let dwell_ms: u32 = r.get(6)?;
+                let site: String = r.get(8)?;
+                Ok((
+                    site,
+                    MemoryHit {
+                        url: r.get(0)?,
+                        title: r.get(1)?,
+                        heading: r.get(2)?,
+                        passage: Some(r.get(3)?),
+                        snippet: r.get(4)?,
+                        read_at,
+                        dwell_ms,
+                        score: score(-bm25, dwell_ms, read_at, now),
+                    },
+                ))
+            },
+        )?;
         let mut out = vec![];
         for r in rows {
             let (site, hit) = r?;
@@ -470,25 +543,30 @@ impl HistoryDb {
         let mut st = self.conn.prepare_cached(
             "SELECT p.url, p.title, snippet(page_fts,-1,'','','…',16), p.visited_at,
                     bm25(page_fts, 5.0, 1.0)
-             FROM page_fts JOIN pages p ON p.id = page_fts.rowid
+             FROM page_fts CROSS JOIN pages p ON p.id = page_fts.rowid
              WHERE page_fts MATCH ?1 AND p.profile = ?2 AND p.visited_at >= ?3 AND p.visited_at < ?4
+               AND (?6 = '' OR instr(lower(p.url), ?6) > 0)
              ORDER BY bm25(page_fts, 5.0, 1.0) LIMIT ?5",
         )?;
-        let rows = st.query_map(params![expr, self.profile, from, to, CANDIDATES], |r| {
-            let bm25: f64 = r.get(4)?;
-            let read_at: i64 = r.get(3)?;
-            Ok(MemoryHit {
-                url: r.get(0)?,
-                title: r.get(1)?,
-                heading: String::new(),
-                passage: None,
-                snippet: r.get(2)?,
-                read_at,
-                dwell_ms: 0,
-                // A page-text hit only says the words were somewhere on the page.
-                score: score(-bm25 * 0.8, 0, read_at, now),
-            })
-        })?;
+        let site = site_filter(q);
+        let rows = st.query_map(
+            params![expr, self.profile, from, to, CANDIDATES, site],
+            |r| {
+                let bm25: f64 = r.get(4)?;
+                let read_at: i64 = r.get(3)?;
+                Ok(MemoryHit {
+                    url: r.get(0)?,
+                    title: r.get(1)?,
+                    heading: String::new(),
+                    passage: None,
+                    snippet: r.get(2)?,
+                    read_at,
+                    dwell_ms: 0,
+                    // A page-text hit only says the words were somewhere on the page.
+                    score: score(-bm25 * 0.8, 0, read_at, now),
+                })
+            },
+        )?;
         let mut out = vec![];
         for r in rows {
             let hit = r?;
@@ -508,27 +586,31 @@ impl HistoryDb {
              FROM passages p
              WHERE p.profile = ?1 AND p.last_read >= ?2 AND p.last_read < ?3
                AND EXISTS(SELECT 1 FROM history h WHERE h.profile = p.profile AND h.url = p.url)
+               AND (?5 = '' OR instr('.' || p.site || '.', '.' || ?5 || '.') > 0)
              ORDER BY p.last_read DESC, p.dwell_ms DESC LIMIT ?4",
         )?;
-        let rows = st.query_map(params![self.profile, from, to, CANDIDATES * 5], |r| {
-            let body: String = r.get(3)?;
-            let read_at: i64 = r.get(4)?;
-            let site: String = r.get(6)?;
-            Ok((
-                site,
-                MemoryHit {
-                    url: r.get(0)?,
-                    title: r.get(1)?,
-                    heading: r.get(2)?,
-                    snippet: preview(&body),
-                    passage: Some(body),
-                    read_at,
-                    dwell_ms: r.get(5)?,
-                    // Newest first: the score is the time itself.
-                    score: read_at as f64,
-                },
-            ))
-        })?;
+        let rows = st.query_map(
+            params![self.profile, from, to, CANDIDATES * 5, site_filter(q)],
+            |r| {
+                let body: String = r.get(3)?;
+                let read_at: i64 = r.get(4)?;
+                let site: String = r.get(6)?;
+                Ok((
+                    site,
+                    MemoryHit {
+                        url: r.get(0)?,
+                        title: r.get(1)?,
+                        heading: r.get(2)?,
+                        snippet: preview(&body),
+                        passage: Some(body),
+                        read_at,
+                        dwell_ms: r.get(5)?,
+                        // Newest first: the score is the time itself.
+                        score: read_at as f64,
+                    },
+                ))
+            },
+        )?;
         let mut out = vec![];
         for r in rows {
             let (site, hit) = r?;
@@ -1861,5 +1943,118 @@ mod tests {
         assert!(site_matches("docs.github.io", "github"));
         assert!(!site_matches("notgithub.com", "github"));
         assert!(!site_matches("github.com", "hub"));
+    }
+
+    #[test]
+    fn a_site_filter_finds_its_pages_behind_many_better_matches() {
+        let mut d = HistoryDb::open_in_memory("p").unwrap();
+        let mut read = |url: &str, n: usize| {
+            d.record_visit(
+                &crate::Visit {
+                    url,
+                    title: "",
+                    at: NOW,
+                },
+                false,
+            )
+            .unwrap();
+            let text = format!(
+                "{}and some words to make passage number {n} long enough",
+                "enzyme ".repeat(if n == 0 { 1 } else { 9 })
+            );
+            let p = Passage {
+                text,
+                heading: None,
+                dwell_ms: 5000,
+            };
+            d.record_passages(url, "", &[p], NOW, false).unwrap();
+        };
+        for n in 1..=300 {
+            read(&format!("https://site{n}.test/"), n);
+        }
+        read("https://docs.github.com/x", 0);
+        let q = parse_query("enzyme site:github.com", NOW, 0);
+        let hits = d.search_memory(&q, NOW, 5).unwrap();
+        assert_eq!(hits.len(), 1, "{q:?}");
+        assert_eq!(hits[0].url, "https://docs.github.com/x");
+    }
+
+    #[test]
+    fn passages_left_by_an_older_version_go_at_the_next_start() {
+        let mut d = HistoryDb::open_in_memory("p").unwrap();
+        let url = "https://a.test/";
+        d.record_visit(
+            &crate::Visit {
+                url,
+                title: "",
+                at: NOW,
+            },
+            false,
+        )
+        .unwrap();
+        let p = Passage {
+            text: "enzyme ".repeat(20),
+            heading: None,
+            dwell_ms: 5000,
+        };
+        d.record_passages(url, "", &[p], NOW, false).unwrap();
+        // 1.3 clears history without knowing about passages.
+        d.conn.execute("DELETE FROM history", []).unwrap();
+        assert!(d.has_passages(url));
+        assert_eq!(d.drop_leftovers().unwrap(), 1);
+        assert!(!d.has_passages(url));
+    }
+
+    /// How long deleting a full store takes: `cargo test --release -p onyx-history -- --ignored full_store`.
+    #[test]
+    #[ignore = "timing"]
+    fn deleting_a_full_store() {
+        let dir = std::env::temp_dir().join(format!("onyx-full-{}", std::process::id()));
+        let mut d = HistoryDb::open(&dir.join("h.db"), "p").unwrap();
+        for n in 0..600 {
+            let url = format!("https://s{}.test/{n}", n % 50);
+            d.record_visit(
+                &crate::Visit {
+                    url: &url,
+                    title: "",
+                    at: NOW,
+                },
+                false,
+            )
+            .unwrap();
+            let ps: Vec<Passage> = (0..40)
+                .map(|i| Passage {
+                    text: (0..330)
+                        .map(|w| format!("w{} ", (n * 31 + i * 7 + w * w) % 9000))
+                        .collect(),
+                    heading: None,
+                    dwell_ms: 5000,
+                })
+                .collect();
+            d.record_passages(&url, "", &ps, NOW, false).unwrap();
+        }
+        let t = std::time::Instant::now();
+        let hits = d
+            .search_memory(&parse_query("w12 w40", NOW, 0), NOW, 5)
+            .unwrap()
+            .len();
+        let search = t.elapsed();
+        let t = std::time::Instant::now();
+        let n = d.clear_passages().unwrap();
+        println!(
+            "search {search:?} ({hits}), deleted {n} in {:?}",
+            t.elapsed()
+        );
+        // The index works after a wipe.
+        let p = Passage {
+            text: "enzyme ".repeat(20),
+            heading: None,
+            dwell_ms: 5000,
+        };
+        d.record_passages("https://s1.test/1", "", &[p], NOW, false)
+            .unwrap();
+        let q = parse_query("enzyme", NOW, 0);
+        assert_eq!(d.search_memory(&q, NOW, 5).unwrap().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -361,11 +361,19 @@ fn steps_base() -> Vec<Step> {
             let asked = gate::test_prompts() - PROMPTS.with(|p| p.get());
             let title = last_title();
             let new = service::peek(|v| v.logins().unwrap_or_default().iter().any(|l| l.username == "ash" && l.password.expose_secret() == "pw-test-4")) == Some(true);
-            let ok = sheets() == N.with(|n| n.get()) + 1 && title == "Update password?" && new && asked == 0 && !lock::is_unlocked();
+            let hints = crate::context::context().is_some_and(|cx| {
+                let vault = service::vault_path(&cx.data_dir);
+                let file = onyx_passwords::site_hints::hints_path(&vault);
+                // Saving while locked must write them too.
+                let _ = std::fs::remove_file(&file);
+                let _ = service::save_login(&onyx_passwords::vault::Login::new(&origin().to_string(), "ash", "pw-test-4"));
+                onyx_passwords::site_hints::has_login(&vault, &origin())
+            });
+            let ok = hints && sheets() == N.with(|n| n.get()) + 1 && title == "Update password?" && new && asked == 0 && !lock::is_unlocked();
             // As the next steps expect it.
             unlock();
             let _ = service::save_login(&onyx_passwords::vault::Login::new(&origin().to_string(), "ash", "pw-test-2"));
-            expect(ok, "updated", format!("title {title:?}, kept {new}, asked {asked}"))
+            expect(ok, "updated", format!("title {title:?}, kept {new}, asked {asked}, hints {hints}"))
         }),
         step(F, "an excluded site gets no sheet", 100, || {
             let ok = matches!(service::add_exclusion(&origin()), Some(Ok(())));

@@ -11,6 +11,8 @@ pub const SCHEMA_VERSION: i32 = 1;
 /// quiet M-series Mac and busts the 16 ms keystroke budget once the machine is busy, so Onyx halves it.
 const SEARCH_SCAN: i64 = 2500;
 const DAY: i64 = 86_400;
+/// Passages deleted in one transaction at most: each takes milliseconds to wipe from the index.
+const ORPHANS_AT_ONCE: usize = 20;
 
 pub struct Visit<'a> {
     pub url: &'a str,
@@ -249,7 +251,31 @@ impl HistoryDb {
             params![self.profile, url],
         )?;
         drop_orphans(&tx, &self.profile)?;
-        Ok(tx.commit()?)
+        tx.commit()?;
+        self.scrub_log();
+        Ok(())
+    }
+
+    /// Empties the write-ahead log, where deleted words stay readable until it is reused. Best
+    /// effort: while another connection reads, it waits briefly and the next delete tries again.
+    pub(crate) fn scrub_log(&self) {
+        let _ = self.conn.execute_batch("PRAGMA busy_timeout=200;");
+        let _ = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+        let _ = self.conn.execute_batch("PRAGMA busy_timeout=5000;");
+    }
+
+    /// Deletes a batch of passages whose page left the history: more than go along with a delete,
+    /// or left by an older Onyx that doesn't know about passages. `0` when none are left.
+    pub fn drop_leftovers(&mut self) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let n = crate::memory::drop_orphan_passages(&tx, &self.profile, ORPHANS_AT_ONCE)?;
+        tx.commit()?;
+        if n > 0 && n != ORPHANS_AT_ONCE {
+            self.scrub_log();
+        }
+        Ok(n)
     }
 
     /// Deletes rows last visited more than `older_than_days` before `now`. Returns rows removed.
@@ -278,6 +304,7 @@ impl HistoryDb {
         )?;
         drop_orphans(&tx, &self.profile)?;
         tx.commit()?;
+        self.scrub_log();
         Ok(n)
     }
 
@@ -305,10 +332,8 @@ pub(crate) fn drop_orphans(tx: &Connection, profile: &str) -> Result<()> {
         "DELETE FROM pages WHERE profile=?1 AND url NOT IN (SELECT url FROM history WHERE profile=?1)",
         params![profile],
     )?;
-    tx.execute(
-        "DELETE FROM passages WHERE profile=?1 AND url NOT IN (SELECT url FROM history WHERE profile=?1)",
-        params![profile],
-    )?;
+    // The rest goes on the worker (`drop_leftovers`), so a large delete never holds up the app.
+    crate::memory::drop_orphan_passages(tx, profile, ORPHANS_AT_ONCE)?;
     Ok(())
 }
 

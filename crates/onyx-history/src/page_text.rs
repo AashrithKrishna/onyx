@@ -79,7 +79,7 @@ impl HistoryDb {
         };
         let mut st = self.conn.prepare_cached(
             "SELECT p.url, p.title, snippet(page_fts,-1,'','','…',12)
-             FROM page_fts JOIN pages p ON p.id = page_fts.rowid
+             FROM page_fts CROSS JOIN pages p ON p.id = page_fts.rowid
              WHERE page_fts MATCH ?1 AND p.profile = ?2
              ORDER BY bm25(page_fts, 5.0, 1.0), p.visited_at DESC LIMIT ?3",
         )?;

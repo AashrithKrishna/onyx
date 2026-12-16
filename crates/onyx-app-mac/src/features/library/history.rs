@@ -347,6 +347,7 @@ impl History {
 
     pub fn delete_page(&self, cx: &AppContext, url: &str) {
         self.with_db(cx, |db| db.delete_url(url));
+        tidy();
         self.reload(cx);
     }
 
@@ -359,6 +360,7 @@ impl History {
             "Forget",
             Box::new(move |history, cx| {
                 history.with_db(cx, |db| db.delete_host(&host));
+                tidy();
                 history.reload(cx);
             }),
         );
@@ -380,9 +382,17 @@ impl History {
                 if let Some(Err(e)) = history.with_db(cx, |db| db.clear(range, now, off)) {
                     eprintln!("onyx: clearing history failed: {e}");
                 }
+                tidy();
                 history.reload(cx);
             }),
         );
+    }
+}
+
+/// The history worker wipes the rest of what was read on the deleted pages.
+fn tidy() {
+    if let Some(h) = crate::features::command_bar::history_service() {
+        h.tidy();
     }
 }
 

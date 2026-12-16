@@ -62,12 +62,13 @@ class El {
 }
 
 function matchOne(el, s) {
-  const m = /^([a-z0-9]*)(?:\[([a-z-]+)(?:=([a-z]+))?( i)?\])?$/i.exec(s);
+  const m = /^([a-z0-9]*)(?:\[([a-z-]+)(?:(\*?)=([a-z_-]+))?( i)?\])?$/i.exec(s);
   if (!m) throw new Error("selector not faked: " + s);
-  const [, tag, attr, value] = m;
+  const [, tag, attr, part, value] = m;
   if (tag && el.tagName !== tag.toUpperCase()) return false;
   if (attr) {
     if (!(attr in el.attrs)) return false;
+    if (part) return String(el.attrs[attr]).toLowerCase().includes(value.toLowerCase());
     if (value !== undefined && String(el.attrs[attr]).toLowerCase() !== value.toLowerCase()) return false;
   }
   return true;
@@ -229,6 +230,14 @@ const tests = {
   "a page with a password field reports nothing"() {
     let p;
     const t = page((body) => body.add((p = new El("p").add(words(20))), new El("input", { type: "PASSWORD" })));
+    t.show(p);
+    t.advance(30_000);
+    assert.equal(t.reads().length, 0);
+  },
+
+  "a page with a way to sign out reports nothing"() {
+    let p;
+    const t = page((body) => body.add((p = new El("p").add(words(20))), new El("a", { href: "/account/Logout?x=1" })));
     t.show(p);
     t.advance(30_000);
     assert.equal(t.reads().length, 0);

@@ -103,14 +103,19 @@ pub(crate) const READ_SOURCE: &str = r#"(() => {
     // The host turns reading on (`gate`) for a normal window with Remember what you read on. The
     // observers and timers exist only while it is on and the page is visible.
     let gate = false, on = false, io = null, mo = null, timers = [];
+    // Enough for any page a person reads; a feed or table without end stops being looked through.
+    const MOST = 5000;
+    let watched = 0;
     const scan = () => {
-      if (!on) return;
+      if (!on || watched >= MOST) return;
       for (const el of document.querySelectorAll(BLOCKS)) {
         if (known.has(el)) continue;
         known.add(el);
         if (el.closest(SKIP)) continue;
         if (el.tagName === "DIV" ? ownText(el) < 80 : !!el.querySelector(INNER)) continue;
+        if (el.querySelector("[contenteditable],form,input,textarea")) continue;
         io.observe(el);
+        if (++watched >= MOST) break;
       }
     };
     let scanQueued = false;
@@ -125,6 +130,8 @@ pub(crate) const READ_SOURCE: &str = r#"(() => {
     const flush = (url) => {
       if (!gate) return;
       if (document.querySelector("input[type=password i]")) { reading.clear(); return; }
+      // A way to sign out means the person is signed in.
+      if (document.querySelector("a[href*=logout i],a[href*=log-out i],a[href*=log_out i],a[href*=signout i],a[href*=sign-out i],a[href*=sign_out i],form[action*=logout i],form[action*=signout i],form[action*=sign_out i]")) { reading.clear(); return; }
       // Never-sent passages first, so blocks still being read can't starve new ones.
       const fresh = [], grown = [];
       for (const el of reading) {
@@ -149,7 +156,7 @@ pub(crate) const READ_SOURCE: &str = r#"(() => {
       addEventListener(ev, busy, { capture: true, passive: true });
     }
     const tick = () => {
-      if (location.href !== href) { flush(href); href = location.href; }
+      if (location.href !== href) { flush(href); href = location.href; watched = 0; scan(); }
       if (document.visibilityState !== "visible" || !document.hasFocus() || Date.now() - active > 60000) return;
       for (const el of visible) {
         if (!el.isConnected) { visible.delete(el); continue; }
@@ -188,6 +195,7 @@ pub(crate) const READ_SOURCE: &str = r#"(() => {
       io = mo = null;
       visible.clear();
       known = new WeakSet();
+      watched = 0;
     };
     const run = () => { if (gate && !document.hidden) start(); else stop(); };
     // The host sets this at each load and when the setting changes. Off forgets what was counted.
@@ -220,6 +228,7 @@ pub(crate) const PAGE_TEXT_LIMIT: usize = 50 * 1024;
 pub(crate) const PAGE_TEXT: &str = r#"(() => {
   if (!/html/i.test(document.contentType || "")) return null;
   if (document.querySelector("input[type=password i]")) return null;
+  if (document.querySelector("a[href*=logout i],a[href*=log-out i],a[href*=log_out i],a[href*=signout i],a[href*=sign-out i],a[href*=sign_out i],form[action*=logout i],form[action*=signout i],form[action*=sign_out i]")) return null;
   const t = document.body ? document.body.innerText : "";
   if (!t || !t.trim()) return null;
   return t.slice(0, 51200);

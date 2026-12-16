@@ -137,8 +137,8 @@ impl Controller {
     }
 
     /// Applies an "Organize tabs" plan in the current space: each group becomes a folder at the
-    /// end of the Tabs section holding its tabs, all in one undo step, then the tabs in `close`
-    /// are closed (and archived, as any close). Ids that are gone, are folders, or are not in
+    /// end of the Tabs section holding its tabs, and the tabs in `close`
+    /// are closed (and archived, as any close), all in one undo step. Ids that are gone, are folders, or are not in
     /// this space's Tabs section are skipped, and a group left empty makes no folder. Returns
     /// (folders made, tabs closed).
     pub fn organize(
@@ -193,6 +193,14 @@ impl Controller {
         for &id in close {
             if !seen.contains(&id) && movable(self, id) && self.close(id).is_ok() {
                 closed += 1;
+                // One undo takes the whole plan back: each close joins the step before it.
+                if (closed > 1 || !groups.is_empty())
+                    && let Some(step) = self.undo.pop()
+                    && let Some(first) = self.undo.last_mut()
+                {
+                    first.change.merge(step.change);
+                    first.stores.extend(step.stores);
+                }
             }
         }
         Ok((groups.len(), closed))
@@ -331,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn organize_makes_folders_in_one_undo_step_then_closes() {
+    fn organize_makes_folders_and_closes_in_one_undo_step() {
         let mut c = Controller::new_private(now());
         let t: Vec<Uuid> = (0..5).map(|i| tab(&mut c, &format!("t{i}"))).collect();
         let (made, closed) = c
@@ -341,10 +349,10 @@ mod tests {
                     ("Music".into(), vec![t[1]]),
                     ("Empty".into(), vec![]),
                 ],
-                &[t[4]],
+                &[t[4], t[3]],
             )
             .unwrap();
-        assert_eq!((made, closed), (2, 1));
+        assert_eq!((made, closed), (2, 2));
         let folders: Vec<(String, Uuid)> = c
             .tree()
             .children(&Parent::Tabs {
@@ -360,10 +368,9 @@ mod tests {
         );
         assert_eq!(c.tabs_in_folder(folders[0].1), vec![t[0], t[2]]);
         assert!(c.tree().item(t[4]).is_none(), "closed");
-        // Undo the close, then the folders in one step.
         c.undo().unwrap();
-        assert!(c.tree().item(t[4]).is_some());
-        c.undo().unwrap();
+        assert!(c.tree().item(t[4]).is_some() && c.tree().item(t[3]).is_some());
+        assert!(c.device().closed.is_empty());
         assert!(
             c.tree()
                 .children(&Parent::Tabs {
@@ -373,6 +380,8 @@ mod tests {
                 .all(|i| !i.is_folder())
         );
         assert_eq!(c.space_tabs().len(), 5);
+        c.redo().unwrap();
+        assert_eq!(c.space_tabs().len(), 3);
     }
 
     #[test]

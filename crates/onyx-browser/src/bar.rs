@@ -909,7 +909,9 @@ impl<'a> BarSession<'a> {
                 let Some(url) = cand.and_then(|c| c.url) else {
                     return ActionResult::Declined;
                 };
-                match self.ctx.history.db().borrow_mut().delete_url(&url) {
+                let deleted = self.ctx.history.db().borrow_mut().delete_url(&url);
+                self.ctx.history.tidy();
+                match deleted {
                     Ok(()) => ActionResult::Done,
                     Err(_) => ActionResult::Declined,
                 }

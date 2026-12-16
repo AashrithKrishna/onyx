@@ -12,6 +12,7 @@
 //! its API key, which goes in the Keychain.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use dispatch2::DispatchQueue;
@@ -50,7 +51,7 @@ use crate::features::sidebar::hover_box::HoverBox;
 use crate::features::window::layout::{SIDE_PANEL, SIDE_PANEL_WIDTH};
 use crate::features::window::look::{accent, color};
 use crate::features::window::theme_look::Tone;
-use crate::features::window::{Browser, WindowKind, normal};
+use crate::features::window::{Browser, WindowKind};
 
 /// Padding inside the column.
 const PAD: f64 = 14.0;
@@ -93,6 +94,8 @@ struct Panel {
     /// Apply and Cancel for a proposed plan; hidden when there is none.
     plan_row: Retained<NSStackView>,
     plan: Option<Pending>,
+    /// The page each tab showed when it was last offered for organizing.
+    offered: HashMap<Uuid, Option<url::Url>>,
     target: Retained<Target>,
     chat: Chat,
     /// Bumped by Stop and New chat, so a cancelled reply's late callbacks are dropped.
@@ -133,7 +136,7 @@ fn with<R>(f: impl FnOnce(&mut Panel) -> R) -> Option<R> {
 
 /// The View menu item and shortcut.
 pub fn toggle() {
-    let Some(b) = normal() else { return };
+    let Some(b) = crate::features::window::front_normal() else { return };
     if crate::features::window::browser().is_some_and(|f| f.kind != WindowKind::Normal) {
         if let Some(front) = crate::features::window::browser() {
             front.toast("The assistant is off in private windows");
@@ -151,7 +154,42 @@ pub fn toggle() {
         return;
     }
     let hidden = with(|p| p.root.isHidden()).unwrap_or(true);
-    show(&b, hidden);
+    let moved = attach(&b);
+    show(&b, hidden || moved);
+}
+
+/// The window the panel is in; the front one before there is a panel, or once that window closed.
+fn home() -> Option<std::rc::Rc<Browser>> {
+    let window = with(|p| p.root.window()).flatten();
+    window
+        .and_then(|w| {
+            crate::features::window::windows()
+                .into_iter()
+                .find(|b| b.kind == WindowKind::Normal && std::ptr::eq(&*b.window, &*w))
+        })
+        .or_else(crate::features::window::front_normal)
+}
+
+/// Brings the panel, with its conversation, to `b`'s window. Whether it was in another one.
+fn attach(b: &Browser) -> bool {
+    if with(|p| p.root.window().is_some_and(|w| std::ptr::eq(&*w, &*b.window))).unwrap_or(true) {
+        return false;
+    }
+    let old = home();
+    // SAFETY: a plain property getter on the main thread.
+    let Some(holder) = (unsafe { b.cx.content.superview() }) else { return false };
+    let Some(root) = with(|p| p.root.clone()) else { return false };
+    root.removeFromSuperview();
+    let size = holder.bounds().size;
+    root.setFrame(NSRect::new(
+        NSPoint::new(size.width - SIDE_PANEL_WIDTH, 0.0),
+        NSSize::new(SIDE_PANEL_WIDTH, size.height),
+    ));
+    holder.addSubview(&root);
+    if let Some(old) = old {
+        old.update_insets();
+    }
+    true
 }
 
 fn show(b: &Browser, visible: bool) {
@@ -164,12 +202,18 @@ fn show(b: &Browser, visible: bool) {
     });
     // The page makes room for the column, or takes it back.
     b.update_insets();
-    with(|p| {
+    // Moving the focus can end an edit, whose action borrows the panel: never from inside `with`.
+    let input = with(|p| {
         render(p);
-        if visible {
-            b.window.makeFirstResponder(Some(&p.input));
-        }
+        p.input.clone()
     });
+    if visible {
+        b.window.makeFirstResponder(input.as_ref().map(|i| &***i as &objc2_app_kit::NSResponder));
+    } else {
+        // The message box's editor goes first, so typing lands in the page again.
+        b.window.makeFirstResponder(None);
+        b.focus_page();
+    }
 }
 
 /// The theme changed: take the sidebar's light or dark and repaint.
@@ -646,6 +690,7 @@ fn build(b: &Browser) -> Option<Panel> {
         send,
         plan_row,
         plan: None,
+        offered: HashMap::new(),
         target,
         chat: Chat::default(),
         generation: 0,
@@ -1005,6 +1050,22 @@ fn finish(p: &mut Panel, text: &str, sources: Vec<SourceLine>) {
     p.job = None;
     p.chat.answer(text, sources);
     render(p);
+    announce(&p.thread, text);
+}
+
+/// VoiceOver says the finished answer or plan.
+fn announce(view: &NSView, text: &str) {
+    let value = NSString::from_str(text);
+    let value: &AnyObject = &value;
+    // SAFETY: immutable extern statics; the dictionary maps the announcement key to a string.
+    unsafe {
+        let info = NSDictionary::from_slices(&[objc2_app_kit::NSAccessibilityAnnouncementKey], &[value]);
+        objc2_app_kit::NSAccessibilityPostNotificationWithUserInfo(
+            view,
+            objc2_app_kit::NSAccessibilityAnnouncementRequestedNotification,
+            Some(&info),
+        );
+    }
 }
 
 /// Looks the question up in what the person read; Apple Intelligence answers from the passages
@@ -1036,7 +1097,8 @@ fn recall(question: String) {
     );
 }
 
-fn answer_from(generation: u64, question: String, sources: Vec<Source>) {
+fn answer_from(generation: u64, question: String, mut sources: Vec<Source>) {
+    sources.retain(|s| crate::features::command_bar::may_show(&s.url));
     if with(|p| p.generation != generation).unwrap_or(true) {
         return;
     }
@@ -1091,9 +1153,17 @@ fn set_plan(p: &mut Panel, plan: Option<Pending>) {
 /// asked for ("by project"); without it, tabs are grouped by site. The plan waits for Apply.
 /// `typed` is the message and its request when it was typed, else the button was used.
 fn organize_tabs(typed: Option<(String, String)>) {
-    let Some(b) = normal() else { return };
+    let Some(b) = home() else { return };
     let (asked, request) = typed.unwrap_or_else(|| ("Organize my tabs".to_string(), String::new()));
-    let tabs = b.controller.borrow().space_tabs();
+    let mut tabs = b.controller.borrow().space_tabs();
+    let all = tabs.len();
+    // Tabs already in a folder were put there on purpose; only a request to close looks at them.
+    if !organize::asks_to_close(&request) {
+        let c = b.controller.borrow();
+        tabs.retain(|(id, ..)| {
+            !matches!(c.tree().item(*id).map(|i| &i.parent), Some(onyx_core::model::Parent::Folder { .. }))
+        });
+    }
     let lines: Vec<TabLine> = tabs
         .iter()
         .map(|(_, title, url)| {
@@ -1102,16 +1172,32 @@ fn organize_tabs(typed: Option<(String, String)>) {
         .collect();
     let ids: Vec<Uuid> = tabs.iter().map(|(id, _, _)| *id).collect();
     if lines.len() < 2 {
-        return say(&asked, "There aren\u{2019}t enough tabs in this space to organize.");
+        return say(
+            &asked,
+            if all < 2 {
+                "There aren\u{2019}t enough tabs in this space to organize."
+            } else {
+                "The other tabs in this space are already in folders."
+            },
+        );
     }
+    let pages = tabs.iter().map(|(id, _, url)| (*id, shown_url(&b, *id).or_else(|| url.clone()))).collect();
+    with(|p| p.offered = pages);
     let about = super::about_user(&b.cx);
     start_labelling(&asked, Labelling::new(Kind::Tabs, lines, ids, request, about, vec![]));
+}
+
+/// The page `tab` shows now, or the one it will load.
+fn shown_url(b: &Browser, tab: Uuid) -> Option<url::Url> {
+    let c = b.controller.borrow();
+    let open = c.device().open_pages.get(&tab).map(|p| p.url.clone());
+    open.or_else(|| c.tree().item(tab)?.url().cloned())
 }
 
 /// Organize bookmarks: like tabs, into the bookmark folders shown in Library > Bookmarks
 /// (existing folder names are offered to the model). Bookmarks are never removed here.
 fn organize_bookmarks(asked: String, request: String) {
-    let Some(b) = normal() else { return };
+    let Some(b) = home() else { return };
     if organize::asks_to_close(&request) {
         return say(&asked, model::BOOKMARKS_NOT_REMOVED);
     }
@@ -1465,7 +1551,7 @@ fn propose(
 
 /// Apply: makes the plan's folders (one undo step) and closes its tabs.
 fn apply_plan() {
-    let Some(b) = normal() else { return };
+    let Some(b) = home() else { return };
     // Taken out first, so no panel borrow is held while the controller tells other features.
     let Some(Some(pending)) = with(|p| {
         let pending = p.plan.take();
@@ -1494,10 +1580,16 @@ fn apply_plan() {
             )
         });
     }
-    let close: Vec<Uuid> = pending.plan.close.iter().filter_map(id).collect();
+    // A tab that went to another page since is no longer what the plan described.
+    let offered = with(|p| std::mem::take(&mut p.offered)).unwrap_or_default();
+    let page = |u: Option<url::Url>| u.map(|mut u| { u.set_fragment(None); u });
+    let same = |id: &Uuid| offered.get(id).is_some_and(|was| page(was.clone()) == page(shown_url(&b, *id)));
+    let close: Vec<Uuid> = pending.plan.close.iter().filter_map(id).filter(same).collect();
+    let groups: Vec<(String, Vec<Uuid>)> =
+        groups.into_iter().map(|(n, ids)| (n, ids.into_iter().filter(same).collect())).collect();
     let result = b.controller.borrow_mut().organize(&groups, &close);
     match result {
-        Ok((0, 0)) => b.toast("Nothing changed: those tabs are gone"),
+        Ok((0, 0)) => b.toast("Nothing changed: those tabs are gone or show another page now"),
         Ok((folders, closed)) => {
             let mut parts = vec![];
             if folders > 0 {
@@ -1517,8 +1609,11 @@ fn apply_plan() {
 
 /// A source link: opens in a new tab, scrolled to the passage.
 fn open_source(link: &str) {
-    let Some(b) = normal() else { return };
+    let Some(b) = home() else { return };
     let Ok(url) = url::Url::parse(link) else { return };
+    if !matches!(url.scheme(), "http" | "https") {
+        return;
+    }
     let title = url.host_str().unwrap_or("").to_string();
     let opened = b.controller.borrow_mut().new_tab(url, &title, SidebarSection::Tabs);
     if let Err(e) = opened {
@@ -1545,7 +1640,7 @@ fn stop() {
 /// for its models. With the untouched defaults and no key, or Ollama chosen with a model it
 /// lacks, switches to its first model; with Ollama chosen, fills the model list.
 fn detect_ollama() {
-    let Some(b) = normal() else { return };
+    let Some(b) = home() else { return };
     let prefs = super::prefs(&b.cx);
     let has_key = keychain::get(&provider::key_account(prefs.kind)).is_some();
     let mut cfg = ProviderConfig::new(ProviderKind::Ollama, "list");
@@ -1557,7 +1652,7 @@ fn detect_ollama() {
         let Ok(list) = client.list_models(&cfg) else { return };
         let ids: Vec<String> = provider::visible_models(list).into_iter().map(|m| m.id).collect();
         DispatchQueue::main().exec_async(move || {
-            let Some(b) = normal() else { return };
+            let Some(b) = home() else { return };
             let now = super::prefs(&b.cx);
             // The person changed something meanwhile: theirs wins.
             if now != prefs {
@@ -1773,7 +1868,7 @@ define_class!(
             // SAFETY: forwards to the superclass's autoresizing.
             unsafe { let () = msg_send![super(self), resizeWithOldSuperviewSize: old]; }
             DispatchQueue::main().exec_async(|| {
-                if let Some(b) = normal() {
+                if let Some(b) = home() {
                     b.update_insets();
                 }
             });
@@ -1863,7 +1958,7 @@ define_class!(
 
         #[unsafe(method(closePanel:))]
         fn close_panel(&self, _sender: Option<&AnyObject>) {
-            if let Some(b) = normal() {
+            if let Some(b) = home() {
                 show(&b, false);
             }
         }
@@ -1877,7 +1972,7 @@ define_class!(
         /// fetched from this Mac.
         #[unsafe(method(providerChanged:))]
         fn provider_changed(&self, _sender: Option<&AnyObject>) {
-            let Some(b) = normal() else { return };
+            let Some(b) = home() else { return };
             let kind = with(|p| {
                 let kind = read_settings(p).kind;
                 let prefs = Prefs {
@@ -1896,7 +1991,7 @@ define_class!(
 
         #[unsafe(method(settingsChanged:))]
         fn settings_changed(&self, _sender: Option<&AnyObject>) {
-            let Some(b) = normal() else { return };
+            let Some(b) = home() else { return };
             with(|p| {
                 let prefs = read_settings(p);
                 if !provider::allowed_model(&prefs.model) {
@@ -1976,7 +2071,7 @@ define_class!(
 
 /// The column's frame and the page's, in the holder, when the panel is shown (self-test).
 pub(crate) fn test_frames() -> Option<(NSRect, NSRect)> {
-    let b = normal()?;
+    let b = home()?;
     let page = b.cx.content.frame();
     with(|p| (!p.root.isHidden()).then(|| (p.root.frame(), page))).flatten()
 }

@@ -152,6 +152,7 @@ impl HistoryDb {
         drop_orphans(&tx, &self.profile)?;
         drop_orphan_learner(&tx, &self.profile)?;
         tx.commit()?;
+        self.scrub_log();
         Ok(n)
     }
 
@@ -180,6 +181,7 @@ impl HistoryDb {
         drop_orphans(&tx, &self.profile)?;
         drop_orphan_learner(&tx, &self.profile)?;
         tx.commit()?;
+        self.scrub_log();
         Ok(ids.len())
     }
 }

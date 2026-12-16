@@ -44,6 +44,8 @@ enum Job {
         limit: usize,
         done: Recalled,
     },
+    /// Pages were deleted: wipe what was read on them.
+    Tidy,
     Sync(Sender<()>),
     #[cfg(test)]
     Gate(mpsc::Receiver<()>),
@@ -92,8 +94,26 @@ impl HistoryService {
             .name("onyx-history".into())
             .spawn(move || {
                 let mut db = worker_db;
-                for job in rx {
+                // Passages of deleted pages go in small batches while nothing else is asked for.
+                let mut leftovers = true;
+                loop {
+                    let job = if leftovers {
+                        match rx.try_recv() {
+                            Ok(job) => job,
+                            Err(mpsc::TryRecvError::Empty) => {
+                                leftovers = db.drop_leftovers().is_ok_and(|n| n > 0);
+                                continue;
+                            }
+                            Err(mpsc::TryRecvError::Disconnected) => break,
+                        }
+                    } else {
+                        match rx.recv() {
+                            Ok(job) => job,
+                            Err(_) => break,
+                        }
+                    };
                     match job {
+                        Job::Tidy => leftovers = true,
                         // Best effort: a failed page-text write loses one page's words.
                         Job::PageText {
                             url,
@@ -183,6 +203,11 @@ impl HistoryService {
     /// worker; `done` is called there.
     pub fn recall(&self, query: String, limit: usize, done: Recalled) {
         self.send(Job::Recall { query, limit, done });
+    }
+
+    /// Pages left the history: the worker wipes the passages read on them that didn't go along.
+    pub fn tidy(&self) {
+        let _ = self.jobs.send(Job::Tidy);
     }
 
     /// Jobs queued to the worker so far (a test hook for the private-mode invariant).
@@ -341,6 +366,7 @@ impl PageRecorder {
         {
             return false;
         }
+        self.service.tidy();
         let _ = onyx_store::atomic::write(&stamp, now.to_string().as_bytes());
         true
     }

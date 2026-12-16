@@ -231,6 +231,18 @@ fn do_step(step: &Step, ctx: &mut Ctx, signed: &mut Option<(String, u64)>) -> Re
             let exe = app.join("Contents/MacOS/onyx");
             ctx.runner
                 .run(&s(&exe), &["--updater-check".to_string()], &root)?;
+            // Apple Intelligence must be in, and weak: macOS 15 has no such framework, and a
+            // strong link would stop Onyx from opening there.
+            let libs = ctx.runner.run("otool", &["-L".into(), s(&exe)], &root)?;
+            if !libs
+                .lines()
+                .any(|l| l.contains("/FoundationModels.framework/") && l.contains("weak"))
+            {
+                bail!(
+                    "Apple Intelligence isn't linked weakly into {}",
+                    exe.display()
+                );
+            }
         }
         Step::Dmg { out } => {
             let folder = dist.join("dmg");
@@ -734,6 +746,7 @@ mod tests {
             }
             Ok(match program {
                 "sign_update" => format!("sparkle:edSignature=\"{SIG}\" length=\"4242\""),
+                "otool" => "\t/System/Library/Frameworks/FoundationModels.framework/Versions/A/FoundationModels (compatibility version 1.0.0, current version 1.0.0, weak)\n".into(),
                 "date" => "Sat, 05 Dec 2026 12:00:00 +0000\n".into(),
                 "git" if args.first().is_some_and(|a| a == "show") => bail!("no gh-pages yet"),
                 _ => String::new(),

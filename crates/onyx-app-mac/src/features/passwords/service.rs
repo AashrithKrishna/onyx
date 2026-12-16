@@ -163,7 +163,7 @@ pub fn peek<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
     }
     let path = data_vault_path().filter(|p| p.exists())?;
     let key = zeroize::Zeroizing::new(keychain::store().load().ok()??);
-    let vault = Vault::open(&path, &key).ok()?;
+    let vault = Vault::open(&path, &key).ok()?.keep_site_hints();
     Some(f(&vault))
 }
 

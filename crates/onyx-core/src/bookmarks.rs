@@ -120,6 +120,10 @@ impl Bookmarks {
         match self.items.iter_mut().find(|b| b.id == id) {
             Some(b) if b.folder != folder => {
                 b.folder = folder;
+                // Moved by hand since the last organize: undoing that leaves it where it is.
+                if let Some(undo) = &mut self.undo {
+                    undo.retain(|(i, _)| *i != id);
+                }
                 true
             }
             _ => false,
@@ -164,16 +168,19 @@ impl Bookmarks {
             }
         }
         if moved > 0 {
-            self.undo = Some(before);
+            let changed = |(id, was): &(Uuid, Option<String>)| {
+                self.items.iter().any(|b| b.id == *id && b.folder != *was)
+            };
+            self.undo = Some(before.into_iter().filter(changed).collect());
         }
         moved
     }
 
     pub fn can_undo_organize(&self) -> bool {
-        self.undo.is_some()
+        self.undo.as_ref().is_some_and(|u| !u.is_empty())
     }
 
-    /// Puts every bookmark back in the folder it had before the last organize.
+    /// Puts the bookmarks the last organize moved back in the folders they had.
     pub fn undo_organize(&mut self) -> bool {
         let Some(before) = self.undo.take() else {
             return false;

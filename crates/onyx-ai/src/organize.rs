@@ -276,10 +276,22 @@ tab fits no folder.";
 
 /// Whether the request asks to close tabs ("close the youtube ones", "get rid of old tabs").
 pub fn asks_to_close(request: &str) -> bool {
-    let r = request.to_lowercase();
-    ["close", "get rid", "remove", "delete"]
-        .iter()
-        .any(|w| r.contains(w))
+    let r = request.to_lowercase().replace('\u{2019}', "'");
+    let words: Vec<&str> = r
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(i, w)| {
+        let verb = matches!(
+            *w,
+            "close" | "closing" | "remove" | "removing" | "delete" | "deleting"
+        ) || (matches!(*w, "get" | "getting") && words.get(i + 1) == Some(&"rid"));
+        // "Don't close any" asks for the opposite.
+        let refused = words[i.saturating_sub(3)..i]
+            .iter()
+            .any(|w| matches!(*w, "don't" | "dont" | "not" | "never" | "without"));
+        verb && !refused
+    })
 }
 
 /// The request for `parse_labels`: the rules, what the user wants, and the numbered tabs. A
@@ -900,6 +912,9 @@ mod tests {
         );
         assert!(is_yes(" Yes.") && !is_yes("No"));
         assert!(asks_to_close("Get rid of the old ones") && !asks_to_close("tidy up"));
+        assert!(asks_to_close("close tabs I don\u{2019}t need"));
+        assert!(!asks_to_close("sort them, don\u{2019}t close any"));
+        assert!(!asks_to_close("group my closet ideas"));
     }
 
     #[test]
