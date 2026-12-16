@@ -407,6 +407,11 @@ fn vstack(mtm: MainThreadMarker, spacing: f64) -> Retained<NSStackView> {
 fn spacer(mtm: MainThreadMarker) -> Retained<NSView> {
     let v = NSView::new(mtm);
     v.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Horizontal);
+    // Without a height of its own it could stretch its row down the whole column. A weak wish:
+    // a firm one squashes the buttons beside it.
+    let low = v.heightAnchor().constraintEqualToConstant(1.0);
+    low.setPriority(40.0);
+    low.setActive(true);
     v
 }
 
@@ -604,6 +609,7 @@ fn build(b: &Browser) -> Option<Panel> {
     scroll.setDocumentView(Some(&doc));
     let clip = scroll.contentView();
     let thread = vstack(mtm, 14.0);
+    thread.setDistribution(objc2_app_kit::NSStackViewDistribution::Fill);
     thread.setTranslatesAutoresizingMaskIntoConstraints(false);
     thread.setEdgeInsets(NSEdgeInsets {
         top: 6.0,
@@ -849,7 +855,7 @@ fn render(p: &mut Panel) {
     if let Some(img) = symbol(name, title, 20.0) {
         p.send.setImage(Some(&img));
     }
-    p.send.setContentTintColor(Some(&accent()));
+    p.send.setContentTintColor(Some(&color(Tone::Ink)));
     p.send.setAccessibilityLabel(Some(&NSString::from_str(title)));
     p.send.setToolTip(Some(&NSString::from_str(title)));
 }
@@ -865,7 +871,7 @@ fn rebuild(p: &mut Panel, blocks: &[Block], width: f64) {
     p.shown = (blocks.len(), width);
     if blocks.is_empty() {
         empty_state(p, mtm, width);
-        return;
+        return add_tail(p, mtm);
     }
     for (i, b) in blocks.iter().enumerate() {
         let last = i + 1 == blocks.len();
@@ -921,6 +927,23 @@ fn rebuild(p: &mut Panel, blocks: &[Block], width: f64) {
             }
         }
     }
+    add_tail(p, mtm);
+}
+
+/// The room under a short conversation: it takes the spare height, so the messages keep theirs
+/// and stay at the top.
+fn add_tail(p: &Panel, mtm: MainThreadMarker) {
+    for row in p.thread.arrangedSubviews().iter() {
+        if let Some(s) = row.downcast_ref::<NSStackView>() {
+            s.setHuggingPriority_forOrientation(751.0, NSLayoutConstraintOrientation::Vertical);
+        }
+        row.setContentHuggingPriority_forOrientation(751.0, NSLayoutConstraintOrientation::Vertical);
+    }
+    let tail = NSView::new(mtm);
+    tail.setContentHuggingPriority_forOrientation(1.0, NSLayoutConstraintOrientation::Vertical);
+    let height = tail.heightAnchor().constraintGreaterThanOrEqualToConstant(0.0);
+    height.setActive(true);
+    p.thread.addArrangedSubview(&tail);
 }
 
 /// A page the answer came from: a link that opens it at the passage, and what it said.
@@ -931,8 +954,8 @@ fn source_view(p: &mut Panel, mtm: MainThreadMarker, s: &SourceLine, width: f64)
         link.setImage(Some(&img));
         link.setImagePosition(objc2_app_kit::NSCellImagePosition::ImageLeading);
     }
-    link.setContentTintColor(Some(&accent()));
-    link.setAttributedTitle(&titled(&s.label, Text::Caption, Weight::Medium, &accent()));
+    link.setContentTintColor(Some(&color(Tone::Ink2)));
+    link.setAttributedTitle(&titled(&s.label, Text::Caption, Weight::Medium, &color(Tone::Ink2)));
     link.setAccessibilityLabel(Some(&NSString::from_str(&format!("Open {}", s.label))));
     link.setToolTip(Some(&NSString::from_str(&s.open_url)));
     // SAFETY: a cell's line break mode; the title is cut, not wrapped.
@@ -2095,7 +2118,7 @@ pub(crate) fn test_seed() -> bool {
         p.chat.ask("And in water?");
         p.chat.fail("Stopped.");
         render(p);
-        p.thread.arrangedSubviews().count() == 4 && p.links.len() == 1
+        p.thread.arrangedSubviews().count() == 5 && p.links.len() == 1
     })
     .unwrap_or(false)
 }
@@ -2143,6 +2166,45 @@ pub(crate) fn test_layout() -> Option<(f64, f64, f64, f64)> {
         Some((width - (b.origin.x + b.size.width), a.origin.x, b.size.width, width))
     })
     .flatten()
+}
+
+/// The conversation's rows from the top, as (top, bottom) from the thread's top edge, and the
+/// first bubble's height (self-test).
+pub(crate) fn test_rows() -> Option<(Vec<(f64, f64)>, f64)> {
+    with(|p| {
+        p.root.layoutSubtreeIfNeeded();
+        let height = p.thread.frame().size.height;
+        let rows = p.thread.arrangedSubviews();
+        let bubble = rows.objectAtIndex(0).subviews().iter().find(|v| v.downcast_ref::<Pill>().is_some())?;
+        let rows = rows
+            .iter()
+            .map(|v| v.frame())
+            .map(|f| (height - f.origin.y - f.size.height, height - f.origin.y))
+            .collect();
+        Some((rows, bubble.frame().size.height))
+    })
+    .flatten()
+}
+
+/// The heights of the buttons and boxes on show (self-test).
+pub(crate) fn test_pill_heights() -> Vec<f64> {
+    fn visit(v: &NSView, out: &mut Vec<f64>) {
+        if v.isHidden() {
+            return;
+        }
+        if v.downcast_ref::<Pill>().is_some() {
+            out.push(v.frame().size.height);
+        }
+        for s in v.subviews().iter() {
+            visit(&s, out);
+        }
+    }
+    let mut out = vec![];
+    with(|p| {
+        p.root.layoutSubtreeIfNeeded();
+        visit(&p.root, &mut out);
+    });
+    out
 }
 
 /// How far the message box's bottom edge sits above the column's bottom edge (self-test).

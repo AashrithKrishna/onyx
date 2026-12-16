@@ -92,6 +92,19 @@ pub fn steps() -> Vec<Step> {
                 None => fail("no bubble or answer laid out"),
             }
         }),
+        step("assistant", "messages follow each other from the top, close together", 0, || {
+            let Some((rows, bubble)) = crate::features::ai::test_rows() else { return fail("no rows") };
+            let messages = &rows[..rows.len() - 1];
+            let ordered = messages.windows(2).all(|w| (0.0..=20.0).contains(&(w[1].0 - w[0].1)));
+            let ok = ordered && messages[0].0 < 20.0 && messages[0].1 - messages[0].0 <= bubble + 1.0;
+            let seen = format!("rows {rows:.0?}, first bubble {bubble:.0} pt");
+            expect(ok, seen.clone(), seen)
+        }),
+        step("assistant", "no button or box is squashed", 0, || {
+            let heights = crate::features::ai::test_pill_heights();
+            let seen = format!("heights {heights:.0?}");
+            expect(heights.len() >= 4 && heights.iter().all(|h| *h >= 20.0), seen.clone(), seen)
+        }),
         step("assistant", "picture: chat", 300, || {
             picture("assistant-chat")
         }),

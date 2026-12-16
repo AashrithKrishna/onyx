@@ -104,7 +104,7 @@ pub(crate) fn test_toggle() {
 }
 
 pub(crate) use panel::{
-    test_apply, test_composer_gap, test_frames, test_header_offset, test_layout, test_pending, test_seed,
+    test_apply, test_composer_gap, test_frames, test_header_offset, test_layout, test_pending, test_pill_heights, test_rows, test_seed,
     test_send,
 };
 
