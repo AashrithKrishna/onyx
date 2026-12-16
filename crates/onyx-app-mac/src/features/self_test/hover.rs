@@ -157,6 +157,27 @@ fn badge_steps() -> Vec<Step> {
                 format!("badges: {all:?}"),
             )
         }),
+        step("tab badges", "the close button stays under the pointer through redraws, apart from the badge", 300, || {
+            let s = &b().sidebar;
+            let mut said = Vec::new();
+            for t in [badge_tabs().0, badge_tabs().1] {
+                let hovered = s.hover_tab(t);
+                let first = s.row_icons(t);
+                s.reload_row(t);
+                let redrawn = s.row_icons(t);
+                s.reload();
+                let reloaded = s.row_icons(t);
+                // (close button's x range, badge's x range), both visible and not touching.
+                let apart = |i: Option<((f64, f64), (f64, f64))>| i.is_some_and(|(close, badge)| badge.1 <= close.0);
+                if !(hovered && apart(first) && apart(redrawn) && apart(reloaded)) {
+                    said.push(format!("{first:?}, row redrawn {redrawn:?}, all redrawn {reloaded:?}"));
+                }
+            }
+            let dir = super::with(|r| r.dir.clone());
+            super::snap::view(&s.view(), &dir.join("tab-badges-hover.png"));
+            s.unhover();
+            expect(said.is_empty(), "shown all along, badge beside it", format!("close, badge: {said:?}"))
+        }),
         step("tab badges", "hovering a frozen row explains it first", 0, || {
             b().hover_end();
             expect(hover(badge_tabs().1), "hovered", "no outline")

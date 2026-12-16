@@ -141,13 +141,13 @@ impl Browser {
 
     /// The reload button: stops while the page loads, reloads otherwise.
     pub(crate) fn reload_or_stop(&self) {
-        if let Some(tab) = self.shown() {
-            // Stop or reload right after a wake: the owner is waiting.
-            crate::features::impatience::reloaded(&self.cx, tab);
-        }
         if self.loading() {
             self.stop_loading();
         } else if let Some(page) = self.shown_page() {
+            if let Some(tab) = self.shown() {
+                // A reload right after a wake: the owner was waiting.
+                crate::features::impatience::reloaded(&self.cx, tab);
+            }
             page.reload();
         }
     }

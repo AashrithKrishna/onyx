@@ -19,6 +19,10 @@ use crate::features::window::persists;
 /// answer (a script stuck in a loop, a dialog open) is left alone.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
 
+/// Times the new picture's file is looked for, 100 ms apart: a busy Mac writes it late, and
+/// nobody is waiting (every check is made again each time).
+const PICTURE_TRIES: u32 = 50;
+
 /// Anything the owner would lose or notice: a video playing (even muted), picture in picture,
 /// element fullscreen, an open `<dialog>`, a file chosen for upload.
 const PROBE: &str = "return !![...document.querySelectorAll('video,audio')].some(m => !m.paused && !m.ended) \
@@ -154,10 +158,15 @@ impl Browser {
                 id,
                 &held,
                 // The new picture's file is written on another thread: it lands within this.
-                Box::new(move || {
+                // Without a picture of the page as it is now, waking would show an old one and
+                // scroll to its place: the tab stays as it is.
+                Box::new(move |current| {
+                    if !current {
+                        return;
+                    }
                     crate::later(200, move || {
                         if let Some(b) = crate::features::window::find(me) {
-                            b.sleep_active_commit(id, 6);
+                            b.sleep_active_commit(id, PICTURE_TRIES);
                         }
                     })
                 }),
@@ -217,7 +226,7 @@ impl Browser {
                 .filter(|(w, _)| *w == self.id)
                 .map(|(_, t)| *t)
                 .collect();
-            s.retain(|(w, _)| *w != self.id);
+            s.retain(|(w, _)| *w != self.id && crate::features::window::find(*w).is_some());
             mine
         });
         for id in ids {

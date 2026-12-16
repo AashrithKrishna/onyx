@@ -51,23 +51,50 @@
         return el;
     }
 
+    // The site is answering a click (its own "Watch" or "Chat with us" button): the person
+    // already asked for it, so a second click would be in the way.
+    const asked = () => !config.test && !!(navigator.userActivation && navigator.userActivation.isActive);
+
+    // The frame stays where the site put it (frameworks that remove or look it up still find it),
+    // hidden and without its address until the placeholder after it is clicked.
     function faceFrame(f) {
-        if (f.__onyx || !f.isConnected) return;
+        if (f.__onyx) return follow(f); // back where the site took it from
+        if (!f.isConnected || asked()) return;
         const src = f.getAttribute('src');
         const u = src && parse(src);
         if (!u || u.origin === location.origin || !/^https?:$/.test(u.protocol)) return;
         const p = FRAMES.find(p => p.test(u));
-        if (!p) return;
-        f.__onyx = true;
-        // Taking the frame out before it has loaded stops its request.
-        f.replaceWith(placeholder(p.name + ' video or post', f, ph => ph.replaceWith(f)));
+        // A player the site drives itself would wait for it forever.
+        if (!p || u.searchParams.has('enablejsapi')) return;
+        const css = f.getAttribute('style');
+        const show = () => {
+            watch.disconnect();
+            f.__onyx.remove();
+            if (css === null) f.removeAttribute('style'); else f.setAttribute('style', css);
+            if (!f.getAttribute('src')) f.setAttribute('src', src);
+        };
+        f.__onyx = placeholder(p.name + ' video or post', f, show);
+        f.removeAttribute('src');
+        f.style.setProperty('display', 'none', 'important');
+        f.after(f.__onyx);
+        // The site gives the frame an address again: it wants it now.
+        const watch = new MutationObserver(() => { if (f.getAttribute('src')) show(); });
+        watch.observe(f, { attributes: true, attributeFilter: ['src'] });
     }
 
+    // A placeholder goes where its frame goes.
+    const follow = f => {
+        if (!f.__onyx || f.getAttribute('src')) return;
+        if (f.isConnected) f.after(f.__onyx); else f.__onyx.remove();
+    };
     new MutationObserver(records => {
-        for (const r of records) for (const n of r.addedNodes) {
-            if (n.nodeType !== 1) continue;
-            if (n.tagName === 'IFRAME') faceFrame(n);
-            else if (n.firstElementChild) n.querySelectorAll('iframe').forEach(faceFrame);
+        for (const r of records) {
+            for (const n of r.removedNodes) if (n.tagName === 'IFRAME') follow(n);
+            for (const n of r.addedNodes) {
+                if (n.nodeType !== 1) continue;
+                if (n.tagName === 'IFRAME') faceFrame(n);
+                else if (n.firstElementChild) n.querySelectorAll('iframe').forEach(faceFrame);
+            }
         }
     }).observe(document, { childList: true, subtree: true });
 
@@ -77,7 +104,7 @@
     const setAttr = Element.prototype.setAttribute;
     const desc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
     function showPill() {
-        if (pill || !document.documentElement) return;
+        if (pill || !held.length || !document.documentElement) return;
         const names = [...new Set(held.map(h => h.name))].join(', ');
         pill = placeholder(names + ' chat', null, () => {
             released = true;
@@ -88,11 +115,19 @@
         document.documentElement.appendChild(pill);
     }
     function hold(el, v) {
-        if (released) return false;
+        if (released || asked()) return false;
         const u = parse(String(v));
         const p = u && CHAT.find(p => p.test(u));
         if (!p) return false;
-        held.push({ el, src: String(v), name: p.name });
+        const h = { el, src: String(v), name: p.name };
+        held.push(h);
+        // A site that waits for the script to load would never go on: it gets it.
+        queueMicrotask(() => {
+            if (!el.onload || !held.includes(h)) return;
+            held.splice(held.indexOf(h), 1);
+            setAttr.call(el, 'src', h.src);
+            if (!held.length && pill) { pill.remove(); pill = null; }
+        });
         if (document.documentElement) showPill();
         else addEventListener('DOMContentLoaded', showPill, { once: true });
         return true;
@@ -101,7 +136,7 @@
         configurable: true, enumerable: true, get: desc.get,
         set(v) { if (!hold(this, v)) desc.set.call(this, v); },
     });
-    Element.prototype.setAttribute = function (n, v) {
+    Element.prototype.setAttribute = function setAttribute(n, v) {
         if (this instanceof HTMLScriptElement && String(n).toLowerCase() === 'src' && hold(this, v)) return;
         return setAttr.apply(this, arguments);
     };

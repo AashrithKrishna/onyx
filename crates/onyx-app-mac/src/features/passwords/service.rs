@@ -153,16 +153,30 @@ pub fn with_vault<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
     with_vault_at(&path, f)
 }
 
+/// Runs `f` on the vault even while it is locked, with the key the Keychain holds (the lock is a
+/// Touch ID check in front of filling and showing, not a second key). It leaves the vault locked.
+/// For what is asked before any check, as Chrome does: which accounts a site has, whether a
+/// password just typed is new, and keeping it. Never to fill or show a saved password.
+pub fn peek<R>(f: impl FnOnce(&Vault) -> R) -> Option<R> {
+    if lock::is_unlocked() {
+        return with_vault(f);
+    }
+    let path = data_vault_path().filter(|p| p.exists())?;
+    let key = zeroize::Zeroizing::new(keychain::store().load().ok()??);
+    let vault = Vault::open(&path, &key).ok()?;
+    Some(f(&vault))
+}
+
 pub fn with_vault_at<R>(path: &Path, f: impl FnOnce(&Vault) -> R) -> Option<R> {
     let vault = lock::with_key(|k| Vault::open(path, k))?.ok()?.keep_site_hints();
     Some(f(&vault))
 }
 
 /// Adds `login`, or updates the saved login for the same origin and user name. Returns whether
-/// it was an update. None while locked.
+/// it was an update. None when there is no vault to open.
 #[allow(dead_code, reason = "API for the save bar")]
 pub fn save_login(login: &Login) -> Option<Result<bool>> {
-    with_vault(|v| {
+    peek(|v| {
         let existing = v
             .logins()?
             .into_iter()
@@ -182,7 +196,7 @@ pub fn save_login(login: &Login) -> Option<Result<bool>> {
 #[allow(dead_code, reason = "API for the save bar")]
 /// "Never save for this site".
 pub fn add_exclusion(origin: &Origin) -> Option<Result<()>> {
-    with_vault(|v| v.add_exclusion(origin))
+    peek(|v| v.add_exclusion(origin))
 }
 
 /// The recovery code kept in the vault (None while locked, or for a vault made before it was kept).

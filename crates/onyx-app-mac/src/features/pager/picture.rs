@@ -40,6 +40,8 @@ pub(crate) struct PictureIvars {
     blocking: Cell<bool>,
     /// Set after a second of waiting: the pointer shows the system busy cursor over the picture.
     waiting: Cell<bool>,
+    /// Set while the picture fades out.
+    leaving: Cell<bool>,
     /// While a waking page has painted: the page's view, and what to run on the first click,
     /// key or scroll (take the picture off). Events that reach the picture go on to the page.
     forward: RefCell<Option<Forward>>,
@@ -61,6 +63,16 @@ define_class!(
     pub(crate) struct PictureView;
 
     impl PictureView {
+        // A cover on its way out is seen through: clicks and scrolling belong to the page.
+        #[unsafe(method(hitTest:))]
+        fn hit_test(&self, point: objc2_foundation::NSPoint) -> *mut NSView {
+            if self.ivars().leaving.get() {
+                return std::ptr::null_mut();
+            }
+            // SAFETY: NSView's own hit test, with the point it was asked about.
+            unsafe { msg_send![super(self), hitTest: point] }
+        }
+
         #[unsafe(method(wantsUpdateLayer))]
         fn wants_update_layer(&self) -> bool {
             true
@@ -156,6 +168,7 @@ impl PictureView {
             applied: Cell::new(0),
             blocking: Cell::new(false),
             waiting: Cell::new(false),
+            leaving: Cell::new(false),
             forward: RefCell::new(None),
             wheel: Cell::new(0.0),
             grab: RefCell::new(None),
@@ -173,8 +186,14 @@ impl PictureView {
         this
     }
 
+    /// The picture starts to fade out: from now on it takes no clicks. A new picture ends that.
+    pub(crate) fn leave(&self) {
+        self.ivars().leaving.set(true);
+    }
+
     /// Shows `image` (nothing for `None`).
     pub(crate) fn set_picture(&self, image: Option<&NSImage>) {
+        self.ivars().leaving.set(false);
         *self.ivars().image.borrow_mut() = image.map(Message::retain);
         let cg = image.and_then(|i| {
             // SAFETY: a null rect, context and hints are all valid for this call.

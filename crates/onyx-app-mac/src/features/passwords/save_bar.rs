@@ -25,7 +25,7 @@ use super::fill_menu::browser_of;
 use super::gate::Action;
 use super::script::{Frame, SaveCandidate};
 use super::service::{self, Status};
-use super::{AutofillAuth, keychain, lock};
+use super::{AutofillAuth, keychain};
 use crate::context::Typography;
 use crate::features::boosts::fn_target::FnTarget;
 
@@ -62,7 +62,12 @@ pub fn decide(existing: &[(&str, &str)], user: &str, pass: &str, old: Option<&st
             return judge(h);
         }
     }
-    existing.iter().find(|(u, _)| *u == user).map_or(Offer::Save, judge)
+    // The page never showed whose password it is: the one it already is, or the only saved login.
+    if user.is_empty() && existing.iter().any(|(_, p)| *p == pass) {
+        return Offer::Nothing;
+    }
+    let only = (user.is_empty() && existing.len() == 1).then(|| &existing[0]);
+    existing.iter().find(|(u, _)| *u == user).or(only).map_or(Offer::Save, judge)
 }
 
 pub fn title_for(offer: &Offer) -> &'static str {
@@ -147,8 +152,9 @@ pub fn on_candidate(tab: Uuid, frame: &Frame, private: bool, c: SaveCandidate) {
 
 fn start(req: Req) {
     let Some(cx) = crate::context::context() else { return };
-    if lock::is_unlocked() {
-        let offer = service::with_vault(|v| {
+    // Locked or not: an unchanged password asks nothing, a changed one asks to update.
+    {
+        let offer = service::peek(|v| {
             if v.is_excluded(&req.origin).unwrap_or(false) {
                 return Offer::Nothing;
             }
@@ -157,14 +163,13 @@ fn start(req: Req) {
                 found.iter().filter(|(_, t)| *t == MatchTier::Exact).map(|(l, _)| (l.username.as_str(), l.password.expose_secret())).collect();
             decide(&pairs, &req.user, req.pass.expose_secret(), req.old.as_ref().map(|o| o.expose_secret()))
         });
-        return match offer {
-            Some(o) if o != Offer::Nothing => present(req, o),
-            _ => {}
-        };
+        match offer {
+            Some(Offer::Nothing) => return,
+            Some(o) => return present(req, o),
+            None => {}
+        }
     }
-    // Locked: the vault's own exclusions and saved logins can't be read without Touch ID, so
-    // the sheet comes first (the settings list was checked in `on_candidate`) and Touch ID
-    // is asked only if the person presses Save.
+    // No vault yet, or its key is missing: Save sets it up or asks for the recovery code.
     let path = service::vault_path(&cx.data_dir);
     if let Status::Ready(_) = service::status_with(&path, keychain::store()) {
         present(req, Offer::Save);
@@ -435,7 +440,7 @@ fn save(tab: Uuid, origin: &Origin, user: &str, pass: &str, update: bool) {
     let login = Login::new(&origin.to_string(), user, pass);
     let excluded = origin.clone();
     let done = move || {
-        if service::with_vault(|v| v.is_excluded(&excluded).unwrap_or(false)) == Some(true) {
+        if service::peek(|v| v.is_excluded(&excluded).unwrap_or(false)) == Some(true) {
             return;
         }
         let res = service::save_login(&login);
@@ -443,7 +448,8 @@ fn save(tab: Uuid, origin: &Origin, user: &str, pass: &str, update: bool) {
             b.toast(if was_update || update { "Password updated" } else { "Password saved" });
         }
     };
-    if lock::is_unlocked() {
+    // Keeping a password shows nobody anything: no Touch ID.
+    if service::peek(|_| ()).is_some() {
         return done();
     }
     let Some(cx) = crate::context::context() else { return };
@@ -501,6 +507,10 @@ mod tests {
         assert_eq!(decide(&saved, "ann", "pw-new", None), Offer::Update { username: "ann".into() });
         assert_eq!(decide(&saved, "ann", "pw-a", None), Offer::Nothing);
         assert_eq!(decide(&[], "ann", "pw-a", None), Offer::Save);
+        // No username on the page: the only saved login is meant, unless nothing changed.
+        assert_eq!(decide(&[("ann", "pw-a")], "", "pw-new", None), Offer::Update { username: "ann".into() });
+        assert_eq!(decide(&saved, "", "pw-a", None), Offer::Nothing);
+        assert_eq!(decide(&saved, "", "pw-new", None), Offer::Save);
     }
 
     #[test]

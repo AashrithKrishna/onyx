@@ -37,7 +37,7 @@ fn embeds_path() -> String {
     format!("/embeds?p={}", with(|r| r.port2))
 }
 
-const COUNTS: &str = "JSON.stringify([document.querySelectorAll('iframe').length,document.querySelectorAll('[data-onyx-facade]').length,!!window.__chatLoaded])";
+const COUNTS: &str = "JSON.stringify([document.querySelectorAll('iframe[src]').length,document.querySelectorAll('[data-onyx-facade]').length,!!window.__chatLoaded])";
 
 fn counts(key: &'static str, want: &str, what: &str) -> Outcome {
     let r = got(key);

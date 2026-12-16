@@ -21,6 +21,7 @@ thread_local! {
     static TAB: Cell<Option<Uuid>> = const { Cell::new(None) };
     static PID: Cell<Option<i32>> = const { Cell::new(None) };
     static N: Cell<usize> = const { Cell::new(0) };
+    static PROMPTS: Cell<u32> = const { Cell::new(0) };
     static OK: RefCell<Option<bool>> = const { RefCell::new(None) };
 }
 
@@ -301,6 +302,71 @@ fn steps_base() -> Vec<Step> {
             pass("submitted")
         }),
         step(F, "no sheet", 1500, || expect(sheets() == N.with(|n| n.get()), "no sheet", format!("{} sheets", sheets()))),
+        // With the vault locked, as it is most of the day.
+        step(F, "locked: the sign-in page opens", 100, || {
+            open_form();
+            fill_menu::test_dismiss();
+            lock::lock();
+            gate::set_test_answer(true);
+            PROMPTS.with(|p| p.set(gate::test_prompts()));
+            expect(!lock::is_unlocked(), "locked", "still unlocked")
+        }),
+        step(F, "locked: its form is reported", 2500, || {
+            if let Some((_, page)) = fill_menu::browser_of(tab()) {
+                let js = "__onyxPw.evenHidden = true; __onyxPw.report(); 'ok'";
+                page.eval_in_world(js, Some(crate::features::passwords::script::WORLD), Box::new(|_| {}));
+            }
+            expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form reported")
+        }),
+        step(F, "locked: the saved account is offered without a click or Touch ID", 800, || {
+            let rows = fill_menu::test_rows();
+            let want = format!("ash · http://127.0.0.1:{}", with(|r| r.port));
+            let asked = gate::test_prompts() - PROMPTS.with(|p| p.get());
+            let ok = rows == [want] && asked == 0 && !lock::is_unlocked();
+            fill_menu::test_pick(0);
+            expect(ok, "offered", format!("rows {rows:?}, asked {asked}, unlocked {}", lock::is_unlocked()))
+        }),
+        step(F, "locked: choosing it asked once and filled both boxes", 1000, || {
+            eval("pwsf-lock", fields());
+            let asked = gate::test_prompts() - PROMPTS.with(|p| p.get());
+            expect(asked == 1, "asked once", format!("asked {asked}"))
+        }),
+        step(F, "locked: both are in", 600, || {
+            let g = got("pwsf-lock");
+            expect(g == "ash|pw-test-2", "filled", format!("got {g:?}").replace("pw-test-2", "<saved>"))
+        }),
+        step(F, "locked: the same password asks nothing", 100, || {
+            N.with(|n| n.set(sheets()));
+            submit("ash", "pw-test-2");
+            lock::lock();
+            pass("submitted")
+        }),
+        step(F, "locked: no sheet, then the page opens again", 1500, || {
+            let same = sheets() == N.with(|n| n.get());
+            open_form();
+            expect(same, "no sheet", format!("{} sheets", sheets()))
+        }),
+        step(F, "locked: the form is back", 2500, || {
+            save_bar::test_answers(vec![Answer::default()]);
+            N.with(|n| n.set(sheets()));
+            expect(!fill_menu::test_forms(tab()).is_empty(), "form seen", "no form reported")
+        }),
+        step(F, "locked: sign in with a new password", 100, || {
+            submit("ash", "pw-test-4");
+            lock::lock();
+            PROMPTS.with(|p| p.set(gate::test_prompts()));
+            pass("submitted")
+        }),
+        step(F, "locked: it asks to update, and Update keeps it without Touch ID", 2000, || {
+            let asked = gate::test_prompts() - PROMPTS.with(|p| p.get());
+            let title = last_title();
+            let new = service::peek(|v| v.logins().unwrap_or_default().iter().any(|l| l.username == "ash" && l.password.expose_secret() == "pw-test-4")) == Some(true);
+            let ok = sheets() == N.with(|n| n.get()) + 1 && title == "Update password?" && new && asked == 0 && !lock::is_unlocked();
+            // As the next steps expect it.
+            unlock();
+            let _ = service::save_login(&onyx_passwords::vault::Login::new(&origin().to_string(), "ash", "pw-test-2"));
+            expect(ok, "updated", format!("title {title:?}, kept {new}, asked {asked}"))
+        }),
         step(F, "an excluded site gets no sheet", 100, || {
             let ok = matches!(service::add_exclusion(&origin()), Some(Ok(())));
             open_form();

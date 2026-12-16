@@ -91,6 +91,8 @@ fn y() -> f64 {
 }
 /// The hover moon button's identifier prefix (the sidebar command it runs).
 const SLEEP_CMD: &str = "sleep:";
+/// The asleep or frozen badge's identifier prefix.
+const STATUS_BADGE: &str = "tab-status-badge:";
 /// The trailing slot a button takes in a row.
 const SLOT: f64 = 22.0;
 /// The titlebar's height: the top row's buttons line up with the traffic lights.
@@ -775,6 +777,45 @@ impl Sidebar {
             .collect()
     }
 
+    /// Self-test hook: puts the row hover on tab `id`, as the pointer would.
+    pub fn hover_tab(&self, id: Uuid) -> bool {
+        let key = self.source.key(&id.to_string());
+        // SAFETY: the item is one this data source returned.
+        let row = unsafe { self.outline.rowForItem(Some(&key)) };
+        self.source.highlight(&self.outline, row);
+        row >= 0
+    }
+
+    /// Self-test hook: takes the row hover away.
+    pub fn unhover(&self) {
+        self.source.highlight(&self.outline, -1);
+    }
+
+    /// Self-test hook: where the visible close button and status badge of `id`'s row are (left
+    /// and right edges).
+    pub fn row_icons(&self, id: Uuid) -> Option<((f64, f64), (f64, f64))> {
+        let key = self.source.key(&id.to_string());
+        // SAFETY: the item is one this data source returned.
+        let row = unsafe { self.outline.rowForItem(Some(&key)) };
+        let cell = self
+            .outline
+            .viewAtColumn_row_makeIfNecessary(0, row, false)?;
+        let at = |part: &str| {
+            cell.subviews()
+                .iter()
+                .find(|v| {
+                    !v.isHidden() && v.identifier().is_some_and(|i| i.to_string().contains(part))
+                })
+                .map(|v| {
+                    (
+                        v.frame().origin.x,
+                        v.frame().origin.x + v.frame().size.width,
+                    )
+                })
+        };
+        Some((at("close:")?, at(STATUS_BADGE)?))
+    }
+
     pub fn reload(&self) {
         self.reload_with(true);
     }
@@ -795,6 +836,11 @@ impl Sidebar {
                 &NSIndexSet::indexSetWithIndex(row as usize),
                 &NSIndexSet::indexSetWithIndex(0),
             );
+            // The new cell starts without its close button: the pointer may still be on it.
+            if self.source.ivars().hovered.get() == row {
+                self.source.ivars().hovered.set(-1);
+                self.source.highlight(&self.outline, row);
+            }
         }
     }
 
@@ -887,7 +933,7 @@ impl Sidebar {
         }
         self.strip.reload();
         ivars.reloading.set(true);
-        ivars.hovered.set(-1);
+        let hovered = self.source.row_id(&self.outline, ivars.hovered.replace(-1));
 
         // Outline: sections stay open; folders follow `device.open_folders`.
         self.outline.reloadData();
@@ -914,6 +960,7 @@ impl Sidebar {
         }
         ivars.reloading.set(false);
         drop(controller);
+        self.source.hover_again(&self.outline, hovered);
         self.source.update_scroll_button();
         self.drop_frame_constraints();
     }
@@ -1073,7 +1120,7 @@ fn close_always() -> bool {
 /// show, the row's trailing badge steps aside and the title ends before them, so nothing overlaps.
 fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
     let Some(cell) = outline
-        .viewAtColumn_row_makeIfNecessary(0, row, false)
+        .viewAtColumn_row_makeIfNecessary(0, row, on)
         .and_then(|v| v.downcast::<NSTableCellView>().ok())
     else {
         return;
@@ -1100,8 +1147,9 @@ fn show_moon(outline: &NSOutlineView, row: NSInteger, on: bool) {
         }
         if hover_only(&v) {
             v.setHidden(!on);
-        } else if !is_close(&v) {
-            // A trailing badge or mark steps aside while the hover controls show.
+        } else if !is_close(&v) && !named(&v, STATUS_BADGE) {
+            // A trailing badge or mark steps aside while the hover controls show (the sleep
+            // badge has a place of its own beside them).
             v.setHidden(on);
         }
         if !v.isHidden() {
@@ -1575,6 +1623,36 @@ impl Source {
             .is_some_and(|v| std::ptr::eq(&*v, outline.as_ref()) || v.isDescendantOf(outline))
     }
 
+    /// The tab or folder at `row`.
+    fn row_id(&self, outline: &NSOutlineView, row: NSInteger) -> Option<Uuid> {
+        (row >= 0)
+            .then(|| outline.itemAtRow(row))
+            .flatten()
+            .and_then(|i| uuid_of(&i))
+    }
+
+    /// After a full redraw: the hover goes to the row under the pointer now (the next tab, after
+    /// a close), so its close button never drops out from under the pointer. `was` is the row it
+    /// was on, for a hover that did not come from the pointer.
+    fn hover_again(&self, outline: &NSOutlineView, was: Option<Uuid>) {
+        let row = if self.ivars().pointer_inside.get() {
+            let Some(w) = outline.window() else { return };
+            let p = outline.convertPoint_fromView(w.mouseLocationOutsideOfEventStream(), None);
+            let row = outline.rowAtPoint(p);
+            if self.row_id(outline, row).is_some() {
+                row
+            } else {
+                -1
+            }
+        } else {
+            let Some(id) = was else { return };
+            let key = self.key(&id.to_string());
+            // SAFETY: the item is one this data source returned.
+            unsafe { outline.rowForItem(Some(&key)) }
+        };
+        self.highlight(outline, row);
+    }
+
     /// Moves the hover background to `row` (-1: none).
     fn highlight(&self, outline: &NSOutlineView, row: NSInteger) {
         let old = self.ivars().hovered.replace(row);
@@ -1583,7 +1661,8 @@ impl Source {
         }
         for (r, on) in [(old, false), (row, true)] {
             let view = (r >= 0 && r < outline.numberOfRows())
-                .then(|| outline.rowViewAtRow_makeIfNecessary(r, false))
+                // Right after a reload the row has no view yet.
+                .then(|| outline.rowViewAtRow_makeIfNecessary(r, on))
                 .flatten()
                 .and_then(|v| v.downcast::<RowView>().ok());
             if let Some(v) = view {
@@ -2064,23 +2143,25 @@ impl Source {
             label.push_str(&extra);
         }
         if let Some(st) = status {
-            // Sits at the title's trailing end (beside any other mark), and the title makes room.
+            // Left of the close button's slot (and of any other mark), so the two never share a
+            // place, and the title makes room.
             let mut f = text.frame();
+            let x = (f.origin.x + f.size.width - 14.0).min(200.0 - SLOT - 18.0);
             let mark = NSImageView::imageViewWithImage(&symbol(st.symbol()), mtm);
             mark.setContentTintColor(Some(&color(Tone::Ink2)));
             mark.setFrame(NSRect::new(
-                NSPoint::new(f.origin.x + f.size.width - 14.0, y() + 1.0),
+                NSPoint::new(x, y() + 1.0),
                 NSSize::new(14.0, 14.0),
             ));
             mark.setAutoresizingMask(NSAutoresizingMaskOptions::ViewMinXMargin);
             mark.setIdentifier(Some(&NSString::from_str(&format!(
-                "tab-status-badge:{}",
+                "{STATUS_BADGE}{}",
                 st.symbol()
             ))));
             mark.setAccessibilityElement(false);
             mark.setAccessibilityLabel(Some(&NSString::from_str(st.spoken())));
             mark.setToolTip(Some(&NSString::from_str(st.spoken())));
-            f.size.width -= 18.0;
+            f.size.width = x - 4.0 - f.origin.x;
             text.setFrame(f);
             cell.addSubview(&mark);
             label = format!("{label}, {}", st.spoken().to_lowercase());

@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use objc2::rc::Retained;
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, AnyThread, define_class, msg_send};
@@ -28,7 +29,7 @@ use zeroize::Zeroize;
 use super::gate::Action;
 use super::script::{self, Callbacks, FieldKind, FillOutcome, Frame, FormInfo, FormKind, Rect, SaveCandidate};
 use super::service::{self, Status};
-use super::{AutofillAuth, keychain, lock};
+use super::{AutofillAuth, keychain};
 use crate::context::{AppContext, Typography};
 use crate::features::window::look::color;
 use crate::features::window::theme_look::Tone;
@@ -47,8 +48,16 @@ impl Callbacks for Hub {
     fn form_present(&self, tab: Uuid, frame: &Frame, forms: &[FormInfo]) {
         record(tab, frame, forms);
     }
-    fn fill_menu_wanted(&self, tab: Uuid, frame: &Frame, field: FieldKind, rect: Rect) {
+    fn fill_menu_wanted(&self, tab: Uuid, frame: &Frame, field: FieldKind, rect: Rect, auto: bool) {
         if !live() {
+            return;
+        }
+        if auto {
+            // Only over the page the person is looking at.
+            let here = browser_of(tab).is_some_and(|(b, _)| b.shown() == Some(tab) && (testing() || b.window.isKeyWindow()));
+            if here && frame.origin.is_main_frame {
+                suggest(tab, frame.clone(), field, rect);
+            }
             return;
         }
         TABS.with(|t| t.borrow_mut().entry(tab).or_default().last = Some((frame.clone(), field)));
@@ -87,6 +96,9 @@ pub enum Item {
 }
 
 struct Open {
+    tab: Uuid,
+    /// When a menu nobody asked for came up.
+    came_up: Option<Instant>,
     popover: Retained<NSPopover>,
     view: Retained<NSView>,
     actions: Vec<(String, Rc<dyn Fn()>)>,
@@ -113,7 +125,23 @@ pub fn keep_table(tab: Uuid, table: TweakScripts) {
     TABLES.with(|t| t.borrow_mut().insert(tab, table));
 }
 
+/// `tab` went to another page or out of sight: a menu over it goes.
+pub fn close_for(tab: Uuid) {
+    if OPEN.with(|o| o.borrow().as_ref().is_some_and(|o| o.tab == tab)) {
+        close();
+    }
+}
+
+/// Another tab may be on screen now: a menu over a tab out of sight goes.
+pub fn close_if_hidden() {
+    let Some(tab) = OPEN.with(|o| o.borrow().as_ref().map(|o| o.tab)) else { return };
+    if browser_of(tab).is_none_or(|(b, _)| b.controller.try_borrow().is_ok_and(|c| c.selected() != Some(tab))) {
+        close();
+    }
+}
+
 pub fn forget_tab(tab: Uuid) {
+    close_for(tab);
     TABLES.with(|t| t.borrow_mut().remove(&tab));
     TABS.with(|t| t.borrow_mut().remove(&tab));
 }
@@ -136,7 +164,7 @@ fn record(tab: Uuid, frame: &Frame, forms: &[FormInfo]) {
 }
 
 /// The window and page that hold `tab`.
-pub(super) fn browser_of(tab: Uuid) -> Option<(Rc<Browser>, Rc<WebKitPage>)> {
+pub(crate) fn browser_of(tab: Uuid) -> Option<(Rc<Browser>, Rc<WebKitPage>)> {
     window::windows().into_iter().find_map(|b| {
         let p = b.pages.borrow().get(tab)?;
         Some((b, p))
@@ -170,6 +198,20 @@ fn mode_of(cx: &AppContext) -> AutofillAuth {
 /// Opens the menu for `field` of `frame`. `rect` is the field in the frame's viewport; None (or
 /// a sub-frame) anchors to the address bar.
 pub fn open(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>) {
+    open_with(tab, frame, field, rect, false);
+}
+
+/// A sign-in form appeared: the accounts saved for exactly this site are offered without a
+/// click, as in Chrome. Nothing is put into the page until one is chosen.
+fn suggest(tab: Uuid, frame: Frame, field: FieldKind, rect: Rect) {
+    open_with(tab, frame, field, Some(rect), true);
+}
+
+fn open_with(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, auto: bool) {
+    // One that comes up by itself never takes the place of one in use.
+    if auto && OPEN.with(|o| o.borrow().is_some()) {
+        return;
+    }
     let Some(cx) = crate::context::context() else { return };
     if !super::active(&cx) {
         return;
@@ -178,9 +220,14 @@ pub fn open(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>) {
     let forms = TABS.with(|t| {
         t.borrow().get(&tab).map(|s| s.frames.iter().filter(|(f, _)| f.nonce == frame.nonce).flat_map(|(_, v)| v.clone()).collect::<Vec<_>>()).unwrap_or_default()
     });
-    let items = if lock::is_unlocked() {
-        let found = service::with_vault(|v| v.find_by_origin(&origin).unwrap_or_default()).unwrap_or_default();
+    // The accounts show while the vault is locked too; choosing one asks for Touch ID first.
+    let items = if let Some(mut found) = service::peek(|v| v.find_by_origin(&origin).unwrap_or_default()) {
+        if auto {
+            found.retain(|(_, t)| *t == MatchTier::Exact);
+        }
         build_items(&found, &frame.origin_string(), origin.registrable_domain().as_deref(), field, can_generate(&forms))
+    } else if auto {
+        Vec::new()
     } else {
         let path = service::vault_path(&cx.data_dir);
         match service::status_with(&path, keychain::store()) {
@@ -189,7 +236,7 @@ pub fn open(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>) {
         }
     };
     if !items.is_empty() {
-        show(tab, frame, field, rect, items);
+        show(tab, frame, field, rect, items, auto);
     }
 }
 
@@ -250,6 +297,10 @@ impl FillRow {
     }
 
     fn press(&self) {
+        // A click already on its way to the page when the menu came up is not a choice.
+        if OPEN.with(|o| o.borrow().as_ref().and_then(|o| o.came_up).is_some_and(|t| t.elapsed() < Duration::from_millis(500))) {
+            return;
+        }
         let act = self.ivars().act.borrow().clone();
         close();
         if let Some(a) = act {
@@ -291,11 +342,27 @@ define_class!(
                     }
                 }
                 53 => close(),
-                _ => {}
+                // Any other key is typing: the menu goes and the field gets the key.
+                _ => {
+                    let tab = OPEN.with(|o| o.borrow().as_ref().map(|o| o.tab));
+                    close();
+                    if let Some(tab) = tab {
+                        type_in_page(tab, e);
+                    }
+                }
             }
         }
     }
 );
+
+/// Hands a key typed on the menu to the page it was opened over.
+fn type_in_page(tab: Uuid, e: &NSEvent) {
+    let Some(b) = crate::features::window::windows().into_iter().find(|b| b.shown() == Some(tab)) else { return };
+    let Some(page) = b.shown_page() else { return };
+    b.window.makeKeyWindow();
+    b.focus_page();
+    page.ns_view().keyDown(e);
+}
 
 impl FillMenu {
     fn select(&self, i: Option<usize>) {
@@ -372,7 +439,7 @@ fn menu_row(mtm: MainThreadMarker, icon: Option<Retained<NSImage>>, title: &str,
     row
 }
 
-fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Vec<Item>) {
+fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Vec<Item>, auto: bool) {
     let Some(mtm) = MainThreadMarker::new() else { return };
     let Some((b, page)) = browser_of(tab) else { return };
     close();
@@ -476,11 +543,12 @@ fn show(tab: Uuid, frame: Frame, field: FieldKind, rect: Option<Rect>, items: Ve
             }
             _ => popover.showRelativeToRect_ofView_preferredEdge(b.field.bounds(), &b.field, NSRectEdge::MaxY),
         }
-        if let Some(w) = view.window() {
+        // One that came up by itself leaves the keyboard where it is.
+        if !auto && let Some(w) = view.window() {
             w.makeFirstResponder(Some(&view));
         }
     }
-    OPEN.with(|o| *o.borrow_mut() = Some(Open { popover, view, actions }));
+    OPEN.with(|o| *o.borrow_mut() = Some(Open { tab, came_up: auto.then(Instant::now), popover, view, actions }));
 }
 
 fn close() {
@@ -640,6 +708,10 @@ pub fn test_pick(i: usize) {
         close();
         a();
     }
+}
+
+pub fn test_dismiss() {
+    close();
 }
 
 pub fn test_confirms(answers: Vec<bool>) {

@@ -46,6 +46,7 @@ fn needs_prompt(action: Action, mode: AutofillAuth, last_ok: Option<Instant>, no
         return true;
     }
     match (mode, last_ok) {
+        (AutofillAuth::Never, _) => false,
         (AutofillAuth::EveryTime, _) | (_, None) => true,
         (AutofillAuth::FiveMin, Some(t)) => now.saturating_duration_since(t) >= FIVE_MIN,
         (AutofillAuth::PerLaunch, Some(_)) => false,
@@ -154,8 +155,9 @@ mod tests {
         }
         assert!(!ask(Action::Fill, AutofillAuth::PerLaunch, old));
         assert!(ask(Action::Fill, AutofillAuth::PerLaunch, None));
+        assert!(!ask(Action::Fill, AutofillAuth::Never, None));
         // Reveal and export always ask.
-        for m in [AutofillAuth::EveryTime, AutofillAuth::FiveMin, AutofillAuth::PerLaunch] {
+        for m in [AutofillAuth::EveryTime, AutofillAuth::FiveMin, AutofillAuth::PerLaunch, AutofillAuth::Never] {
             assert!(ask(Action::Show, m, recent) && ask(Action::Export, m, recent));
         }
     }

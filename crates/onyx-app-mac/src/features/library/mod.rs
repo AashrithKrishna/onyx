@@ -348,7 +348,10 @@ impl Feature for Library {
     fn on_event(&self, cx: &AppContext, event: &NSEvent) -> bool {
         match event.r#type() {
             NSEventType::ScrollWheel => panel().is_some_and(|p| p.scroll(cx, event)),
-            NSEventType::KeyDown if is_open() => panel().is_some_and(|p| p.key_down(cx, event)),
+            // Only this window's keys: Esc in Settings must not close the Library.
+            NSEventType::KeyDown
+                if is_open() && event.window(cx.mtm).is_some_and(|w| std::ptr::eq(&*w, &*cx.window)) =>
+                panel().is_some_and(|p| p.key_down(cx, event)),
             _ => false,
         }
     }
@@ -748,6 +751,9 @@ impl Panel {
             // Back to the page; the hidden Library must not keep keyboard focus.
             if let Some(cx) = context() {
                 cx.window.makeFirstResponder(None);
+            }
+            if let Some(b) = crate::features::window::browser() {
+                b.focus_page();
             }
         }
     }

@@ -48,6 +48,7 @@ pub enum AutofillAuth {
     EveryTime,
     FiveMin,
     PerLaunch,
+    Never,
 }
 
 impl AutofillAuth {
@@ -55,6 +56,7 @@ impl AutofillAuth {
         match s {
             "every_time" => AutofillAuth::EveryTime,
             "per_launch" => AutofillAuth::PerLaunch,
+            "never" => AutofillAuth::Never,
             _ => AutofillAuth::FiveMin,
         }
     }
@@ -139,8 +141,8 @@ pub fn register(r: &mut Settings) {
     r.describe(
         "passwords.autofill_auth",
         info(
-            Widget::Popup(&[("every_time", "Every time"), ("five_min", "Once every 5 minutes"), ("per_launch", "Once per launch")]),
-            "How often Touch ID or your Mac password is asked before Onyx fills a password. This is a screen lock for Onyx; it does not stop other apps running as you from reading the Keychain.",
+            Widget::Popup(&[("every_time", "Every time"), ("five_min", "Once every 5 minutes"), ("per_launch", "Once per launch"), ("never", "Never")]),
+            "How often Touch ID or your Mac password is asked before Onyx fills a password. With Never, anyone at your unlocked Mac can sign in as you, as in Chrome. This is a screen lock for Onyx; it does not stop other apps running as you from reading the Keychain.",
         ),
     );
     r.describe("passwords.breach_check", info(Widget::Switch, "Checks saved passwords against a list of leaked ones. Only the first five characters of a one-way hash leave your Mac."));
@@ -230,6 +232,16 @@ impl Feature for Passwords {
     fn on_page_event(&self, _cx: &AppContext, tab: uuid::Uuid, event: &onyx_engine::PageEvent) {
         if let onyx_engine::PageEvent::UrlChanged(u) = event {
             save_bar::tab_left(tab, u.host_str());
+        }
+        if matches!(event, onyx_engine::PageEvent::LoadStarted) {
+            fill_menu::close_for(tab);
+        }
+    }
+
+    fn on_controller_event(&self, _cx: &AppContext, event: &onyx_browser::Event) {
+        if matches!(event, onyx_browser::Event::SelectionChanged { .. }) {
+            // Once the controller is done with the change.
+            dispatch2::DispatchQueue::main().exec_async(fill_menu::close_if_hidden);
         }
     }
 

@@ -45,7 +45,7 @@ impl Callbacks for Rec {
             s.frames.push(f.clone());
         });
     }
-    fn fill_menu_wanted(&self, _t: Uuid, _f: &Frame, _k: FieldKind, _r: Rect) {
+    fn fill_menu_wanted(&self, _t: Uuid, _f: &Frame, _k: FieldKind, _r: Rect, _auto: bool) {
         SEEN.with(|s| s.borrow_mut().menus += 1);
     }
     fn save_candidate(&self, _t: Uuid, f: &Frame, c: SaveCandidate) {
