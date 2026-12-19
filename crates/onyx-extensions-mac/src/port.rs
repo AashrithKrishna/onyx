@@ -113,13 +113,23 @@ struct Caller {
     store_verified: bool,
 }
 
+fn route_cache() -> &'static Mutex<HashMap<(String, String), Route>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, String), Route>>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+/// Drops cached native-messaging route decisions so newly approved or revoked hosts take effect
+/// immediately without restarting Onyx.
+pub fn clear_route_cache() {
+    if let Ok(mut m) = route_cache().lock() {
+        m.clear();
+    }
+}
+
 /// `native::resolve` (which runs codesign) then the biometric fallback. Blocking; cached per
 /// (extension, host) so a polling extension doesn't re-check every time.
-// shortcut: the cache lives until quit, so turning on Bitwarden's browser integration needs an
-// Onyx restart; clear it from the install UI if that bites.
 fn route(c: &Caller) -> Route {
-    static CACHE: OnceLock<Mutex<HashMap<(String, String), Route>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(Mutex::default);
+    let cache = route_cache();
     let key = (c.extension_id.clone(), c.host.clone());
     if let Some(r) = cache.lock().ok().and_then(|m| m.get(&key).cloned()) {
         return r;

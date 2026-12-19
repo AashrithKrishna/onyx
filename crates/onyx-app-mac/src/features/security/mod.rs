@@ -170,6 +170,23 @@ impl Env for WindowEnv {
             _ => reply(Some(onyx_security::downloads::unique_destination(file, dir))),
         }
     }
+    fn handoff_download(
+        &self,
+        req: &onyx_engine::DownloadRequest,
+        sanitized_name: &str,
+        dir: &Path,
+        private: bool,
+        reply: Box<dyn FnOnce(bool)>,
+    ) {
+        crate::features::downloads::external::try_handoff(
+            self.id,
+            req,
+            sanitized_name,
+            dir,
+            private,
+            reply,
+        );
+    }
     fn notify(&self, text: &str) {
         if let Some(b) = find(self.id) {
             b.toast(text);

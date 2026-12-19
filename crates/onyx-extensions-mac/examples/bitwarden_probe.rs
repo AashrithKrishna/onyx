@@ -269,7 +269,9 @@ fn main() {
             &format!(
                 "{} signed by team: {}",
                 h.binary.display(),
-                native::signed_by_team(&h.binary, h.team_id)
+                h.team_id
+                    .as_deref()
+                    .is_some_and(|tid| native::signed_by_team(&h.binary, tid))
             ),
         ),
         Err(e) => report("host manifest found", false, &e.to_string()),

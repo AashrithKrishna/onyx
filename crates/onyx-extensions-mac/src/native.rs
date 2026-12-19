@@ -7,7 +7,9 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{OnceLock, RwLock};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub struct KnownHost {
@@ -42,7 +44,56 @@ const BROWSER_DIRS: &[&str] = &[
 pub struct Host {
     pub manifest: PathBuf,
     pub binary: PathBuf,
-    pub team_id: &'static str,
+    /// Apple Team ID when verified against a Developer ID / App Store certificate.
+    /// `None` only for explicitly user-approved ad-hoc/unsigned hosts (e.g. Prism).
+    pub team_id: Option<String>,
+}
+
+/// A native messaging host explicitly approved by the user in Onyx Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedHost {
+    pub name: String,
+    /// Canonical path to the host binary at the time of approval.
+    pub binary: PathBuf,
+    /// Apple Team ID if the binary had one at approval time.
+    #[serde(default)]
+    pub team_id: Option<String>,
+}
+
+/// Metadata for a native messaging host manifest discovered on this Mac.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveredHost {
+    pub name: String,
+    pub description: String,
+    pub manifest: PathBuf,
+    pub binary: PathBuf,
+    pub allowed_origins: Vec<String>,
+    pub built_in: bool,
+}
+
+fn approved_store() -> &'static RwLock<Vec<ApprovedHost>> {
+    static STORE: OnceLock<RwLock<Vec<ApprovedHost>>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(Vec::new()))
+}
+
+/// Replaces the runtime allowlist of user-approved native messaging hosts.
+pub fn set_approved_hosts(hosts: Vec<ApprovedHost>) {
+    if let Ok(mut guard) = approved_store().write() {
+        *guard = hosts;
+    }
+}
+
+/// Current user-approved native messaging hosts.
+pub fn approved_hosts() -> Vec<ApprovedHost> {
+    approved_store()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+/// Returns `true` if `name` is in the built-in `KNOWN_HOSTS` list.
+pub fn is_built_in(name: &str) -> bool {
+    KNOWN_HOSTS.iter().any(|k| k.name == name)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,13 +171,29 @@ pub(crate) fn find_host_in(
     dirs: &[PathBuf],
     prefixes: &[PathBuf],
 ) -> Result<Host, HostError> {
+    let approved = approved_hosts();
+    find_host_with_approved(host, caller_origin, dirs, prefixes, &approved)
+}
+
+pub(crate) fn find_host_with_approved(
+    host: &str,
+    caller_origin: &str,
+    dirs: &[PathBuf],
+    prefixes: &[PathBuf],
+    approved: &[ApprovedHost],
+) -> Result<Host, HostError> {
     if !valid_host_name(host) {
         return Err(HostError::InvalidName);
     }
-    let known = KNOWN_HOSTS
-        .iter()
-        .find(|k| k.name == host)
-        .ok_or(HostError::Unknown)?;
+    let built_in = KNOWN_HOSTS.iter().find(|k| k.name == host);
+    let user_ok = if built_in.is_none() {
+        approved.iter().find(|a| a.name == host)
+    } else {
+        None
+    };
+    if built_in.is_none() && user_ok.is_none() {
+        return Err(HostError::Unknown);
+    }
     let mut last = HostError::NotFound;
     for dir in dirs {
         let manifest = dir.join(format!("{host}.json"));
@@ -157,20 +224,126 @@ pub(crate) fn find_host_in(
                 continue;
             }
         };
+        if let Some(approved) = user_ok {
+            // Re-verify that the binary path still matches what the user approved.
+            if approved.binary != binary {
+                last = HostError::BadBinary(binary);
+                continue;
+            }
+            return Ok(Host {
+                manifest,
+                binary,
+                team_id: approved.team_id.clone(),
+            });
+        }
         return Ok(Host {
             manifest,
             binary,
-            team_id: known.team_id,
+            team_id: built_in.map(|k| k.team_id.to_string()),
         });
     }
     Err(last)
 }
 
+/// Discovers installed stdio native messaging hosts across `dirs` (first valid manifest per name wins).
+pub fn discover_hosts(dirs: &[PathBuf]) -> Vec<DiscoveredHost> {
+    let home = std::env::home_dir().unwrap_or_default();
+    discover_hosts_in(dirs, &allowed_prefixes(&home))
+}
+
+pub(crate) fn discover_hosts_in(dirs: &[PathBuf], prefixes: &[PathBuf]) -> Vec<DiscoveredHost> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
+            };
+            let Ok(json) = serde_json::from_slice::<Value>(&bytes) else {
+                continue;
+            };
+            let Some(name) = json["name"].as_str() else {
+                continue;
+            };
+            if !valid_host_name(name)
+                || seen.contains(name)
+                || json["type"].as_str().unwrap_or("stdio") != "stdio"
+            {
+                continue;
+            }
+            let bin_str = json["path"].as_str().unwrap_or_default();
+            if !bin_str.starts_with('/') {
+                continue;
+            }
+            let Ok(binary) = Path::new(bin_str).canonicalize() else {
+                continue;
+            };
+            if !usable_binary(&binary, prefixes) {
+                continue;
+            }
+            let allowed_origins = json["allowed_origins"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let description = json["description"].as_str().unwrap_or_default().to_string();
+            seen.insert(name.to_string());
+            out.push(DiscoveredHost {
+                name: name.to_string(),
+                description,
+                manifest: path,
+                binary,
+                allowed_origins,
+                built_in: is_built_in(name),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
+/// Reads the Apple TeamIdentifier from `codesign -dvv`, or `None` if ad-hoc / unsigned.
+pub fn binary_team_id(binary: &Path) -> Option<String> {
+    let output = Command::new("/usr/bin/codesign")
+        .args(["-dvv"])
+        .arg(binary)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stderr);
+    for line in text.lines() {
+        if let Some(val) = line.strip_prefix("TeamIdentifier=") {
+            let val = val.trim();
+            if val.len() == 10
+                && val
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+            {
+                return Some(val.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn usable_binary(binary: &Path, prefixes: &[PathBuf]) -> bool {
     use std::os::unix::fs::PermissionsExt;
     prefixes.iter().any(|p| binary.starts_with(p))
-        && std::fs::metadata(binary)
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        && std::fs::metadata(binary).is_ok_and(|m| {
+            let mode = m.permissions().mode();
+            m.is_file() && mode & 0o111 != 0 && mode & 0o002 == 0
+        })
 }
 
 /// Is `binary` validly signed, by a certificate Apple issued to `team_id`? Covers Developer ID
@@ -205,10 +378,16 @@ pub fn resolve(host: &str, extension_id: &str) -> Result<Host, HostError> {
         &format!("chrome-extension://{extension_id}/"),
         &manifest_dirs(&home),
     )?;
-    if signed_by_team(&found.binary, found.team_id) {
-        Ok(found)
-    } else {
-        Err(HostError::Signature(found.binary))
+    match &found.team_id {
+        Some(team_id) => {
+            if signed_by_team(&found.binary, team_id) {
+                Ok(found)
+            } else {
+                Err(HostError::Signature(found.binary))
+            }
+        }
+        // User explicitly approved this ad-hoc/unsigned host and its canonical path matched.
+        None => Ok(found),
     }
 }
 
@@ -293,7 +472,74 @@ mod tests {
         let bin = f.binary();
         f.manifest(manifest(&bin));
         let host = f.find().unwrap();
-        assert_eq!((host.binary, host.team_id), (bin, "LTZ2PFU5D6"));
+        assert_eq!((host.binary, host.team_id.as_deref()), (bin, Some("LTZ2PFU5D6")));
+    }
+
+    #[test]
+    fn user_approved_host_resolves_and_rejects_path_mismatch() {
+        let f = Fixture::new();
+        let bin = f.binary();
+        let prism_origin = "chrome-extension://mmcdeiglkbfbicdjboocmhehodogilfl/";
+        let m = serde_json::json!({
+            "name": "dev.prism.host",
+            "type": "stdio",
+            "path": bin,
+            "allowed_origins": [prism_origin],
+            "description": "Prism download manager"
+        });
+        std::fs::write(f.hosts().join("dev.prism.host.json"), m.to_string()).unwrap();
+
+        // Unapproved fails with Unknown.
+        assert_eq!(
+            find_host_with_approved(
+                "dev.prism.host",
+                prism_origin,
+                &[f.hosts()],
+                &[f.root().join("apps")],
+                &[],
+            ),
+            Err(HostError::Unknown)
+        );
+
+        // Approved with matching canonical binary path succeeds.
+        let approved = vec![ApprovedHost {
+            name: "dev.prism.host".into(),
+            binary: bin.clone(),
+            team_id: None,
+        }];
+        let found = find_host_with_approved(
+            "dev.prism.host",
+            prism_origin,
+            &[f.hosts()],
+            &[f.root().join("apps")],
+            &approved,
+        )
+        .unwrap();
+        assert_eq!(found.binary, bin);
+        assert_eq!(found.team_id, None);
+
+        // Discovery finds the manifest.
+        let discovered = discover_hosts_in(&[f.hosts()], &[f.root().join("apps")]);
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].name, "dev.prism.host");
+        assert!(!discovered[0].built_in);
+
+        // Approved with a different path fails with BadBinary.
+        let mismatched = vec![ApprovedHost {
+            name: "dev.prism.host".into(),
+            binary: f.root().join("apps/other"),
+            team_id: None,
+        }];
+        assert!(matches!(
+            find_host_with_approved(
+                "dev.prism.host",
+                prism_origin,
+                &[f.hosts()],
+                &[f.root().join("apps")],
+                &mismatched,
+            ),
+            Err(HostError::BadBinary(_))
+        ));
     }
 
     #[test]
