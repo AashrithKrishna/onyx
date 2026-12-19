@@ -181,6 +181,7 @@ pub fn unit(key: &str) -> &'static str {
         "folders.max_depth" => "levels",
         "favorites.max" => "sites",
         "downloads.keep_records" => "items",
+        "downloads.external.min_size_mb" => "MB",
         "session.backup_hours" => "h",
         "fonts.web.minimum_size" | "fonts.web.default_size" | "fonts.web.fixed_size" => "px",
         "spaces.drag_switch_padding" => "px",
@@ -454,6 +455,13 @@ pub fn choices_for(key: &str, options: Options, custom: &serde_json::Value) -> C
     if key == "bar.search_engine" || key == "bar.private_search_engine" {
         for e in onyx_history::UserEngine::parse_list(custom) {
             let c = e.custom();
+            out.push((c.id, c.name));
+        }
+    } else if key == "downloads.external.manager" {
+        for p in onyx_downloads::external::PRESETS {
+            out.push((p.id.to_string(), p.name.to_string()));
+        }
+        for c in onyx_downloads::external::parse_custom_managers(custom) {
             out.push((c.id, c.name));
         }
     }

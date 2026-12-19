@@ -1,5 +1,6 @@
 //! Step 10: the Settings window. Plan: `docs/superpowers/plans/2026-12-05-onyx-step-10.md`.
 
+pub mod downloads_ext;
 pub mod engines;
 pub mod index;
 pub mod model;

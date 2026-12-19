@@ -155,6 +155,19 @@ pub trait Env {
     ) {
         reply(Some(unique_destination(file, dir)));
     }
+    /// Gives an external download manager a chance to take `req` before Onyx saves it.
+    /// Calls `reply(true)` if handed off (Onyx cancels its own WKDownload), or `reply(false)`
+    /// to continue downloading in Onyx.
+    fn handoff_download(
+        &self,
+        _req: &DownloadRequest,
+        _sanitized_name: &str,
+        _dir: &Path,
+        _private: bool,
+        reply: Box<dyn FnOnce(bool)>,
+    ) {
+        reply(false);
+    }
     fn notify(&self, text: &str);
     fn cosmetic(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>);
     /// Seconds on a monotonic clock, for the prompt limiter.
@@ -431,10 +444,13 @@ impl PageHost for TabHost {
         let shield_for_reserve = self.shield.clone();
         let expected = req.expected_len;
         let journal = self.persist;
+        let private = !self.persist;
+        let clicked = req.clicked;
+        let host = req.url.host_str().unwrap_or("This site").to_string();
         // A download killed earlier may have left a file waiting to be put back.
         recover_orphans(&dir, &self.shield.active_backups());
         recover_journal(self.shield.journal.parent().unwrap_or(Path::new(".")), &self.shield.active_backups());
-        // After the gate: warn for a dangerous type, then pick a free name.
+        // After the gate: warn for a dangerous type, offer to external manager, then pick a free name.
         let save = move |ok: bool| {
             if !ok {
                 return reply(DownloadAnswer::Cancel);
@@ -448,19 +464,34 @@ impl PageHost for TabHost {
                 }
                 let shield = reserve_in.clone();
                 let notifier = chooser.clone();
-                chooser.choose_destination(
-                    &file,
-                    &dir,
-                    Box::new(move |path| {
-                        // A file the user chose to replace waits until the download ends.
-                        let path = path.filter(|p| match shield.reserve(p, expected, journal) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                notifier.notify(&format!("Couldn't replace the existing file, so the download was cancelled: {e}"));
-                                false
-                            }
-                        });
-                        reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
+                let handoff_env = chooser.clone();
+                let handoff_name = file.clone();
+                let handoff_dir = dir.clone();
+                handoff_env.handoff_download(
+                    &req,
+                    &handoff_name,
+                    &handoff_dir,
+                    private,
+                    Box::new(move |handled| {
+                        if handled {
+                            return reply(DownloadAnswer::Cancel);
+                        }
+                        let chooser2 = notifier.clone();
+                        chooser2.choose_destination(
+                            &file,
+                            &dir,
+                            Box::new(move |path| {
+                                // A file the user chose to replace waits until the download ends.
+                                let path = path.filter(|p| match shield.reserve(p, expected, journal) {
+                                    Ok(()) => true,
+                                    Err(e) => {
+                                        notifier.notify(&format!("Couldn't replace the existing file, so the download was cancelled: {e}"));
+                                        false
+                                    }
+                                });
+                                reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
+                            }),
+                        );
                     }),
                 );
             };
@@ -478,12 +509,11 @@ impl PageHost for TabHost {
             .borrow_mut()
             .entry(self.tab)
             .or_default()
-            .allow_without_asking(req.clicked);
+            .allow_without_asking(clicked);
         if free {
             return save(true);
         }
         let (shield, tab) = (self.shield.clone(), self.tab);
-        let host = req.url.host_str().unwrap_or("This site").to_string();
         self.env.allow_more_downloads(
             &host,
             Box::new(move |yes| {
