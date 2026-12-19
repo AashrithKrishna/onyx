@@ -528,8 +528,9 @@ pub fn sample_pdf(pages: usize, lines: usize) -> String {
     out
 }
 
-/// Two seconds of 440 Hz, 8-bit mono at 8 kHz, one step loud: WebKit still reports it as
-/// playing audio, but a page that slips past the harness's mute can't be heard.
+/// Two seconds of silence, 8-bit mono at 8 kHz. WebKit reports a playing audio element as
+/// playing audio whatever its samples are, so the media checks still work, and a page whose
+/// mute a check flips (or that slips past the harness's mute) can never be heard.
 fn tone() -> Vec<u8> {
     let n = 16_000u32;
     let mut v = Vec::with_capacity(44 + n as usize);
@@ -545,9 +546,7 @@ fn tone() -> Vec<u8> {
     v.extend_from_slice(&8u16.to_le_bytes());
     v.extend_from_slice(b"data");
     v.extend_from_slice(&n.to_le_bytes());
-    for i in 0..n {
-        let x = (f64::from(i) * 440.0 * std::f64::consts::TAU / 8000.0).sin();
-        v.push((128.0 + x).round() as u8);
-    }
+    // 128 is the zero line of 8-bit audio.
+    v.resize(44 + n as usize, 128);
     v
 }
