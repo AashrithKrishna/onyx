@@ -58,6 +58,24 @@ pub struct ApprovedHost {
     /// Apple Team ID if the binary had one at approval time.
     #[serde(default)]
     pub team_id: Option<String>,
+    /// SHA-256 of an unsigned binary at approval: a changed file is no longer trusted.
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+/// The hex SHA-256 of the file at `path`.
+pub fn file_sha256(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher).ok()?;
+    Some(
+        hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect(),
+    )
 }
 
 /// Metadata for a native messaging host manifest discovered on this Mac.
@@ -225,8 +243,14 @@ pub(crate) fn find_host_with_approved(
             }
         };
         if let Some(approved) = user_ok {
-            // Re-verify that the binary path still matches what the user approved.
-            if approved.binary != binary {
+            // Re-verify that the binary path still matches what the user approved, and an
+            // unsigned one its contents too.
+            let same_file = approved.team_id.is_some()
+                || approved
+                    .sha256
+                    .as_deref()
+                    .is_some_and(|h| file_sha256(&binary).as_deref() == Some(h));
+            if approved.binary != binary || !same_file {
                 last = HostError::BadBinary(binary);
                 continue;
             }
@@ -472,7 +496,10 @@ mod tests {
         let bin = f.binary();
         f.manifest(manifest(&bin));
         let host = f.find().unwrap();
-        assert_eq!((host.binary, host.team_id.as_deref()), (bin, Some("LTZ2PFU5D6")));
+        assert_eq!(
+            (host.binary, host.team_id.as_deref()),
+            (bin, Some("LTZ2PFU5D6"))
+        );
     }
 
     #[test]
@@ -506,6 +533,7 @@ mod tests {
             name: "dev.prism.host".into(),
             binary: bin.clone(),
             team_id: None,
+            sha256: file_sha256(&bin),
         }];
         let found = find_host_with_approved(
             "dev.prism.host",
@@ -518,6 +546,24 @@ mod tests {
         assert_eq!(found.binary, bin);
         assert_eq!(found.team_id, None);
 
+        // The same path with other contents (a swapped binary) fails, as does no pin at all.
+        for sha256 in [Some("0".repeat(64)), None] {
+            let swapped = vec![ApprovedHost {
+                sha256,
+                ..approved[0].clone()
+            }];
+            assert!(matches!(
+                find_host_with_approved(
+                    "dev.prism.host",
+                    prism_origin,
+                    &[f.hosts()],
+                    &[f.root().join("apps")],
+                    &swapped,
+                ),
+                Err(HostError::BadBinary(_))
+            ));
+        }
+
         // Discovery finds the manifest.
         let discovered = discover_hosts_in(&[f.hosts()], &[f.root().join("apps")]);
         assert_eq!(discovered.len(), 1);
@@ -529,6 +575,7 @@ mod tests {
             name: "dev.prism.host".into(),
             binary: f.root().join("apps/other"),
             team_id: None,
+            sha256: None,
         }];
         assert!(matches!(
             find_host_with_approved(

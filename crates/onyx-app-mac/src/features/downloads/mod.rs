@@ -858,7 +858,7 @@ impl Feature for Downloads {
             "downloads.external.manager",
             "onyx".to_string(),
             "Default download manager",
-            &["external", "download manager", "prism", "aria2", "fdm", "motrix", "folx", "downie"],
+            &["external", "download manager", "prism", "aria2", "downie"],
         );
         settings.describe(
             "downloads.external.manager",

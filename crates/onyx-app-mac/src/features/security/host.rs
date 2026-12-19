@@ -789,6 +789,7 @@ mod tests {
                 mime: None,
                 expected_len: None,
                 clicked,
+                context: Default::default(),
             },
             Box::new(move |a| *o.borrow_mut() = Some(a)),
         );

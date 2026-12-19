@@ -1,7 +1,6 @@
 //! The "External download managers" card on General (right under Downloads):
-//! - One-click activation & testing for detected download managers (Prism, FDM, Motrix, Folx,
-//!   Downie, aria2c, etc.)
-//! - Inline custom manager rows (any `.app`, custom URL scheme, or CLI command)
+//! - One-click activation & testing for detected download managers (Prism, Downie, aria2c)
+//! - Inline custom manager rows (a custom URL scheme or CLI command)
 //! - One-click Allow / Revoke for discovered extension native messaging hosts (e.g. `dev.prism.host`)
 
 use std::cell::RefCell;
@@ -208,7 +207,6 @@ fn custom_row_view(cx: &AppContext, i: usize, row: &Value) -> Retained<NSView> {
     kind_popup.setAccessibilityLabel(Some(&NSString::from_str("Download manager type")));
     let kinds = [
         (ManagerKind::Cli, "Command-line"),
-        (ManagerKind::App, "Application"),
         (ManagerKind::Scheme, "URL scheme"),
     ];
     for (_, label) in &kinds {

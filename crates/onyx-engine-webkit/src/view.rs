@@ -486,7 +486,7 @@ impl WebKitPage {
         let delegate = self.delegate.clone();
         let block = RcBlock::new(move |d: std::ptr::NonNull<objc2_web_kit::WKDownload>| {
             // SAFETY: WebKit passes a live download, on the main thread.
-            crate::download::attach(&delegate, unsafe { d.as_ref() });
+            crate::download::attach(&delegate, unsafe { d.as_ref() }, false);
         });
         // SAFETY: the block is retained by WebKit until it runs on the main thread.
         unsafe {

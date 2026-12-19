@@ -151,6 +151,32 @@ pub struct DownloadRequest {
     pub mime: Option<String>,
     pub expected_len: Option<u64>,
     pub clicked: bool,
+    /// What another download manager needs to fetch the same file as the page did.
+    pub context: DownloadContext,
+}
+
+/// The request around a download: filled by the engine, empty in tests.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DownloadContext {
+    /// The HTTP method; empty means GET.
+    pub method: String,
+    pub referrer: Option<String>,
+    /// The page the download started from.
+    pub page_url: Option<Url>,
+    /// The address after redirects, when it differs from `url`.
+    pub final_url: Option<Url>,
+    pub user_agent: Option<String>,
+    /// The `Cookie` header the tab's data store holds for `url` (and for `final_url`).
+    pub cookies: Option<String>,
+    pub final_url_cookies: Option<String>,
+    /// Option was held on the click that started it.
+    pub option_click: bool,
+}
+
+impl DownloadContext {
+    pub fn is_get(&self) -> bool {
+        self.method.is_empty() || self.method.eq_ignore_ascii_case("GET")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -362,6 +388,7 @@ mod tests {
                 mime: None,
                 expected_len: None,
                 clicked: true,
+                context: Default::default(),
             },
             Box::new(move |a| d.set(Some(a == DownloadAnswer::Cancel))),
         );

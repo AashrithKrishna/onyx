@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSEvent, NSEventModifierFlags, NSWorkspace};
+use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertSecondButtonReturn, NSWorkspace};
 use objc2_foundation::{NSString, NSURL};
 use onyx_downloads::external::{
-    CustomManager, ExternalConfig, HandoffRequest, ManagerKind, PRESETS, Preset, RouteDecision,
-    decide_route, expand_args, expand_scheme, is_handoff_scheme, parse_custom_managers, preset,
-    prism_download_payload,
+    CustomManager, ExternalConfig, Extras, HandoffRequest, ManagerKind, PRESETS, Preset,
+    RouteDecision, aria2_input, decide_route, expand_args, expand_scheme, host_accepted,
+    is_handoff_scheme, parse_custom_managers, preset, prism_download_payload,
 };
 use onyx_engine::DownloadRequest;
 use onyx_extensions_mac::native::{self, ApprovedHost};
@@ -23,7 +23,10 @@ use serde_json::Value;
 use crate::context::{AppContext, context};
 use crate::features::window::find;
 
-const NATIVE_HOST_TIMEOUT: Duration = Duration::from_secs(6);
+/// Long enough for a download manager that isn't running yet to start and answer.
+const NATIVE_HOST_TIMEOUT: Duration = Duration::from_secs(20);
+/// A command that fails this fast (bad option, file exists) leaves the download to Onyx.
+const CLI_EARLY_EXIT: Duration = Duration::from_millis(1500);
 
 thread_local! {
     /// Temporarily pauses external download handoff for the current session without changing settings.
@@ -100,25 +103,33 @@ fn find_cli_binary(binary: &str) -> Option<PathBuf> {
     None
 }
 
-/// Resolves the stdio native messaging host binary for a preset (e.g. Prism's `prism-native-host`).
+/// The stdio native messaging host binary inside a preset's own app (e.g. Prism's
+/// `prism-native-host`). Never a manifest found on disk: any program can write one of those.
 fn find_native_host_binary(preset: &Preset) -> Option<PathBuf> {
-    if let Some(host_name) = preset.native_host {
-        let home = std::env::home_dir().unwrap_or_default();
-        for h in native::discover_hosts(&native::manifest_dirs(&home)) {
-            if h.name == host_name {
-                return Some(h.binary);
-            }
-        }
-    }
     if !preset.binary.is_empty()
         && let Some(app) = find_app_bundle(preset.bundle_id, preset.app_names)
     {
         let bin = app.join(preset.binary);
         if bin.is_file() {
-            return Some(bin);
+            return bin.canonicalize().ok();
         }
     }
     None
+}
+
+/// Whether the app holding `binary` still matches its code signature (an edited or swapped file
+/// inside it fails). Blocking: runs `codesign`.
+fn bundle_intact(binary: &Path) -> bool {
+    let Some(app) = binary.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")) else {
+        return false;
+    };
+    Command::new("/usr/bin/codesign")
+        .args(["--verify", "--strict"])
+        .arg(app)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 /// Detects all built-in external download managers currently installed on this Mac.
@@ -210,14 +221,26 @@ pub fn sync_approved_native_hosts(cx: &AppContext) {
 /// Approves a discovered native messaging host (e.g. `dev.prism.host`) in settings so both direct
 /// handoff and browser extensions (like Prism Download Manager) work immediately.
 pub fn approve_native_host(cx: &AppContext, host_name: &str) -> bool {
-    let home = std::env::home_dir().unwrap_or_default();
-    let Some(discovered) = native::discover_hosts(&native::manifest_dirs(&home))
-        .into_iter()
-        .find(|h| h.name == host_name)
-    else {
+    // A preset's host is the one inside its own app, whatever manifests say.
+    let binary = match PRESETS.iter().find(|p| p.native_host == Some(host_name)) {
+        Some(p) => find_native_host_binary(p),
+        None => {
+            let home = std::env::home_dir().unwrap_or_default();
+            native::discover_hosts(&native::manifest_dirs(&home))
+                .into_iter()
+                .find(|h| h.name == host_name)
+                .map(|h| h.binary)
+        }
+    };
+    let Some(binary) = binary else {
         return false;
     };
-    let team_id = native::binary_team_id(&discovered.binary);
+    let team_id = native::binary_team_id(&binary);
+    let sha256 = if team_id.is_none() {
+        native::file_sha256(&binary)
+    } else {
+        None
+    };
     let mut current = cx
         .settings
         .borrow()
@@ -226,9 +249,10 @@ pub fn approve_native_host(cx: &AppContext, host_name: &str) -> bool {
         .unwrap_or_default();
     current.retain(|h| h.name != host_name);
     current.push(ApprovedHost {
-        name: discovered.name,
-        binary: discovered.binary,
+        name: host_name.to_string(),
+        binary,
         team_id,
+        sha256,
     });
     let val = serde_json::to_value(&current).unwrap_or_else(|_| Value::Array(Vec::new()));
     let ok = crate::features::settings_ui::set(cx, "downloads.external.allowed_native_hosts", val);
@@ -297,6 +321,7 @@ fn send_native_host_message(binary: &Path, payload: &Value) -> Result<Value, Str
 }
 
 /// Dispatches a download to `manager_id`. Blocking (runs on a worker thread).
+#[allow(clippy::too_many_arguments)]
 fn dispatch_blocking(
     manager_id: &str,
     url: &url::Url,
@@ -304,6 +329,7 @@ fn dispatch_blocking(
     expected_len: Option<u64>,
     save_dir: &Path,
     private: bool,
+    extra: &Extras,
     custom_managers: &[CustomManager],
 ) -> Result<(), String> {
     if !is_handoff_scheme(url) {
@@ -315,32 +341,22 @@ fn dispatch_blocking(
         expected_len,
         save_dir,
         private,
+        extra: Some(extra),
     };
 
     if let Some(p) = preset(manager_id) {
         return match p.kind {
             ManagerKind::NativeHost => {
                 if let Some(bin) = find_native_host_binary(p) {
-                    let id = format!("onyx-{}", uuid::Uuid::new_v4().simple());
-                    let payload = prism_download_payload(&req, &id);
-                    let reply = send_native_host_message(&bin, &payload)?;
-                    if reply.get("accepted").and_then(Value::as_bool) == Some(false) {
-                        let msg = reply
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("Download was declined by the manager");
-                        return Err(msg.to_string());
+                    if !bundle_intact(&bin) {
+                        return Err(format!("{}'s app has been changed and isn't trusted", p.name));
                     }
-                    Ok(())
+                    send_download(&bin, &req)
                 } else {
                     Err(format!("{} isn't installed or its integration is missing", p.name))
                 }
             }
-            ManagerKind::App => {
-                let app = find_app_bundle(p.bundle_id, p.app_names)
-                    .ok_or_else(|| format!("{} isn't installed", p.name))?;
-                open_app_with_url(&app, url)
-            }
+            ManagerKind::App => Err(format!("{} can't take downloads from Onyx", p.name)),
             ManagerKind::Scheme => {
                 let scheme_url = expand_scheme(p.scheme, &req)?;
                 open_url_blocking(&scheme_url)
@@ -350,7 +366,8 @@ fn dispatch_blocking(
                     .ok_or_else(|| format!("{} isn't installed", p.name))?;
                 let template: Vec<String> = p.args.iter().map(|s| (*s).to_string()).collect();
                 let args = expand_args(&template, &req);
-                spawn_cli(&bin, &args)
+                let input = (p.id == "aria2c").then(|| aria2_input(&req));
+                run_cli(&bin, &args, input, &save_dir.join(onyx_downloads::sanitize_name(filename)))
             }
         };
     }
@@ -363,13 +380,13 @@ fn dispatch_blocking(
 
     match custom.kind {
         ManagerKind::NativeHost => {
-            let bin = Path::new(&custom.executable);
-            let id = format!("onyx-{}", uuid::Uuid::new_v4().simple());
-            let payload = prism_download_payload(&req, &id);
-            let _ = send_native_host_message(bin, &payload)?;
-            Ok(())
+            let bin = Path::new(custom.executable.trim());
+            if !executable_file(bin) {
+                return Err(format!("\"{}\" isn't a program Onyx can run", custom.executable));
+            }
+            send_download(bin, &req)
         }
-        ManagerKind::App => open_app_with_url(Path::new(&custom.executable), url),
+        ManagerKind::App => Err("Opening an app with a link isn't supported".into()),
         ManagerKind::Scheme => {
             let scheme_url = expand_scheme(&custom.scheme, &req)?;
             open_url_blocking(&scheme_url)
@@ -378,26 +395,36 @@ fn dispatch_blocking(
             let bin = find_cli_binary(&custom.executable)
                 .ok_or_else(|| format!("Couldn't find \"{}\"", custom.executable))?;
             let args = expand_args(&custom.args, &req);
-            spawn_cli(&bin, &args)
+            run_cli(&bin, &args, None, &save_dir.join(onyx_downloads::sanitize_name(filename)))
         }
     }
 }
 
-fn open_app_with_url(app: &Path, url: &url::Url) -> Result<(), String> {
-    let status = Command::new("/usr/bin/open")
-        .arg("-a")
-        .arg(app)
-        .arg(url.as_str())
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .status()
-        .map_err(|e| e.to_string())?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("Couldn't open {}", app.display()))
+/// Sends one download to a native host and checks that it said yes.
+fn send_download(bin: &Path, req: &HandoffRequest<'_>) -> Result<(), String> {
+    let id = format!("onyx-{}", uuid::Uuid::new_v4().simple());
+    let reply = send_native_host_message(bin, &prism_download_payload(req, &id))?;
+    if host_accepted(&reply) {
+        return Ok(());
     }
+    // Prism answers `{"ok": false, "error": {"code", "message"}}`; others a plain string.
+    let error = reply.get("error");
+    Err(error
+        .and_then(|e| e.get("message"))
+        .or(error)
+        .and_then(Value::as_str)
+        .unwrap_or("The download manager didn't take the download")
+        .to_string())
+}
+
+/// A regular file anyone can't write to, with an execute bit.
+fn executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.is_absolute()
+        && std::fs::metadata(path).is_ok_and(|m| {
+            let mode = m.permissions().mode();
+            m.is_file() && mode & 0o111 != 0 && mode & 0o002 == 0
+        })
 }
 
 fn open_url_blocking(url: &url::Url) -> Result<(), String> {
@@ -415,15 +442,40 @@ fn open_url_blocking(url: &url::Url) -> Result<(), String> {
     }
 }
 
-fn spawn_cli(bin: &Path, args: &[String]) -> Result<(), String> {
-    Command::new(bin)
+/// Starts a command-line manager. A fast failure is an error (Onyx keeps the download); after
+/// that a thread waits for it, so it never lingers as a zombie, and marks the finished file for
+/// Gatekeeper the way Onyx marks its own downloads.
+fn run_cli(bin: &Path, args: &[String], input: Option<String>, expected: &Path) -> Result<(), String> {
+    let mut child = Command::new(bin)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Couldn't start {}: {e}", bin.display()))
+        .map_err(|e| format!("Couldn't start {}: {e}", bin.display()))?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        stdin
+            .write_all(text.as_bytes())
+            .map_err(|e| format!("Couldn't talk to {}: {e}", bin.display()))?;
+    }
+    let started = std::time::Instant::now();
+    while started.elapsed() < CLI_EARLY_EXIT {
+        match child.try_wait() {
+            Ok(Some(status)) if !status.success() => {
+                return Err(format!("{} stopped with {status}", bin.display()));
+            }
+            Ok(Some(_)) => break,
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let expected = expected.to_path_buf();
+    std::thread::spawn(move || {
+        if child.wait().is_ok_and(|s| s.success()) && expected.is_file() {
+            let _ = onyx_security::downloads::set_quarantine(&expected);
+        }
+    });
+    Ok(())
 }
 
 /// Entry point called by the security download host before Onyx saves a file.
@@ -442,20 +494,35 @@ pub fn try_handoff(
     if is_paused() {
         return reply(false);
     }
+    // A form's POST can't be repeated by another app: it would fetch the wrong thing.
+    if !req.context.is_get() {
+        return reply(false);
+    }
     let cfg = config(&b.cx);
-    let option_held = NSEvent::modifierFlags_class().contains(NSEventModifierFlags::Option);
+    let option_held = req.context.option_click;
     let first_detected = if option_held && (cfg.manager.is_empty() || cfg.manager == "onyx") {
         detect_installed().first().map(|d| d.preset.id.to_string())
     } else {
         None
     };
 
+    let c = &req.context;
+    let extra = Extras {
+        referrer: c.referrer.clone(),
+        page_url: c.page_url.as_ref().map(|u| u.to_string()),
+        final_url: c.final_url.as_ref().map(|u| u.to_string()),
+        user_agent: c.user_agent.clone(),
+        cookies: c.cookies.clone(),
+        final_url_cookies: c.final_url_cookies.clone(),
+        mime: req.mime.clone(),
+    };
     let handoff_req = HandoffRequest {
         url: &req.url,
         filename: sanitized_name,
         expected_len: req.expected_len,
         save_dir,
         private,
+        extra: None,
     };
     let decision = decide_route(&handoff_req, &cfg, option_held, first_detected.as_deref());
     match decision {
@@ -478,6 +545,7 @@ pub fn try_handoff(
                 req.expected_len,
                 save_dir.to_path_buf(),
                 private,
+                extra,
                 reply,
             );
         }
@@ -491,6 +559,7 @@ pub fn try_handoff(
                 req.expected_len,
                 save_dir.to_path_buf(),
                 private,
+                extra,
                 reply,
             );
         }
@@ -508,6 +577,7 @@ fn ask_handoff(
     expected_len: Option<u64>,
     save_dir: PathBuf,
     private: bool,
+    extra: Extras,
     reply: Box<dyn FnOnce(bool)>,
 ) {
     let mtm = cx.mtm;
@@ -539,6 +609,7 @@ fn ask_handoff(
                 expected_len,
                 save_dir,
                 private,
+                extra,
                 reply,
             );
         } else if response == NSAlertSecondButtonReturn {
@@ -560,6 +631,7 @@ fn dispatch_async(
     expected_len: Option<u64>,
     save_dir: PathBuf,
     private: bool,
+    extra: Extras,
     reply: Box<dyn FnOnce(bool)>,
 ) {
     let manager_name = cfg.display_name(&manager_id).to_string();
@@ -576,6 +648,7 @@ fn dispatch_async(
             expected_len,
             &save_dir,
             private,
+            &extra,
             &custom,
         );
         DispatchQueue::main().exec_async(move || {
@@ -660,20 +733,21 @@ pub fn test_manager(manager_id: String) {
             }
         } else if let Some(c) = custom.iter().find(|c| c.id == manager_id) {
             match c.kind {
-                ManagerKind::Cli | ManagerKind::NativeHost => {
+                ManagerKind::NativeHost => {
+                    if executable_file(Path::new(c.executable.trim())) {
+                        Ok(format!("Found {} at {}.", c.name, c.executable))
+                    } else {
+                        Err(format!("\"{}\" isn't a program Onyx can run.", c.executable))
+                    }
+                }
+                ManagerKind::Cli => {
                     if find_cli_binary(&c.executable).is_some() {
                         Ok(format!("Found {} at {}.", c.name, c.executable))
                     } else {
                         Err(format!("Couldn't find \"{}\".", c.executable))
                     }
                 }
-                ManagerKind::App => {
-                    if Path::new(&c.executable).exists() {
-                        Ok(format!("Found {} at {}.", c.name, c.executable))
-                    } else {
-                        Err(format!("Couldn't find \"{}\".", c.executable))
-                    }
-                }
+                ManagerKind::App => Err("Opening an app with a link isn't supported.".into()),
                 ManagerKind::Scheme => {
                     let ok = NSURL::URLWithString(&NSString::from_str(&c.scheme.replace("{url_encoded}", "https%3A%2F%2Fexample.com").replace("{url}", "https://example.com"))).is_some();
                     if ok {

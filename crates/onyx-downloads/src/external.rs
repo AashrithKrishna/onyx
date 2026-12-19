@@ -67,72 +67,6 @@ pub const PRESETS: &[Preset] = &[
         scheme: "",
     },
     Preset {
-        id: "fdm",
-        name: "Free Download Manager",
-        kind: ManagerKind::App,
-        bundle_id: Some("org.freedownloadmanager.fdm6"),
-        app_names: &["Free Download Manager.app"],
-        binary: "",
-        native_host: Some("org.freedownloadmanager.fdm5.cnh"),
-        args: &[],
-        scheme: "",
-    },
-    Preset {
-        id: "motrix",
-        name: "Motrix",
-        kind: ManagerKind::App,
-        bundle_id: Some("net.agalwood.Motrix"),
-        app_names: &["Motrix.app"],
-        binary: "",
-        native_host: None,
-        args: &[],
-        scheme: "",
-    },
-    Preset {
-        id: "folx",
-        name: "Folx",
-        kind: ManagerKind::App,
-        bundle_id: Some("com.eltima.Folx3"),
-        app_names: &["Folx.app"],
-        binary: "",
-        native_host: None,
-        args: &[],
-        scheme: "",
-    },
-    Preset {
-        id: "ndm",
-        name: "Neat Download Manager",
-        kind: ManagerKind::App,
-        bundle_id: Some("com.neatdownloadmanager.ndm"),
-        app_names: &["NeatDownloadManager.app", "Neat Download Manager.app"],
-        binary: "",
-        native_host: None,
-        args: &[],
-        scheme: "",
-    },
-    Preset {
-        id: "progressive",
-        name: "Progressive Downloader",
-        kind: ManagerKind::App,
-        bundle_id: Some("com.ps.ProgressiveDownloader"),
-        app_names: &["Progressive Downloader.app"],
-        binary: "",
-        native_host: None,
-        args: &[],
-        scheme: "",
-    },
-    Preset {
-        id: "jdownloader",
-        name: "JDownloader 2",
-        kind: ManagerKind::App,
-        bundle_id: Some("org.jdownloader.launcher"),
-        app_names: &["JDownloader 2.app", "JDownloader2.app"],
-        binary: "",
-        native_host: None,
-        args: &[],
-        scheme: "",
-    },
-    Preset {
         id: "downie",
         name: "Downie",
         kind: ManagerKind::Scheme,
@@ -151,7 +85,7 @@ pub const PRESETS: &[Preset] = &[
         app_names: &[],
         binary: "aria2c",
         native_host: None,
-        args: &["-d", "{save_dir}", "-o", "{filename}", "{url}"],
+        args: &["--input-file=-", "--auto-file-renaming=false"],
         scheme: "",
     },
 ];
@@ -190,7 +124,18 @@ impl CustomManager {
             return Err("Enter a name for the download manager.");
         }
         match self.kind {
-            ManagerKind::App | ManagerKind::Cli | ManagerKind::NativeHost => {
+            // `open -a App <link>` can't tell whether the app took the download.
+            ManagerKind::App => {
+                return Err(
+                    "Opening an app with a link isn't supported. Use a URL scheme or a command.",
+                );
+            }
+            ManagerKind::NativeHost => {
+                if !Path::new(self.executable.trim()).is_absolute() {
+                    return Err("Choose the full path of the native host.");
+                }
+            }
+            ManagerKind::Cli => {
                 if self.executable.trim().is_empty() {
                     return Err("Choose an application or executable path.");
                 }
@@ -198,10 +143,21 @@ impl CustomManager {
             ManagerKind::Scheme => {
                 let s = self.scheme.trim();
                 if s.is_empty() || !s.contains("://") {
-                    return Err("Enter a URL scheme template containing \"://\" and {url} or {url_encoded}.");
+                    return Err(
+                        "Enter a URL scheme template containing \"://\" and {url} or {url_encoded}.",
+                    );
                 }
                 if !s.contains("{url}") && !s.contains("{url_encoded}") {
                     return Err("URL scheme template must include {url} or {url_encoded}.");
+                }
+                // The scheme itself is fixed text, never filled in from the download.
+                let scheme = s.split("://").next().unwrap_or_default();
+                if scheme.is_empty()
+                    || !scheme
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                {
+                    return Err("The URL scheme must be plain text, like myapp://.");
                 }
                 let lower = s.to_ascii_lowercase();
                 if lower.starts_with("javascript:")
@@ -290,6 +246,20 @@ pub struct HandoffRequest<'a> {
     pub expected_len: Option<u64>,
     pub save_dir: &'a Path,
     pub private: bool,
+    /// What the page sent with the request, so the manager fetches the same file.
+    pub extra: Option<&'a Extras>,
+}
+
+/// The request around a download, as the page made it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Extras {
+    pub referrer: Option<String>,
+    pub page_url: Option<String>,
+    pub final_url: Option<String>,
+    pub user_agent: Option<String>,
+    pub cookies: Option<String>,
+    pub final_url_cookies: Option<String>,
+    pub mime: Option<String>,
 }
 
 /// Where Onyx should send a download.
@@ -305,13 +275,17 @@ pub enum RouteDecision {
 
 /// Schemes Onyx is allowed to hand off to an external download manager.
 pub fn is_handoff_scheme(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https" | "magnet")
+    matches!(url.scheme(), "http" | "https")
 }
 
 /// Returns `true` when `host` matches `domain` exactly or as a subdomain.
 pub fn domain_matches(host: &str, domain: &str) -> bool {
     let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    let domain = domain.trim().trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+    let domain = domain
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     if host.is_empty() || domain.is_empty() {
         return false;
     }
@@ -344,7 +318,10 @@ pub fn decide_route(
 
     // 3. Bypass domains always stay in Onyx.
     if let Some(host) = req.url.host_str()
-        && config.bypass_domains.iter().any(|d| domain_matches(host, d))
+        && config
+            .bypass_domains
+            .iter()
+            .any(|d| domain_matches(host, d))
     {
         return RouteDecision::Onyx;
     }
@@ -352,9 +329,7 @@ pub fn decide_route(
     // 4. Mode check + Option-key override.
     let mode = config.manager.as_str();
     if mode.is_empty() || mode == "onyx" {
-        if option_held
-            && let Some(id) = fallback_override_id.filter(|id| config.has_manager(id))
-        {
+        if option_held && let Some(id) = fallback_override_id.filter(|id| config.has_manager(id)) {
             return RouteDecision::External {
                 manager_id: id.to_string(),
             };
@@ -431,7 +406,8 @@ pub fn expand_scheme(template: &str, req: &HandoffRequest<'_>) -> Result<Url, St
     Url::parse(&expanded).map_err(|e| format!("Invalid manager URL scheme: {e}"))
 }
 
-/// Builds the JSON payload expected by Prism's `prism-native-host` for a single download.
+/// Builds the JSON payload expected by Prism's `prism-native-host` for a single download: the
+/// same fields Prism's own browser extension sends, so downloads behind a login work.
 pub fn prism_download_payload(req: &HandoffRequest<'_>, id: &str) -> serde_json::Value {
     let safe_name = crate::sanitize_name(req.filename);
     let mut obj = serde_json::json!({
@@ -441,14 +417,63 @@ pub fn prism_download_payload(req: &HandoffRequest<'_>, id: &str) -> serde_json:
         "filename": safe_name,
         "method": "GET",
         "incognito": req.private,
-        "source": "onyx",
+        "source": "capture",
     });
-    if let Some(len) = req.expected_len
-        && let Some(map) = obj.as_object_mut()
-    {
+    let Some(map) = obj.as_object_mut() else {
+        return obj;
+    };
+    if let Some(len) = req.expected_len {
         map.insert("fileSize".into(), serde_json::json!(len));
     }
+    if let Some(e) = req.extra {
+        for (key, value) in [
+            ("referrer", &e.referrer),
+            ("pageUrl", &e.page_url),
+            ("finalUrl", &e.final_url),
+            ("userAgent", &e.user_agent),
+            ("cookies", &e.cookies),
+            ("finalUrlCookies", &e.final_url_cookies),
+            ("mime", &e.mime),
+        ] {
+            if let Some(v) = value.as_deref().filter(|v| !v.is_empty()) {
+                map.insert(key.into(), serde_json::json!(v));
+            }
+        }
+    }
     obj
+}
+
+/// Whether a native host's reply means it took the download. Prism answers `accepted: true`;
+/// anything else (an error, a missing field) is a refusal, so the download stays in Onyx.
+pub fn host_accepted(reply: &serde_json::Value) -> bool {
+    reply.get("accepted").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
+/// aria2c's input file (read on stdin): the link and its options, so neither the link nor the
+/// cookies show in the process list. Values are kept on one line each.
+pub fn aria2_input(req: &HandoffRequest<'_>) -> String {
+    let one_line = |v: &str| v.replace(['\r', '\n'], " ");
+    let mut out = format!("{}\n", one_line(req.url.as_str()));
+    out.push_str(&format!(
+        " dir={}\n",
+        one_line(&req.save_dir.to_string_lossy())
+    ));
+    out.push_str(&format!(
+        " out={}\n",
+        one_line(&crate::sanitize_name(req.filename))
+    ));
+    if let Some(e) = req.extra {
+        if let Some(r) = e.referrer.as_deref().filter(|r| !r.is_empty()) {
+            out.push_str(&format!(" referer={}\n", one_line(r)));
+        }
+        if let Some(ua) = e.user_agent.as_deref().filter(|u| !u.is_empty()) {
+            out.push_str(&format!(" user-agent={}\n", one_line(ua)));
+        }
+        if let Some(c) = e.cookies.as_deref().filter(|c| !c.is_empty()) {
+            out.push_str(&format!(" header=Cookie: {}\n", one_line(c)));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -457,7 +482,10 @@ mod tests {
     use std::path::PathBuf;
 
     fn sample_req(url: &str) -> (Url, PathBuf) {
-        (Url::parse(url).unwrap(), PathBuf::from("/Users/test/Downloads"))
+        (
+            Url::parse(url).unwrap(),
+            PathBuf::from("/Users/test/Downloads"),
+        )
     }
 
     #[test]
@@ -469,8 +497,12 @@ mod tests {
             expected_len: Some(50_000_000),
             save_dir: &dir,
             private: false,
+            extra: None,
         };
-        assert_eq!(decide_route(&req, &ExternalConfig::default(), false, None), RouteDecision::Onyx);
+        assert_eq!(
+            decide_route(&req, &ExternalConfig::default(), false, None),
+            RouteDecision::Onyx
+        );
     }
 
     #[test]
@@ -482,6 +514,7 @@ mod tests {
             expected_len: Some(50_000_000),
             save_dir: &dir,
             private: false,
+            extra: None,
         };
         let cfg = ExternalConfig {
             manager: "prism".into(),
@@ -489,13 +522,19 @@ mod tests {
         };
         assert_eq!(
             decide_route(&req, &cfg, false, None),
-            RouteDecision::External { manager_id: "prism".into() }
+            RouteDecision::External {
+                manager_id: "prism".into()
+            }
         );
     }
 
     #[test]
     fn synthetic_schemes_always_stay_in_onyx() {
-        for raw in ["blob:https://example.com/abc", "data:text/plain;base64,SGk=", "file:///tmp/a.zip"] {
+        for raw in [
+            "blob:https://example.com/abc",
+            "data:text/plain;base64,SGk=",
+            "file:///tmp/a.zip",
+        ] {
             let (url, dir) = sample_req(raw);
             let req = HandoffRequest {
                 url: &url,
@@ -503,12 +542,17 @@ mod tests {
                 expected_len: Some(99_000_000),
                 save_dir: &dir,
                 private: false,
+                extra: None,
             };
             let cfg = ExternalConfig {
                 manager: "prism".into(),
                 ..Default::default()
             };
-            assert_eq!(decide_route(&req, &cfg, false, None), RouteDecision::Onyx, "{raw}");
+            assert_eq!(
+                decide_route(&req, &cfg, false, None),
+                RouteDecision::Onyx,
+                "{raw}"
+            );
         }
     }
 
@@ -521,6 +565,7 @@ mod tests {
             expected_len: Some(20_000_000),
             save_dir: &dir,
             private: true,
+            extra: None,
         };
         let mut cfg = ExternalConfig {
             manager: "prism".into(),
@@ -531,7 +576,9 @@ mod tests {
         cfg.allow_private = true;
         assert_eq!(
             decide_route(&req, &cfg, false, None),
-            RouteDecision::External { manager_id: "prism".into() }
+            RouteDecision::External {
+                manager_id: "prism".into()
+            }
         );
     }
 
@@ -544,6 +591,7 @@ mod tests {
             expected_len: None,
             save_dir: &dir,
             private: false,
+            extra: None,
         };
         let cfg = ExternalConfig {
             manager: "prism".into(),
@@ -569,6 +617,7 @@ mod tests {
             expected_len: Some(1024),
             save_dir: &dir,
             private: false,
+            extra: None,
         };
         assert_eq!(decide_route(&small, &cfg, false, None), RouteDecision::Onyx);
 
@@ -578,10 +627,13 @@ mod tests {
             expected_len: Some(25 * 1024 * 1024),
             save_dir: &dir,
             private: false,
+            extra: None,
         };
         assert_eq!(
             decide_route(&large, &cfg, false, None),
-            RouteDecision::External { manager_id: "prism".into() }
+            RouteDecision::External {
+                manager_id: "prism".into()
+            }
         );
 
         let unknown = HandoffRequest {
@@ -590,10 +642,13 @@ mod tests {
             expected_len: None,
             save_dir: &dir,
             private: false,
+            extra: None,
         };
         assert_eq!(
             decide_route(&unknown, &cfg, false, None),
-            RouteDecision::External { manager_id: "prism".into() }
+            RouteDecision::External {
+                manager_id: "prism".into()
+            }
         );
     }
 
@@ -606,6 +661,7 @@ mod tests {
             expected_len: None,
             save_dir: &dir,
             private: false,
+            extra: None,
         };
         let ext = ExternalConfig {
             manager: "prism".into(),
@@ -616,7 +672,9 @@ mod tests {
         let onyx = ExternalConfig::default();
         assert_eq!(
             decide_route(&req, &onyx, true, Some("prism")),
-            RouteDecision::External { manager_id: "prism".into() }
+            RouteDecision::External {
+                manager_id: "prism".into()
+            }
         );
     }
 
@@ -629,6 +687,7 @@ mod tests {
             expected_len: Some(42),
             save_dir: &dir,
             private: false,
+            extra: None,
         };
         let template = vec![
             "-d".into(),
@@ -679,5 +738,108 @@ mod tests {
             scheme: String::new(),
         };
         assert!(good.validate().is_ok());
+    }
+
+    #[test]
+    fn prism_payload_carries_what_the_page_sent() {
+        let (url, dir) = sample_req("https://files.test/a.zip");
+        let extra = Extras {
+            referrer: Some("https://files.test/page".into()),
+            page_url: Some("https://files.test/page".into()),
+            user_agent: Some("UA".into()),
+            cookies: Some("s=1".into()),
+            mime: Some("application/zip".into()),
+            ..Extras::default()
+        };
+        let req = HandoffRequest {
+            url: &url,
+            filename: "a.zip",
+            expected_len: Some(5),
+            save_dir: &dir,
+            private: false,
+            extra: Some(&extra),
+        };
+        let p = prism_download_payload(&req, "x");
+        assert_eq!(p["type"], "download");
+        assert_eq!(p["cookies"], "s=1");
+        assert_eq!(p["referrer"], "https://files.test/page");
+        assert_eq!(p["pageUrl"], "https://files.test/page");
+        assert_eq!(p["userAgent"], "UA");
+        assert_eq!(p["mime"], "application/zip");
+        assert_eq!(p["fileSize"], 5);
+        assert!(p.get("finalUrl").is_none(), "empty fields are left out");
+    }
+
+    #[test]
+    fn only_an_explicit_yes_is_accepted() {
+        assert!(host_accepted(&serde_json::json!({"accepted": true})));
+        for reply in [
+            serde_json::json!({"accepted": false}),
+            serde_json::json!({"error": "Prism refused the request"}),
+            serde_json::json!({"accepted": "true"}),
+            serde_json::json!({}),
+        ] {
+            assert!(!host_accepted(&reply), "{reply}");
+        }
+    }
+
+    #[test]
+    fn aria2_input_keeps_each_value_on_its_line() {
+        let (url, dir) = sample_req("https://files.test/a.zip");
+        let extra = Extras {
+            cookies: Some("a=1\n header=X: injected".into()),
+            referrer: Some("https://files.test/".into()),
+            ..Extras::default()
+        };
+        let req = HandoffRequest {
+            url: &url,
+            filename: "a.zip",
+            expected_len: None,
+            save_dir: &dir,
+            private: false,
+            extra: Some(&extra),
+        };
+        let text = aria2_input(&req);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[0], "https://files.test/a.zip");
+        assert!(lines[1..].iter().all(|l| l.starts_with(' ')));
+        assert!(lines.contains(&" dir=/Users/test/Downloads"));
+        assert!(lines.contains(&" out=a.zip"));
+        assert!(lines.contains(&" referer=https://files.test/"));
+        assert!(lines.contains(&" header=Cookie: a=1  header=X: injected"));
+        assert!(!lines.iter().any(|l| l.starts_with(" header=X")));
+    }
+
+    #[test]
+    fn scheme_and_app_managers_are_checked() {
+        let base = CustomManager {
+            id: "custom-x".into(),
+            name: "X".into(),
+            kind: ManagerKind::Scheme,
+            executable: String::new(),
+            args: Vec::new(),
+            scheme: "{filename}://add?url={url_encoded}".into(),
+        };
+        assert!(
+            base.validate().is_err(),
+            "the scheme can't come from the download"
+        );
+        let ok = CustomManager {
+            scheme: "my-app://add?url={url_encoded}".into(),
+            ..base.clone()
+        };
+        assert!(ok.validate().is_ok());
+        let app = CustomManager {
+            kind: ManagerKind::App,
+            executable: "/Applications/X.app".into(),
+            ..base.clone()
+        };
+        assert!(app.validate().is_err());
+        let relative_host = CustomManager {
+            kind: ManagerKind::NativeHost,
+            executable: "prism-native-host".into(),
+            ..base
+        };
+        assert!(relative_host.validate().is_err());
     }
 }

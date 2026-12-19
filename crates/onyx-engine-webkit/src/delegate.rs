@@ -11,6 +11,7 @@ use objc2::rc::Retained;
 use objc2::runtime::Bool;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_app_kit::NSEventModifierFlags;
 use objc2_foundation::{
     NSArray, NSError, NSString, NSURL, NSURLAuthenticationChallenge, NSURLCredential,
     NSURLErrorCancelled, NSURLErrorDomain, NSURLErrorFailingURLErrorKey,
@@ -51,6 +52,8 @@ pub(crate) struct Ivars {
     last_error: RefCell<Option<(String, i64)>>,
     /// When the web content process last died.
     crashed_at: Cell<Option<std::time::Instant>>,
+    /// When the last link click with Option held happened (a download it starts flips routing).
+    option_click: Cell<Option<std::time::Instant>>,
     /// Main-frame PDFs are handed to the host (`PageEvent::OpenPdf`) instead of shown here.
     pdf_handoff: Cell<bool>,
     /// Main-frame Word documents are handed to the host (`PageEvent::OpenWord`).
@@ -117,6 +120,15 @@ define_class!(
             prefs: &WKWebpagePreferences,
             handler: &DynBlock<dyn Fn(WKNavigationActionPolicy, NonNull<WKWebpagePreferences>)>,
         ) {
+            // SAFETY: property getters on a live navigation action, on the main thread.
+            let (kind, flags) = unsafe { (action.navigationType(), action.modifierFlags()) };
+            if kind == WKNavigationType::LinkActivated {
+                self.ivars().option_click.set(
+                    flags
+                        .contains(NSEventModifierFlags::Option)
+                        .then(std::time::Instant::now),
+                );
+            }
             policy::action(self, web_view, action, prefs, handler);
         }
 
@@ -146,13 +158,22 @@ define_class!(
         }
 
         #[unsafe(method(webView:navigationAction:didBecomeDownload:))]
-        fn action_download(&self, _web_view: &WKWebView, _action: &WKNavigationAction, d: &WKDownload) {
-            download::attach(self, d);
+        fn action_download(&self, _web_view: &WKWebView, action: &WKNavigationAction, d: &WKDownload) {
+            // SAFETY: a property getter on a live navigation action, on the main thread.
+            let option = unsafe { action.modifierFlags() }.contains(NSEventModifierFlags::Option);
+            self.ivars().option_click.take();
+            download::attach(self, d, option);
         }
 
         #[unsafe(method(webView:navigationResponse:didBecomeDownload:))]
         fn response_download(&self, _web_view: &WKWebView, _r: &WKNavigationResponse, d: &WKDownload) {
-            download::attach(self, d);
+            // The link click that led here, if it was recent (a response can't carry modifiers).
+            let option = self
+                .ivars()
+                .option_click
+                .take()
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(30));
+            download::attach(self, d, option);
         }
     }
 
