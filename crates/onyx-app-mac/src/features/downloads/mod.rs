@@ -8,6 +8,7 @@
 
 pub mod bar;
 pub mod dock;
+pub mod external;
 pub mod notify;
 pub mod flight;
 pub mod indicator;
@@ -450,6 +451,46 @@ fn toggle_popover(window: u64, from: Option<Retained<NSView>>, upward: bool) {
         tag.setFont(Some(&typo.font(onyx_core::fonts::Text::Caption, onyx_core::fonts::Weight::Regular)));
         tag.setTextColor(Some(&objc2_app_kit::NSColor::secondaryLabelColor()));
         header.addArrangedSubview(&tag);
+    } else {
+        let ext_cfg = external::config(cx);
+        if ext_cfg.manager != "onyx" && !ext_cfg.manager.is_empty() {
+            let hdr_spacer = NSView::new(mtm);
+            hdr_spacer.setContentHuggingPriority_forOrientation(
+                1.0,
+                objc2_app_kit::NSLayoutConstraintOrientation::Horizontal,
+            );
+            header.addArrangedSubview(&hdr_spacer);
+            let name = ext_cfg.display_name(&ext_cfg.manager).to_string();
+            let paused = external::is_paused();
+            let pill_text = if paused {
+                format!("{name} paused")
+            } else {
+                format!("\u{2192} {name}")
+            };
+            let pill = footer_button(
+                mtm,
+                &target,
+                &pill_text,
+                &format!("Toggle {name} external download manager for this session"),
+                !paused,
+                move || {
+                    let next = !external::is_paused();
+                    external::set_paused(next);
+                    close_popover();
+                    if let Some(b) = browser() {
+                        if next {
+                            b.toast(&format!("Paused {name} for this session — using Onyx"));
+                        } else {
+                            b.toast(&format!("Resumed sending downloads to {name}"));
+                        }
+                    }
+                },
+            );
+            pill.setToolTip(Some(&NSString::from_str(
+                "Click to pause or resume sending downloads to your external download manager for this session.",
+            )));
+            header.addArrangedSubview(&pill);
+        }
     }
 
     let clear = footer_button(mtm, &target, "Clear", "Clear finished downloads from the list", false, || {
@@ -497,6 +538,10 @@ fn toggle_popover(window: u64, from: Option<Retained<NSView>>, upward: bool) {
             NSWorkspace::sharedWorkspace().openURL(&file_url(dir));
         }
         close_popover();
+    }));
+    add("External download manager\u{2026}", Box::new(|| {
+        close_popover();
+        crate::features::settings_ui::window::open_at("downloads.external.manager");
     }));
     let menu_button = more.clone();
     target.bind(&more, move |_| {
@@ -809,6 +854,114 @@ impl Feature for Downloads {
                 applied: true,
             },
         );
+        settings.register(
+            "downloads.external.manager",
+            "onyx".to_string(),
+            "Default download manager",
+            &["external", "download manager", "prism", "aria2", "fdm", "motrix", "folx", "downie"],
+        );
+        settings.describe(
+            "downloads.external.manager",
+            Info {
+                tab: Tab::General,
+                widget: Widget::Popup(&[
+                    ("onyx", "Onyx (built-in)"),
+                    ("ask", "Ask every time"),
+                ]),
+                help: "Hand downloads off to Prism or any external download manager. Hold Option while clicking a download to flip once.",
+                applied: true,
+            },
+        );
+        settings.register(
+            "downloads.external.fallback_to_onyx",
+            true,
+            "Fall back to Onyx if external manager fails",
+            &["external", "download manager", "fallback", "prism"],
+        );
+        settings.describe(
+            "downloads.external.fallback_to_onyx",
+            Info {
+                tab: Tab::General,
+                widget: Widget::Switch,
+                help: "If your external download manager isn't running or can't accept a link, Onyx downloads the file instead.",
+                applied: true,
+            },
+        );
+        settings.register(
+            "downloads.external.min_size_mb",
+            0u32,
+            "Minimum file size for external manager",
+            &["external", "download manager", "size", "megabytes", "small files"],
+        );
+        settings.describe(
+            "downloads.external.min_size_mb",
+            Info {
+                tab: Tab::General,
+                widget: Widget::Stepper { min: 0.0, max: 10000.0, step: 5.0 },
+                help: "0 sends every download. Larger values keep small files inside Onyx when the server reports a size.",
+                applied: true,
+            },
+        );
+        settings.register(
+            "downloads.external.allow_private",
+            false,
+            "Use external manager in private windows",
+            &["external", "download manager", "private", "incognito"],
+        );
+        settings.describe(
+            "downloads.external.allow_private",
+            Info {
+                tab: Tab::General,
+                widget: Widget::Switch,
+                help: "Off: downloads in private windows always stay inside Onyx.",
+                applied: true,
+            },
+        );
+        settings.register(
+            "downloads.external.bypass_domains",
+            Vec::<String>::new(),
+            "Always use Onyx on these sites",
+            &["external", "download manager", "bypass", "exclude", "domains", "sites"],
+        );
+        settings.describe(
+            "downloads.external.bypass_domains",
+            Info {
+                tab: Tab::General,
+                widget: Widget::List,
+                help: "Domains (comma-separated) whose downloads always stay inside Onyx.",
+                applied: true,
+            },
+        );
+        settings.register(
+            "downloads.external.custom_managers",
+            serde_json::Value::Array(Vec::new()),
+            "Custom external download managers",
+            &["external", "download manager", "custom", "cli", "scheme", "app"],
+        );
+        settings.describe(
+            "downloads.external.custom_managers",
+            Info {
+                tab: Tab::General,
+                widget: Widget::Custom,
+                help: "Custom apps, URL schemes, and command-line downloaders edited in the card below.",
+                applied: true,
+            },
+        );
+        settings.register(
+            "downloads.external.allowed_native_hosts",
+            serde_json::Value::Array(Vec::new()),
+            "Approved extension native messaging hosts",
+            &["external", "native messaging", "prism", "extensions", "host"],
+        );
+        settings.describe(
+            "downloads.external.allowed_native_hosts",
+            Info {
+                tab: Tab::General,
+                widget: Widget::Custom,
+                help: "Native messaging hosts you approved for browser extensions (such as Prism).",
+                applied: true,
+            },
+        );
         let _ = KEYS.set(k);
     }
 
@@ -818,6 +971,7 @@ impl Feature for Downloads {
             .get()
             .map_or(200, |k| cx.settings.borrow().get(&k.keep).clamp(20, 1000)) as usize;
         store_io::init(&cx.data_dir, keep);
+        external::sync_approved_native_hosts(cx);
         let id = b.id;
         let ind = Rc::new(Indicator::new(cx.mtm, id, move || toggle_popover(id, None, false)));
         INDICATORS.with(|i| i.borrow_mut().push(ind));
@@ -864,6 +1018,18 @@ impl Feature for Downloads {
         }
         if action == "settings.changed:downloads.popup_position" {
             refresh();
+        }
+        if action == "settings.changed:downloads.external.allowed_native_hosts" {
+            external::sync_approved_native_hosts(cx);
+        }
+        if action == "settings.changed:downloads.external.manager" {
+            external::set_paused(false);
+            let mgr = external::config(cx).manager;
+            if let Some(p) = onyx_downloads::external::preset(&mgr)
+                && let Some(host_name) = p.native_host
+            {
+                let _ = external::approve_native_host(cx, host_name);
+            }
         }
         if action == "settings.changed:downloads.keep_records"
             && let Some(k) = KEYS.get()

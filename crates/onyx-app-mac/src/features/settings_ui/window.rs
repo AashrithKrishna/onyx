@@ -1041,8 +1041,8 @@ fn build_tab(ui: &Ui, tab: Tab, _focus: Option<&str>) {
     }
     let two = ui.columns.get() == 2;
     let groups = present::groups(tab, entries);
-    // (view, may sit beside another) for each card, in order.
-    let views: Vec<(Retained<NSView>, bool, bool)> = groups
+    // (view, may sit beside another, extra card below) for each card, in order.
+    let views: Vec<(Retained<NSView>, bool, Option<&'static str>)> = groups
         .iter()
         .map(|g| {
             let rows: Vec<Retained<NSView>> = g
@@ -1055,13 +1055,19 @@ fn build_tab(ui: &Ui, tab: Tab, _focus: Option<&str>) {
                 })
                 .collect();
             let v = titled_card(mtm, g.title, &rows);
-            let engines = tab == Tab::General && g.title == "Search";
-            (v, two && !engines && present::is_compact(&g.entries), engines)
+            let extra = if tab == Tab::General && g.title == "Search" {
+                Some("engines")
+            } else if tab == Tab::General && g.title == "Downloads" {
+                Some("downloads_ext")
+            } else {
+                None
+            };
+            (v, two && extra.is_none() && present::is_compact(&g.entries), extra)
         })
         .collect();
     let mut i = 0;
     while i < views.len() {
-        let (v, compact, engines) = &views[i];
+        let (v, compact, extra) = &views[i];
         if *compact && let Some((w, true, _)) = views.get(i + 1) {
             let p = pair_view(mtm, v, w);
             add_wide(ui, &p);
@@ -1071,9 +1077,13 @@ fn build_tab(ui: &Ui, tab: Tab, _focus: Option<&str>) {
         }
         add_wide(ui, v);
         space_after(ui, v, GAP);
-        // The custom engines editor sits right under the Search card.
-        if *engines {
-            let e = super::engines::card(&cx);
+        // Custom editors sit right under their parent cards.
+        if let Some(kind) = extra {
+            let e = match *kind {
+                "engines" => super::engines::card(&cx),
+                "downloads_ext" => super::downloads_ext::card(&cx),
+                _ => continue,
+            };
             add_wide(ui, &e);
             space_after(ui, &e, GAP);
         }
@@ -1151,10 +1161,16 @@ fn point_at(ui: &Ui, key: &str) {
     );
 }
 
-/// The popup choices for `key` as they are now (the Search engine popup includes custom engines).
+/// The popup choices for `key` as they are now (Search engine and Download manager popups
+/// include user-defined custom entries).
 fn choices(key: &str, items: present::Options) -> present::Choices {
+    let custom_key = if key == "downloads.external.manager" {
+        "downloads.external.custom_managers"
+    } else {
+        "search.custom_engines"
+    };
     let custom = context()
-        .and_then(|cx| cx.settings.borrow().value_json("search.custom_engines"))
+        .and_then(|cx| cx.settings.borrow().value_json(custom_key))
         .unwrap_or_default();
     present::choices_for(key, items, &custom)
 }

@@ -1,4 +1,5 @@
 //! Downloads model, history file, picture-in-picture policy and media-controls rules. Pure Rust.
+pub mod external;
 pub mod list;
 pub mod media;
 pub mod pip;
