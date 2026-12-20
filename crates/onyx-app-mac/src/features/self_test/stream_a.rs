@@ -384,7 +384,7 @@ fn media_cards() -> Vec<Step> {
             super::set_id("media_b", c);
             pass("second")
         }),
-        step("stream-a", "media: two tabs with media get two cards, each with artist, seek bar and time", 1500, || {
+        step("stream-a", "media: of two media tabs only the playing one gets the card, with artist, seek bar and time", 1500, || {
             let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
             mt::feed(win(), Some(media_state(a)), a);
             let mut second = media_state(c);
@@ -400,9 +400,7 @@ fn media_cards() -> Vec<Step> {
                 super::snap::view(&c.view, &dir.join("media-card.png"));
             });
             expect(
-                tabs.len() >= 2
-                    && tabs.contains(&a)
-                    && tabs.contains(&c)
+                tabs == vec![a]
                     && snap.as_ref().is_some_and(|s| {
                         s.subtitle == "Band \u{b7} music.test"
                             && s.seek_shown
@@ -410,7 +408,7 @@ fn media_cards() -> Vec<Step> {
                             && (s.seek_value - 65.0 / 245.0).abs() < 0.01
                             && !s.mic_shown
                     }),
-                format!("two cards; first shows {snap:?}"),
+                format!("one card, for the playing tab; it shows {snap:?}"),
                 format!("tabs {tabs:?}, first {snap:?}"),
             )
         }),
@@ -423,12 +421,15 @@ fn media_cards() -> Vec<Step> {
                 format!("{boxed} boxed, {bare} bare"),
             )
         }),
-        step("stream-a", "media: the playing tab's card comes first", 100, || {
+        step("stream-a", "media: when the other tab starts playing, it takes the one card", 100, || {
             let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
+            mt::feed(win(), Some(media_state(c)), c);
             let tabs = mt::tabs(win());
-            let pos = |t| tabs.iter().position(|x| *x == t);
-            // Earlier steps' pages may play too; judge the two this step fed.
-            expect(pos(a) < pos(c) && pos(a).is_some(), "the playing card sits above the paused one", format!("order {tabs:?}"))
+            // Back to the first one for the next steps.
+            mt::feed(win(), None, a);
+            mt::feed(win(), Some(media_state(a)), a);
+            let back = mt::tabs(win());
+            expect(tabs == vec![c] && back == vec![a], "one card, following the tab that started last", format!("after c played {tabs:?}, after a played again {back:?}"))
         }),
         step("stream-a", "media: a call's microphone and camera buttons show while capturing", 100, || {
             let a = super::id("media_a").unwrap();
@@ -454,22 +455,26 @@ fn media_cards() -> Vec<Step> {
             mt::feed(win(), Some(media_state(a)), a);
             expect(snap.is_some_and(|s| !s.seek_shown), "no seek bar without a length", "seek bar shown for a live stream")
         }),
-        step("stream-a", "media: close hides that card and leaves the other", 100, || {
+        step("stream-a", "media: close hides that card; the other playing tab gets it", 100, || {
             let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
             mt::card(win(), a, |card| card.press_close());
             let tabs = mt::tabs(win());
             expect(
-                !tabs.contains(&a) && tabs.contains(&c) && mt::dismissed(win(), a),
-                "closed card gone, other stays",
+                tabs == vec![c] && mt::dismissed(win(), a),
+                "closed card gone, the other playing tab shows",
                 format!("cards now {tabs:?}"),
             )
         }),
-        step("stream-a", "media: a closed card returns when its tab plays again", 100, || {
+        step("stream-a", "media: a closed card stays closed when its tab plays on", 100, || {
             let a = super::id("media_a").unwrap();
-            // A poll that finds it playing clears the dismissal; model that answer.
+            mt::feed(win(), None, a);
             mt::feed(win(), Some(media_state(a)), a);
-            let still = mt::dismissed(win(), a);
-            expect(still, "still dismissed until a poll sees it playing", "dismissal vanished without playback")
+            let tabs = mt::tabs(win());
+            expect(
+                mt::dismissed(win(), a) && !tabs.contains(&a),
+                "still closed while it plays",
+                format!("cards {tabs:?}, dismissed {}", mt::dismissed(win(), a)),
+            )
         }),
         step("stream-a", "media: clean up the model's cards", 100, || {
             let (a, c) = (super::id("media_a").unwrap(), super::id("media_b").unwrap());
@@ -534,11 +539,33 @@ fn media_cards() -> Vec<Step> {
             let had = mt::card(win(), t, |c| c.press_pip()).is_some();
             expect(had, "PiP pressed on the card", "no card to press PiP on")
         }),
-        step("stream-a", "media: close on the real card pauses the page and hides the card", 200, || {
+        step("stream-a", "media: play the real page again", 100, || {
+            super::steps::eval("p3", "(()=>{const a=document.getElementById('a');a.loop=true;a.play();return 'played'})()");
+            pass("asked")
+        }),
+        step("stream-a", "media: close on the real card hides the card", 1500, || {
             let t = super::id("media_real").unwrap();
             mt::act(win(), t, Action::Close);
             let gone = !mt::tabs(win()).contains(&t);
+            super::steps::eval("after_close", "(()=>String(document.getElementById('a').paused))()");
             expect(gone && mt::dismissed(win(), t), "card closed", "card still showing after Close")
+        }),
+        step("stream-a", "media: closing the card left the page playing", 600, || {
+            let paused = got("after_close");
+            expect(paused == "false", "still playing", format!("paused={paused}"))
+        }),
+        step("stream-a", "media: a poll of the playing page keeps the card closed", 2500, || {
+            let t = super::id("media_real").unwrap();
+            crate::features::media::test::poll_all(win());
+            expect(
+                mt::dismissed(win(), t) && !mt::tabs(win()).contains(&t),
+                "still closed",
+                format!("cards {:?}", mt::tabs(win())),
+            )
+        }),
+        step("stream-a", "media: stop the real page", 100, || {
+            super::steps::eval("p4", "(()=>{const a=document.getElementById('a');a.loop=false;a.pause();return 'paused'})()");
+            pass("paused")
         }),
     ]
 }

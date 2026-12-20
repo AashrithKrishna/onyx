@@ -940,8 +940,8 @@ pub fn pages() -> Vec<Step> {
         step("pages", "mute: the card follows the audio page", 100, || {
             let Some(tab) = ctl().borrow().selected() else { return fail("no selected tab") };
             set_id("mute_tab", tab);
-            // Pause the audio, then let the page stay unmuted between steps (still silent).
-            eval("pause", "(()=>{const a=document.getElementById('a');if(a)a.pause();return 'paused'})()");
+            // The page keeps playing (paused media has no card); its tone is silence, so it can
+            // stay unmuted between steps.
             ui::MUTE_SUSPENDED.set(true);
             crate::features::media::test_follow(tab);
             pass("following the audio page")

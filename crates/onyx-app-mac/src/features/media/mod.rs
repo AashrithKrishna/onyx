@@ -14,10 +14,10 @@ pub mod seek_bar;
 pub mod pip_policy;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
@@ -66,8 +66,13 @@ struct Win {
     pip_button: Retained<NSButton>,
     _target: Retained<FnTarget>,
     tracker: RefCell<Tracker>,
-    /// Tabs whose card the user closed; it comes back when the tab plays again.
-    dismissed: RefCell<HashSet<Uuid>>,
+    /// Tabs whose card the user closed, with the page they were on: it stays closed, playing
+    /// or not, until the tab goes to another page (another video).
+    dismissed: RefCell<HashMap<Uuid, Option<Url>>>,
+    /// When each tab last started playing (a resume counts), and when it was last seen playing.
+    started: RefCell<HashMap<Uuid, Instant>>,
+    was_playing: RefCell<Vec<Uuid>>,
+    last_playing: RefCell<HashMap<Uuid, Instant>>,
     hub: RefCell<PipHub>,
     shown: Cell<Option<Uuid>>,
     polling: Cell<bool>,
@@ -158,7 +163,7 @@ pub mod test {
     }
 
     pub fn dismissed(window: u64, tab: Uuid) -> bool {
-        win(window).is_some_and(|w| w.dismissed.borrow().contains(&tab))
+        win(window).is_some_and(|w| w.dismissed.borrow().contains_key(&tab))
     }
 
     pub fn poll_all(window: u64) {
@@ -175,6 +180,35 @@ pub mod test {
     pub fn is_candidate(window: u64, tab: Uuid) -> bool {
         win(window).is_some_and(|w| candidates(w.id, &w.tracker.borrow()).contains(&tab))
     }
+}
+
+/// How long a paused tab keeps its card, so a pause pressed on the card can be undone.
+const PAUSE_GRACE: Duration = Duration::from_secs(5);
+
+/// The one tab that gets the card: the one that most recently started playing; else one
+/// paused within `PAUSE_GRACE`; else a call using the microphone or camera. Paused media gets
+/// no card.
+fn pick(
+    states: &[&MediaState],
+    now: Instant,
+    started: &HashMap<Uuid, Instant>,
+    last_playing: &HashMap<Uuid, Instant>,
+) -> Option<Uuid> {
+    let latest = |ok: &dyn Fn(&MediaState) -> bool, at: &HashMap<Uuid, Instant>| {
+        states
+            .iter()
+            .filter(|s| ok(s))
+            .max_by_key(|s| at.get(&s.tab).copied())
+            .map(|s| s.tab)
+    };
+    latest(&|s| s.playing, started)
+        .or_else(|| {
+            latest(
+                &|s| last_playing.get(&s.tab).is_some_and(|t| now.duration_since(*t) <= PAUSE_GRACE),
+                last_playing,
+            )
+        })
+        .or_else(|| latest(&|s| s.mic.is_some() || s.camera.is_some(), last_playing))
 }
 
 /// Tabs of this window that may have a card: awake, and on a media site, making sound,
@@ -247,12 +281,30 @@ impl Win {
         let Some(b) = find(self.id) else { return };
         let tracker = self.tracker.borrow();
         let tabs = candidates(self.id, &tracker);
+        let all = tracker.all(&tabs);
+        let now = Instant::now();
+        {
+            let (mut started, mut last) = (self.started.borrow_mut(), self.last_playing.borrow_mut());
+            let mut was = self.was_playing.borrow_mut();
+            for s in all.iter().filter(|s| s.playing) {
+                if !was.contains(&s.tab) {
+                    started.insert(s.tab, now);
+                }
+                last.insert(s.tab, now);
+            }
+            *was = all.iter().filter(|s| s.playing).map(|s| s.tab).collect();
+        }
+        // A closed card stays closed until its tab goes to another page.
+        self.dismissed
+            .borrow_mut()
+            .retain(|tab, url| *url == url_of(self.id, *tab) || !tabs.contains(tab));
         let dismissed = self.dismissed.borrow();
-        let states: Vec<&MediaState> = tracker
-            .all(&tabs)
+        let open: Vec<&MediaState> = all
             .into_iter()
-            .filter(|s| !dismissed.contains(&s.tab))
+            .filter(|s| !dismissed.contains_key(&s.tab))
             .collect();
+        let shown = pick(&open, now, &self.started.borrow(), &self.last_playing.borrow());
+        let states: Vec<&MediaState> = open.into_iter().filter(|s| Some(s.tab) == shown).collect();
         self.cards.sync(b.cx.mtm, controls_on(&b.cx), &states, &self.act);
     }
 
@@ -325,9 +377,6 @@ impl Win {
                         camera,
                         tab,
                     });
-                }
-                if state.as_ref().is_some_and(|s| s.playing) {
-                    w.dismissed.borrow_mut().remove(&tab);
                 }
                 w.tracker.borrow_mut().update(tab, state);
                 w.refresh_card();
@@ -422,9 +471,8 @@ fn press(window: u64, tab: Uuid, a: Action) {
         }
         Action::Pip => set_pip(window, tab, None, false),
         Action::Close => {
-            // Stops the sound and hides the card until the tab plays again.
-            runner.run(tab, scripts::PAUSE);
-            w.dismissed.borrow_mut().insert(tab);
+            // Hides the card and leaves the page playing; it stays hidden for this page.
+            w.dismissed.borrow_mut().insert(tab, url_of(window, tab));
             w.refresh_card();
         }
         Action::GoToTab => go_to_tab(window, tab),
@@ -530,6 +578,9 @@ impl Feature for Media {
                     cards,
                     act,
                     dismissed: RefCell::default(),
+                    started: RefCell::default(),
+                    was_playing: RefCell::default(),
+                    last_playing: RefCell::default(),
                     pip_button,
                     _target: target,
                     tracker: RefCell::default(),
@@ -665,6 +716,41 @@ fn menu() -> Vec<MenuItem> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state(playing: bool, call: bool) -> MediaState {
+        MediaState {
+            title: "t".into(),
+            artist: String::new(),
+            host: "x.test".into(),
+            playing,
+            muted: false,
+            can_next: false,
+            can_prev: false,
+            time: 0.0,
+            duration: 10.0,
+            mic: call.then_some(false),
+            camera: None,
+            tab: Uuid::new_v4(),
+        }
+    }
+
+    #[test]
+    fn one_card_for_the_latest_player_and_none_for_paused_media() {
+        let now = Instant::now();
+        let (a, b, idle, call) = (state(true, false), state(true, false), state(false, false), state(false, true));
+        let started = HashMap::from([(a.tab, now - Duration::from_secs(9)), (b.tab, now - Duration::from_secs(1))]);
+        let last = HashMap::from([(a.tab, now), (b.tab, now)]);
+        assert_eq!(pick(&[&a, &b, &idle], now, &started, &last), Some(b.tab), "the newest player wins");
+        assert_eq!(pick(&[&idle], now, &started, &last), None, "paused media gets no card");
+        assert_eq!(pick(&[&idle, &call], now, &started, &last), Some(call.tab), "a call keeps its card");
+        // Just paused: the card stays a moment, then goes.
+        let mut paused = a.clone();
+        paused.playing = false;
+        let recent = HashMap::from([(a.tab, now - Duration::from_secs(2))]);
+        assert_eq!(pick(&[&paused], now, &started, &recent), Some(a.tab));
+        let old = HashMap::from([(a.tab, now - Duration::from_secs(6))]);
+        assert_eq!(pick(&[&paused], now, &started, &old), None);
+    }
 
     #[test]
     fn the_pip_menu_item_has_the_plan_shortcut() {
