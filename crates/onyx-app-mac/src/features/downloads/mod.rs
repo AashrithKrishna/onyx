@@ -16,6 +16,7 @@ pub mod indicator;
 pub mod library_body;
 pub mod popover;
 pub mod preview;
+pub mod resume;
 pub mod store_io;
 pub mod tidy;
 
@@ -495,7 +496,7 @@ fn toggle_popover(window: u64, from: Option<Retained<NSView>>, upward: bool) {
     }
 
     let clear = footer_button(mtm, &target, "Clear", "Clear finished downloads from the list", false, || {
-        store_io::with(|m| m.list.clear_finished());
+        store_io::clear_finished();
         store_io::schedule_save();
         refresh();
     });
@@ -665,9 +666,19 @@ pub fn perform(action: Action, id: Uuid) {
                 m.trashed.remove(&id);
                 m.unseen.remove(&id);
             });
+            store_io::sweep_resume();
         }
         Action::Keep => {
             store_io::with(|m| m.needs_check.remove(&id));
+        }
+        Action::Resume => {
+            let record = store_io::resume_record(id);
+            // The same address, query and all; `fast::try_fast` picks the record up from here.
+            if let (Some(rec), Some(page)) = (record, browser().and_then(|b| b.shown_page())) {
+                let url = rec.url.clone();
+                resume::set_pending(id, rec);
+                page.download_url(&url);
+            }
         }
         Action::TryAgain => {
             // The download's own address, from whichever page is shown.
@@ -722,6 +733,7 @@ fn prune() {
         _ => return,
     };
     store_io::with(|m| m.list.remove_finished_before(store_io::now() - secs));
+    store_io::sweep_resume();
     store_io::schedule_save();
 }
 
@@ -987,6 +999,7 @@ impl Feature for Downloads {
                 migrate_position();
                 store_io::load();
                 prune();
+                store_io::sweep_resume();
                 refresh();
             });
         } else {
@@ -1045,7 +1058,7 @@ impl Feature for Downloads {
 
     fn on_quit(&self, cx: &AppContext) {
         if remove_after(cx) == "quit" {
-            store_io::with(|m| m.list.clear_finished());
+            store_io::clear_finished();
         }
         store_io::save_now();
     }

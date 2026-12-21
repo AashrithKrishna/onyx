@@ -918,6 +918,91 @@ pub fn pages() -> Vec<Step> {
             )
         })
         .retry(30),
+        step("downloads", "resume: start a slow download (9 MiB, ranges)", 100, || {
+            clear_hits();
+            let Some(p) = b().shown_page() else {
+                return fail("no page");
+            };
+            p.download_url(&url("/bigslow"));
+            pass("download_url called")
+        }),
+        step("downloads", "resume: progress is saved, then a quit stops it", 1000, || {
+            let dir = cx().data_dir.join("downloads-resume");
+            let saved = std::fs::read_dir(&dir)
+                .map(|d| d.flatten().filter(|e| e.path().extension().is_some_and(|x| x == "json")).count())
+                .unwrap_or(0);
+            if saved == 0 {
+                return fail("no resume record yet");
+            }
+            // What quitting does to the downloader: stop, keep the .part.
+            crate::features::downloads::fast::suspend_all();
+            pass(format!("{saved} record(s); stopped like a quit"))
+        })
+        .retry(20),
+        step("downloads", "resume: the row offers Resume; record and .part are on disk", 1500, || {
+            use crate::features::downloads::{popover, store_io};
+            let part = cx().data_dir.join("qa-downloads").join("qa-slow-resume.bin.part");
+            let Some(item) = store_io::items().into_iter().find(|i| i.name == "qa-slow-resume.bin") else {
+                return fail("not listed");
+            };
+            store_io::forget_exists(Some(item.id));
+            let acts = popover::actions(&item, &store_io::row_ctx(&item));
+            let record = store_io::resume_record(item.id);
+            let done_bytes: u64 = record.as_ref().map_or(0, |r| r.done.iter().map(|s| s.end - s.start).sum());
+            expect(
+                acts.contains(&popover::Action::Resume)
+                    && !acts.contains(&popover::Action::TryAgain)
+                    && record.is_some()
+                    && part.exists(),
+                format!("Resume offered; record with ~{done_bytes} bytes; .part kept"),
+                format!("state {:?}, actions {acts:?}, record {}, .part {}", item.state, record.is_some(), part.exists()),
+            )
+        })
+        .retry(10),
+        step("downloads", "resume: press Resume", 100, || {
+            use crate::features::downloads::{popover::Action, perform, store_io};
+            let Some(item) = store_io::items().into_iter().find(|i| i.name == "qa-slow-resume.bin") else {
+                return fail("not listed");
+            };
+            clear_hits();
+            perform(Action::Resume, item.id);
+            pass("Resume pressed")
+        }),
+        step("downloads", "resume: finishes correct, fetched less than the file, record and .part gone", 1500, || {
+            use super::server::{BIG_LEN, big_byte};
+            use crate::features::downloads::store_io;
+            let data = cx().data_dir.clone();
+            let dir = data.join("qa-downloads");
+            let path = dir.join("qa-slow-resume.bin");
+            let listed = store_io::items().into_iter().filter(|i| i.name == "qa-slow-resume.bin").collect::<Vec<_>>();
+            let done = listed.len() == 1 && listed[0].state == onyx_downloads::list::State::Done;
+            let Ok(bytes) = std::fs::read(&path) else {
+                return fail(format!("no file yet; list {:?}", listed.iter().map(|i| i.state.clone()).collect::<Vec<_>>()));
+            };
+            if !done || bytes.len() as u64 != BIG_LEN {
+                return fail(format!("{} bytes, rows {}, done {done}", bytes.len(), listed.len()));
+            }
+            let wrong = bytes.iter().enumerate().position(|(i, b)| *b != big_byte(i as u64));
+            // Bytes the server was asked for on the resumed run (the probe asks for one).
+            let asked: u64 = hits_for("/bigslow")
+                .iter()
+                .filter_map(|h| {
+                    let r = h.range.as_deref()?.strip_prefix("bytes=")?;
+                    let (a, e) = r.split_once('-')?;
+                    let a: u64 = a.parse().ok()?;
+                    let e = if e.is_empty() { BIG_LEN - 1 } else { e.parse().ok()? };
+                    Some(e - a + 1)
+                })
+                .sum();
+            let records = std::fs::read_dir(data.join("downloads-resume")).map(|d| d.flatten().count()).unwrap_or(0);
+            let part_left = dir.join("qa-slow-resume.bin.part").exists();
+            expect(
+                wrong.is_none() && asked < BIG_LEN && records == 0 && !part_left,
+                format!("complete and correct; resumed run asked for {asked} of {BIG_LEN} bytes; no record, no .part"),
+                format!("wrong byte {wrong:?}, asked {asked} of {BIG_LEN}, records {records}, .part {part_left}"),
+            )
+        })
+        .retry(40),
         step(
             "pages",
             "media: audio page plays and is reported",

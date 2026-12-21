@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use ureq::Agent;
 use ureq::http::{HeaderMap, header};
 
+use super::part_path;
 use super::plan::{Plan, Span, Tuning, Worker};
 use super::{Event, MIN_SIZE, NotRanged, Probe, Request};
 
@@ -192,7 +193,8 @@ struct Shared {
     cancelled: Arc<AtomicBool>,
     /// Set when the download is over (done, failed or cancelled): workers stop.
     stop: AtomicBool,
-    fatal: Mutex<Option<String>>,
+    /// (message, whether the `.part` can still be resumed)
+    fatal: Mutex<Option<(String, bool)>>,
     active: AtomicUsize,
     /// Bytes written by all workers; a failure after progress does not count against the retries.
     progress: AtomicU64,
@@ -204,9 +206,9 @@ impl Shared {
         self.plan.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn fail(&self, msg: String) {
+    fn fail(&self, msg: String, keep: bool) {
         let mut f = self.fatal.lock().unwrap_or_else(|e| e.into_inner());
-        f.get_or_insert(msg);
+        f.get_or_insert((msg, keep));
         self.stop.store(true, Relaxed);
     }
 
@@ -245,7 +247,10 @@ fn run_span(sh: &Shared, worker: Worker, span: Span, buf: &mut [u8]) -> Outcome 
             return Outcome::Failed { throttled: true };
         }
         200 | 412 | 416 => {
-            sh.fail("The server changed the file or stopped allowing parts mid-download".into());
+            sh.fail(
+                "The server changed the file or stopped allowing parts mid-download".into(),
+                false,
+            );
             return Outcome::Halted;
         }
         _ => return Outcome::Failed { throttled: false },
@@ -257,7 +262,7 @@ fn run_span(sh: &Shared, worker: Worker, span: Span, buf: &mut [u8]) -> Outcome 
         .and_then(parse_content_range)
         .is_some_and(|(a, _, t)| a == span.start && t.is_none_or(|t| t == sh.probe.total));
     if !start_ok || is_encoded(resp.headers()) {
-        sh.fail("The server sent the wrong part of the file".into());
+        sh.fail("The server sent the wrong part of the file".into(), false);
         return Outcome::Halted;
     }
     let mut body = resp.into_body();
@@ -273,7 +278,7 @@ fn run_span(sh: &Shared, worker: Worker, span: Span, buf: &mut [u8]) -> Outcome 
             Ok(n) => n,
         };
         if let Err(e) = write_at(&sh.file, &buf[..n], pos) {
-            sh.fail(format!("Could not write the file: {e}"));
+            sh.fail(format!("Could not write the file: {e}"), true);
             return Outcome::Halted;
         }
         pos += n as u64;
@@ -307,7 +312,7 @@ fn worker_thread(sh: Arc<Shared>, worker: Worker, span: Span) {
                 sh.failures.fetch_add(1, Relaxed) + 1
             };
             if n >= MAX_FAILURES as usize {
-                sh.fail("The connection kept failing".into());
+                sh.fail("The connection kept failing".into(), true);
             } else {
                 // Backoff 0.5 s, 1 s, 2 s ...; the span is reassigned only after it.
                 let until = Instant::now() + Duration::from_millis(500u64 << (n - 1).min(4));
@@ -321,39 +326,53 @@ fn worker_thread(sh: Arc<Shared>, worker: Worker, span: Span) {
     sh.active.fetch_sub(1, Relaxed);
 }
 
-fn part_path(dest: &Path) -> PathBuf {
-    let mut s = dest.as_os_str().to_owned();
-    s.push(".part");
-    PathBuf::from(s)
+/// An error and whether the `.part` file is worth keeping for a resume.
+struct Fail {
+    msg: String,
+    keep: bool,
 }
 
+fn drop_fail(msg: String) -> Fail {
+    Fail { msg, keep: false }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn start(
     req: Request,
     probe: Probe,
     dest: PathBuf,
     tuning: Tuning,
+    resume: Vec<Span>,
     on_event: Callback,
     cancelled: Arc<AtomicBool>,
+    suspended: Arc<AtomicBool>,
 ) {
     std::thread::spawn(move || {
         let part = part_path(&dest);
-        let result = run(req, probe, &dest, &part, tuning, &on_event, cancelled);
-        if result.is_err() {
+        let result = run(
+            req, probe, &dest, &part, tuning, resume, &on_event, cancelled, suspended,
+        );
+        if let Err(f) = &result
+            && !f.keep
+        {
             let _ = std::fs::remove_file(&part);
         }
-        on_event(Event::Finished(result.map(|_| dest)));
+        on_event(Event::Finished(result.map(|_| dest).map_err(|f| f.msg)));
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run(
     req: Request,
     probe: Probe,
     dest: &Path,
     part: &Path,
     tuning: Tuning,
+    resume: Vec<Span>,
     on_event: &Callback,
     cancelled: Arc<AtomicBool>,
-) -> Result<(), String> {
+    suspended: Arc<AtomicBool>,
+) -> Result<(), Fail> {
     let total = probe.total;
     let mut req = req;
     // Parts come from where the probe ended up; the page's cookie only goes to the same site.
@@ -369,16 +388,30 @@ fn run(
     {
         req.cookies = None;
     }
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(part)
-        .map_err(|e| format!("Could not create the file: {e}"))?;
-    file.set_len(total)
-        .map_err(|e| format!("Could not reserve disk space: {e}"))?;
+    let file = if resume.is_empty() {
+        let f = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(part)
+            .map_err(|e| drop_fail(format!("Could not create the file: {e}")))?;
+        f.set_len(total)
+            .map_err(|e| drop_fail(format!("Could not reserve disk space: {e}")))?;
+        f
+    } else {
+        // Nothing is deleted here: a wrong-size file may be the user's only copy of the bytes.
+        OpenOptions::new()
+            .write(true)
+            .open(part)
+            .ok()
+            .filter(|f| f.metadata().is_ok_and(|m| m.len() == total))
+            .ok_or_else(|| Fail {
+                msg: "The partial file is missing or the wrong size".into(),
+                keep: true,
+            })?
+    };
     let sh = Arc::new(Shared {
-        plan: Mutex::new(Plan::new(total, &[], tuning)),
+        plan: Mutex::new(Plan::new(total, &resume, tuning)),
         file,
         agent: agent(),
         req,
@@ -392,12 +425,29 @@ fn run(
     });
 
     let mut last_progress = Instant::now() - Duration::from_secs(1);
+    let mut last_checkpoint = Instant::now();
+    let mut saved = sh.plan().done_spans();
+    // Reports the spans on disk when they changed; synced first so a record never claims more
+    // than the file holds.
+    let checkpoint = |saved: &mut Vec<Span>| {
+        let spans = sh.plan().done_spans();
+        if spans != *saved && sh.file.sync_data().is_ok() {
+            *saved = spans.clone();
+            on_event(Event::Checkpoint(spans));
+        }
+    };
     let outcome = loop {
         if sh.cancelled.load(Relaxed) {
-            break Err("Cancelled".to_string());
+            break Err(drop_fail("Cancelled".to_string()));
         }
-        if let Some(m) = sh.fatal.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            break Err(m);
+        if suspended.load(Relaxed) {
+            break Err(Fail {
+                msg: "Interrupted".into(),
+                keep: true,
+            });
+        }
+        if let Some((msg, keep)) = sh.fatal.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            break Err(Fail { msg, keep });
         }
         let now = Instant::now();
         let received = {
@@ -426,6 +476,10 @@ fn run(
             last_progress = now;
             on_event(Event::Progress { received, total });
         }
+        if now.duration_since(last_checkpoint) >= Duration::from_secs(2) {
+            last_checkpoint = now;
+            checkpoint(&mut saved);
+        }
         std::thread::sleep(Duration::from_millis(20));
     };
 
@@ -435,15 +489,24 @@ fn run(
     while sh.active.load(Relaxed) > 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(10));
     }
-    outcome?;
+    if let Err(f) = outcome {
+        if f.keep {
+            checkpoint(&mut saved);
+        }
+        return Err(f);
+    }
     on_event(Event::Progress {
         received: total,
         total,
     });
-    sh.file
-        .sync_all()
-        .map_err(|e| format!("Could not save the file: {e}"))?;
-    std::fs::rename(part, dest).map_err(|e| format!("Could not move the file into place: {e}"))
+    sh.file.sync_all().map_err(|e| Fail {
+        msg: format!("Could not save the file: {e}"),
+        keep: true,
+    })?;
+    std::fs::rename(part, dest).map_err(|e| Fail {
+        msg: format!("Could not move the file into place: {e}"),
+        keep: true,
+    })
 }
 
 #[cfg(test)]
@@ -561,13 +624,12 @@ mod tests {
         let dest = dir.path().join("f.bin");
         let (tx, rx) = std::sync::mpsc::channel();
         let tx = Mutex::new(tx);
-        super::super::start(req, p, dest.clone(), Tuning::default(), move |e| {
+        super::super::start(req, p, dest.clone(), Tuning::default(), vec![], move |e| {
             let _ = tx.lock().unwrap().send(e);
         });
         let done = loop {
-            match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
-                Event::Finished(r) => break r,
-                Event::Progress { .. } => {}
+            if let Event::Finished(r) = rx.recv_timeout(Duration::from_secs(60)).unwrap() {
+                break r;
             }
         };
         assert_eq!(done.unwrap(), dest);

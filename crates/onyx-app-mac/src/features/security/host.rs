@@ -170,13 +170,13 @@ pub trait Env {
     }
     /// Offers to run the download of `req` into `path` itself over several connections (the
     /// destination is final and reserved). `reply(true)`: it took over (WebKit is told to
-    /// cancel) and `done` hears how it ended; `reply(false)`: not handled, WebKit saves it.
+    /// cancel) and `done` hears how it ended (the path the file really ended up at); `reply(false)`: not handled, WebKit saves it.
     fn fast_download(
         &self,
         _req: &DownloadRequest,
         _path: &Path,
         _private: bool,
-        _done: Box<dyn FnOnce(Result<(), String>)>,
+        _done: Box<dyn FnOnce(Result<PathBuf, String>)>,
         reply: Box<dyn FnOnce(bool)>,
     ) {
         reply(false);
@@ -515,7 +515,18 @@ impl PageHost for TabHost {
                                     &req_fast,
                                     &path,
                                     private,
-                                    Box::new(move |r| finish_download(&done_shield, &*done_env, &done_path, r)),
+                                    Box::new(move |r| {
+                                        // A resumed download ends at its first destination: what
+                                        // this run reserved (a file it would have replaced) goes back.
+                                        let end = match &r {
+                                            Ok(p) if *p != done_path => {
+                                                done_shield.settle(&done_path, false);
+                                                p.clone()
+                                            }
+                                            _ => done_path,
+                                        };
+                                        finish_download(&done_shield, &*done_env, &end, r.map(|_| ()));
+                                    }),
                                     Box::new(move |fast| {
                                         reply(if fast { DownloadAnswer::Cancel } else { DownloadAnswer::Save(save_path) })
                                     }),
@@ -596,7 +607,7 @@ mod tests {
     use onyx_security::permissions::SitePermission;
     use std::cell::Cell;
 
-    type Done = Box<dyn FnOnce(Result<(), String>)>;
+    type Done = Box<dyn FnOnce(Result<PathBuf, String>)>;
     type Asked<T> = RefCell<Vec<(String, Box<dyn FnOnce(T)>)>>;
 
     #[derive(Default)]
@@ -648,7 +659,7 @@ mod tests {
             _req: &DownloadRequest,
             path: &Path,
             _private: bool,
-            done: Box<dyn FnOnce(Result<(), String>)>,
+            done: Box<dyn FnOnce(Result<PathBuf, String>)>,
             reply: Box<dyn FnOnce(bool)>,
         ) {
             let taken = self.fast.get() == Some(true);
@@ -876,8 +887,27 @@ mod tests {
         let (path, done) = r.env.fast_taken.borrow_mut().take().expect("the fast path ran");
         assert_eq!(path, r.env.dir.join("big.bin"));
         std::fs::write(&path, b"x").unwrap();
-        done(Ok(()));
+        done(Ok(path.clone()));
         assert!(r.env.notes.borrow().iter().any(|n| n == "Downloaded big.bin"));
+    }
+
+    #[test]
+    fn a_resumed_download_finishes_at_its_old_path_and_the_new_name_is_given_back() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        r.env.fast.set(Some(true));
+        // A file the person replaces: reserved (moved aside) when the destination was chosen.
+        std::fs::write(r.env.dir.join("big.bin"), b"mine").unwrap();
+        *r.env.chosen.borrow_mut() = Some(Some(r.env.dir.join("big.bin")));
+        let got = download(&h, "big.bin", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
+        let (path, done) = r.env.fast_taken.borrow_mut().take().expect("the fast path ran");
+        assert!(!path.exists(), "the replaced file waits in a backup");
+        let old = r.env.dir.join("old-name.bin");
+        std::fs::write(&old, b"resumed").unwrap();
+        done(Ok(old));
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        assert!(r.env.notes.borrow().iter().any(|n| n == "Downloaded old-name.bin"));
     }
 
     #[test]

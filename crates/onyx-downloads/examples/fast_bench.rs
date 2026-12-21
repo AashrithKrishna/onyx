@@ -44,16 +44,23 @@ fn fast(srv: &Server) -> f64 {
     let p = probe(&req).expect("probe");
     let (tx, rx) = mpsc::channel();
     let tx = Mutex::new(tx);
-    start(req, p, dir.join("out.bin"), Tuning::default(), move |e| {
-        let _ = tx.lock().unwrap().send(e);
-    });
+    start(
+        req,
+        p,
+        dir.join("out.bin"),
+        Tuning::default(),
+        vec![],
+        move |e| {
+            let _ = tx.lock().unwrap().send(e);
+        },
+    );
     let secs = loop {
         match rx.recv_timeout(Duration::from_secs(120)).expect("timeout") {
             Event::Finished(r) => {
                 r.expect("fast failed");
                 break t.elapsed().as_secs_f64();
             }
-            Event::Progress { .. } => {}
+            Event::Progress { .. } | Event::Checkpoint(_) => {}
         }
     };
     let _ = std::fs::remove_dir_all(&dir);

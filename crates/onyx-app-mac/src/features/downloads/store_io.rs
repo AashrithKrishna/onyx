@@ -27,6 +27,9 @@ pub struct Model {
     pub unseen: HashSet<Uuid>,
     /// Whether each finished download's file is on disk, asked once (not on every redraw).
     exists: std::collections::HashMap<Uuid, bool>,
+    /// Whether each failed download can be resumed, asked once like `exists`.
+    resumable: std::collections::HashMap<Uuid, bool>,
+    data_dir: PathBuf,
     save_pending: bool,
 }
 
@@ -50,6 +53,8 @@ pub fn init(data_dir: &std::path::Path, keep: usize) {
             trashed: HashSet::new(),
             unseen: HashSet::new(),
             exists: std::collections::HashMap::new(),
+            resumable: std::collections::HashMap::new(),
+            data_dir: data_dir.to_path_buf(),
             save_pending: false,
         });
     });
@@ -134,6 +139,7 @@ impl DownloadObserver for Observer {
         let ok = result.is_ok();
         with(|m| {
             m.exists.remove(&id);
+            m.resumable.remove(&id);
             match result {
                 // A cancel the person asked for is already recorded; this ends nothing new.
                 Ok(path) => {
@@ -172,10 +178,33 @@ pub fn row_ctx(item: &Item) -> super::popover::RowCtx {
             exists,
             trashed: m.trashed.contains(&item.id),
             needs_check: m.needs_check.contains(&item.id),
+            resumable: matches!(item.state, State::Failed(_))
+                && *m
+                    .resumable
+                    .entry(item.id)
+                    .or_insert_with(|| super::resume::usable(&m.data_dir, item.id).is_some()),
             eta: m.list.eta(item.id, t),
         }
     })
     .unwrap_or_default()
+}
+
+/// The saved progress of `id`, when its `.part` is still on disk.
+pub fn resume_record(id: Uuid) -> Option<onyx_downloads::fast::ResumeState> {
+    with(|m| super::resume::usable(&m.data_dir, id)).flatten()
+}
+
+/// Drops the finished items and the saved progress of the ones that could have resumed.
+pub fn clear_finished() {
+    with(|m| m.list.clear_finished());
+    sweep_resume();
+}
+
+/// Deletes resume records (and their `.part`) that no listed download owns any more.
+pub fn sweep_resume() {
+    if let Some(dir) = with(|m| m.data_dir.clone()) {
+        super::resume::sweep_listed(&dir);
+    }
 }
 
 /// Asks the disk again about `id`'s file (or every file, with `None`) the next time a row is drawn.
@@ -183,8 +212,12 @@ pub fn forget_exists(id: Option<Uuid>) {
     with(|m| match id {
         Some(id) => {
             m.exists.remove(&id);
+            m.resumable.remove(&id);
         }
-        None => m.exists.clear(),
+        None => {
+            m.exists.clear();
+            m.resumable.clear();
+        }
     });
 }
 

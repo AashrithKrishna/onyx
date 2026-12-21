@@ -93,7 +93,7 @@ pub fn confirm_clear_all(cx: &AppContext) {
     a.addButtonWithTitle(&NSString::from_str("Cancel"));
     crate::features::window::sheet::alert(&a, mtm, |response| {
         if response == NSAlertFirstButtonReturn {
-            store_io::with(|m| m.list.clear_finished());
+            store_io::clear_finished();
             store_io::schedule_save();
             super::refresh();
         }

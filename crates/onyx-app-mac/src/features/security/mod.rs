@@ -192,7 +192,7 @@ impl Env for WindowEnv {
         req: &onyx_engine::DownloadRequest,
         path: &Path,
         private: bool,
-        done: Box<dyn FnOnce(Result<(), String>)>,
+        done: Box<dyn FnOnce(Result<std::path::PathBuf, String>)>,
         reply: Box<dyn FnOnce(bool)>,
     ) {
         crate::features::downloads::fast::try_fast(req, path, private, done, reply);

@@ -140,6 +140,7 @@ struct Shared {
     requests: AtomicUsize,
     range_gets: AtomicUsize,
     peak_inflight: AtomicUsize,
+    served: AtomicU64,
 }
 
 pub struct Server {
@@ -162,6 +163,7 @@ impl Server {
             requests: AtomicUsize::new(0),
             range_gets: AtomicUsize::new(0),
             peak_inflight: AtomicUsize::new(0),
+            served: AtomicU64::new(0),
             opts,
         });
         let s = shared.clone();
@@ -200,6 +202,10 @@ impl Server {
     }
     pub fn connections(&self) -> usize {
         self.shared.conns.load(SeqCst)
+    }
+    /// Body bytes written to clients so far.
+    pub fn served(&self) -> u64 {
+        self.shared.served.load(SeqCst)
     }
     pub fn requests(&self) -> usize {
         self.shared.requests.load(SeqCst)
@@ -422,6 +428,7 @@ fn handle(s: &Shared, stream: &mut TcpStream, req: &Req) -> std::io::Result<bool
         }
         stream.write_all(&chunk[..n])?;
         sent += n as u64;
+        s.served.fetch_add(n as u64, SeqCst);
     }
     Ok(true)
 }

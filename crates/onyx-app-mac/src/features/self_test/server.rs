@@ -161,8 +161,8 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
         let _ = s.write_all(&body);
         return;
     }
-    if route == "/bigfile" {
-        serve_big(&mut s, range.as_deref(), if_range.as_deref());
+    if route == "/bigfile" || route == "/bigslow" {
+        serve_big(&mut s, range.as_deref(), if_range.as_deref(), route == "/bigslow");
         return;
     }
     if route == "/slowdl" {
@@ -200,7 +200,9 @@ pub fn big_byte(offset: u64) -> u8 {
 }
 
 /// `/bigfile` with `Range` and `ETag` support, its bytes made from the offset.
-fn serve_big(s: &mut TcpStream, range: Option<&str>, if_range: Option<&str>) {
+/// `slow` is `/bigslow`: the same bytes under another file name, paced (200 ms per 64 KiB) so a
+/// download lasts several seconds.
+fn serve_big(s: &mut TcpStream, range: Option<&str>, if_range: Option<&str>, slow: bool) {
     let parsed = range
         .and_then(|r| r.strip_prefix("bytes="))
         .and_then(|r| r.split_once('-'))
@@ -215,9 +217,10 @@ fn serve_big(s: &mut TcpStream, range: Option<&str>, if_range: Option<&str>) {
         Some((a, b)) => ("206 Partial Content", a, b, format!("Content-Range: bytes {a}-{b}/{BIG_LEN}\r\n")),
         None => ("200 OK", 0, BIG_LEN - 1, String::new()),
     };
+    let name = if slow { "qa-slow-resume.bin" } else { "qa-fast-download.bin" };
     let head = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\n\
-         Content-Disposition: attachment; filename=\"qa-fast-download.bin\"\r\n\
+         Content-Disposition: attachment; filename=\"{name}\"\r\n\
          Accept-Ranges: bytes\r\nETag: {BIG_ETAG}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
         to - from + 1
     );
@@ -235,6 +238,9 @@ fn serve_big(s: &mut TcpStream, range: Option<&str>, if_range: Option<&str>) {
             return;
         }
         at += n as u64;
+        if slow {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
     }
 }
 

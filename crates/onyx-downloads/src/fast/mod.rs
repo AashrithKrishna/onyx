@@ -8,10 +8,11 @@
 mod net;
 pub mod plan;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// What the page sent with the request, so the server answers as it did for the page.
@@ -48,7 +49,11 @@ pub enum Event {
         received: u64,
         total: u64,
     },
-    /// The finished file, or why it failed (the partial file is removed).
+    /// The spans safely on disk (synced), at most every 2 s and only when they changed; save
+    /// them to resume later.
+    Checkpoint(Vec<plan::Span>),
+    /// The finished file, or why it failed. The partial file is kept only when the download can
+    /// be resumed (network give-up, `suspend`); it is removed on cancel and when the file changed.
     Finished(Result<PathBuf, String>),
 }
 
@@ -56,12 +61,50 @@ pub enum Event {
 #[derive(Debug, Clone)]
 pub struct Handle {
     pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) suspended: Arc<AtomicBool>,
 }
 
 impl Handle {
     pub fn cancel(&self) {
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Stops like `cancel` but keeps the `.part` file; ends with `Finished(Err("Interrupted"))`.
+    pub fn suspend(&self) {
+        self.suspended
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// `dest` + ".part".
+pub fn part_path(dest: &Path) -> PathBuf {
+    let mut s = dest.as_os_str().to_owned();
+    s.push(".part");
+    PathBuf::from(s)
+}
+
+/// What the app saves to continue a download after a quit or a network give-up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResumeState {
+    /// The original address, query kept.
+    pub url: Url,
+    pub final_url: Url,
+    pub validator: Option<String>,
+    pub total: u64,
+    pub dest: PathBuf,
+    pub done: Vec<plan::Span>,
+}
+
+impl ResumeState {
+    /// Whether the server still has the same file (a validator is required; the final address
+    /// may differ, e.g. a fresh CDN link).
+    pub fn matches(&self, probe: &Probe) -> bool {
+        self.validator.is_some() && self.validator == probe.validator && self.total == probe.total
+    }
+
+    pub fn part_path(&self) -> PathBuf {
+        part_path(&self.dest)
     }
 }
 
@@ -74,24 +117,29 @@ pub fn probe(req: &Request) -> Result<Probe, NotRanged> {
 }
 
 /// Downloads to `dest` (via `dest` + ".part", renamed at the end) on worker threads.
+/// A non-empty `resume` (spans already in the existing `.part`) fetches only the gaps.
 /// `on_event` is called from those threads, progress at most ten times a second.
 pub fn start(
     req: Request,
     probe: Probe,
     dest: PathBuf,
     tuning: plan::Tuning,
+    resume: Vec<plan::Span>,
     on_event: impl Fn(Event) + Send + Sync + 'static,
 ) -> Handle {
     let handle = Handle {
         cancelled: Arc::new(AtomicBool::new(false)),
+        suspended: Arc::new(AtomicBool::new(false)),
     };
     net::start(
         req,
         probe,
         dest,
         tuning,
+        resume,
         Arc::new(on_event),
         handle.cancelled.clone(),
+        handle.suspended.clone(),
     );
     handle
 }

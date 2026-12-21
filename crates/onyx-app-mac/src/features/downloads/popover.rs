@@ -12,6 +12,8 @@ pub struct RowCtx {
     pub trashed: bool,
     /// A dangerous type that finished: Keep or Delete first.
     pub needs_check: bool,
+    /// A failed download whose saved progress and `.part` are still there: it can continue.
+    pub resumable: bool,
     pub eta: Option<f64>,
 }
 
@@ -111,6 +113,8 @@ pub enum Action {
     /// A dangerous file the person does not want: to the Trash.
     Delete,
     TryAgain,
+    /// Continue a stopped download from what is already on disk.
+    Resume,
 }
 
 impl Action {
@@ -126,12 +130,13 @@ impl Action {
             Action::Keep => "Keep",
             Action::Delete => "Delete",
             Action::TryAgain => "Retry",
+            Action::Resume => "Resume",
         }
     }
 }
 
-/// The actions a row offers. There is no pause or resume: WebKit cannot resume a stopped
-/// download reliably, so a stopped one offers "Try again" instead.
+/// The actions a row offers. There is no pause: a stopped download offers "Resume" when Onyx
+/// kept its progress (see `resume`), else "Retry" from the start.
 pub fn actions(i: &Item, ctx: &RowCtx) -> Vec<Action> {
     use Action::*;
     if ctx.trashed {
@@ -142,6 +147,7 @@ pub fn actions(i: &Item, ctx: &RowCtx) -> Vec<Action> {
         State::Done if ctx.needs_check && ctx.exists => vec![Keep, Delete],
         State::Done if ctx.exists => vec![Open, ShowInFinder, QuickLook, MoveToTrash, CopyLink, Remove],
         State::Done => vec![CopyLink, Remove],
+        State::Failed(_) if ctx.resumable => vec![Resume, CopyLink, Remove],
         State::Failed(_) | State::Cancelled => vec![TryAgain, CopyLink, Remove],
     }
 }
@@ -157,6 +163,7 @@ pub fn hover_actions(i: &Item, ctx: &RowCtx) -> Vec<Action> {
         State::Done if ctx.needs_check && ctx.exists => vec![],
         State::Done if ctx.exists => vec![Open, ShowInFinder, Remove],
         State::Done => vec![Remove],
+        State::Failed(_) if ctx.resumable => vec![Resume, Remove],
         State::Failed(_) | State::Cancelled => vec![TryAgain, Remove],
     }
 }
@@ -229,6 +236,7 @@ impl Action {
             Action::Remove => "xmark.bin",
             Action::Keep => "checkmark",
             Action::TryAgain => "arrow.clockwise",
+            Action::Resume => "arrow.down.circle",
         }
     }
 }
@@ -603,6 +611,17 @@ mod tests {
             private: false,
             quarantined: None,
         }
+    }
+
+    #[test]
+    fn a_failed_download_with_saved_progress_offers_resume_not_retry() {
+        let failed = item(State::Failed("Interrupted".into()), 5, Some(10));
+        let c = RowCtx { resumable: true, ..ctx() };
+        assert_eq!(actions(&failed, &c), [Action::Resume, Action::CopyLink, Action::Remove]);
+        assert_eq!(hover_actions(&failed, &c), [Action::Resume, Action::Remove]);
+        assert!(actions(&failed, &ctx()).contains(&Action::TryAgain));
+        // A cancel deletes its progress, so it never offers Resume.
+        assert!(actions(&item(State::Cancelled, 0, None), &c).contains(&Action::TryAgain));
     }
 
     fn ctx() -> RowCtx {
