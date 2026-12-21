@@ -6,6 +6,15 @@
     <description>Onyx updates</description>
     <language>en</language>
     <item>
+      <title>Version 1.4.5</title>
+      <pubDate>Mon, 21 Dec 2026 10:07:14 +0000</pubDate>
+      <sparkle:version>1004005</sparkle:version>
+      <sparkle:shortVersionString>1.4.5</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
+      <sparkle:releaseNotesLink>https://github.com/AashrithKrishna/onyx/releases/tag/v1.4.5</sparkle:releaseNotesLink>
+      <enclosure url="https://github.com/AashrithKrishna/onyx/releases/download/v1.4.5/Onyx-1.4.5.zip" sparkle:edSignature="Czo6Xx71mrlJccbuO+RHXiZSd72KLZmYjekyHnzTccUuAR8G7JHJ++TL3zQABRXsarBPbhuETBOEO0mFHPh7Bg==" length="17848560" type="application/octet-stream"/>
+    </item>
+    <item>
       <title>Version 1.4.4</title>
       <pubDate>Mon, 21 Dec 2026 09:06:24 +0000</pubDate>
       <sparkle:version>1004004</sparkle:version>
@@ -175,15 +184,6 @@
       <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
       <sparkle:releaseNotesLink>https://github.com/AashrithKrishna/onyx/releases/tag/v1.2.2</sparkle:releaseNotesLink>
       <enclosure url="https://github.com/AashrithKrishna/onyx/releases/download/v1.2.2/Onyx-1.2.2.zip" sparkle:edSignature="6VscMGcteYDJBgP38gn3cKnOuZ3Qm5MNzHBGkwqcpFv9JCNV7qUejVaoVkG0AKoQ3psGAmNKHSVYRnxG5RFKAA==" length="14922407" type="application/octet-stream"/>
-    </item>
-    <item>
-      <title>Version 1.2.1</title>
-      <pubDate>Mon, 07 Dec 2026 09:29:02 +0000</pubDate>
-      <sparkle:version>1002001</sparkle:version>
-      <sparkle:shortVersionString>1.2.1</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>15.5</sparkle:minimumSystemVersion>
-      <sparkle:releaseNotesLink>https://github.com/AashrithKrishna/onyx/releases/tag/v1.2.1</sparkle:releaseNotesLink>
-      <enclosure url="https://github.com/AashrithKrishna/onyx/releases/download/v1.2.1/Onyx-1.2.1.zip" sparkle:edSignature="hjlRnkzDoB+7quw5ASlcjLOnrRWm8Y3JA47hlhgDoeZ+h7qdeU0QnZHt6b9Rq1+jlJzXElT4GSir6Voq31+XCg==" length="14920661" type="application/octet-stream"/>
     </item>
   </channel>
 </rss>
