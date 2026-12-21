@@ -15,6 +15,8 @@ pub struct Hit {
     pub body: Vec<u8>,
     /// The port of the listener that took it (the first or the second).
     pub port: u16,
+    /// The `Range` request header, if any.
+    pub range: Option<String>,
 }
 
 pub type Hits = Arc<Mutex<Vec<Hit>>>;
@@ -94,6 +96,14 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
                 .or_else(|| l.strip_prefix("cookie: "))
         })
         .map(|c| c.trim().to_string());
+    let header = |name: &str| {
+        head.lines().find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+        })
+    };
+    let range = header("range");
+    let if_range = header("if-range");
     log.lock().unwrap().push(Hit {
         path: path.clone(),
         cookie,
@@ -101,6 +111,7 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
         method,
         body: body.clone(),
         port,
+        range: range.clone(),
     });
     let (route, query) = path.split_once('?').unwrap_or((&path, ""));
     if route == "/tone.wav" {
@@ -150,6 +161,10 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
         let _ = s.write_all(&body);
         return;
     }
+    if route == "/bigfile" {
+        serve_big(&mut s, range.as_deref(), if_range.as_deref());
+        return;
+    }
     if route == "/slowdl" {
         // A download that takes about eight seconds: 20 chunks of 32 KiB, 400 ms apart, with
         // its size promised up front.
@@ -173,6 +188,54 @@ fn handle(mut s: TcpStream, log: &Hits, port: u16) {
     );
     let _ = s.write_all(reply.as_bytes());
     let _ = s.write_all(body.as_bytes());
+}
+
+/// The size of `/bigfile`: over the 4 MiB the fast downloader needs, never held in memory.
+pub const BIG_LEN: u64 = 9 << 20;
+const BIG_ETAG: &str = "\"qa-big-1\"";
+
+/// The byte at `offset` of `/bigfile`.
+pub fn big_byte(offset: u64) -> u8 {
+    (offset.wrapping_mul(31) ^ (offset >> 8)) as u8
+}
+
+/// `/bigfile` with `Range` and `ETag` support, its bytes made from the offset.
+fn serve_big(s: &mut TcpStream, range: Option<&str>, if_range: Option<&str>) {
+    let parsed = range
+        .and_then(|r| r.strip_prefix("bytes="))
+        .and_then(|r| r.split_once('-'))
+        .and_then(|(a, b)| {
+            let a: u64 = a.parse().ok()?;
+            let b = if b.is_empty() { BIG_LEN - 1 } else { b.parse::<u64>().ok()?.min(BIG_LEN - 1) };
+            (a <= b).then_some((a, b))
+        })
+        // A changed validator means the whole file again.
+        .filter(|_| if_range.is_none_or(|v| v == BIG_ETAG));
+    let (status, from, to, extra) = match parsed {
+        Some((a, b)) => ("206 Partial Content", a, b, format!("Content-Range: bytes {a}-{b}/{BIG_LEN}\r\n")),
+        None => ("200 OK", 0, BIG_LEN - 1, String::new()),
+    };
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\n\
+         Content-Disposition: attachment; filename=\"qa-fast-download.bin\"\r\n\
+         Accept-Ranges: bytes\r\nETag: {BIG_ETAG}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n",
+        to - from + 1
+    );
+    if s.write_all(head.as_bytes()).is_err() {
+        return;
+    }
+    let mut at = from;
+    let mut buf = vec![0u8; 64 * 1024];
+    while at <= to {
+        let n = (to - at + 1).min(buf.len() as u64) as usize;
+        for (i, b) in buf[..n].iter_mut().enumerate() {
+            *b = big_byte(at + i as u64);
+        }
+        if s.write_all(&buf[..n]).is_err() {
+            return;
+        }
+        at += n as u64;
+    }
 }
 
 /// The bytes `/sample.docx` serves.

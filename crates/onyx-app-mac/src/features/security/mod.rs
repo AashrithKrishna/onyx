@@ -187,6 +187,16 @@ impl Env for WindowEnv {
             reply,
         );
     }
+    fn fast_download(
+        &self,
+        req: &onyx_engine::DownloadRequest,
+        path: &Path,
+        private: bool,
+        done: Box<dyn FnOnce(Result<(), String>)>,
+        reply: Box<dyn FnOnce(bool)>,
+    ) {
+        crate::features::downloads::fast::try_fast(req, path, private, done, reply);
+    }
     fn notify(&self, text: &str) {
         if let Some(b) = find(self.id) {
             b.toast(text);

@@ -168,6 +168,19 @@ pub trait Env {
     ) {
         reply(false);
     }
+    /// Offers to run the download of `req` into `path` itself over several connections (the
+    /// destination is final and reserved). `reply(true)`: it took over (WebKit is told to
+    /// cancel) and `done` hears how it ended; `reply(false)`: not handled, WebKit saves it.
+    fn fast_download(
+        &self,
+        _req: &DownloadRequest,
+        _path: &Path,
+        _private: bool,
+        _done: Box<dyn FnOnce(Result<(), String>)>,
+        reply: Box<dyn FnOnce(bool)>,
+    ) {
+        reply(false);
+    }
     fn notify(&self, text: &str);
     fn cosmetic(&self, url: &Url, reply: Box<dyn FnOnce(Option<String>)>);
     /// Seconds on a monotonic clock, for the prompt limiter.
@@ -467,6 +480,7 @@ impl PageHost for TabHost {
                 let handoff_env = chooser.clone();
                 let handoff_name = file.clone();
                 let handoff_dir = dir.clone();
+                let req_fast = req.clone();
                 handoff_env.handoff_download(
                     &req,
                     &handoff_name,
@@ -489,7 +503,23 @@ impl PageHost for TabHost {
                                         false
                                     }
                                 });
-                                reply(path.map_or(DownloadAnswer::Cancel, DownloadAnswer::Save));
+                                let Some(path) = path else {
+                                    return reply(DownloadAnswer::Cancel);
+                                };
+                                // Several connections when the server allows it: WebKit is then
+                                // told to cancel, and the finish handling below runs from here.
+                                let (done_shield, done_env, done_path) =
+                                    (shield.clone(), notifier.clone(), path.clone());
+                                let save_path = path.clone();
+                                notifier.fast_download(
+                                    &req_fast,
+                                    &path,
+                                    private,
+                                    Box::new(move |r| finish_download(&done_shield, &*done_env, &done_path, r)),
+                                    Box::new(move |fast| {
+                                        reply(if fast { DownloadAnswer::Cancel } else { DownloadAnswer::Save(save_path) })
+                                    }),
+                                );
                             }),
                         );
                     }),
@@ -526,22 +556,7 @@ impl PageHost for TabHost {
     }
 
     fn download_finished(&self, path: &Path, result: Result<(), String>) {
-        self.shield.settle(path, result.is_ok());
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        match result {
-            Ok(()) => {
-                // Gatekeeper checks a quarantined file before it first opens. Keep the file
-                // even if this fails: the user asked for it.
-                if let Err(e) = onyx_security::downloads::set_quarantine(path) {
-                    eprintln!("onyx: couldn't quarantine a download: {e}");
-                }
-                self.env.notify(&format!("Downloaded {name}"));
-            }
-            Err(reason) => self.env.notify(&format!("Couldn't download {name}: {reason}")),
-        }
+        finish_download(&self.shield, &*self.env, path, result);
     }
 
     fn pick_files(&self, req: FilePick, reply: Box<dyn FnOnce(Option<Vec<PathBuf>>)>) {
@@ -553,6 +568,27 @@ impl PageHost for TabHost {
     }
 }
 
+/// What happens when a download to `path` ends, however it ran: settle a replaced file, set the
+/// quarantine and tell the user.
+fn finish_download(shield: &Shield, env: &dyn Env, path: &Path, result: Result<(), String>) {
+    shield.settle(path, result.is_ok());
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    match result {
+        Ok(()) => {
+            // Gatekeeper checks a quarantined file before it first opens. Keep the file
+            // even if this fails: the user asked for it.
+            if let Err(e) = onyx_security::downloads::set_quarantine(path) {
+                eprintln!("onyx: couldn't quarantine a download: {e}");
+            }
+            env.notify(&format!("Downloaded {name}"));
+        }
+        Err(reason) => env.notify(&format!("Couldn't download {name}: {reason}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,6 +596,7 @@ mod tests {
     use onyx_security::permissions::SitePermission;
     use std::cell::Cell;
 
+    type Done = Box<dyn FnOnce(Result<(), String>)>;
     type Asked<T> = RefCell<Vec<(String, Box<dyn FnOnce(T)>)>>;
 
     #[derive(Default)]
@@ -571,6 +608,10 @@ mod tests {
         confirms: Asked<bool>,
         more: Asked<bool>,
         notes: RefCell<Vec<String>>,
+        /// What `fast_download` answers: `Some(true)` takes the download over.
+        fast: Cell<Option<bool>>,
+        /// The path and the finish callback of a download the fast path took.
+        fast_taken: RefCell<Option<(PathBuf, Done)>>,
         /// What the user picks in "Ask where to save": `None` picks nothing special.
         chosen: RefCell<Option<Option<PathBuf>>>,
     }
@@ -601,6 +642,20 @@ mod tests {
                 Some(choice) => reply(choice),
                 None => reply(Some(unique_destination(file, dir))),
             }
+        }
+        fn fast_download(
+            &self,
+            _req: &DownloadRequest,
+            path: &Path,
+            _private: bool,
+            done: Box<dyn FnOnce(Result<(), String>)>,
+            reply: Box<dyn FnOnce(bool)>,
+        ) {
+            let taken = self.fast.get() == Some(true);
+            if taken {
+                *self.fast_taken.borrow_mut() = Some((path.to_path_buf(), done));
+            }
+            reply(taken);
         }
         fn notify(&self, text: &str) {
             self.notes.borrow_mut().push(text.into());
@@ -809,6 +864,30 @@ mod tests {
         let got = download(&h, "notes.pdf", true);
         assert!(r.env.confirms.borrow().is_empty());
         assert!(matches!(*got.borrow(), Some(DownloadAnswer::Save(_))));
+    }
+
+    #[test]
+    fn a_fast_download_tells_webkit_to_cancel_and_finishes_through_the_host() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        r.env.fast.set(Some(true));
+        let got = download(&h, "big.bin", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Cancel));
+        let (path, done) = r.env.fast_taken.borrow_mut().take().expect("the fast path ran");
+        assert_eq!(path, r.env.dir.join("big.bin"));
+        std::fs::write(&path, b"x").unwrap();
+        done(Ok(()));
+        assert!(r.env.notes.borrow().iter().any(|n| n == "Downloaded big.bin"));
+    }
+
+    #[test]
+    fn a_download_the_fast_path_does_not_take_is_saved_by_webkit() {
+        let r = rig();
+        let h = r.host(Uuid::new_v4(), true);
+        r.env.fast.set(Some(false));
+        let got = download(&h, "big.bin", true);
+        assert_eq!(*got.borrow(), Some(DownloadAnswer::Save(r.env.dir.join("big.bin"))));
+        assert!(r.env.fast_taken.borrow().is_none());
     }
 
     #[test]

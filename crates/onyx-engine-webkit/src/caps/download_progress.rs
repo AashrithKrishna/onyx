@@ -24,9 +24,14 @@ use uuid::Uuid;
 pub const COALESCE: Duration = Duration::from_millis(100);
 const KEY: &str = "fractionCompleted";
 
+type Custom = (Rc<dyn DownloadObserver>, Rc<dyn Fn()>);
+
 thread_local! {
     /// Downloads being watched, so one can be cancelled by its id.
     static LIVE: RefCell<std::collections::HashMap<Uuid, (Retained<WKDownload>, Tracker)>> =
+        RefCell::default();
+    /// Downloads the app runs itself (no WKDownload): their cancel callbacks, by id.
+    static CUSTOM: RefCell<std::collections::HashMap<Uuid, Custom>> =
         RefCell::default();
     static OBSERVER: RefCell<Option<Rc<dyn DownloadObserver>>> = const { RefCell::new(None) };
 }
@@ -34,6 +39,13 @@ thread_local! {
 /// Cancels the download `id` (from `DownloadObserver::started`). Its observer then hears
 /// `finished` with an error; the app, which asked for the cancel, treats that as cancelled.
 pub fn cancel_download(id: Uuid) {
+    // Take the callback out first: it must not run under a borrow.
+    let custom = CUSTOM.with(|c| c.borrow().get(&id).map(|(_, cancel)| cancel.clone()));
+    if let Some(cancel) = custom {
+        cancel();
+        end_custom(id, Err("Cancelled".into()));
+        return;
+    }
     let d = LIVE.with(|l| l.borrow().get(&id).map(|(d, _)| d.clone()));
     if let Some(d) = d {
         // SAFETY: cancelling a live download on the main thread; no resume data is wanted.
@@ -162,6 +174,31 @@ pub(crate) fn begin(
         )
     });
     Some(id)
+}
+
+/// Starts a download the app runs itself (no `WKDownload`): tells the observer it started.
+/// `cancel` runs when `cancel_download(id)` is called. Main thread only.
+pub fn begin_custom(url: &Url, name: &str, private: bool, cancel: Rc<dyn Fn()>) -> Option<Uuid> {
+    let observer = observer()?;
+    let id = Uuid::new_v4();
+    observer.started(id, url, name, private);
+    CUSTOM.with(|c| c.borrow_mut().insert(id, (observer, cancel)));
+    Some(id)
+}
+
+/// Progress of a custom download; ignored once it ended (late events after a cancel).
+pub fn progress_custom(id: Uuid, received: u64, total: Option<u64>) {
+    let o = CUSTOM.with(|c| c.borrow().get(&id).map(|(o, _)| o.clone()));
+    if let Some(o) = o {
+        o.progress(id, received, total);
+    }
+}
+
+/// Ends a custom download; the first call wins.
+pub fn end_custom(id: Uuid, result: Result<PathBuf, String>) {
+    if let Some((o, _)) = CUSTOM.with(|c| c.borrow_mut().remove(&id)) {
+        o.finished(id, result);
+    }
 }
 
 /// Stops watching and reports how the download ended.

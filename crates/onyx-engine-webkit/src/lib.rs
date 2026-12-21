@@ -28,7 +28,10 @@ mod ui_delegate;
 mod view;
 
 pub use blocking::RuleLists;
-pub use caps::download_progress::{cancel_download, set_download_observer};
+pub use caps::download_progress::{
+    begin_custom as begin_custom_download, cancel_download, end_custom as end_custom_download,
+    progress_custom as progress_custom_download, set_download_observer,
+};
 pub use caps::scripts::{ScriptWorld, TweakScripts, UserScriptSpec};
 pub use extras::Capture;
 pub use frames::{FrameMessage, FrameOrigin, JsArg, OriginSource, frame_origin};

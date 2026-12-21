@@ -9,6 +9,7 @@
 pub mod bar;
 pub mod dock;
 pub mod external;
+pub mod fast;
 pub mod notify;
 pub mod flight;
 pub mod indicator;

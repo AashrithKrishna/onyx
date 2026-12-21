@@ -885,6 +885,39 @@ pub fn pages() -> Vec<Step> {
                 format!("no downloaded file in {} (found {})", dir.display(), found.len()),
             )
         }),
+        step("downloads", "fast download: start (9 MiB, ranges)", 100, || {
+            clear_hits();
+            let Some(p) = b().shown_page() else {
+                return fail("no page");
+            };
+            p.download_url(&url("/bigfile"));
+            pass("download_url called")
+        }),
+        step("downloads", "fast download: complete, correct, split over connections, listed", 1500, || {
+            use super::server::{BIG_LEN, big_byte};
+            let dir = cx().data_dir.join("qa-downloads");
+            let path = dir.join("qa-fast-download.bin");
+            let ranged = hits_for("/bigfile").iter().filter(|h| h.range.is_some()).count();
+            let listed = crate::features::downloads::store_io::items()
+                .iter()
+                .find(|i| i.name.starts_with("qa-fast-download"))
+                .map(|i| i.state.clone());
+            let done = listed == Some(onyx_downloads::list::State::Done);
+            let Ok(bytes) = std::fs::read(&path) else {
+                return fail(format!("no file yet (ranged requests {ranged}, list {listed:?})"));
+            };
+            if !done || bytes.len() as u64 != BIG_LEN {
+                return fail(format!("{} bytes, list {listed:?}, ranged {ranged}", bytes.len()));
+            }
+            let wrong = bytes.iter().enumerate().position(|(i, b)| *b != big_byte(i as u64));
+            let part_left = dir.join("qa-fast-download.bin.part").exists();
+            expect(
+                wrong.is_none() && ranged >= 2 && !part_left,
+                format!("complete and correct; {ranged} ranged requests; listed as finished"),
+                format!("first wrong byte {wrong:?}, ranged requests {ranged}, .part left {part_left}"),
+            )
+        })
+        .retry(30),
         step(
             "pages",
             "media: audio page plays and is reported",
